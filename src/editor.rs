@@ -778,13 +778,20 @@ impl Editor {
             }
 
             // Preview eye (registered after the body so it wins the hit test). Outputs are the normal view.
-            if has_output(&node.kind) && !self.mesh_mode {
+            // In the mesh graph, a field node colours the field view's surface by its value (a mask being built).
+            let field_node = !matches!(graph.output_type(id), PortType::Mesh | PortType::Image) && !matches!(node.kind, NodeKind::LoadMesh(_));
+            if has_output(&node.kind) && (!self.mesh_mode || field_node) {
                 let eye = Rect::from_center_size(Pos2::new(header.right() - 18.0 * z, header.center().y), Vec2::splat(14.0 * z));
                 // Also senses drags so a drag that starts on the eye doesn't move the node.
                 let er = ui.interact(eye.expand(2.0 * z), ui.scope_id().with(("eye", id)), Sense::click_and_drag());
                 let tint = if previewing { ACCENT } else if er.hovered() { Color32::WHITE } else { Color32::from_gray(140) };
                 egui::Image::new(egui::include_image!("../assets/icons/visibility.svg")).tint(tint).paint_at(ui, eye);
-                let tip = if previewing { "Back to the Density output" } else { "Preview this node in the 3D and slice views" };
+                let tip = match (self.mesh_mode, previewing) {
+                    (true, true) => "Stop colouring the field view by this node",
+                    (true, false) => "Colour the field view's surface by this node's value: blue 0, green 0.5, red 1 (black below 0, magenta above 1)",
+                    (false, true) => "Back to the Density output",
+                    (false, false) => "Preview this node in the 3D and slice views",
+                };
                 if er.on_hover_text(tip).clicked() {
                     toggle_preview = Some(id);
                 }

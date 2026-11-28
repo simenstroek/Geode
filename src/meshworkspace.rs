@@ -61,6 +61,8 @@ struct RayRequest {
     size: u32,
     /// Draw with Z up (a terrain) instead of Y up.
     z_up: bool,
+    /// The node whose value colours the surface (the one the editor previews), if any.
+    tint: Option<crate::graph::NodeId>,
 }
 
 /// What the worker sends back: the picture (RGBA bytes) for a request, or why there is none.
@@ -138,7 +140,7 @@ impl RayWorker {
                     current = None;
                     let mut quiet = |_: &str| {};
                     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        Runner { device: &device, queue: &queue, cache: &mut cache, base: req.base.clone(), seed: req.seed, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.field_view(&req.graph)
+                        Runner { device: &device, queue: &queue, cache: &mut cache, base: req.base.clone(), seed: req.seed, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.tinted_view(&req.graph, req.tint)
                     }));
                     match built {
                         Ok(Ok(view)) => current = Some((req.key, view)),
@@ -1254,6 +1256,7 @@ impl crate::App {
                     graph.to_json().hash(&mut h);
                     self.mesh_ws.seed.hash(&mut h);
                     shapes_stamp(&graph).hash(&mut h);
+                    self.mesh_ws.editor.preview.hash(&mut h);
                     h.finish()
                 };
                 let ws = &mut self.mesh_ws;
@@ -1269,7 +1272,7 @@ impl crate::App {
                 let changed = ws.ray_sent.is_none_or(|(k, v, s)| k != ws.ray_key.0 || v != quant || s != side);
                 if changed && (settled || first) && !ui.input(|i| i.pointer.any_down() && ws.ray_sent.is_some_and(|(k, _, _)| k != ws.ray_key.0)) {
                     if let Some(w) = &mut ws.ray {
-                        let req = RayRequest { graph, key, base: ws.path.as_ref().and_then(|p| p.parent()).map_or(PathBuf::from("."), |p| p.to_path_buf()), seed: ws.seed, view: [ws.yaw, ws.pitch, ws.zoom], size: side, z_up };
+                        let req = RayRequest { graph, key, base: ws.path.as_ref().and_then(|p| p.parent()).map_or(PathBuf::from("."), |p| p.to_path_buf()), seed: ws.seed, view: [ws.yaw, ws.pitch, ws.zoom], size: side, z_up, tint: ws.editor.preview };
                         if w.tx.send(req).is_ok() {
                             w.outstanding += 1;
                         }

@@ -572,6 +572,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
 
     /// The field that feeds the first Remesh upstream of the first mesh output, ready to be drawn by ray marching.
     pub fn field_view(&mut self, graph: &Graph) -> Result<FieldView, String> {
+        self.tinted_view(graph, None)
+    }
+
+    /// `field_view`, with the surface coloured by the value of node `tint` (a mask being built), when there is one.
+    pub fn tinted_view(&mut self, graph: &Graph, tint: Option<NodeId>) -> Result<FieldView, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
         let Some(out) = graph.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_))).map(|(id, _)| *id) else { return Err("the graph has no Mesh output node".into()) };
         let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
@@ -583,7 +588,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
         let mut fields: Fields = BTreeMap::new();
-        Ok(FieldView(self.field_for(graph, &lowered, src, true, &mut fields)?))
+        let field = self.field_for(graph, &lowered, src, true, &mut fields)?;
+        let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
+            Some(id) => Some(self.field_for(graph, &lowered, (id, 0), false, &mut fields)?),
+            None => None,
+        };
+        Ok(FieldView(field, tint))
     }
 
     /// The first Remesh result upstream of the first mesh output, at the triangle limit: a quick look at the shape
@@ -868,7 +878,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
 type Fields = BTreeMap<(NodeId, usize, bool), std::rc::Rc<FieldSource>>;
 
 /// A field that can be drawn (see `Runner::field_view`).
-pub struct FieldView(std::rc::Rc<FieldSource>);
+pub struct FieldView(std::rc::Rc<FieldSource>, Option<std::rc::Rc<FieldSource>>);
 
 impl FieldView {
     /// The field's bounds in the units of the mesh files.
@@ -904,8 +914,39 @@ impl FieldView {
 
     pub fn march(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<[f32; 4]> {
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
-        self.0.ev.march(d, cam, w, h)
+        let mut pixels = self.0.ev.march(d, cam, w, h, false);
+        if let Some(tint) = &self.1 {
+            // Where the surface was hit, its shading times the colour of the tint's value there.
+            let hits = self.0.ev.march(d, cam, w, h, true);
+            let at: Vec<usize> = (0..hits.len()).filter(|&i| hits[i][3] > 0.5).collect();
+            let values = tint.ev.distances(d, &at.iter().map(|&i| [hits[i][0], hits[i][1], hits[i][2]]).collect::<Vec<_>>());
+            for (&i, v) in at.iter().zip(values) {
+                let shade = pixels[i][0] / 0.804;
+                let c = mask_colour(v);
+                pixels[i] = [c[0] * shade, c[1] * shade, c[2] * shade, 1.0];
+            }
+        }
+        pixels
     }
+
+    /// The field's value at each point.
+    pub fn values(&self, points: &[[f32; 3]]) -> Vec<f32> {
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        self.0.ev.distances(d, points)
+    }
+}
+
+/// A mask value as the views colour it (as the Noise graph tab's "Show mask on the mesh"): blue at 0, green at 0.5, red at
+/// 1; black below 0 and magenta above 1.
+fn mask_colour(m: f32) -> [f32; 3] {
+    if m.is_nan() || m < 0.0 {
+        return [0.0; 3];
+    }
+    if m > 1.0 {
+        return [1.0, 0.0, 1.0];
+    }
+    let t = 2.0 * m;
+    if t > 1.0 { [t - 1.0, 2.0 - t, 0.0] } else { [0.0, t, 1.0 - t] }
 }
 
 /// A terrain among the field's meshes.
@@ -953,5 +994,99 @@ mod tag_tests {
         assert_eq!(t.as_bytes()[8], b'-');
         assert!(t.chars().filter(|c| *c != '-').all(|c| c.is_ascii_digit()), "{t}");
         assert!(t.starts_with("20"), "{t}");
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// The field the graph's first Remesh reads (`field_view`), at `points`.
+    pub(crate) fn field_at(gpu: &crate::gpu_tests::Gpu, g: &Graph, base: &std::path::Path, points: &[[f32; 3]]) -> Vec<f32> {
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let view = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: base.to_path_buf(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }
+            .field_view(g)
+            .unwrap();
+        view.values(points)
+    }
+
+    /// A graph whose Remesh reads `from` (node, output port), wired from a Load Mesh of `file`.
+    fn reading(file: &str, port: usize, component: usize) -> Graph {
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: file.into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+        let split = g.add(NodeKind::Separate, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect_from(mesh, port, split, 0);
+        g.connect_from(split, component, remesh, 0);
+        g.connect(remesh, out, 0);
+        g
+    }
+
+    #[test]
+    fn load_mesh_bounds_and_colour_are_read_at_the_nearest_surface_point() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("noiser-meshattr");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A ball of radius 2 painted red on its upper half.
+        let ball = crate::mesh::shapes::icosphere(2.0, 3);
+        let mut obj = String::new();
+        for p in &ball.positions {
+            obj += &format!("v {} {} {} {} 0 0\n", p[0], p[1], p[2], if p[1] > 0.0 { 1 } else { 0 });
+        }
+        for t in &ball.triangles {
+            obj += &format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1);
+        }
+        std::fs::write(dir.join("ball.obj"), obj).unwrap();
+        let (lo, hi) = ball.bounds();
+        let ramp = |a: usize, v: f32| (v - lo[a]) / (hi[a] - lo[a]);
+        // Off the surface along the normal (outside and inside): the values are the surface point's.
+        let pts = [[0.0, 2.2, 0.0], [0.0, -1.8, 0.0], [1.9, 0.0, 0.0], [0.0, 0.7, 1.8]];
+        let up = field_at(&gpu, &reading("ball.obj", 2, 1), &dir, &pts);
+        let across = field_at(&gpu, &reading("ball.obj", 2, 0), &dir, &pts);
+        let red = field_at(&gpu, &reading("ball.obj", 3, 0), &dir, &pts);
+        for (k, p) in pts.iter().enumerate() {
+            let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            let s = p.map(|c| c * 2.0 / r);
+            assert!((up[k] - ramp(1, s[1])).abs() < 0.03, "bounds y {} at {p:?}, want {}", up[k], ramp(1, s[1]));
+            assert!((across[k] - ramp(0, s[0])).abs() < 0.03, "bounds x {} at {p:?}, want {}", across[k], ramp(0, s[0]));
+            let want = if s[1] > 0.3 { 1.0 } else if s[1] < -0.3 { 0.0 } else { red[k] };
+            assert!((red[k] - want).abs() < 0.1, "red {} at {p:?}, want {want}", red[k]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    #[test]
+    fn a_previewed_node_colours_the_field_view() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("noiser-tint");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ball = crate::mesh::shapes::icosphere(1.0, 3);
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
+        let half = g.add(NodeKind::Float(0.5), [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect(mesh, remesh, 0);
+        g.connect(remesh, out, 0);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let mut runner = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() };
+        let cam = crate::meshexport::MarchCamera { origin: [-1.5, 1.5, 3.0], step_x: [0.1, 0.0, 0.0], step_y: [0.0, -0.1, 0.0], direction: [0.0, 0.0, -1.0], light: [0.0, 0.0, 1.0], t_max: 6.0, hit: 1e-3, gradient_step: 2e-3, clip: None };
+        let plain = runner.tinted_view(&g, None).unwrap().march(&cam, 31, 31);
+        let tinted = runner.tinted_view(&g, Some(half)).unwrap().march(&cam, 31, 31);
+        let hits: Vec<usize> = (0..plain.len()).filter(|&i| plain[i][3] > 0.5).collect();
+        assert!(hits.len() > 100, "the ball is in the picture");
+        for &i in &hits {
+            let [r, gr, b, _] = tinted[i];
+            assert!(gr > 0.1 && r < 0.02 && b < 0.02, "0.5 is green: {:?}", tinted[i]);
+        }
+        assert!((0..plain.len()).filter(|i| !hits.contains(i)).all(|i| tinted[i] == plain[i]), "the background is untouched");
     }
 }
