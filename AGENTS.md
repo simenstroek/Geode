@@ -30,7 +30,12 @@ expect (examples/Specs builds beside `../SDFs` and `../Noises`).
 
 The graph computes one field. `Math Add` of a shape field and a noise field roughens the shape; `SmoothMin` blends shapes;
 `LoadSdf` and `Scatter` bring in `.sdf` shapes (Scatter plants copies on a terrain by density, size, slope and elevation, or in a
-ring facing the middle; `ScatterSurface` plants them on any field's surface where its mask input, read at each copy, allows); `Remesh` turns the field into triangles (`LoadMesh` with `chunks: 4` and a heightmap makes a terrain in 4x4
+ring facing the middle; `ScatterSurface` plants them on any field's surface where its mask input, read at each copy, allows); **Displacement masks** are nodes: `SurfaceMeasure` (outputs curvature, occlusion, thickness of its input's surface, read at
+the nearest surface point), `Normal` + `Separate` (which way the surface faces), and `LoadMesh` outputs 2 (position in the
+mesh's bounds, 0 to 1) and 3 (vertex colour); `Remap` each into 0..1, combine with `Math`, multiply the noise by it and add to
+the shape. Measure the shape, not the displaced field (`examples/Specs/Masked-mushroom.spec.json`). In the app the eye on a
+field node colours the field view by its value. The Noise graph tab's mesh export opens as such a graph ("Open as mesh
+graph"); `Remesh` turns the field into triangles (`LoadMesh` with `chunks: 4` and a heightmap makes a terrain in 4x4
 Nanite chunks; the heightmap can be a `.landscape` project, exported when the graph runs, as the app's Load Landscape node); `AutoUv` (`planar: true` for terrain) unwraps; `Bake` makes normal/occlusion/curvature maps from a field; `OutMesh`
 and `OutImage` write files. A graph needs at least one output node to do anything.
 

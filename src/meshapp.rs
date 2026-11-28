@@ -32,6 +32,8 @@ pub const MESH_PRIM: u32 = 7;
 /// A loaded mesh and its distance grid, on the CPU (for export) and on the GPU (for the preview).
 pub struct MeshState {
     pub name: String,
+    /// The file it was read from.
+    pub path: PathBuf,
     /// The welded mesh scaled to a bounding sphere of radius 1, and how to get back to object space.
     pub normalized: Arc<Mesh>,
     pub norm: Normalization,
@@ -56,6 +58,7 @@ pub struct MeshJob {
 
 struct Baked {
     name: String,
+    path: PathBuf,
     normalized: Arc<Mesh>,
     norm: Normalization,
     sdf: MeshSdf,
@@ -81,7 +84,7 @@ impl App {
                 let res = if res == DEFAULT_RES && crate::meshsdf::MeshQuery::new(&normalized).is_open() { open_mesh_res(&normalized, pad) } else { res };
                 let parts = crate::meshsdf::split_parts(&normalized).len();
                 let sdf = MeshSdf::build_with(&normalized, res, pad, &AtomicU32::new(0), combine);
-                Baked { name, normalized: Arc::new(normalized), norm, sdf, res, pad, combine, parts, new_file: true }
+                Baked { name, path: path.clone(), normalized: Arc::new(normalized), norm, sdf, res, pad, combine, parts, new_file: true }
             });
             let _ = tx.send(baked);
         });
@@ -92,12 +95,12 @@ impl App {
     pub fn start_mesh_rebake(&mut self) {
         let Some(m) = &self.mesh else { return };
         let (res, pad, combine, parts) = (self.mesh_res, self.mesh_pad, self.mesh_combine, m.parts);
-        let (name, normalized, norm) = (m.name.clone(), m.normalized.clone(), m.norm);
+        let (name, path, normalized, norm) = (m.name.clone(), m.path.clone(), m.normalized.clone(), m.norm);
         let (tx, rx) = mpsc::channel();
         let label = format!("Rebuilding the distance grid of {name}…");
         std::thread::spawn(move || {
             let sdf = MeshSdf::build_with(&normalized, res, pad, &AtomicU32::new(0), combine);
-            let _ = tx.send(Ok(Baked { name, normalized, norm, sdf, res, pad, combine, parts, new_file: false }));
+            let _ = tx.send(Ok(Baked { name, path, normalized, norm, sdf, res, pad, combine, parts, new_file: false }));
         });
         self.mesh_job = Some(MeshJob { label, done: rx });
     }
@@ -122,7 +125,7 @@ impl App {
         let (texture, view) = b.sdf.upload(&self.rs.device, &self.rs.queue);
         self.status = format!("{}: {} triangles, distance grid {nx}×{ny}×{nz}", b.name, b.normalized.triangles.len());
         let bounds = b.normalized.bounds();
-        self.mesh = Some(MeshState { name: b.name, normalized: b.normalized, norm: b.norm, bounds, sdf: Arc::new(b.sdf), view, _texture: texture, res: b.res, pad: b.pad, combine: b.combine, parts: b.parts });
+        self.mesh = Some(MeshState { name: b.name, path: b.path, normalized: b.normalized, norm: b.norm, bounds, sdf: Arc::new(b.sdf), view, _texture: texture, res: b.res, pad: b.pad, combine: b.combine, parts: b.parts });
         self.mesh_gen += 1;
         if b.new_file {
             self.pv.prim = MESH_PRIM;
@@ -252,6 +255,7 @@ impl App {
         let name = m.name.clone();
         let mut open = true;
         let mut start = false;
+        let mut convert = false;
         egui::Window::new("Export displaced mesh").open(&mut open).resizable(false).show(ctx, |ui| {
             let d = meshexport::Settings::default();
             let s = &mut self.mesh_export;
@@ -339,12 +343,43 @@ impl App {
                     let p = job.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
                     ui.add(egui::ProgressBar::new(p).show_percentage());
                 }
-                None => start = ui.button("Export…").clicked(),
+                None => {
+                    ui.horizontal(|ui| {
+                        start = ui.button("Export…").clicked();
+                        convert = ui.button("Open as mesh graph").on_hover_text("The same export as a graph in the Mesh graph tab (Load Mesh, the noise graph, the mask as nodes, Remesh and outputs), unsaved. This export moves there: it makes the same field.").clicked();
+                    });
+                }
             }
         });
         self.mesh_export_open = open;
         if start {
             self.start_mesh_export(&name);
+        }
+        if convert {
+            self.open_export_as_mesh_graph();
+        }
+    }
+
+    /// The export as a new, unsaved mesh graph in the Mesh graph tab (see mesh_convert.rs).
+    fn open_export_as_mesh_graph(&mut self) {
+        let Some(m) = &self.mesh else { return };
+        let saved = self.path.as_ref().filter(|_| self.graph == self.saved);
+        let graph = crate::mesh_convert::mesh_graph(&crate::mesh_convert::NoiseTabExport {
+            mesh: &m.path,
+            res: m.res,
+            pad: m.pad,
+            combine: m.combine,
+            norm: m.norm,
+            d: self.mesh_displace(),
+            mask: &self.mesh_mask,
+            noise_file: saved.map(|p| p.as_path()),
+            noise_json: self.graph.to_json(),
+            settings: &self.mesh_export,
+        });
+        if self.mesh_ws.adopt(graph) {
+            self.mesh_ws.seed = self.pv.seed;
+            self.workspace = crate::meshworkspace::Workspace::Mesh;
+            self.mesh_ws.status = if saved.is_some() { "Opened the export as a mesh graph (not saved yet)".into() } else { "Opened the export as a mesh graph (not saved yet); the noise graph has unsaved changes, so it is kept inside the mesh graph".into() };
         }
     }
 

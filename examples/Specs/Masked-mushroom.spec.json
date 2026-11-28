@@ -1,0 +1,32 @@
+{
+  "about": "A displacement mask in a mesh graph: the noise roughens a Composer shape (../SDFs/Mushroom.sdf) only where the surface is open (Surface Measure output 1, occlusion) and faces up (the Normal's Y), so creases and the underside stay smooth. Each term is remapped to 0..1 and the terms are multiplied; the noise times the mask is added to the shape. Measure the shape, not the roughened field, or the mask moves with the noise. With a Load Mesh instead of the Load SDF, its outputs 2 (position in its bounds) and 3 (vertex colour) are mask terms too. Build next to the SDFs/Noises folders (this file's folder works). Run it with: noiser --headless --mesh-graph out.meshgraph",
+  "nodes": {
+    "shape":   { "LoadSdf": { "file": "../SDFs/Mushroom.sdf" } },
+    "measure": { "SurfaceMeasure": { "unit": 0.0 } },
+    "open":    { "Remap": { "vals": [0.0, 0.4, 0.9, 0.0, 1.0], "clamp": true } },
+    "normal":  { "Normal": { "flip": false } },
+    "axes":    "Separate",
+    "up":      { "Remap": { "vals": [0.0, -0.2, 0.6, 0.0, 1.0], "clamp": true } },
+    "mask":    { "Math": { "op": "Multiply" } },
+    "rough":   { "NoiseGraph": { "file": "../Noises/Cracked rock.noisegraph", "amplitude": 0.03, "frequency": 4.0 } },
+    "masked":  { "Math": { "op": "Multiply" } },
+    "add":     { "Math": { "op": "Add" } },
+    "remesh":  { "Remesh": { "triangles": 30000 } },
+    "save":    { "OutMesh": { "folder": "out", "name": "mushroom_masked" } }
+  },
+  "edges": [
+    ["shape", "measure", 0],
+    ["measure", "open", 0, 1],
+    ["shape", "normal", 0],
+    ["normal", "axes", 0],
+    ["axes", "up", 0, 1],
+    ["open", "mask", 0],
+    ["up", "mask", 1],
+    ["rough", "masked", 0],
+    ["mask", "masked", 1],
+    ["shape", "add", 0],
+    ["masked", "add", 1],
+    ["add", "remesh", 0],
+    ["remesh", "save", 0]
+  ]
+}

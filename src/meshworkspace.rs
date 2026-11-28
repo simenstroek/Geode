@@ -637,6 +637,16 @@ impl MeshWorkspace {
         self.editor.frame_next = true;
     }
 
+    /// A new, unsaved graph made elsewhere (the Noise graph tab's "Open as mesh graph"), unless the user keeps the one open.
+    pub fn adopt(&mut self, graph: Graph) -> bool {
+        if !self.may_discard() {
+            return false;
+        }
+        self.set(graph, None);
+        self.saved = Graph::default(); // nothing written yet: closing asks
+        true
+    }
+
     /// Whether replacing the graph may go ahead: nothing unsaved, or the user agrees to discard it.
     fn may_discard(&self) -> bool {
         !self.dirty()

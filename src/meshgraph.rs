@@ -571,6 +571,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     }
 
     /// The field that feeds the first Remesh upstream of the first mesh output, ready to be drawn by ray marching.
+    #[cfg(test)]
     pub fn field_view(&mut self, graph: &Graph) -> Result<FieldView, String> {
         self.tinted_view(graph, None)
     }
@@ -930,6 +931,7 @@ impl FieldView {
     }
 
     /// The field's value at each point.
+    #[cfg(test)]
     pub fn values(&self, points: &[[f32; 3]]) -> Vec<f32> {
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         self.0.ev.distances(d, points)
@@ -998,7 +1000,7 @@ mod tag_tests {
 }
 
 #[cfg(test)]
-mod mask_tests {
+pub(crate) mod mask_tests {
     use super::*;
 
     /// The field the graph's first Remesh reads (`field_view`), at `points`.

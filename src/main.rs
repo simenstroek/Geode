@@ -35,6 +35,7 @@ mod landscape_detail;
 mod terrain_maps;
 mod scatter;
 mod scatter_surface;
+mod mesh_convert;
 mod landscape_masks;
 mod landscape_erosion;
 mod udim;
