@@ -321,7 +321,11 @@ impl Preview {
                 mesh.vertices.push(egui::epaint::Vertex { pos: q, uv: egui::epaint::WHITE_UV, color: colour });
             }
             mesh.indices.extend([base, base + 1, base + 2]);
-            lines.push(egui::Shape::closed_line(p.to_vec(), egui::Stroke::new(0.5, egui::Color32::from_black_alpha(140))));
+            // A sliver's outline turns nearly 180 degrees at a corner, and egui's miter join there spikes across the view.
+            let (a, b) = (p[1] - p[0], p[2] - p[0]);
+            if (a.x * b.y - a.y * b.x).abs() > 1e-2 * a.length_sq().max(b.length_sq()) {
+                lines.push(egui::Shape::closed_line(p.to_vec(), egui::Stroke::new(0.5, egui::Color32::from_black_alpha(140))));
+            }
         }
         painter.add(egui::Shape::mesh(mesh));
         if self.uvs.len() <= 60_000 {
