@@ -639,10 +639,10 @@ impl App {
             let dims = s.image_size().map_or(format!("{0}×{0}×{0} voxels", s.res), |(w, h)| format!("{w}×{h} px"));
             ui.label(format!("{dims}, about {:.1} MB", file as f64 / (1 << 20) as f64));
             for w in s.warnings() {
-                ui.colored_label(editor::ORANGE, format!("Warning: {w}"));
+                ui.colored_label(crate::tone::WARNING, format!("Warning: {w}"));
             }
             if let Some(why) = self.graph.tiling_problem_upstream() {
-                ui.colored_label(editor::ORANGE, format!("The result does not tile: {why}"));
+                ui.colored_label(crate::tone::WARNING, format!("The result does not tile: {why}"));
             }
             ui.separator();
             match &self.export_job {
@@ -1308,7 +1308,7 @@ impl eframe::App for App {
                     ui.add(egui::TextEdit::singleline(&mut e.field).hint_text("field").desired_width(90.0));
                     match &shown {
                         Ok(v) => _ = ui.weak(v.to_string()),
-                        Err(why) => _ = ui.colored_label(editor::ORANGE, why),
+                        Err(why) => _ = ui.colored_label(crate::tone::WARNING, why),
                     }
                     if ui.small_button("×").on_hover_text("Remove").clicked() {
                         remove = Some(i);
@@ -1537,7 +1537,7 @@ impl eframe::App for App {
                         // Below the controls: appearing above them mid-drag shifted the slider out from
                         // under the cursor and ended the drag.
                         if let Some(Tiling::Broken(why)) = tiling.get(id) {
-                            ui.colored_label(editor::ORANGE, format!("Does not tile: {why}"));
+                            ui.colored_label(crate::tone::WARNING, format!("Does not tile: {why}"));
                         }
                         let (lo, hi) = self.graph.node_range(*id);
                         if has_output_kind {

@@ -1422,7 +1422,7 @@ impl Composer {
             }
         });
         if with_splines.get(self.layer).copied().unwrap_or(false) {
-            ui.colored_label(crate::editor::ORANGE, "This layer uses splines, which are not supported yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
+            ui.colored_label(crate::tone::WARNING, "This layer uses splines, which are not supported yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
         let mut renamed = false;
         if let Some(layer) = self.file.layers.get_mut(self.layer) {
@@ -1760,7 +1760,7 @@ impl Composer {
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
             painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference }));
         } else {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "This composition is larger than the viewport can draw", egui::FontId::proportional(15.0), egui::Color32::from_rgb(230, 150, 90));
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "This composition is larger than the viewport can draw", egui::FontId::proportional(15.0), crate::tone::WARNING);
         }
         if self.shapes().is_empty() && self.reference.is_none() {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Add a shape from the hierarchy panel", egui::FontId::proportional(15.0), egui::Color32::from_gray(150));

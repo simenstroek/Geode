@@ -1099,7 +1099,7 @@ impl crate::App {
             });
             crate::row(ui, &mut ls.settings.fit, d.fit, |ui, v| _ = ui.checkbox(v, "fit the height range").on_hover_text("On: the lowest point is 0 and the highest is the height. Off: the graph's output times the height, around 0."));
             if fit_misleads(&ls.graph, ls.settings.fit) {
-                ui.colored_label(crate::editor::ORANGE, "Fit rescales the heights after Erosion, Stamp, Select and Layer nodes, so their heights and thresholds (in height units) are not the final metres. Turn it off for predictable results.");
+                ui.colored_label(crate::tone::WARNING, "Fit rescales the heights after Erosion, Stamp, Select and Layer nodes, so their heights and thresholds (in height units) are not the final metres. Turn it off for predictable results.");
             }
             ui.weak("The terrain is one tile of the graph (x and y from 0 to 1) with the density output as height, so any noise graph works. Tiling graphs make a terrain whose edges match.");
             if action(ui, "export", "Export heightmap for Unreal…", TERRAIN, !running && ls.values.is_some()).on_hover_text(format!("A 16-bit PNG at {UNREAL_RES} x {UNREAL_RES} (a valid landscape size) and a .json with the import settings.")).clicked()

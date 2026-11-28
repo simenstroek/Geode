@@ -202,7 +202,7 @@ fn keybind_table(keymap: &mut Keymap, ui: &mut egui::Ui) {
             }
             let clashes: Vec<&str> = keymap.get(action).into_iter().flatten().filter_map(|b| keymap.conflict(action, b)).map(Action::label).collect();
             if !clashes.is_empty() {
-                ui.colored_label(crate::editor::ORANGE, format!("also used by: {}", clashes.join(", ")));
+                ui.colored_label(crate::tone::WARNING, format!("also used by: {}", clashes.join(", ")));
             }
         });
     }
@@ -320,7 +320,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                             if folder.is_dir() {
                                 ui.weak("ready");
                             } else {
-                                ui.colored_label(crate::editor::ORANGE, "missing");
+                                ui.colored_label(crate::tone::WARNING, "missing");
                             }
                             ui.end_row();
                         }

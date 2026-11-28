@@ -271,7 +271,7 @@ impl Tool {
             });
             match &self.result {
                 Some(Ok(m)) => _ = ui.label(m),
-                Some(Err(e)) => _ = ui.colored_label(crate::editor::ORANGE, e),
+                Some(Err(e)) => _ = ui.colored_label(crate::tone::FAILURE, e),
                 None => {}
             }
         });

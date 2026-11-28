@@ -119,7 +119,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             crate::row(ui, &mut p.frequency, d.frequency, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
             crate::row(ui, &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
             if p.detached {
-                ui.colored_label(crate::editor::ORANGE, "Detached: this graph lives in the mesh graph only.");
+                ui.colored_label(crate::tone::WARNING, "Detached: this graph lives in the mesh graph only.");
                 if ui.button("Re-attach to the file").clicked() {
                     p.detached = false;
                 }
@@ -135,8 +135,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                         }
                     ui.weak(if p.embedded.is_empty() { "No embedded copy yet." } else { "An embedded copy is stored in the mesh graph." });
                 }
-                Ok(_) => _ = ui.colored_label(crate::editor::ORANGE, "The file is missing: using the embedded copy."),
-                Err(e) => _ = ui.colored_label(crate::editor::ORANGE, e),
+                Ok(_) => _ = ui.colored_label(crate::tone::WARNING, "The file is missing: using the embedded copy."),
+                Err(e) => _ = ui.colored_label(crate::tone::FAILURE, e),
             }
             true
         }

@@ -1171,7 +1171,12 @@ impl crate::App {
         let settled = !ui.input(|i| i.pointer.any_down());
         self.mesh_ws.history.commit(&self.mesh_ws.graph, settled);
         egui::Panel::bottom("mesh graph editor").resizable(true).default_size(330.0).show(ui, |ui| {
+            let before = self.mesh_ws.editor.preview;
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
+            // The eye colours the field view, so switching one on shows it.
+            if self.mesh_ws.editor.preview.is_some() && self.mesh_ws.editor.preview != before {
+                self.mesh_ws.field_view = true;
+            }
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
@@ -1311,7 +1316,7 @@ impl crate::App {
                 }
                 let fr = field_rect.unwrap();
                 match (&ws.ray_tex, &ws.ray_error) {
-                    (_, Some(e)) => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, format!("Field view: {e}"), egui::FontId::proportional(12.0), egui::Color32::from_rgb(230, 150, 90)),
+                    (_, Some(e)) => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, format!("Field view: {e}"), egui::FontId::proportional(12.0), crate::tone::FAILURE),
                     (Some(tex), None) => {
                         let s = fr.width().min(fr.height());
                         let img = egui::Rect::from_center_size(fr.center(), egui::vec2(s, s));

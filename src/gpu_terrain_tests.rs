@@ -714,6 +714,7 @@ fn time_the_field_view() {
     let mut log = |s: &str| eprintln!("{s}");
     let started = std::time::Instant::now();
     let base = path.parent().unwrap().to_path_buf();
+    crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, Some(&base)); // relative .sdf paths, as the app finds them
     let view = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base, seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() }.field_view(&g).unwrap();
     eprintln!("field view ready in {:.1} s", started.elapsed().as_secs_f32());
     let (lo, hi) = view.bounds();

@@ -147,7 +147,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut HeightmapParams) {
         let (height_m, base) = (crate::landscape::HEIGHT_FOR_UI.with(|h| h.get()), crate::meshgraph_ui::base());
         match load(p, &base, height_m) {
             Ok(l) => _ = ui.weak(format!("{} x {} ({})", l.side, l.side, l.kind)),
-            Err(e) => _ = ui.colored_label(crate::editor::ORANGE, e),
+            Err(e) => _ = ui.colored_label(crate::tone::FAILURE, e),
         }
     }
 }

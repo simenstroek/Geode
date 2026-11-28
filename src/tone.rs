@@ -4,6 +4,11 @@
 
 use eframe::egui::{self, Color32};
 
+/// The colours, for messages whose kind is known where they are shown (a panel's warning, an error from a load).
+pub const FAILURE: Color32 = Color32::from_rgb(235, 95, 85);
+pub const WARNING: Color32 = Color32::from_rgb(235, 195, 70);
+pub const SUCCESS: Color32 = Color32::from_rgb(115, 205, 115);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Failure,
@@ -32,9 +37,9 @@ impl Tone {
 
     pub fn colour(self) -> Option<Color32> {
         match self {
-            Tone::Failure => Some(Color32::from_rgb(235, 95, 85)),
-            Tone::Warning => Some(Color32::from_rgb(235, 195, 70)),
-            Tone::Success => Some(Color32::from_rgb(115, 205, 115)),
+            Tone::Failure => Some(FAILURE),
+            Tone::Warning => Some(WARNING),
+            Tone::Success => Some(SUCCESS),
             Tone::Plain => None,
         }
     }

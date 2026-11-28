@@ -327,8 +327,8 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
         }
     });
     match crate::sdf_node::load(&p.file).as_ref() {
-        Err(e) if !p.file.is_empty() => _ = ui.colored_label(crate::editor::ORANGE, e),
-        Err(_) => _ = ui.colored_label(crate::editor::ORANGE, "No file chosen: the node passes its input through."),
+        Err(e) if !p.file.is_empty() => _ = ui.colored_label(crate::tone::FAILURE, e),
+        Err(_) => _ = ui.colored_label(crate::tone::WARNING, "No file chosen: the node passes its input through."),
         Ok(_) => {}
     }
     crate::row(ui, &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).prefix("seed ")).on_hover_text("Another seed plants the copies somewhere else."));

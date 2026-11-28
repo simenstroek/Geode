@@ -187,7 +187,7 @@ impl App {
         }
         // The displaced surface can only move as far as the grid extends past the mesh.
         if reach > grid_pad - 0.05 {
-            ui.colored_label(crate::editor::ORANGE, format!("Displacement reaches {reach:.2} but the grid only extends {grid_pad:.2} past the mesh: the shape will be clipped. Raise the padding."));
+            ui.colored_label(crate::tone::WARNING, format!("Displacement reaches {reach:.2} but the grid only extends {grid_pad:.2} past the mesh: the shape will be clipped. Raise the padding."));
         }
         crate::row(ui, &mut self.mesh_object_units, false, |ui, v| {
             ui.checkbox(v, "noise in object units (1 tile = 1 unit)").on_hover_text(
@@ -334,7 +334,7 @@ impl App {
                 ui.weak(format!("{nx}×{ny}×{nz} samples ({:.0} million)", grid.samples() as f64 / 1e6));
             }
             if s.remesh.is_none() && grid.samples() > 400_000_000 {
-                ui.colored_label(crate::editor::ORANGE, "Warning: this is a lot of samples: it will take a while and the result will be a huge mesh.");
+                ui.colored_label(crate::tone::WARNING, "Warning: this is a lot of samples: it will take a while and the result will be a huge mesh.");
             }
             ui.weak(format!("Displacement {:.2} × the graph, tile size {:.2}, shape size {:.2}, seed {}: the same as the 3D view.", displace.amount, displace.tile_size, displace.prim_size, self.pv.seed));
             ui.separator();
@@ -632,7 +632,7 @@ fn mask_terms_ui(ui: &mut egui::Ui, mask: &mut crate::meshmask::MaskSettings, sh
                         }
                     });
                     if !has_colors {
-                        ui.colored_label(crate::editor::ORANGE, "This mesh has no vertex colours, so this term is meaningless.");
+                        ui.colored_label(crate::tone::WARNING, "This mesh has no vertex colours, so this term is meaningless.");
                     }
                 }
                 if t.kind != MaskKind::Constant {

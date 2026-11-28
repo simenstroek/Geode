@@ -591,7 +591,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let mut fields: Fields = BTreeMap::new();
         let field = self.field_for(graph, &lowered, src, true, &mut fields)?;
         let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
-            Some(id) => Some(self.field_for(graph, &lowered, (id, 0), false, &mut fields)?),
+            // A tint that cannot be built (a node that is not a field) leaves the view untinted rather than broken.
+            Some(id) => self.field_for(graph, &lowered, (id, 0), false, &mut fields).ok(),
             None => None,
         };
         Ok(FieldView(field, tint))

@@ -1,7 +1,7 @@
 //! The side-panel property editors: node parameters, preview settings, curve and pattern widgets.
 
 use crate::graph::{self, Graph, MathOp, NodeKind, Tiling};
-use crate::{editor, meshapp, meshgraph_ui, Lighting, Preview, PRIMS};
+use crate::{meshapp, meshgraph_ui, Lighting, Preview, PRIMS};
 use eframe::egui;
 
 /// Small icon button that puts `value` back to `default`; disabled while it already is.
@@ -214,7 +214,7 @@ pub(crate) fn cache_props(ui: &mut egui::Ui, graph: &mut Graph, id: graph::NodeI
         let mb = |b: u64| b as f64 / (1 << 20) as f64;
         ui.weak(format!("{:.0} MB for this cache · {:.0} MB for all", mb((res as u64).pow(3) * 4), mb(total_bytes)));
         if res >= 1024 {
-            ui.colored_label(editor::ORANGE, "Warning: 1024³ needs 4 GB of GPU memory");
+            ui.colored_label(crate::tone::WARNING, "Warning: 1024³ needs 4 GB of GPU memory");
         }
     }
     if let Err(why) = &eligible {
@@ -463,7 +463,7 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                 }
             });
             if names.is_empty() {
-                ui.colored_label(editor::ORANGE, "No named reroute exists yet: add one and name it.");
+                ui.colored_label(crate::tone::WARNING, "No named reroute exists yet: add one and name it.");
             }
         }
         NodeKind::OutDensity | NodeKind::OutNormal => {}

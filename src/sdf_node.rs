@@ -330,7 +330,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
                 ui.weak(format!("{} shapes", data.scene.shape_count));
             }
             Err(e) => {
-                ui.colored_label(crate::editor::ORANGE, e);
+                ui.colored_label(crate::tone::FAILURE, e);
             }
         }
     }
