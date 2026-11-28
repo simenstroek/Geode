@@ -331,10 +331,10 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
         Err(_) => _ = ui.colored_label(crate::tone::WARNING, "No file chosen: the node passes its input through."),
         Ok(_) => {}
     }
-    crate::row(ui, &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).prefix("seed ")).on_hover_text("Another seed plants the copies somewhere else."));
+    crate::row(ui, &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")).on_hover_text("Another seed plants the copies somewhere else."));
     let step = (p.cell * 0.01).max(1e-4);
     crate::row(ui, &mut p.cell, d.cell, |ui, v| {
-        ui.add(egui::DragValue::new(v).range(1e-4..=1.0e7).speed(step).prefix("cell ")).on_hover_text("Space is cut into cubes this big, each holding at most one copy: about the distance between copies. Copies taller than about 0.7 of a cell are fine but slower: each sample then looks further for copies that reach it.");
+        ui.add(egui::DragValue::new(v).update_while_editing(false).range(1e-4..=1.0e7).speed(step).prefix("cell ")).on_hover_text("Space is cut into cubes this big, each holding at most one copy: about the distance between copies. Copies taller than about 0.7 of a cell are fine but slower: each sample then looks further for copies that reach it.");
         ui.weak(crate::meshgraph_ui::metres(*v));
     });
     crate::row(ui, &mut p.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")).on_hover_text("The chance a cell the surface passes through holds a copy, times the mask."));
@@ -342,8 +342,8 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
     ui.horizontal(|ui| {
         ui.label("size");
         let step = (p.size[1] * 0.01).max(1e-4);
-        ui.add(egui::DragValue::new(&mut p.size[0]).range(1e-4..=1.0e7).speed(step));
-        ui.add(egui::DragValue::new(&mut p.size[1]).range(1e-4..=1.0e7).speed(step));
+        ui.add(egui::DragValue::new(&mut p.size[0]).update_while_editing(false).range(1e-4..=1.0e7).speed(step));
+        ui.add(egui::DragValue::new(&mut p.size[1]).update_while_editing(false).range(1e-4..=1.0e7).speed(step));
         ui.weak(format!("{} to {}", crate::meshgraph_ui::metres(p.size[0]).trim_start_matches("= "), crate::meshgraph_ui::metres(p.size[1]).trim_start_matches("= ")));
     })
     .response
@@ -351,11 +351,11 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
     crate::row(ui, &mut p.align, d.align, |ui, v| _ = ui.checkbox(v, "stand along the surface").on_hover_text("On: each copy's up (+Y in the Composer) follows the surface's normal, like barnacles. Off: copies stay upright (+Z), like trees on a boulder."));
     crate::row(ui, &mut p.spin, d.spin, |ui, v| _ = ui.checkbox(v, "random turn").on_hover_text("Turn every copy a random angle about its up."));
     crate::row(ui, &mut p.size_by_mask, d.size_by_mask, |ui, v| _ = ui.checkbox(v, "mask shrinks copies").on_hover_text("Where the mask is between 0 and 1, copies are smaller as well as fewer."));
-    crate::row(ui, &mut p.sink, d.sink, |ui, v| _ = ui.add(egui::DragValue::new(v).range(-0.5..=0.5).speed(0.005).prefix("sink ").suffix(" x size")));
+    crate::row(ui, &mut p.sink, d.sink, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(-0.5..=0.5).speed(0.005).prefix("sink ").suffix(" x size")));
     let step = (p.cell * 0.002).max(1e-5);
-    crate::row(ui, &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0e6).speed(step).prefix("blend ")).on_hover_text("Width of the smooth join between the copies and the surface."));
+    crate::row(ui, &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=1.0e6).speed(step).prefix("blend ")).on_hover_text("Width of the smooth join between the copies and the surface."));
     crate::row(ui, &mut p.subtract, d.subtract, |ui, v| _ = ui.checkbox(v, "cut out of the surface").on_hover_text("Subtract the copies (pits, holes) instead of adding them."));
-    crate::row(ui, &mut p.roughen, d.roughen, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01).prefix("roughen × ")).on_hover_text("How much of input 2 (the displacement) is added to the copies' field."));
+    crate::row(ui, &mut p.roughen, d.roughen, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=100.0).speed(0.01).prefix("roughen × ")).on_hover_text("How much of input 2 (the displacement) is added to the copies' field."));
 }
 
 #[cfg(test)]

@@ -176,6 +176,71 @@ struct RunJob {
     done: mpsc::Receiver<Result<Vec<PathBuf>, String>>,
 }
 
+/// A run's overall progress, estimated from the stage its log last named (each stage a fixed share of the run) and the
+/// stage's own progress `p` where it reports one; chunked runs split it by chunk. Also what the run is doing.
+fn overall(log: &[String], p: f32) -> (f32, String) {
+    // (log line start, share of the run done when it starts, when it ends, whether `p` counts in it)
+    const STAGES: [(&str, f32, f32, bool); 7] = [
+        ("meshing", 0.15, 0.6, true),
+        ("shape complexity", 0.12, 0.15, false),
+        ("transferring UVs", 0.6, 0.75, false),
+        ("planar UVs", 0.6, 0.75, false),
+        ("unwrapping", 0.6, 0.75, false),
+        ("baking", 0.75, 0.97, true),
+        ("wrote", 0.97, 1.0, false),
+    ];
+    let mut chunk = (0.0, 1.0);
+    let mut stage = None;
+    for line in log.iter().rev() {
+        if stage.is_none() {
+            stage = STAGES.iter().find(|s| line.starts_with(s.0));
+        }
+        if let Some(rest) = line.strip_prefix("chunk ") {
+            // "chunk 3 of 16: …"
+            let mut it = rest.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse::<f32>().ok());
+            if let (Some(k), Some(n)) = (it.next(), it.next()) {
+                chunk = (k - 1.0, n.max(1.0));
+            }
+            break;
+        }
+    }
+    let within = match stage {
+        Some(&(_, a, b, uses_p)) => a + (b - a) * if uses_p { p.clamp(0.0, 1.0) } else { 0.0 },
+        None => 0.05, // loading and compiling the field
+    };
+    let what = log.iter().rev().find(|l| !l.starts_with(' ')).cloned().unwrap_or_else(|| "starting".into());
+    ((chunk.0 + within) / chunk.1, what)
+}
+
+impl MeshWorkspace {
+    /// What the tab is busy with, for the middle of the menu bar: a run or preview's estimated progress, or the field
+    /// view being rebuilt. Nothing when idle.
+    pub fn activity(&self, ui: &mut egui::Ui) {
+        let busy = self.job.is_some() || self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0);
+        // In the middle of the bar, unless the status before it reaches past there.
+        let gap = ui.max_rect().center().x - 160.0 - ui.cursor().min.x;
+        if busy && gap > 0.0 {
+            ui.add_space(gap);
+        }
+        if let Some(job) = &self.job {
+            let p = job.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+            let (mut done, what) = overall(&job.log.lock().unwrap(), p);
+            let mut text = what;
+            if job.total > 1 {
+                let files = job.finished.load(std::sync::atomic::Ordering::Relaxed);
+                done = ((files as f32 + done) / job.total as f32).min(1.0);
+                text = format!("file {} of {}: {text}", (files + 1).min(job.total), job.total);
+            }
+            let text: String = text.chars().take(60).collect();
+            ui.add(egui::ProgressBar::new(done).desired_width(320.0).animate(true).text(format!("{:.0}%  {text}", done * 100.0)));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        } else if self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0) {
+            ui.add(egui::Spinner::new());
+            ui.weak("updating the field view");
+        }
+    }
+}
+
 pub struct MeshWorkspace {
     pub graph: Graph,
     pub editor: crate::editor::Editor,
@@ -1462,5 +1527,23 @@ mod tests {
         let kept: Vec<_> = std::fs::read_dir(dir.join("rock.noisegraph.history")).unwrap().filter_map(|e| e.ok()).collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "first");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::overall;
+
+    #[test]
+    fn the_estimate_follows_the_stages_and_chunks() {
+        let log = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(overall(&log(&["compiled the field in 2.0 s"]), 0.7).0, 0.05);
+        let (m, what) = overall(&log(&["meshing to about 5000 triangles (Adaptive)", "  42 rounds"]), 0.5);
+        assert!((m - 0.375).abs() < 1e-6, "{m}");
+        assert!(what.starts_with("meshing"));
+        assert!((overall(&log(&["baking"]), 1.0).0 - 0.97).abs() < 1e-6);
+        // The second of four chunks, half way through meshing it.
+        let c = overall(&log(&["chunk 1 of 4: row 0, column 0", "wrote a.obj", "chunk 2 of 4: row 0, column 1", "meshing to about 10 triangles"]), 0.5).0;
+        assert!((c - (1.0 + 0.375) / 4.0).abs() < 1e-6, "{c}");
     }
 }

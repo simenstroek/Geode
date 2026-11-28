@@ -1262,6 +1262,7 @@ fn math_range(op: MathOp, (a0, a1): Range, (b0, b1): Range, (k0, k1): Range) -> 
         MathOp::Modulo => UNBOUNDED,
         MathOp::Lerp if k0 >= 0.0 && k1 <= 1.0 => (a0.min(b0), a1.max(b1)),
         MathOp::Lerp | MathOp::InverseLerp => UNBOUNDED,
+        MathOp::Clamp => (a0.max(b0).min(k0), a1.max(b1).min(k1)),
         MathOp::Absolute | MathOp::Ridge => {
             let abs = (if a0 <= 0.0 && a1 >= 0.0 { 0.0 } else { a0.abs().min(a1.abs()) }, a0.abs().max(a1.abs()));
             if op == MathOp::Absolute { abs } else { (1.0 - abs.1, 1.0 - abs.0) }

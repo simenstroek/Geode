@@ -720,6 +720,7 @@ impl Gen<'_> {
                     MathOp::SmoothMax => format!("{}({a}, {b}, {k})", if v { "smax3" } else { "smax" }),
                     MathOp::Lerp => format!("{a} + ({b} - {a}) * {}", convert(&k, Ty::F, opty)),
                     MathOp::InverseLerp => format!("select(({} - {a}) / ({b} - {a}), {zero}, {b} == {a})", convert(&k, Ty::F, opty)),
+                    MathOp::Clamp => format!("min(max({a}, {b}), {})", convert(&k, Ty::F, opty)),
                     MathOp::Dot => format!("dot({a}, {b})"),
                     MathOp::Absolute => format!("abs({a})"),
                     MathOp::Ridge => format!("{} - abs({a})", convert("1.0", Ty::F, opty)),

@@ -509,6 +509,9 @@ fn new_math_ops_match_reference() {
     near(math(Lerp, 2.0, 6.0, 1.5), 8.0, "lerp is not limited to 0..1");
     near(math(InverseLerp, 2.0, 6.0, 3.0), 0.25, "inverse lerp");
     near(math(InverseLerp, 2.0, 2.0, 3.0), 0.0, "inverse lerp with a = b is 0");
+    near(math(Clamp, 1.5, 0.0, 1.0), 1.0, "clamp above");
+    near(math(Clamp, -0.5, 0.0, 1.0), 0.0, "clamp below");
+    near(math(Clamp, 0.25, 0.0, 1.0), 0.25, "clamp inside");
     // The blend width can come from a link too.
     let mut g = Graph::default();
     let w = g.add(NodeKind::Float(0.5), [0.0; 2]);
@@ -784,6 +787,7 @@ mod noiser_interpreter {
             "greater" => if a > b { 1.0 } else { 0.0 },
             "lerp" => a + (b - a) * k,
             "inverse_lerp" => if a == b { 0.0 } else { (k - a) / (b - a) },
+            "clamp" => a.max(b).min(k),
             other => panic!("unknown math fn {other}"),
         }
     }

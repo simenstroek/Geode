@@ -69,7 +69,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 path_row(ui, "terrain path", &mut p.path, "heightmap .png", Some(("Heightmap", &["png"])));
             }
             let d = crate::meshgraph::LoadMeshParams::default();
-            crate::row(ui, &mut p.chunks, d.chunks, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=32).prefix("chunks ").suffix(" per side")).on_hover_text("The terrain is cut into this many chunks along each side; a run writes one file per chunk and map, named ending _row_column."));
+            crate::row(ui, &mut p.chunks, d.chunks, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=32).prefix("chunks ").suffix(" per side")).on_hover_text("The terrain is cut into this many chunks along each side; a run writes one file per chunk and map, named ending _row_column."));
             let layers = crate::landscape_field::sidecar_layers(&crate::meshgraph::resolve_in(&base(), &p.path));
             if layers.is_empty() {
                 ui.weak(if p.landscape { "No paint layers yet: they show here after the first run, when the project has Layer nodes." } else { "No paint layers beside this heightmap (the Landscape tab writes them when its graph has Layer nodes)." });
@@ -84,7 +84,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                 });
             }
-            crate::row(ui, &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0001..=1.0e6).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The unit of the field: 100 for metres, 1 for centimetres (Unreal). Other meshes in the graph must use the same unit."));
+            crate::row(ui, &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001..=1.0e6).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The unit of the field: 100 for metres, 1 for centimetres (Unreal). Other meshes in the graph must use the same unit."));
             true
         }
         NodeKind::LoadMesh(p) => {
@@ -97,9 +97,9 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 path_row(ui, "mesh path", &mut p.path, "mesh file or {batch}", Some(("Mesh", &["obj", "ply", "stl", "gltf", "glb", "fbx", "sdf", "png"])));
             }
             let d = crate::meshgraph::LoadMeshParams::default();
-            crate::row(ui, &mut p.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).range(32..=512).suffix(" samples")).on_hover_text("Resolution of the distance grid the mesh is baked into."));
-            crate::row(ui, &mut p.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.1..=4.0).speed(0.01).prefix("padding ")).on_hover_text("Room around the mesh in the grid, in units of the mesh's radius: displacement cannot reach past it."));
-            crate::row(ui, &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0001..=1.0e6).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The size of one unit of this file: 100 for a file in metres, 1 for centimetres (Unreal and many FBX files). Noise Graph nodes work in metres, so their frequency and amplitude are scaled to the file's units."));
+            crate::row(ui, &mut p.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(32..=512).suffix(" samples")).on_hover_text("Resolution of the distance grid the mesh is baked into."));
+            crate::row(ui, &mut p.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.1..=4.0).speed(0.01).prefix("padding ")).on_hover_text("Room around the mesh in the grid, in units of the mesh's radius: displacement cannot reach past it."));
+            crate::row(ui, &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001..=1.0e6).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The size of one unit of this file: 100 for a file in metres, 1 for centimetres (Unreal and many FBX files). Noise Graph nodes work in metres, so their frequency and amplitude are scaled to the file's units."));
             crate::row(ui, &mut p.combine.mode, d.combine.mode, |ui, v| {
                 egui::ComboBox::from_id_salt("combine mode").selected_text(v.label()).show_ui(ui, |ui| {
                     for m in crate::meshsdf::CombineMode::ALL {
@@ -116,8 +116,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             ui.weak("A noise graph used as a node. The file is the source of truth; an embedded copy is kept for when it is missing.");
             path_row(ui, "noise graph path", &mut p.file, "noise graph file", Some(("Noise graph", &["noisegraph"])));
             let d = crate::meshgraph::NoiseGraphParams::default();
-            crate::row(ui, &mut p.frequency, d.frequency, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
-            crate::row(ui, &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
+            crate::row(ui, &mut p.frequency, d.frequency, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
+            crate::row(ui, &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
             if p.detached {
                 ui.colored_label(crate::tone::WARNING, "Detached: this graph lives in the mesh graph only.");
                 if ui.button("Re-attach to the file").clicked() {
@@ -149,7 +149,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                 }).response.on_hover_text("Adaptive: curvature-following, well-shaped triangles. Surface nets: a regular grid (what the Composer exports), fast. Marching tetrahedra: a regular grid that is always closed. The grid ones need the surface to be thicker than a cell.");
             });
-            crate::row(ui, triangles, 5000, |ui, v| _ = ui.add(egui::DragValue::new(v).range(200..=2_000_000).speed(100.0).suffix(if *auto_detail { " triangles (sphere)" } else { " triangles" })));
+            crate::row(ui, triangles, 5000, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(200..=2_000_000).speed(100.0).suffix(if *auto_detail { " triangles (sphere)" } else { " triangles" })));
             crate::row(ui, auto_detail, false, |ui, v| _ = ui.checkbox(v, "scale by shape complexity").on_hover_text("Measures how much the shape bends on a coarse version of it (fine surface noise left out) and scales the triangle count: a sphere gets the count above, a plainer shape fewer, a lumpy or complex one up to four times more. Each mesh of a batch gets its own count."));
             ui.add_enabled_ui(*mesher == crate::graph::Mesher::Adaptive, |ui| {
                 crate::row(ui, adaptivity, 1.0, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("adaptivity")).on_hover_text("0 gives triangles of one size everywhere; 1 lets them be a quarter of that size on tight curves and five times larger on flat ground."));
@@ -159,9 +159,9 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
         NodeKind::AutoUv(uv) => {
             let d = crate::uvgen::UvParams::default();
             ui.weak("An overlap-free atlas of islands in the 0 to 1 square.");
-            crate::row(ui, &mut uv.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).range(256..=8192).speed(32.0).suffix(" px atlas")));
-            crate::row(ui, &mut uv.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=64).prefix("padding ").suffix(" px")));
-            crate::row(ui, &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from; the UVs still map the true surface. A few rounds merge small islands on a bumpy surface; many rounds stretch the texture on bumps."));
+            crate::row(ui, &mut uv.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(256..=8192).speed(32.0).suffix(" px atlas")));
+            crate::row(ui, &mut uv.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
+            crate::row(ui, &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from; the UVs still map the true surface. A few rounds merge small islands on a bumpy surface; many rounds stretch the texture on bumps."));
             crate::row(ui, &mut uv.absorb_tiny, d.absorb_tiny, |ui, v| _ = ui.checkbox(v, "fold tiny islands into neighbours"));
             crate::row(ui, &mut uv.planar, d.planar, |ui, v| _ = ui.checkbox(v, "planar from above (terrain chunks)").on_hover_text("Projects the chunk straight down onto its 0 to 1 square: instant at any size, and chunk i is UDIM tile 1001 + i. Only for a terrain (Load Mesh with a heightmap before the Remesh); on any other mesh the node unwraps as usual."));
             crate::row(ui, &mut uv.brute_force, d.brute_force, |ui, v| _ = ui.checkbox(v, "best packing (slower; up to 50k triangles)"));
@@ -175,8 +175,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     ui.selectable_value(&mut b.size, n, format!("{n} × {n}"));
                 }
             });
-            crate::row(ui, &mut b.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=64).prefix("padding ").suffix(" px")));
-            crate::row(ui, &mut b.samples, d.samples, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all)."));
+            crate::row(ui, &mut b.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
+            crate::row(ui, &mut b.samples, d.samples, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all)."));
             for c in crate::bake::Channel::ALL {
                 let mut on = b.channels.contains(&c);
                 if ui.checkbox(&mut on, c.name()).changed() {
@@ -222,8 +222,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
         }
         NodeKind::ImageLevels { scale, offset, invert } => {
             ui.weak("value × scale + offset, then inverted if ticked, limited to 0 to 1.");
-            crate::row(ui, scale, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("scale ")));
-            crate::row(ui, offset, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("offset ")));
+            crate::row(ui, scale, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("scale ")));
+            crate::row(ui, offset, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("offset ")));
             crate::row(ui, invert, false, |ui, v| _ = ui.checkbox(v, "invert"));
             true
         }

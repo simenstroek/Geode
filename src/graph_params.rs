@@ -121,10 +121,12 @@ pub enum MathOp {
     Lerp,
     /// (v - a) / (b - a), 0 when a = b; the third input is v.
     InverseLerp,
+    /// a limited to b..c (the third input): max(a, b), then min with c.
+    Clamp,
 }
 
 impl MathOp {
-    pub const ALL: [MathOp; 20] = [
+    pub const ALL: [MathOp; 21] = [
         MathOp::Add,
         MathOp::Subtract,
         MathOp::Multiply,
@@ -145,6 +147,7 @@ impl MathOp {
         MathOp::Greater,
         MathOp::Lerp,
         MathOp::InverseLerp,
+        MathOp::Clamp,
     ];
 
     /// Name shown in the operator dropdown.
@@ -170,12 +173,14 @@ impl MathOp {
             MathOp::Greater => "Greater than",
             MathOp::Lerp => "Lerp (a to b by t)",
             MathOp::InverseLerp => "Inverse lerp",
+            MathOp::Clamp => "Clamp",
         }
     }
 
-    /// The ops with a third input: the blend width of smooth min/max, the factor of Lerp, the value of Inverse lerp.
+    /// The ops with a third input: the blend width of smooth min/max, the factor of Lerp, the value of Inverse lerp, the
+    /// maximum of Clamp.
     pub fn is_ternary(self) -> bool {
-        matches!(self, MathOp::SmoothMin | MathOp::SmoothMax | MathOp::Lerp | MathOp::InverseLerp)
+        matches!(self, MathOp::SmoothMin | MathOp::SmoothMax | MathOp::Lerp | MathOp::InverseLerp | MathOp::Clamp)
     }
 
     /// Absolute and Ridge use only the first input.

@@ -341,14 +341,14 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
             ui.label("size");
             // Terrain graphs work in metres or centimetres: no ceiling, and the step follows the size.
             let step = (p.size * 0.01).max(0.005);
-            ui.add(egui::DragValue::new(&mut p.size).range(1e-4..=1e8).speed(step));
+            ui.add(egui::DragValue::new(&mut p.size).update_while_editing(false).range(1e-4..=1e8).speed(step));
             ui.weak(crate::meshgraph_ui::metres(p.size));
         });
         ui.horizontal(|ui| {
             ui.label("offset");
             let step = (p.size * 0.01).max(0.005);
             for v in &mut p.offset {
-                ui.add(egui::DragValue::new(v).speed(step));
+                ui.add(egui::DragValue::new(v).update_while_editing(false).speed(step));
             }
         });
     }
@@ -358,7 +358,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
             ui.checkbox(&mut p.snap_high, "on the highest ground").on_hover_text("Stand on the highest ground under the shape instead of the lowest: a tower whose legs straddle a river stands on its banks, not in its bed.");
             ui.horizontal(|ui| {
                 ui.label("sink");
-                ui.add(egui::DragValue::new(&mut p.sink).range(-0.5..=0.5).speed(0.005).suffix(" x size")).on_hover_text("How far into the ground the shape is pushed, as a fraction of its size.");
+                ui.add(egui::DragValue::new(&mut p.sink).update_while_editing(false).range(-0.5..=0.5).speed(0.005).suffix(" x size")).on_hover_text("How far into the ground the shape is pushed, as a fraction of its size.");
             });
         }
     }

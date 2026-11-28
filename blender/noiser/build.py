@@ -375,6 +375,12 @@ def math_op(b, op, operand):
             b.feed(n.inputs[2], a)
             return n.outputs[0]
         return b.math("DIVIDE", b.math("SUBTRACT", k, a), b.math("SUBTRACT", c, a))  # Blender's divide gives 0 for 0, like ours
+    if fn == "clamp":
+        k = operand(op["k"])
+        if vector:
+            k = (k, k, k) if isinstance(k, float) else k
+            return b.vmath("MINIMUM", b.vmath("MAXIMUM", a, c), k)
+        return b.math("MINIMUM", b.math("MAXIMUM", a, c), k)
     if fn == "ridge":
         if vector:
             return b.vmath("SUBTRACT", (1.0, 1.0, 1.0), b.vmath("ABSOLUTE", a))

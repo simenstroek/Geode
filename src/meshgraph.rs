@@ -511,7 +511,9 @@ impl Runner<'_> {
             let mask_fn: Option<&mut dyn FnMut(&[[f32; 3]]) -> Vec<[f32; 4]>> = if mask.is_some() { Some(&mut read_mask) } else { None };
             match crate::scatter_surface::place(p, surface.lo, surface.hi, &mut read_surface, mask_fn) {
                 Some(t) if ev.set_scatter_table(slot, &t) => (self.log)(&format!("Scatter on Surface: {} copies placed in {:.1} s", t.copies.len(), started.elapsed().as_secs_f32())),
-                _ => (self.log)("Scatter on Surface: too many cells for the surface's box, so copies are placed live (slow); a bigger cell helps"),
+                Some(_) => (self.log)("Scatter on Surface: too many copies for the shader's parameters, so copies are placed live (slow); a bigger cell helps"),
+                // Placed live, this many cells can stall the GPU long enough for the driver to reset it.
+                None => return Err(format!("Scatter on Surface: a cell of {} is too small for the surface's box; make it bigger", p.cell)),
             }
         }
         (self.log)(&format!("compiled the field in {:.1} s", compile_started.elapsed().as_secs_f32()));

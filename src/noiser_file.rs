@@ -101,6 +101,7 @@ pub fn ops(g: &Graph, seed: u32) -> Result<Value, String> {
                         MathOp::Greater => "greater",
                         MathOp::Lerp => "lerp",
                         MathOp::InverseLerp => "inverse_lerp",
+                        MathOp::Clamp => "clamp",
                     };
                     // An unconnected operand is its constant.
                     let operand = |port, c: f32| reference(id, port).map_or(json!(c), |s| json!({"node": s}));

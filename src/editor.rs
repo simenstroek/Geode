@@ -195,6 +195,9 @@ pub fn title(kind: &NodeKind) -> String {
 
 fn input_label(kind: &NodeKind, port: usize) -> &'static str {
     match (kind, port) {
+        (NodeKind::Math { op: MathOp::Clamp, .. }, 0) => "Value",
+        (NodeKind::Math { op: MathOp::Clamp, .. }, 1) => "Min",
+        (NodeKind::Math { op: MathOp::Clamp, .. }, _) => "Max",
         (NodeKind::Math { .. }, 0) => "A",
         (NodeKind::Math { .. }, 1) => "B",
         (NodeKind::Math { op: MathOp::Lerp, .. }, _) => "Factor",
@@ -364,6 +367,7 @@ fn noise_palette() -> Vec<(&'static str, NodeKind)> {
             ("Value", NodeKind::Float(1.0)),
             ("Load SDF", NodeKind::LoadSdf(Default::default())),
             ("Math", NodeKind::Math { op: MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }),
+            ("Clamp", NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 }),
             ("Remap", NodeKind::Remap { vals: [0.0, 0.0, 1.0, 0.0, 1.0], clamp: false }),
             ("Separate XYZ", NodeKind::Separate),
             ("Combine XYZ", NodeKind::Combine { vals: [0.0; 3] }),

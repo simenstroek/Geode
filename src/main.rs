@@ -1486,7 +1486,10 @@ impl eframe::App for App {
                 // Each tab says only what it did itself (Composer and Landscape show theirs in their own bars).
                 match self.workspace {
                     meshworkspace::Workspace::Noise => _ = tone::label(ui, &self.status),
-                    meshworkspace::Workspace::Mesh => _ = tone::label(ui, &self.mesh_ws.status),
+                    meshworkspace::Workspace::Mesh => {
+                        tone::label(ui, &self.mesh_ws.status);
+                        self.mesh_ws.activity(ui);
+                    }
                     _ => {}
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
