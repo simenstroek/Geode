@@ -236,6 +236,9 @@ pub struct MeshEvaluator {
     /// The parameters as uploaded, and where each Scatter on Surface node's start (see `set_scatter_table`).
     params_cpu: Vec<f32>,
     surface_scatters: Vec<(crate::graph::NodeId, usize)>,
+    /// See `codegen::Compiled::measures` and `slots`.
+    pub measures: Vec<(crate::graph::NodeId, usize)>,
+    pub slots: std::collections::BTreeMap<crate::graph::NodeId, usize>,
 }
 
 /// A mesh baked as a distance grid, as a mesh graph's Load Mesh node uses it.
@@ -393,11 +396,12 @@ impl MeshEvaluator {
     /// An evaluator for a mesh graph's field: `graph` is the lowered graph (see `meshgraph::lowered_mesh`) with the
     /// output node whose source is the field to evaluate; the loaded-mesh nodes read `meshes` in the order of
     /// `Compiled::mesh_slots`. The field is in the units of the mesh files.
-    pub fn new_graph(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, mut meshes: Vec<GraphMesh>) -> Result<Self, String> {
+    /// With `baked`, Surface Measure nodes read grids the caller bakes (`measures`, `bake_measure`) instead of measuring live.
+    pub fn new_graph(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, mut meshes: Vec<GraphMesh>, baked: bool) -> Result<Self, String> {
         // The Normal node steps over half a voxel of the finest loaded mesh, in the units of the mesh files.
         let eps = meshes.iter().map(|m| 0.5 * m.voxel * m.scale.abs()).fold(f32::MAX, f32::min);
         let eps = if eps.is_finite() && eps > 0.0 && eps < f32::MAX { eps } else { codegen::NORMAL_EPS };
-        let mut c = codegen::compile_eps(graph, &Default::default(), eps)?;
+        let mut c = codegen::compile_eps(graph, &Default::default(), eps, baked)?;
         // Surface Measure's automatic unit: the size (normalization radius) of the first loaded mesh, as the Noise graph tab's
         // mesh masks measure; a graph with only a terrain keeps 1.
         if let Some(unit) = meshes.iter().map(|m| m.scale).find(|s| *s > 0.0) {
@@ -427,6 +431,8 @@ impl MeshEvaluator {
         let extra = views.map(|(v, _, _)| v).collect();
         let mut ev = Self::build(device, queue, &src, &c.params, seed, first, origin, voxel, ([0.0; 3], [0.0; 3]), extra, info);
         ev.surface_scatters = c.surface_scatters;
+        ev.measures = c.measures;
+        ev.slots = c.slots;
         Ok(ev)
     }
 
@@ -527,6 +533,8 @@ impl MeshEvaluator {
             info: init(bytemuck::cast_slice(&info), wgpu::BufferUsages::UNIFORM),
             params_cpu: params.to_vec(),
             surface_scatters: Vec::new(),
+            measures: Vec::new(),
+            slots: Default::default(),
         }
     }
 
@@ -550,6 +558,27 @@ impl MeshEvaluator {
         let at = [index_at as f32, copies_at as f32, t.origin[0] as f32, t.origin[1] as f32, t.origin[2] as f32, t.dims[0] as f32, t.dims[1] as f32, t.dims[2] as f32];
         self.params_cpu[slot + table..slot + table + 8].copy_from_slice(&at);
         self.params = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&self.params_cpu), usage: wgpu::BufferUsages::STORAGE });
+        true
+    }
+
+    /// Overwrites parameters from `slot` on (a node's, see `slots`).
+    pub fn set_params(&mut self, slot: usize, values: &[f32]) {
+        use wgpu::util::DeviceExt;
+        self.params_cpu[slot..slot + values.len()].copy_from_slice(values);
+        self.params = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&self.params_cpu), usage: wgpu::BufferUsages::STORAGE });
+    }
+
+    /// Hands a Surface Measure node (parameters at `slot`) its baked grid: `values` holds three per point, x fastest, for
+    /// `dims` points from `origin` a `cell` apart. False past what a storage buffer holds (128 MB).
+    pub fn bake_measure(&mut self, slot: usize, origin: V3, cell: f32, dims: [usize; 3], values: &[f32]) -> bool {
+        // Starting at a multiple of 64 keeps the start exact as an f32 up to 2^30.
+        let at = self.params_cpu.len().next_multiple_of(64);
+        if at + values.len() > 1 << 25 {
+            return false;
+        }
+        self.params_cpu.resize(at, 0.0);
+        self.params_cpu.extend_from_slice(values);
+        self.set_params(slot + 1, &[at as f32, origin[0], origin[1], origin[2], cell, dims[0] as f32, dims[1] as f32, dims[2] as f32]);
         true
     }
 

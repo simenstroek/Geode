@@ -40,6 +40,10 @@ impl Default for LoadMeshParams {
     }
 }
 
+/// Points in the grid a Surface Measure node is baked into (48 MB): about 160 a side, where the baked values come within
+/// the live measure's distance of the Noise graph tab's masks (`mesh_convert` tests).
+const MEASURE_POINTS: f32 = 4.0e6;
+
 /// A noise graph used as a node: the position it reads is scaled by `frequency`, its density output by `amplitude`.
 /// `file` is the source of truth; `embedded` is a copy of its JSON kept for when the file is missing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -440,7 +444,8 @@ impl Runner<'_> {
     }
 
     /// The evaluator of the field that feeds `source`, and the bounds and reach extraction needs.
-    fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool) -> Result<FieldSource, String> {
+    /// `live`: Surface Measure nodes measure as they are read (the field that bakes their grids) instead of reading one.
+    fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool, live: bool) -> Result<FieldSource, String> {
         // The cone of the source with an output node on it: that is all the compiler looks at.
         let mut g = lowered.clone();
         g.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal));
@@ -483,20 +488,20 @@ impl Runner<'_> {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
         }
         let compile_started = std::time::Instant::now();
-        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes)?;
+        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes, !live)?;
         // Scatter on Surface: the copies are placed once here, so the shader looks them up instead of stepping onto the
         // surface for every sample. The surface and the mask get evaluators of their own.
         for (id, slot) in ev.surface_scatters() {
             let NodeKind::ScatterSurface(p) = &g.nodes[&id].kind else { continue };
             let Some(src) = g.input_from(id, 0) else { continue };
             let started = std::time::Instant::now();
-            let surface = self.field(original, lowered, src, false)?;
+            let surface = self.field(original, lowered, src, false, false)?;
             if surface.lo == surface.hi {
                 (self.log)("Scatter on Surface: the surface has no bounds (no Load Mesh or Load SDF), so copies are placed live (slow)");
                 continue;
             }
             let mask = match g.input_from(id, 2) {
-                Some(m) => Some(self.field(original, lowered, m, false)?),
+                Some(m) => Some(self.field(original, lowered, m, false, false)?),
                 None => None,
             };
             let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
@@ -552,7 +557,48 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let scatters: Vec<&crate::scatter::ScatterParams> = original.nodes.values().filter_map(|n| if let NodeKind::Scatter(p) = &n.kind { Some(p) } else { None }).collect();
         let lift = (scatters.iter().map(|p| p.reach()).fold(0.0, f32::max), scatters.iter().filter(|p| p.subtract).map(|p| p.reach()).fold(0.0, f32::max));
-        Ok(FieldSource { ev, lo, hi, reach: reach.min(2.0 * radius), land, lift, objects, _loaded: loaded })
+        let reach = reach.min(2.0 * radius);
+        // Surface Measure: measured once on a grid over the field's box and the reach around it, then read from the grid. A
+        // field that measures live gives each component in turn (its Dot with a unit vector, set between passes).
+        for (id, slot) in ev.measures.clone() {
+            if lo == hi {
+                return Err("Surface Measure needs a Load Mesh or Load SDF in its field, to know where to measure".into());
+            }
+            let started = std::time::Instant::now();
+            let mut probe = lowered.clone();
+            let combine = probe.add(NodeKind::Combine { vals: [0.0; 3] }, [0.0; 2]);
+            for k in 0..3 {
+                probe.connect_from(id, k, combine, k);
+            }
+            let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
+            let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+            probe.connect(combine, dot, 0);
+            probe.connect(pick, dot, 1);
+            let mut measured = self.field(original, &probe, (dot, 0), false, true)?;
+            let pick_slot = measured.ev.slots[&pick];
+            let origin = [0, 1, 2].map(|a| lo[a] - reach);
+            let extent = [0, 1, 2].map(|a| hi[a] - lo[a] + 2.0 * reach);
+            let cell = (extent.iter().map(|e| e.max(1e-6)).product::<f32>() / MEASURE_POINTS).cbrt();
+            let dims = extent.map(|e| ((e / cell).ceil() as usize + 1).max(2));
+            let pts: Vec<[f32; 3]> = (0..dims[2])
+                .flat_map(|z| (0..dims[1]).flat_map(move |y| (0..dims[0]).map(move |x| [origin[0] + x as f32 * cell, origin[1] + y as f32 * cell, origin[2] + z as f32 * cell])))
+                .collect();
+            let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+            let mut values = vec![0.0; pts.len() * 3];
+            for k in 0..3 {
+                let mut unit = [0.0; 3];
+                unit[k] = 1.0;
+                measured.ev.set_params(pick_slot, &unit);
+                for (i, v) in measured.ev.distances(d, &pts).into_iter().enumerate() {
+                    values[i * 3 + k] = v;
+                }
+            }
+            if !ev.bake_measure(slot, origin, cell, dims, &values) {
+                return Err("Surface Measure: its grid is too large for the shader's parameters".into());
+            }
+            (self.log)(&format!("Surface Measure: measured on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+        }
+        Ok(FieldSource { ev, lo, hi, reach, land, lift, objects, _loaded: loaded })
     }
 
     fn output_path(&self, o: &OutParams, suffix: &str, ext: &str) -> PathBuf {
@@ -705,7 +751,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         if let Some(f) = fields.get(&(src.0, src.1, require_mesh)) {
             return Ok(f.clone());
         }
-        let f = std::rc::Rc::new(self.field(original, lowered, src, require_mesh)?);
+        let f = std::rc::Rc::new(self.field(original, lowered, src, require_mesh, false)?);
         fields.insert((src.0, src.1, require_mesh), f.clone());
         Ok(f)
     }

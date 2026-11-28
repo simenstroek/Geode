@@ -51,6 +51,11 @@ pub struct Compiled {
     /// Where each Surface Measure node with an automatic unit keeps it in `params`: the mesh graph's evaluator writes
     /// the size of the first loaded mesh there (otherwise the unit is 1).
     pub unit_params: Vec<usize>,
+    /// Surface Measure nodes that read a baked grid (see `compile_eps`), and where their parameters start: the grid's
+    /// place in `params`, origin, cell and counts go in the eight after the unit.
+    pub measures: Vec<(NodeId, usize)>,
+    /// Where each node's parameters start in `params`.
+    pub slots: BTreeMap<NodeId, usize>,
 }
 
 /// Samples along a painted mask's side (other terrain maps have sides of their own).
@@ -143,6 +148,32 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     )
 }
 
+/// Surface Measure read from its baked grid (trilinear; clamped to the grid's box), the grid as `Compiled::measures` says.
+/// Before the grid is baked it reads as nothing to measure: flat, open, thick.
+fn baked_measure_wgsl(id: NodeId, s: usize) -> String {
+    format!(
+        "fn sm{id}_baked(p: vec3f) -> vec3f {{
+    let s = {s}u;
+    let n = vec3i(i32(P[s + 6u]), i32(P[s + 7u]), i32(P[s + 8u]));
+    if (min(n.x, min(n.y, n.z)) < 2) {{ return vec3f(0.0, 1.0, 1.0); }}
+    let at = u32(P[s + 1u]);
+    let g = clamp((p - vec3f(P[s + 2u], P[s + 3u], P[s + 4u])) / P[s + 5u], vec3f(0.0), vec3f(n - 1));
+    let i = min(vec3i(floor(g)), n - 2);
+    let f = g - vec3f(i);
+    var v = vec3f(0.0);
+    for (var k = 0; k < 8; k++) {{
+        let b = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        let w = mix(1.0 - f, f, vec3f(b));
+        let c = i + b;
+        let j = at + 3u * u32((c.z * n.y + c.y) * n.x + c.x);
+        v += w.x * w.y * w.z * vec3f(P[j], P[j + 1u], P[j + 2u]);
+    }}
+    return v;
+}}
+"
+    )
+}
+
 fn convert(expr: &str, from: Ty, to: Ty) -> String {
     match (from, to) {
         (Ty::F, Ty::V) => format!("vec3f({expr})"),
@@ -166,11 +197,14 @@ struct Gen<'a> {
     eps: f32,
     /// Load SDF nodes whose interpreter the shader needs.
     sdf_used: BTreeSet<NodeId>,
+    /// Surface Measure reads a baked grid (see `compile_eps`); the nodes that do.
+    baked: bool,
+    measures: Vec<(NodeId, usize)>,
     out: String,
 }
 
 pub fn compile(g: &Graph) -> Result<Compiled, String> {
-    compile_inner(g, &BTreeMap::new(), NORMAL_EPS, false)
+    compile_inner(g, &BTreeMap::new(), NORMAL_EPS, false, false)
 }
 
 /// The step the Normal node differentiates over, in position units, unless told otherwise.
@@ -180,16 +214,18 @@ pub const NORMAL_EPS: f32 = 1e-3;
 /// instead of evaluating their upstream graph. Preview only: when the Density output reads a
 /// vector, the result also defines `graph_color(p)`, the vector as a colour (see view.rs).
 pub fn compile_with(g: &Graph, caches: &BTreeMap<NodeId, u32>) -> Result<Compiled, String> {
-    compile_inner(g, caches, NORMAL_EPS, true)
+    compile_inner(g, caches, NORMAL_EPS, true, false)
 }
 
 /// `compile` with the Normal node's differentiation step: the 1e-3 of the noise graph is right for tiles of one
 /// unit, but a mesh graph works in the units of its mesh files, where a step should follow the size of the mesh.
-pub fn compile_eps(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32) -> Result<Compiled, String> {
-    compile_inner(g, caches, eps, false)
+/// With `baked`, a Surface Measure node reads the grid its evaluator bakes (`Compiled::measures`) instead of measuring its
+/// input, which costs some forty reads of the input per point and inlines the input's whole graph.
+pub fn compile_eps(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, baked: bool) -> Result<Compiled, String> {
+    compile_inner(g, caches, eps, false, baked)
 }
 
-fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: bool) -> Result<Compiled, String> {
+fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: bool, baked: bool) -> Result<Compiled, String> {
     let lowered = g.lowered();
     let g = &lowered;
     // Parameter slots, in node-id order.
@@ -269,7 +305,8 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
                 params.extend(p.shader_params(loaded.as_ref().as_ref().ok()));
             }
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
-            NodeKind::SurfaceMeasure { unit } => params.push(*unit),
+            // The unit, then the baked grid: where it starts in the parameters, origin (3), cell, counts (3).
+            NodeKind::SurfaceMeasure { unit } => params.extend([*unit, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
             NodeKind::Scatter(p) => params.extend(p.shader_params(terrain_maps(g).iter().position(|m| *m == p.density_map && !m.is_empty()).map_or(0, |i| i + 1))),
             NodeKind::Noise(n) => params.extend([
                 n.scale,
@@ -288,7 +325,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
     }
 
     let mesh_slots: Vec<NodeId> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).collect();
-    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), out: String::new() };
+    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), baked, measures: Vec::new(), out: String::new() };
     let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0));
     let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0));
     // One output of a Separate node is a component of the vector its function returns.
@@ -379,7 +416,7 @@ fn sdf{id}_top(q: vec2f, off: vec3f, s: f32, c: vec3f, zhi: f32, zlo: f32) -> f3
     wgsl += &cg.out;
     let surface_scatters = cg.sdf_used.iter().filter(|id| matches!(g.nodes[id].kind, NodeKind::ScatterSurface(_))).map(|id| (*id, cg.slots[id])).collect();
     let unit_params = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SurfaceMeasure { unit } if unit <= 0.0)).map(|(id, _)| cg.slots[id]).collect();
-    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params })
+    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params, measures: cg.measures, slots: cg.slots })
 }
 
 /// Body of a function returning the normalized tetrahedral gradient (IQ) of the float field `sample(q)`.
@@ -468,6 +505,8 @@ impl Gen<'_> {
             // A cached node is a texture read; its upstream graph isn't evaluated here.
         } else if matches!(kind, NodeKind::MeshAttr { .. }) {
             // Reads its Load Mesh's slot directly; the mesh's field is not evaluated.
+        } else if self.baked && matches!(kind, NodeKind::SurfaceMeasure { .. }) {
+            // Reads its baked grid; the input is not evaluated.
         } else if matches!(kind, NodeKind::Normal { .. } | NodeKind::Slope { .. } | NodeKind::SurfaceMeasure { .. }) {
             if let Some(src) = self.g.input(id, 0) {
                 self.cone(src)?;
@@ -611,6 +650,13 @@ impl Gen<'_> {
                 }
             }
             // The input is sampled through one function (see `surface_measure_wgsl`); readers pick a component.
+            NodeKind::SurfaceMeasure { .. } if self.baked => {
+                if !self.measures.iter().any(|m| m.0 == id) {
+                    self.measures.push((id, s));
+                    self.out += &baked_measure_wgsl(id, s);
+                }
+                (Ty::V, format!("sm{id}_baked(p)"))
+            }
             NodeKind::SurfaceMeasure { .. } => {
                 if !self.out.contains(&format!("fn sm{id}(")) {
                     self.point_fn(id, 0, &format!("sm{id}_f"), "1.0e6")?;

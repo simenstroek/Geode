@@ -422,15 +422,15 @@ mod tests {
             h.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity));
             let o = h.add(NodeKind::OutDensity, [0.0; 2]);
             h.connect(src, o, 0);
-            MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new()).unwrap()
+            MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new(), true).unwrap()
         };
         let (surface, mask) = (only(rock), only(top));
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         let NodeKind::ScatterSurface(p) = &g.nodes.values().find(|n| matches!(n.kind, NodeKind::ScatterSurface(_))).unwrap().kind else { unreachable!() };
         let table = place(p, [-0.6; 3], [0.6; 3], &mut |q| surface.points(d, q, 0.0015), Some(&mut |q| mask.points(d, q, 0.0015))).unwrap();
         assert!(table.copies.len() > 10, "{} copies", table.copies.len());
-        let live = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
-        let mut placed = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
+        let live = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new(), true).unwrap();
+        let mut placed = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new(), true).unwrap();
         let (_, slot) = placed.surface_scatters()[0];
         assert!(placed.set_scatter_table(slot, &table));
         let pts: Vec<[f32; 3]> = (0..4000).map(|i| {
@@ -464,11 +464,11 @@ mod tests {
         h.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity));
         let o = h.add(NodeKind::OutDensity, [0.0; 2]);
         h.connect(rock, o, 0);
-        let surface = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new()).unwrap();
+        let surface = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new(), true).unwrap();
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         let table = place(&params, [-0.6; 3], [0.6; 3], &mut |q| surface.points(d, q, 0.002), None).unwrap();
         assert!(table.copies.len() > 10, "{} copies", table.copies.len());
-        let mut ev = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
+        let mut ev = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new(), true).unwrap();
         let (_, slot) = ev.surface_scatters()[0];
         assert!(ev.set_scatter_table(slot, &table));
         // Each copy is a ball 0.25 across standing on its point: 0.2 out along the normal is inside its far end.
