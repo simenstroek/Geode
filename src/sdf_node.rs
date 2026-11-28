@@ -190,7 +190,19 @@ pub fn load(path: &str) -> Arc<Result<SdfData, String>> {
     }
     let result = Arc::new(read(path));
     cache.insert(path.to_string(), Entry { checked: Instant::now(), modified, result: result.clone() });
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     result
+}
+
+/// Counts file reads and reloads, so a view that caches its picture can tell a shape changed.
+static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Changes when any of `files` was read again (call it every frame: it is what notices a changed file).
+pub fn stamp<'a>(files: impl IntoIterator<Item = &'a str>) -> u64 {
+    for f in files {
+        load(f);
+    }
+    READS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Forgets what is known about a file, so the next `load` reads it.
@@ -199,6 +211,7 @@ pub fn reload(path: &str) {
     if let Some(cache) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         cache.remove(&path);
     }
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 // ---- the shader text ---------------------------------------------------------------------------------------------
@@ -367,6 +380,15 @@ pub(crate) mod tests {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, SPHERE).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn reload_changes_the_stamp_so_cached_views_draw_again() {
+        let path = temp_sphere("noiser_stamp_ball.sdf");
+        let before = stamp([path.as_str()]);
+        assert_eq!(stamp([path.as_str()]), before, "an unchanged file keeps its stamp");
+        reload(&path);
+        assert_ne!(stamp([path.as_str()]), before, "Reload makes the views draw again");
     }
 
     #[test]

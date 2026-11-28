@@ -196,6 +196,8 @@ pub struct MeshWorkspace {
     preview: Option<Preview>,
     /// Show the preview's UV layout instead of the shaded mesh.
     pub show_uv: bool,
+    /// What this tab last did, in the menu bar (the Noise graph tab has its own).
+    pub status: String,
     /// The images the last run wrote, as thumbnails under the view.
     thumbnails: Vec<(String, egui::TextureHandle)>,
     /// The map files behind the thumbnails, the one shown full size (and its texture), and that view's zoom and pan.
@@ -226,6 +228,16 @@ pub struct MeshWorkspace {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+}
+
+/// Changes when an `.sdf` file the graph draws was changed on disk or reloaded: the shapes are files, not graph text.
+fn shapes_stamp(g: &Graph) -> u64 {
+    crate::sdf_node::stamp(g.nodes.values().filter_map(|n| match &n.kind {
+        NodeKind::LoadSdf(p) => Some(p.file.as_str()),
+        NodeKind::Scatter(p) => Some(p.file.as_str()),
+        NodeKind::ScatterSurface(p) => Some(p.file.as_str()),
+        _ => None,
+    }))
 }
 
 /// A mesh to look at: positions centred and scaled to a unit radius, with triangles.
@@ -500,7 +512,7 @@ impl Default for MeshWorkspace {
         let mut editor = crate::editor::Editor::default();
         editor.mesh_mode = true;
         editor.frame_next = true;
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(MeshCache::default())), job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(MeshCache::default())), job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -798,31 +810,24 @@ impl crate::App {
         g
     }
 
-    /// Saves the mesh graph. A noise graph that is open and changed in the Noise graph tab, and that this mesh graph
-    /// uses, is saved first, so the copy embedded in the mesh graph is the one just edited.
+    /// Saves the mesh graph, and nothing else. A noise graph it uses that has unsaved changes in the Noise graph tab
+    /// is left alone (the embedded copy is the file on disk); the status says so.
     pub(crate) fn save_mesh_graph(&mut self, ask: bool) {
-        let uses_open = self.path.as_ref().is_some_and(|open| {
+        let unsaved_open = self.path.as_ref().filter(|open| {
             let base = self.mesh_ws.base();
             let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
-            self.mesh_ws.graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::NoiseGraph(p) if !p.file.is_empty() && same(&crate::meshgraph::resolve_in(&base, &p.file), open)))
-        });
-        let noise_saved = if uses_open && self.graph != self.saved {
-            self.save(false);
-            self.path.clone()
-        } else {
-            None
-        };
+            self.graph != self.saved && self.mesh_ws.graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::NoiseGraph(p) if !p.file.is_empty() && same(&crate::meshgraph::resolve_in(&base, &p.file), open)))
+        }).cloned();
         match self.mesh_ws.save(ask) {
-            // The status says what was saved: the mesh graph first, and the noise graph it uses when that went too.
             Ok(()) => {
                 if let Some(p) = &self.mesh_ws.path.clone().filter(|_| !self.mesh_ws.dirty()) {
-                    self.status = match noise_saved {
-                        Some(n) => format!("Saved the mesh graph {} and the noise graph {}", p.display(), n.display()),
+                    self.mesh_ws.status = match unsaved_open {
+                        Some(n) => format!("Saved the mesh graph {}. It uses {}, which has unsaved changes in the Noise graph tab", p.display(), n.display()),
                         None => format!("Saved the mesh graph {}", p.display()),
                     };
                 }
             }
-            Err(e) => self.status = e,
+            Err(e) => self.mesh_ws.status = e,
         }
     }
 
@@ -891,7 +896,7 @@ impl crate::App {
     pub(crate) fn open_mesh_graph(&mut self) {
         if self.mesh_ws.may_discard()
             && let Err(e) = self.mesh_ws.open() {
-                self.status = e;
+                self.mesh_ws.status = e;
             }
     }
 
@@ -947,11 +952,11 @@ impl crate::App {
             self.mesh_ws.job = None;
             match r {
                 Ok(files) if files.len() == 1 && files[0].file_name().is_some_and(|n| n == "noiser-mesh-preview.obj") => {
-                    self.status = "Mesh graph preview ready (nothing written to your folders)".into();
+                    self.mesh_ws.status = "Mesh graph preview ready (nothing written to your folders)".into();
                     self.mesh_ws.preview = Preview::load(&files[0]).ok();
                 }
                 Ok(files) => {
-                    self.status = format!("Mesh graph: {} file(s) written", files.len());
+                    self.mesh_ws.status = format!("Mesh graph: {} file(s) written", files.len());
                     self.mesh_ws.preview = files.iter().find(|f| f.extension().is_some_and(|e| e == "obj" || e == "ply" || e == "glb")).and_then(|f| Preview::load(f).ok());
                     self.mesh_ws.map_files = files.iter().filter(|f| f.extension().is_some_and(|e| e == "png")).take(8).cloned().collect();
                     self.mesh_ws.surface = 0;
@@ -977,7 +982,7 @@ impl crate::App {
                 }
                 Err(e) => {
                     self.mesh_ws.log.push(format!("FAILED: {e}"));
-                    self.status = format!("Mesh graph failed: {e}");
+                    self.mesh_ws.status = format!("Mesh graph failed: {e}");
                 }
             }
         }
@@ -1008,6 +1013,7 @@ impl crate::App {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             g.to_json().hash(&mut h);
             self.mesh_ws.seed.hash(&mut h);
+            shapes_stamp(&g).hash(&mut h);
             let key = h.finish();
             if key != self.mesh_ws.preview_key {
                 let since = *self.mesh_ws.changed_since.get_or_insert_with(std::time::Instant::now);
@@ -1051,7 +1057,7 @@ impl crate::App {
                 if crate::icons::button(ui, "open", "Open…", None, true).on_hover_text("Open a mesh graph… (Ctrl+O)").clicked() {
                     self.open_mesh_graph();
                 }
-                if crate::icons::button(ui, "save", "Save", None, true).on_hover_text("Save (Ctrl+S). Saves the mesh graph, refreshes the embedded copy of every noise graph it uses, and saves the open noise graph too if it is one of them.").clicked() {
+                if crate::icons::button(ui, "save", "Save", None, true).on_hover_text("Save (Ctrl+S). Saves the mesh graph and refreshes the embedded copy of every noise graph it uses from its file.").clicked() {
                     self.save_mesh_graph(false);
                 }
                 if crate::icons::button(ui, "save_as", "Save as…", None, true).on_hover_text("Save as…").clicked() {
@@ -1247,6 +1253,7 @@ impl crate::App {
                     let mut h = std::collections::hash_map::DefaultHasher::new();
                     graph.to_json().hash(&mut h);
                     self.mesh_ws.seed.hash(&mut h);
+                    shapes_stamp(&graph).hash(&mut h);
                     h.finish()
                 };
                 let ws = &mut self.mesh_ws;
@@ -1376,7 +1383,7 @@ impl crate::App {
         if let Some(id) = self.mesh_ws.editor.opened.take()
             && let Some(NodeKind::NoiseGraph(p)) = self.mesh_ws.graph.nodes.get(&id).map(|n| n.kind.clone()) {
                 if p.file.is_empty() {
-                    self.status = "This Noise Graph node has no file chosen yet".into();
+                    self.mesh_ws.status = "This Noise Graph node has no file chosen yet".into();
                 } else {
                     self.workspace = Workspace::Noise;
                     self.request(crate::Pending::Path(crate::meshgraph::resolve_in(&self.mesh_ws.base(), &p.file)));

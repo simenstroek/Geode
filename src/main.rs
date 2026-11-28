@@ -1481,7 +1481,12 @@ impl eframe::App for App {
                     }
                 });
                 ui.separator();
-                ui.weak(&self.status);
+                // Each tab says only what it did itself (Composer and Landscape show theirs in their own bars).
+                match self.workspace {
+                    meshworkspace::Workspace::Noise => _ = ui.weak(&self.status),
+                    meshworkspace::Workspace::Mesh => _ = ui.weak(&self.mesh_ws.status),
+                    _ => {}
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icons::button(ui, "settings", "Preferences", None, true).on_hover_text("Preferences").clicked() {
                         self.prefs_open = true;
