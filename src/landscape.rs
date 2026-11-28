@@ -1220,7 +1220,7 @@ impl crate::App {
                     }
             });
             if !ls.status.is_empty() {
-                ui.label(&ls.status);
+                crate::tone::label(ui, &ls.status);
             }
             ui.separator();
             // The selected node's settings, as in the noise graph tab.

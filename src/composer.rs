@@ -2166,7 +2166,7 @@ impl Composer {
                 let title = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().into_owned());
                 ui.weak(format!("{title}{}", if self.modified { " *" } else { "" }));
                 if !self.status.is_empty() {
-                    ui.weak(&self.status);
+                    crate::tone::label(ui, &self.status);
                 }
             });
         });

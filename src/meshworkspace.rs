@@ -1139,7 +1139,7 @@ impl crate::App {
             egui::CollapsingHeader::new("Log").default_open(true).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(140.0).stick_to_bottom(true).show(ui, |ui| {
                     for l in &self.mesh_ws.log {
-                        ui.weak(l);
+                        crate::tone::label(ui, l);
                     }
                 });
             });

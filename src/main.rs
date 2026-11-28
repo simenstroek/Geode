@@ -36,6 +36,7 @@ mod terrain_maps;
 mod scatter;
 mod scatter_surface;
 mod mesh_convert;
+mod tone;
 mod landscape_masks;
 mod landscape_erosion;
 mod udim;
@@ -1484,8 +1485,8 @@ impl eframe::App for App {
                 ui.separator();
                 // Each tab says only what it did itself (Composer and Landscape show theirs in their own bars).
                 match self.workspace {
-                    meshworkspace::Workspace::Noise => _ = ui.weak(&self.status),
-                    meshworkspace::Workspace::Mesh => _ = ui.weak(&self.mesh_ws.status),
+                    meshworkspace::Workspace::Noise => _ = tone::label(ui, &self.status),
+                    meshworkspace::Workspace::Mesh => _ = tone::label(ui, &self.mesh_ws.status),
                     _ => {}
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

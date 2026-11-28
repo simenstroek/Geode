@@ -266,7 +266,7 @@ impl Tool {
             }
             egui::ScrollArea::vertical().id_salt("udim log").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
                 for l in self.log.lock().unwrap().iter() {
-                    ui.weak(l);
+                    crate::tone::label(ui, l);
                 }
             });
             match &self.result {
