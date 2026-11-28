@@ -583,6 +583,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             let pts: Vec<[f32; 3]> = (0..dims[2])
                 .flat_map(|z| (0..dims[1]).flat_map(move |y| (0..dims[0]).map(move |x| [origin[0] + x as f32 * cell, origin[1] + y as f32 * cell, origin[2] + z as f32 * cell])))
                 .collect();
+            // Curvature over at least a cell and a half, so its edges are wider than the grid's cells.
+            let sm_slot = measured.ev.slots[&id];
+            measured.ev.set_params(sm_slot + 5, &[1.5 * cell]);
             let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
             let mut values = vec![0.0; pts.len() * 3];
             for k in 0..3 {

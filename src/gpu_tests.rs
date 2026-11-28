@@ -3050,7 +3050,7 @@ fn surface_measure_reads_a_ball_as_the_mesh_masks_do() {
     let measure = g.add(NodeKind::SurfaceMeasure { unit: 0.0 }, [0.0; 2]);
     g.connect(ball, measure, 0);
     let out = g.add(NodeKind::OutDensity, [0.0; 2]);
-    // On the surface, and a little off it (the measures are read at the nearest surface point; curvature at the point).
+    // On the surface, and a little off it (the measures are read at the nearest surface point).
     let pts = [[0.5, 0.0, 0.0], [0.0, -0.5, 0.0], [0.3, 0.3, 0.3 * 2f32.sqrt()], [0.0, 0.0, 0.53]];
     let mut read = |port: usize| {
         g.connect_from(measure, port, out, 0);
@@ -3058,8 +3058,7 @@ fn surface_measure_reads_a_ball_as_the_mesh_masks_do() {
     };
     let (curvature, occlusion, thickness) = (read(0), read(1), read(2));
     for k in 0..pts.len() {
-        let r = (pts[k][0] * pts[k][0] + pts[k][1] * pts[k][1] + pts[k][2] * pts[k][2]).sqrt();
-        assert!((curvature[k] - 1.0 / r).abs() < 0.05, "curvature {} at {:?}, want {}", curvature[k], pts[k], 1.0 / r);
+        assert!((curvature[k] - 2.0).abs() < 0.05, "curvature {} at {:?}, want 2 (1 / r)", curvature[k], pts[k]);
         assert!(occlusion[k] > 0.95, "an open ball is not occluded: {} at {:?}", occlusion[k], pts[k]);
         assert!((thickness[k] - 1.0).abs() < 0.02, "the ball is 1 thick: {} at {:?}", thickness[k], pts[k]);
     }

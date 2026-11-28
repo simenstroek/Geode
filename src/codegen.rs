@@ -98,7 +98,9 @@ fn splits(kind: &NodeKind) -> bool {
 
 /// Surface Measure: curvature, occlusion and thickness of `f(q)` (the input field, a function of a point) at `p`, as
 /// `mesh_mask.wgsl` measures them on a mesh, in units of `u` (the field values and steps are divided by it). Every sample
-/// goes through one call site in one loop: the input's whole graph is inlined wherever it is called.
+/// goes through one call site in one loop: the input's whole graph is inlined wherever it is called. Curvature is taken
+/// around the nearest surface point too (off it a distance field's level sets round off edges), over a step of at least
+/// `P[slot + 5]` (0 here; a bake sets it to its cell, so the grid does not undersample sharp edges).
 fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     format!(
         "fn sm{id}(p: vec3f) -> vec3f {{
@@ -112,14 +114,17 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     var occ = 0.0;
     var sca = 1.0;
     var depth = 0.01 * u;
-    for (var k = 0u; k < 36u; k++) {{
+    let ec = max(e, P[{slot} + 5]);
+    for (var k = 0u; k < 43u; k++) {{
         var at = q;
-        if (k < 7u) {{
+        if (k < 14u) {{
+            let j = k % 7u;
+            let h = select(e, ec, k >= 7u);
             var o = vec3f(0.0);
-            if (k > 0u) {{ o[(k - 1u) / 2u] = select(-e, e, (k & 1u) == 1u); }}
-            at = p + o;
-        }} else if (k < 12u) {{
-            at = s + n * (0.01 + 0.07 * f32(k - 6u)) * u;
+            if (j > 0u) {{ o[(j - 1u) / 2u] = select(-h, h, (j & 1u) == 1u); }}
+            at = select(p, s, k >= 7u) + o;
+        }} else if (k < 19u) {{
+            at = s + n * (0.01 + 0.07 * f32(k - 13u)) * u;
         }}
         let d = sm{id}_f(at);
         if (k < 7u) {{
@@ -129,8 +134,10 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
                 s = p - n * c[0];
                 q = s - n * 0.01 * u;
             }}
-        }} else if (k < 12u) {{
-            occ += ((0.01 + 0.07 * f32(k - 6u)) * u - d) / u * sca;
+        }} else if (k < 14u) {{
+            c[k - 7u] = d;
+        }} else if (k < 19u) {{
+            occ += ((0.01 + 0.07 * f32(k - 13u)) * u - d) / u * sca;
             sca *= 0.85;
         }} else {{
             if (d >= 0.0) {{ break; }}
@@ -139,7 +146,7 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
             q -= n * st;
         }}
     }}
-    let curvature = 0.5 * (c[1] + c[2] + c[3] + c[4] + c[5] + c[6] - 6.0 * c[0]) / (e * e) * u;
+    let curvature = 0.5 * (c[1] + c[2] + c[3] + c[4] + c[5] + c[6] - 6.0 * c[0]) / (ec * ec) * u;
     return vec3f(curvature, clamp(1.0 - 2.0 * occ, 0.0, 1.0), depth / u);
 }}
 ",
