@@ -3047,7 +3047,7 @@ fn ball_graph() -> (Graph, crate::graph::NodeId) {
 fn surface_measure_reads_a_ball_as_the_mesh_masks_do() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipped") };
     let (mut g, ball) = ball_graph();
-    let measure = g.add(NodeKind::SurfaceMeasure { unit: 0.0 }, [0.0; 2]);
+    let measure = g.add(NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.0 }, [0.0; 2]);
     g.connect(ball, measure, 0);
     let out = g.add(NodeKind::OutDensity, [0.0; 2]);
     // On the surface, and a little off it (the measures are read at the nearest surface point).
@@ -3061,5 +3061,11 @@ fn surface_measure_reads_a_ball_as_the_mesh_masks_do() {
         assert!((curvature[k] - 2.0).abs() < 0.05, "curvature {} at {:?}, want 2 (1 / r)", curvature[k], pts[k]);
         assert!(occlusion[k] > 0.95, "an open ball is not occluded: {} at {:?}", occlusion[k], pts[k]);
         assert!((thickness[k] - 1.0).abs() < 0.02, "the ball is 1 thick: {} at {:?}", thickness[k], pts[k]);
+    }
+    // A wider curvature radius still reads a smooth ball's curvature.
+    g.nodes.get_mut(&measure).unwrap().kind = NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.05 };
+    g.connect_from(measure, 0, out, 0);
+    for (k, c) in eval(&gpu, &g, &pts).into_iter().enumerate() {
+        assert!((c - 2.0).abs() < 0.1, "curvature over radius 0.05: {c} at {:?}, want 2", pts[k]);
     }
 }

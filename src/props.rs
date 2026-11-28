@@ -470,7 +470,7 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::LoadSdf(p) => crate::sdf_node::props(ui, p),
         NodeKind::Scatter(p) => crate::scatter::props(ui, p),
         NodeKind::ScatterSurface(p) => crate::scatter_surface::props(ui, p),
-        NodeKind::SurfaceMeasure { unit } => {
+        NodeKind::SurfaceMeasure { unit, radius } => {
             ui.weak("Curvature, occlusion and thickness of the input field's surface, measured at its nearest point (so they do not change along the normal). Wire them through Remap or Curve into a mask, and multiply your noise by it. Measure the Load Mesh field, not the displaced one, or the mask moves with the noise.");
             let mut auto = *unit <= 0.0;
             if ui.checkbox(&mut auto, "Unit: the size of the first loaded mesh").on_hover_text("Curvature and thickness are measured in units of the mesh's radius, as the Noise graph tab's mesh masks are, so the same ranges work at any scale").changed() {
@@ -482,6 +482,12 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                     ui.add(egui::DragValue::new(unit).speed(0.01).range(1e-4..=1e7));
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Curvature radius");
+                ui.add(egui::DragValue::new(radius).speed(0.001).range(0.0..=1.0));
+            })
+            .response
+            .on_hover_text("How far around each point curvature is measured, in units. Sharp edges read about 1 / radius, so remap curvature from 0 to about that; a larger radius widens and softens the edges. 0: as fine as the field allows.");
         }
         NodeKind::MeshAttr { .. } => {}
         NodeKind::LoadMesh(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => _ = meshgraph_ui::props(ui, kind),

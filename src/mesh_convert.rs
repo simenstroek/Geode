@@ -107,7 +107,7 @@ pub fn mesh_graph(e: &NoiseTabExport) -> Graph {
                 // Curvature, occlusion, thickness.
                 kind => {
                     let m = *measure.get_or_insert_with(|| {
-                        let m = g.add(NodeKind::SurfaceMeasure { unit: 0.0 }, [200.0, 400.0]);
+                        let m = g.add(NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.0 }, [200.0, 400.0]);
                         g.connect(mesh, m, 0);
                         m
                     });

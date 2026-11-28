@@ -585,7 +585,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 .collect();
             // Curvature over at least a cell and a half, so its edges are wider than the grid's cells.
             let sm_slot = measured.ev.slots[&id];
-            measured.ev.set_params(sm_slot + 5, &[1.5 * cell]);
+            measured.ev.set_params(sm_slot + 6, &[1.5 * cell]);
             let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
             let mut values = vec![0.0; pts.len() * 3];
             for k in 0..3 {

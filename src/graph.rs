@@ -143,6 +143,10 @@ pub enum NodeKind {
     SurfaceMeasure {
         #[serde(default)]
         unit: f32,
+        /// How far around the point curvature is measured, in units: sharp edges read about 1 / radius, and a larger
+        /// radius widens and softens them. 0: as fine as the field (and its baked grid) allows.
+        #[serde(default)]
+        radius: f32,
     },
     /// Internal, made by `Graph::lowered`: output `attr` of the Load Mesh wired to input 0 (2: the position in its bounds,
     /// 0 to 1; 3: its vertex colour), read at the nearest point of its surface.

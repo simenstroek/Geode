@@ -99,8 +99,9 @@ fn splits(kind: &NodeKind) -> bool {
 /// Surface Measure: curvature, occlusion and thickness of `f(q)` (the input field, a function of a point) at `p`, as
 /// `mesh_mask.wgsl` measures them on a mesh, in units of `u` (the field values and steps are divided by it). Every sample
 /// goes through one call site in one loop: the input's whole graph is inlined wherever it is called. Curvature is taken
-/// around the nearest surface point too (off it a distance field's level sets round off edges), over a step of at least
-/// `P[slot + 5]` (0 here; a bake sets it to its cell, so the grid does not undersample sharp edges).
+/// around the nearest surface point too (off it a distance field's level sets round off edges), over a step of the
+/// node's radius (`P[slot + 5]`, in units) and at least `P[slot + 6]` (0 here; a bake sets it from its cell, so the grid
+/// does not undersample sharp edges).
 fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     format!(
         "fn sm{id}(p: vec3f) -> vec3f {{
@@ -114,7 +115,7 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     var occ = 0.0;
     var sca = 1.0;
     var depth = 0.01 * u;
-    let ec = max(e, P[{slot} + 5]);
+    let ec = max(e, max(P[{slot} + 5] * u, P[{slot} + 6]));
     for (var k = 0u; k < 43u; k++) {{
         var at = q;
         if (k < 14u) {{
@@ -313,7 +314,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
             }
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
             // The unit, then the baked grid: where it starts in the parameters, origin (3), cell, counts (3).
-            NodeKind::SurfaceMeasure { unit } => params.extend([*unit, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            NodeKind::SurfaceMeasure { unit, radius } => params.extend([*unit, 0.0, 0.0, 0.0, 0.0, *radius, 0.0, 0.0, 0.0]),
             NodeKind::Scatter(p) => params.extend(p.shader_params(terrain_maps(g).iter().position(|m| *m == p.density_map && !m.is_empty()).map_or(0, |i| i + 1))),
             NodeKind::Noise(n) => params.extend([
                 n.scale,
@@ -422,7 +423,7 @@ fn sdf{id}_top(q: vec2f, off: vec3f, s: f32, c: vec3f, zhi: f32, zlo: f32) -> f3
     }
     wgsl += &cg.out;
     let surface_scatters = cg.sdf_used.iter().filter(|id| matches!(g.nodes[id].kind, NodeKind::ScatterSurface(_))).map(|id| (*id, cg.slots[id])).collect();
-    let unit_params = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SurfaceMeasure { unit } if unit <= 0.0)).map(|(id, _)| cg.slots[id]).collect();
+    let unit_params = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SurfaceMeasure { unit, .. } if unit <= 0.0)).map(|(id, _)| cg.slots[id]).collect();
     Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params, measures: cg.measures, slots: cg.slots })
 }
 

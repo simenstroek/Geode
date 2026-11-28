@@ -339,7 +339,7 @@ fn palette() -> Vec<(&'static str, NodeKind)> {
             ("Load Landscape", NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { landscape: true, unit_cm: 1.0, ..Default::default() })),
             ("Scatter on Terrain", NodeKind::Scatter(Default::default())),
             ("Scatter on Surface", NodeKind::ScatterSurface(Default::default())),
-            ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0 }),
+            ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.02 }),
             ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
             ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
             ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
