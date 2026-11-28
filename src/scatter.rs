@@ -264,7 +264,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterParams) {
     let step = (p.cell * 0.01).max(0.01);
     if !p.ring {
         crate::row(ui, &mut p.cell, d.cell, |ui, v| {
-            ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0..=1.0e7).speed(step).prefix("cell ")).on_hover_text("The terrain is cut into squares this big, each holding at most one copy. Copies should not be much bigger than a cell.");
+            ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=1.0e7f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(step).prefix("cell ")).on_hover_text("The terrain is cut into squares this big, each holding at most one copy. Copies should not be much bigger than a cell.");
             ui.weak(crate::meshgraph_ui::metres(*v));
         });
         crate::row(ui, &mut p.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")).on_hover_text("The chance a cell holds a copy."));
@@ -273,8 +273,8 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterParams) {
     ui.horizontal(|ui| {
         ui.label("size");
         let step = (p.size[1] * 0.01).max(0.01);
-        ui.add(egui::DragValue::new(&mut p.size[0]).update_while_editing(false).range(1.0..=1.0e7).speed(step));
-        ui.add(egui::DragValue::new(&mut p.size[1]).update_while_editing(false).range(1.0..=1.0e7).speed(step));
+        ui.add(egui::DragValue::new(&mut p.size[0]).update_while_editing(false).range(1.0f32..=1.0e7f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(step));
+        ui.add(egui::DragValue::new(&mut p.size[1]).update_while_editing(false).range(1.0f32..=1.0e7f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(step));
         ui.weak(format!("{} to {}", crate::meshgraph_ui::metres(p.size[0]).trim_start_matches("= "), crate::meshgraph_ui::metres(p.size[1]).trim_start_matches("= ")));
     })
     .response
@@ -284,7 +284,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterParams) {
         let step = (p.ring_radius * 0.01).max(0.01);
         crate::row(ui, &mut p.ring_count, d.ring_count, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=64).prefix("copies ")));
         crate::row(ui, &mut p.ring_radius, d.ring_radius, |ui, v| {
-            ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=1.0e7).speed(step).prefix("radius "));
+            ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=1.0e7f32).speed(step).prefix("radius "));
             ui.weak(crate::meshgraph_ui::metres(*v));
         });
         crate::row(ui, &mut p.ring_start, d.ring_start, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(1.0).suffix(" deg first")).on_hover_text("Where the first copy stands, in degrees from +X; the rest follow evenly."));
@@ -308,21 +308,21 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterParams) {
     crate::row(ui, &mut p.face_uphill, d.face_uphill, |ui, v| _ = ui.checkbox(v, "face uphill").on_hover_text("Turns each copy so its back (+Z in the Composer) faces uphill: a cave goes into the hillside and opens downhill. Used instead of the random turn where there is a slope."));
     ui.horizontal(|ui| {
         ui.label("slope");
-        ui.add(egui::DragValue::new(&mut p.slope[0]).update_while_editing(false).range(0.0..=10.0).speed(0.01));
-        ui.add(egui::DragValue::new(&mut p.slope[1]).update_while_editing(false).range(0.0..=10.0).speed(0.01));
+        ui.add(egui::DragValue::new(&mut p.slope[0]).update_while_editing(false).range(0.0f32..=10.0f32).speed(0.01));
+        ui.add(egui::DragValue::new(&mut p.slope[1]).update_while_editing(false).range(0.0f32..=10.0f32).speed(0.01));
     })
     .response
     .on_hover_text("Rise over run of the ground under a copy: 0.5 is a 27 degree slope, 1 is 45.");
     ui.horizontal(|ui| {
         ui.label("height");
-        ui.add(egui::DragValue::new(&mut p.elevation[0]).update_while_editing(false).range(0.0..=1.0).speed(0.01));
-        ui.add(egui::DragValue::new(&mut p.elevation[1]).update_while_editing(false).range(0.0..=1.0).speed(0.01));
+        ui.add(egui::DragValue::new(&mut p.elevation[0]).update_while_editing(false).range(0.0f32..=1.0f32).speed(0.01));
+        ui.add(egui::DragValue::new(&mut p.elevation[1]).update_while_editing(false).range(0.0f32..=1.0f32).speed(0.01));
     })
     .response
     .on_hover_text("Where on the terrain's height range a copy may stand: 0 is the lowest ground, 1 the highest.");
-    crate::row(ui, &mut p.sink, d.sink, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(-0.5..=0.5).speed(0.005).prefix("sink ").suffix(" x size")));
+    crate::row(ui, &mut p.sink, d.sink, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(-0.5f32..=0.5f32).speed(0.005).prefix("sink ").suffix(" x size")));
     let step = (p.cell * 0.002).max(0.01);
-    crate::row(ui, &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=1.0e6).speed(step).prefix("blend ")).on_hover_text("Width of the smooth join between the copies and the terrain."));
+    crate::row(ui, &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=1.0e6f32).speed(step).prefix("blend ")).on_hover_text("Width of the smooth join between the copies and the terrain."));
     crate::row(ui, &mut p.subtract, d.subtract, |ui, v| _ = ui.checkbox(v, "cut out of the base").on_hover_text("Subtract the copies from the terrain (caves, pits) instead of adding them."));
-    crate::row(ui, &mut p.roughen, d.roughen, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=100.0).speed(0.01).prefix("roughen × ")).on_hover_text("How much of input 2 (the displacement) is added to the copies' field. Keep the noise gentle: an amplitude over about a sixth of its wavelength tears the surface into pieces."));
+    crate::row(ui, &mut p.roughen, d.roughen, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=100.0f32).speed(0.01).prefix("roughen × ")).on_hover_text("How much of input 2 (the displacement) is added to the copies' field. Keep the noise gentle: an amplitude over about a sixth of its wavelength tears the surface into pieces."));
 }

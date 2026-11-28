@@ -1835,6 +1835,43 @@ mod curve_ui_tests {
     use crate::graph::NodeKind;
     use egui_kittest::{Harness, kittest::Queryable};
 
+    /// Scatter on Surface's cell field, typed into with key presses as a keyboard sends them: ".0" (below its minimum) is
+    /// refused and the old value stays; at the minimum itself, a new number still types in (an f64 bound that an f32
+    /// cannot hold used to clamp the value again every frame, throwing the typing away).
+    #[test]
+    fn typing_into_the_cell_field_refuses_zero_and_works_at_the_minimum() {
+        fn typed(cell: f32, keys: &[(egui::Key, &str)]) -> f32 {
+            let kind = NodeKind::ScatterSurface(crate::scatter_surface::ScatterSurfaceParams { cell, ..Default::default() });
+            let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::Vec2::new(500.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(|ui, kind: &mut NodeKind| {
+                egui_extras::install_image_loaders(ui.ctx());
+                node_props(ui, kind, &mut Vec::new(), &[])
+            }, kind);
+            h.run();
+            let at = h.get_by_label_contains("cell").rect().center();
+            h.hover_at(at);
+            h.run();
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            h.step();
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            h.run();
+            for &(key, text) in keys {
+                h.event(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Default::default() });
+                h.event(egui::Event::Text(text.into()));
+                h.step();
+                h.event(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Default::default() });
+                h.run();
+            }
+            h.key_press(egui::Key::Enter);
+            h.run();
+            let NodeKind::ScatterSurface(p) = h.state() else { panic!() };
+            p.cell
+        }
+        let (dot, zero, five) = ((egui::Key::Period, "."), (egui::Key::Num0, "0"), (egui::Key::Num5, "5"));
+        assert_eq!(typed(0.1, &[dot, zero]), 0.1, "0 is refused, not clamped to the minimum");
+        assert!((typed(0.1, &[dot, zero, five]) - 0.05).abs() < 1e-6);
+        assert!((typed(1e-4, &[dot, zero, five]) - 0.05).abs() < 1e-6, "typing works with the value at its minimum");
+    }
+
     #[test]
     fn the_curve_panel_draws_and_lists_every_point() {
         let kind = NodeKind::Curve { points: vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.2]], mode: graph::CurveMode::Cubic };
