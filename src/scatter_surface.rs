@@ -70,8 +70,9 @@ impl ScatterSurfaceParams {
             centre[1],
             centre[2],
             half,
-            // The 27 cells around a sample, read from here so the shader compiler cannot unroll the loop.
-            27.0,
+            // The cells around a sample that can hold a copy reaching it: 3 x 3 x 3, more when copies are taller than a cell.
+            // Read from here so the shader compiler cannot unroll the loop.
+            ((2 * self.search_radius() + 1) as f32).powi(3),
             // Four rounds of five surface readings (three steps onto the surface, then its value and normal there).
             20.0,
             // The copies placed before the run (`place`): where the cell index and the copies start in the parameters, the
@@ -85,6 +86,13 @@ impl ScatterSurfaceParams {
             0.0,
             0.0,
         ]
+    }
+
+    /// How many cells away a copy can reach a sample: a copy stands up to about 1.4 of its size from its point (half its
+    /// height, then its reach), so tall copies reach past the next cell. Capped: each step costs a cube more cells.
+    pub fn search_radius(&self) -> i32 {
+        let extent = self.size[1].max(self.size[0]) * 1.5 + self.blend;
+        ((extent / self.cell.max(1e-6)).ceil() as i32).clamp(1, 4)
     }
 
     /// How far the copies reach out of the surface: the bounds of a mesh made from it grow by this much.
@@ -179,8 +187,10 @@ fn ssurf{id}(p: vec3f, base: f32, displace: f32) -> f32 {{
     let org = vec3i(i32({ox}), i32({oy}), i32({oz}));
     let dims = vec3i(i32({dx}), i32({dy}), i32({dz}));
     var near = 1.0e6;
+    let side = i32(round(pow(f32(cells), 1.0 / 3.0)));
+    let r = side / 2;
     for (var k = 0; k < cells; k++) {{
-        let id3 = c0 + vec3i(k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1);
+        let id3 = c0 + vec3i(k % side - r, (k / side) % side - r, k / (side * side) - r);
         var c = SSurf{id}(vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0, 0.0);
         if ({table} > 0.5) {{
             // Copies placed before the run: a cell index (0: empty, else 1 + the copy) and eight numbers per copy.
@@ -324,7 +334,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
     crate::row(ui, &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).prefix("seed ")).on_hover_text("Another seed plants the copies somewhere else."));
     let step = (p.cell * 0.01).max(1e-4);
     crate::row(ui, &mut p.cell, d.cell, |ui, v| {
-        ui.add(egui::DragValue::new(v).range(1e-4..=1.0e7).speed(step).prefix("cell ")).on_hover_text("Space is cut into cubes this big, each holding at most one copy: about the distance between copies. Keep the largest copy under about 0.7 of a cell, or copies are cut off at the cell edges.");
+        ui.add(egui::DragValue::new(v).range(1e-4..=1.0e7).speed(step).prefix("cell ")).on_hover_text("Space is cut into cubes this big, each holding at most one copy: about the distance between copies. Copies taller than about 0.7 of a cell are fine but slower: each sample then looks further for copies that reach it.");
         ui.weak(crate::meshgraph_ui::metres(*v));
     });
     crate::row(ui, &mut p.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")).on_hover_text("The chance a cell the surface passes through holds a copy, times the mask."));
@@ -434,5 +444,36 @@ mod tests {
         let inside = b.iter().filter(|v| v[0] < 0.0).count();
         assert!(inside > 30, "points inside copies: {inside}");
         assert!(differ * 100 < pts.len(), "{differ} of {} points differ", pts.len());
+    }
+
+    /// Copies taller than a cell reach past the cells next to theirs; the far end of every copy must still be there.
+    #[test]
+    fn tall_copies_are_whole() {
+        use crate::meshexport::{Displace, MeshEvaluator};
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface_tall.sdf");
+        let mut g = Graph::default();
+        let rock = g.add(NodeKind::LoadSdf(crate::sdf_node::LoadSdfParams { file: sdf.clone(), size: 1.0, offset: [0.0; 3], ..Default::default() }), [0.0; 2]);
+        let params = ScatterSurfaceParams { file: sdf, cell: 0.15, density: 0.5, size: [0.25, 0.25], sink: 0.0, blend: 0.0, ..Default::default() };
+        assert!(params.search_radius() >= 2);
+        let scatter = g.add(NodeKind::ScatterSurface(params.clone()), [0.0; 2]);
+        let out = g.add(NodeKind::OutDensity, [0.0; 2]);
+        g.connect(rock, scatter, 0);
+        g.connect(scatter, out, 0);
+        let mut h = g.clone();
+        h.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity));
+        let o = h.add(NodeKind::OutDensity, [0.0; 2]);
+        h.connect(rock, o, 0);
+        let surface = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new()).unwrap();
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let table = place(&params, [-0.6; 3], [0.6; 3], &mut |q| surface.points(d, q, 0.002), None).unwrap();
+        assert!(table.copies.len() > 10, "{} copies", table.copies.len());
+        let mut ev = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
+        let (_, slot) = ev.surface_scatters()[0];
+        assert!(ev.set_scatter_table(slot, &table));
+        // Each copy is a ball 0.25 across standing on its point: 0.2 out along the normal is inside its far end.
+        let tips: Vec<[f32; 3]> = table.copies.iter().map(|c| [0, 1, 2].map(|k| c[k] + c[3 + k] * 0.2)).collect();
+        let missing = ev.points(d, &tips, 0.001).iter().filter(|v| v[0] >= 0.0).count();
+        assert_eq!(missing, 0, "{missing} of {} copies lose their far end", tips.len());
     }
 }
