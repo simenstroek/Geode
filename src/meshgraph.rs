@@ -459,7 +459,7 @@ impl Runner<'_> {
                 Some(heights) => land = Some(Land { heights: heights.clone(), chunks: p.chunks }),
                 None => objects.push((m.lo, m.hi)),
             }
-            graph_meshes.push(GraphMesh { view: m.view.clone(), origin: m.origin, voxel: m.voxel, centre: m.norm.center, scale: m.norm.scale });
+            graph_meshes.push(GraphMesh { view: m.view.clone(), origin: m.origin, voxel: m.voxel, centre: m.norm.center, scale: m.norm.scale, lo: m.lo, hi: m.hi });
             loaded.push(m);
         }
         // Shapes that stand on the terrain: their height comes from the ground under them.

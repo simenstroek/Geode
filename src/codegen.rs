@@ -48,6 +48,9 @@ pub struct Compiled {
     /// Each Scatter on Surface node and where its parameters start in `params`: copies placed before a run are written
     /// there (`scatter_surface::place`).
     pub surface_scatters: Vec<(NodeId, usize)>,
+    /// Where each Surface Measure node with an automatic unit keeps it in `params`: the mesh graph's evaluator writes
+    /// the size of the first loaded mesh there (otherwise the unit is 1).
+    pub unit_params: Vec<usize>,
 }
 
 /// Samples along a painted mask's side (other terrain maps have sides of their own).
@@ -81,6 +84,63 @@ impl Ty {
             Ty::V => "vec3f",
         }
     }
+}
+
+/// Nodes whose outputs are the components of the one vector their function returns (Separate XYZ, Surface Measure).
+fn splits(kind: &NodeKind) -> bool {
+    matches!(kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. })
+}
+
+/// Surface Measure: curvature, occlusion and thickness of `f(q)` (the input field, a function of a point) at `p`, as
+/// `mesh_mask.wgsl` measures them on a mesh, in units of `u` (the field values and steps are divided by it). Every sample
+/// goes through one call site in one loop: the input's whole graph is inlined wherever it is called.
+fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
+    format!(
+        "fn sm{id}(p: vec3f) -> vec3f {{
+    let u = select(P[{slot}], 1.0, P[{slot}] <= 0.0);
+    let e = {e:e};
+    let vox = {vox:e};
+    var c = array<f32, 7>();
+    var n = vec3f(0.0, 0.0, 1.0);
+    var s = p;
+    var q = p;
+    var occ = 0.0;
+    var sca = 1.0;
+    var depth = 0.01 * u;
+    for (var k = 0u; k < 36u; k++) {{
+        var at = q;
+        if (k < 7u) {{
+            var o = vec3f(0.0);
+            if (k > 0u) {{ o[(k - 1u) / 2u] = select(-e, e, (k & 1u) == 1u); }}
+            at = p + o;
+        }} else if (k < 12u) {{
+            at = s + n * (0.01 + 0.07 * f32(k - 6u)) * u;
+        }}
+        let d = sm{id}_f(at);
+        if (k < 7u) {{
+            c[k] = d;
+            if (k == 6u) {{
+                n = safe_normalize(vec3f(c[1] - c[2], c[3] - c[4], c[5] - c[6]));
+                s = p - n * c[0];
+                q = s - n * 0.01 * u;
+            }}
+        }} else if (k < 12u) {{
+            occ += ((0.01 + 0.07 * f32(k - 6u)) * u - d) / u * sca;
+            sca *= 0.85;
+        }} else {{
+            if (d >= 0.0) {{ break; }}
+            let st = max(-d, 0.5 * vox);
+            depth += st;
+            q -= n * st;
+        }}
+    }}
+    let curvature = 0.5 * (c[1] + c[2] + c[3] + c[4] + c[5] + c[6] - 6.0 * c[0]) / (e * e) * u;
+    return vec3f(curvature, clamp(1.0 - 2.0 * occ, 0.0, 1.0), depth / u);
+}}
+",
+        e = 3.0 * eps,
+        vox = 2.0 * eps,
+    )
 }
 
 fn convert(expr: &str, from: Ty, to: Ty) -> String {
@@ -209,6 +269,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
                 params.extend(p.shader_params(loaded.as_ref().as_ref().ok()));
             }
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
+            NodeKind::SurfaceMeasure { unit } => params.push(*unit),
             NodeKind::Scatter(p) => params.extend(p.shader_params(terrain_maps(g).iter().position(|m| *m == p.density_map && !m.is_empty()).map_or(0, |i| i + 1))),
             NodeKind::Noise(n) => params.extend([
                 n.scale,
@@ -231,7 +292,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
     let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0));
     let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0));
     // One output of a Separate node is a component of the vector its function returns.
-    let component = |src: NodeId, port: usize| if matches!(g.nodes[&src].kind, NodeKind::Separate) { Some(["x", "y", "z"][port.min(2)]) } else { None };
+    let component = |src: NodeId, port: usize| if splits(&g.nodes[&src].kind) { Some(["x", "y", "z"][port.min(2)]) } else { None };
 
     let mut color_source = None;
     let density_expr = match density {
@@ -317,7 +378,8 @@ fn sdf{id}_top(q: vec2f, off: vec3f, s: f32, c: vec3f, zhi: f32, zlo: f32) -> f3
     }
     wgsl += &cg.out;
     let surface_scatters = cg.sdf_used.iter().filter(|id| matches!(g.nodes[id].kind, NodeKind::ScatterSurface(_))).map(|id| (*id, cg.slots[id])).collect();
-    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters })
+    let unit_params = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SurfaceMeasure { unit } if unit <= 0.0)).map(|(id, _)| cg.slots[id]).collect();
+    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params })
 }
 
 /// Body of a function returning the normalized tetrahedral gradient (IQ) of the float field `sample(q)`.
@@ -404,7 +466,9 @@ impl Gen<'_> {
         let kind = &self.g.nodes[&id].kind;
         if self.caches.contains_key(&id) {
             // A cached node is a texture read; its upstream graph isn't evaluated here.
-        } else if matches!(kind, NodeKind::Normal { .. } | NodeKind::Slope { .. }) {
+        } else if matches!(kind, NodeKind::MeshAttr { .. }) {
+            // Reads its Load Mesh's slot directly; the mesh's field is not evaluated.
+        } else if matches!(kind, NodeKind::Normal { .. } | NodeKind::Slope { .. } | NodeKind::SurfaceMeasure { .. }) {
             if let Some(src) = self.g.input(id, 0) {
                 self.cone(src)?;
             }
@@ -451,7 +515,7 @@ impl Gen<'_> {
     /// the output port picks a component.
     fn source(&self, id: NodeId, port: usize) -> Option<(String, Ty)> {
         let (src, from_port) = self.g.input_from(id, port)?;
-        Some(if matches!(self.g.nodes[&src].kind, NodeKind::Separate) {
+        Some(if splits(&self.g.nodes[&src].kind) {
             (format!("v{src}.{}", ["x", "y", "z"][from_port.min(2)]), Ty::F)
         } else {
             (format!("v{src}"), self.types[&src])
@@ -464,7 +528,7 @@ impl Gen<'_> {
         let body = match self.g.input_from(id, port) {
             Some((src, from_port)) => {
                 let ty = self.cone(src)?;
-                if matches!(self.g.nodes[&src].kind, NodeKind::Separate) {
+                if splits(&self.g.nodes[&src].kind) {
                     format!("c{src}(q).{}", ["x", "y", "z"][from_port.min(2)])
                 } else {
                     convert(&format!("c{src}(q)"), ty, Ty::F)
@@ -545,6 +609,19 @@ impl Gen<'_> {
                     }
                     Err(_) => (Ty::F, format!("ssurf{id}_surf(p)")),
                 }
+            }
+            // The input is sampled through one function (see `surface_measure_wgsl`); readers pick a component.
+            NodeKind::SurfaceMeasure { .. } => {
+                if !self.out.contains(&format!("fn sm{id}(")) {
+                    self.point_fn(id, 0, &format!("sm{id}_f"), "1.0e6")?;
+                    self.out += &surface_measure_wgsl(id, s, self.eps);
+                }
+                (Ty::V, format!("sm{id}(p)"))
+            }
+            // The evaluator's prelude defines mesh_attr_N(p, attr) for each loaded mesh (see meshexport.rs).
+            NodeKind::MeshAttr { attr } => {
+                let slot = self.g.input(id, 0).and_then(|m| self.mesh_slots.iter().position(|&n| n == m)).ok_or("a Load Mesh output must be wired from a Load Mesh node")?;
+                (Ty::V, format!("mesh_attr_{slot}(p, {attr}u)"))
             }
             NodeKind::NoiseGraph(_) => return Err("a Noise Graph node must be lowered first (meshgraph::lowered_mesh)".into()),
             NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => return Err("this node does not produce a field".into()),
@@ -662,7 +739,7 @@ impl Gen<'_> {
                 Some((src, from_port)) => {
                     // The input's cone function was written during topo(); add its raw gradient once. One output of a
                     // Separate node is a component of the vector its function returns.
-                    let part = if matches!(self.g.nodes[&src].kind, NodeKind::Separate) { Some(["x", "y", "z"][from_port.min(2)]) } else { None };
+                    let part = if splits(&self.g.nodes[&src].kind) { Some(["x", "y", "z"][from_port.min(2)]) } else { None };
                     let gname = format!("gr{src}{}", part.map_or(String::new(), |c| format!("_{c}")));
                     if !self.out.contains(&format!("fn {gname}(")) {
                         let ty = if part.is_some() { Ty::F } else { self.types[&src] };
@@ -679,7 +756,7 @@ impl Gen<'_> {
                 match self.g.input_from(id, 0) {
                     Some((src, from_port)) => {
                         // The input's cone function was written during topo(); add its gradient once.
-                        let part = if matches!(self.g.nodes[&src].kind, NodeKind::Separate) { Some(["x", "y", "z"][from_port.min(2)]) } else { None };
+                        let part = if splits(&self.g.nodes[&src].kind) { Some(["x", "y", "z"][from_port.min(2)]) } else { None };
                         let gname = format!("g{src}{}", part.map_or(String::new(), |c| format!("_{c}")));
                         if !self.out.contains(&format!("fn {gname}(")) {
                             let ty = if part.is_some() { Ty::F } else { self.types[&src] };

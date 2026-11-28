@@ -470,6 +470,20 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::LoadSdf(p) => crate::sdf_node::props(ui, p),
         NodeKind::Scatter(p) => crate::scatter::props(ui, p),
         NodeKind::ScatterSurface(p) => crate::scatter_surface::props(ui, p),
+        NodeKind::SurfaceMeasure { unit } => {
+            ui.weak("Curvature, occlusion and thickness of the input field's surface, measured at its nearest point (so they do not change along the normal). Wire them through Remap or Curve into a mask, and multiply your noise by it. Measure the Load Mesh field, not the displaced one, or the mask moves with the noise.");
+            let mut auto = *unit <= 0.0;
+            if ui.checkbox(&mut auto, "Unit: the size of the first loaded mesh").on_hover_text("Curvature and thickness are measured in units of the mesh's radius, as the Noise graph tab's mesh masks are, so the same ranges work at any scale").changed() {
+                *unit = if auto { 0.0 } else { 1.0 };
+            }
+            if !auto {
+                ui.horizontal(|ui| {
+                    ui.label("Unit");
+                    ui.add(egui::DragValue::new(unit).speed(0.01).range(1e-4..=1e7));
+                });
+            }
+        }
+        NodeKind::MeshAttr { .. } => {}
         NodeKind::LoadMesh(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => _ = meshgraph_ui::props(ui, kind),
     }
 }

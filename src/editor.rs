@@ -176,6 +176,8 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::OutNormal => "Normal Output".into(),
         NodeKind::LoadSdf(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Load SDF".into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::Scatter(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Scatter on Terrain".into(), |s| format!("Scatter {}", s.to_string_lossy())),
+        NodeKind::SurfaceMeasure { .. } => "Surface Measure".into(),
+        NodeKind::MeshAttr { .. } => "Mesh attribute".into(),
         NodeKind::ScatterSurface(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Scatter on Surface".into(), |s| format!("Scatter {} on surface", s.to_string_lossy())),
         NodeKind::LoadMesh(p) => std::path::Path::new(&p.path).file_stem().filter(|_| !p.path.is_empty()).map_or(if p.landscape { "Load Landscape" } else if p.sdf { "Load SDF" } else { "Load Mesh" }.into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::NoiseGraph(p) => std::path::Path::new(&p.file).file_stem().map_or("Noise Graph".into(), |s| s.to_string_lossy().into_owned()),
@@ -235,6 +237,7 @@ fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_), _) => "Position",
         (NodeKind::Scatter(_), 0) => "Field",
         (NodeKind::Scatter(_), _) => "Roughen",
+        (NodeKind::SurfaceMeasure { .. }, _) => "Field",
         (NodeKind::ScatterSurface(_), 0) => "Surface",
         (NodeKind::ScatterSurface(_), 1) => "Roughen",
         (NodeKind::ScatterSurface(_), _) => "Mask",
@@ -275,6 +278,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) => Color32::from_rgb(80, 60, 95),
         NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) => Color32::from_rgb(50, 95, 70),
         NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Color32::from_rgb(70, 110, 60),
+        NodeKind::SurfaceMeasure { .. } => Color32::from_rgb(50, 95, 70),
         NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => Color32::from_rgb(50, 100, 110),
         _ => Color32::from_rgb(78, 78, 84),
     }
@@ -335,6 +339,7 @@ fn palette() -> Vec<(&'static str, NodeKind)> {
             ("Load Landscape", NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { landscape: true, unit_cm: 1.0, ..Default::default() })),
             ("Scatter on Terrain", NodeKind::Scatter(Default::default())),
             ("Scatter on Surface", NodeKind::ScatterSurface(Default::default())),
+            ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0 }),
             ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
             ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
             ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
@@ -853,14 +858,15 @@ impl Editor {
             let split = node.kind.output_count() > 1;
             for (k, p) in l.outputs.iter().copied().enumerate() {
                 // Each output of a Separate node is a float, of a Bake node an image; every other node has one output of its own type.
-                let color = if matches!(node.kind, NodeKind::Separate) && tiling.get(&id) != Some(&Tiling::Const) { type_color(PortType::Float) } else { output_color(graph, tiling, id, k) };
+                let color = if matches!(node.kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. }) && tiling.get(&id) != Some(&Tiling::Const) { type_color(PortType::Float) } else { output_color(graph, tiling, id, k) };
                 painter.circle(p, PORT_R * z, color, Stroke::new(1.0, Color32::from_gray(220)));
                 if split {
                     let name = match &node.kind {
                         NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or(""),
                         NodeKind::ImageSplit => ["R", "G", "B", "A"][k.min(3)],
                         NodeKind::Erosion(_) => ["Height", "Flow", "Deposition", "Wear"][k.min(3)],
-                        NodeKind::LoadMesh(_) => ["Field", "Mesh"][k.min(1)],
+                        NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)],
+                        NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)],
                         NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => ["Value", "Displacement"][k.min(1)],
                         _ => ["X", "Y", "Z"][k.min(2)],
                     };

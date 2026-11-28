@@ -244,13 +244,16 @@ pub struct GraphMesh {
     /// Normalization of the mesh: positions of the field are in the mesh file's units, the grid in the normalized ones.
     pub centre: V3,
     pub scale: f32,
+    /// The mesh's bounds in the field's units (a terrain: its square and heights), for the Bounds output.
+    pub lo: V3,
+    pub hi: V3,
 }
 
 /// Most meshes a mesh graph can load.
 pub const MAX_GRAPH_MESHES: usize = 4;
 
 const GRAPH_FIELD_WGSL: &str = "
-struct MeshInfo { origin: vec3f, voxel: f32, centre: vec3f, scale: f32 };
+struct MeshInfo { origin: vec3f, voxel: f32, centre: vec3f, scale: f32, lo: vec3f, _a: f32, hi: vec3f, _b: f32 };
 @group(0) @binding(9) var<uniform> meshes: array<MeshInfo, 4>;
 @group(0) @binding(10) var mesh_tex1: texture_3d<f32>;
 @group(0) @binding(11) var mesh_tex2: texture_3d<f32>;
@@ -349,6 +352,29 @@ fn mesh_dist_0(p: vec3f) -> f32 { let m = meshes[0]; if (m.scale < 0.0) { return
 fn mesh_dist_1(p: vec3f) -> f32 { let m = meshes[1]; if (m.scale < 0.0) { return land_dist(mesh_tex1, p, m); } return mesh_sdf_at(mesh_tex1, (p - m.centre) / m.scale, m.origin, m.voxel) * m.scale; }
 fn mesh_dist_2(p: vec3f) -> f32 { let m = meshes[2]; if (m.scale < 0.0) { return land_dist(mesh_tex2, p, m); } return mesh_sdf_at(mesh_tex2, (p - m.centre) / m.scale, m.origin, m.voxel) * m.scale; }
 fn mesh_dist_3(p: vec3f) -> f32 { let m = meshes[3]; if (m.scale < 0.0) { return land_dist(mesh_tex3, p, m); } return mesh_sdf_at(mesh_tex3, (p - m.centre) / m.scale, m.origin, m.voxel) * m.scale; }
+// A Load Mesh output read at the nearest point of the mesh's surface (so it does not change along the normal): 2 the
+// position in its bounds (0 to 1 on each axis), 3 its vertex colour ((0, 0, 1) without colours, and on a terrain).
+fn mesh_attr(t: texture_3d<f32>, p: vec3f, attr: u32, m: MeshInfo) -> vec3f {
+    var d = 0.0;
+    var g = vec3f(0.0);
+    let e = 1.5 * m.voxel * abs(m.scale);
+    for (var k = 0u; k < 7u; k++) {
+        var o = vec3f(0.0);
+        if (k > 0u) { o[(k - 1u) / 2u] = select(-e, e, (k & 1u) == 1u); }
+        let q = p + o;
+        var v = 0.0;
+        if (m.scale < 0.0) { v = land_dist(t, q, m); } else { v = mesh_sdf_at(t, (q - m.centre) / m.scale, m.origin, m.voxel) * m.scale; }
+        if (k == 0u) { d = v; } else { g[(k - 1u) / 2u] += select(-v, v, (k & 1u) == 1u); }
+    }
+    let s = p - safe_normalize(g) * d;
+    if (attr == 2u) { return (s - m.lo) / max(m.hi - m.lo, vec3f(1e-6)); }
+    if (m.scale < 0.0) { return vec3f(0.0, 0.0, 1.0); }
+    return mesh_color_at(t, (s - m.centre) / m.scale, m.origin, m.voxel);
+}
+fn mesh_attr_0(p: vec3f, attr: u32) -> vec3f { return mesh_attr(mesh_tex, p, attr, meshes[0]); }
+fn mesh_attr_1(p: vec3f, attr: u32) -> vec3f { return mesh_attr(mesh_tex1, p, attr, meshes[1]); }
+fn mesh_attr_2(p: vec3f, attr: u32) -> vec3f { return mesh_attr(mesh_tex2, p, attr, meshes[2]); }
+fn mesh_attr_3(p: vec3f, attr: u32) -> vec3f { return mesh_attr(mesh_tex3, p, attr, meshes[3]); }
 fn field_at(p: vec3f) -> f32 { return graph_density(p); }
 ";
 
@@ -358,7 +384,7 @@ impl MeshEvaluator {
         let c = codegen::compile(graph)?;
         // The kernels come after the field function, which the classic displaced-mesh field defines here.
         let src = format!("{NOISE_LIB}\n{}\n{}\n{EVAL_BINDINGS}\n{CLASSIC_FIELD_WGSL}\n{MESH_EVAL_WGSL}", codegen::mesh_mask_lib(mask), c.wgsl);
-        let info = [[origin[0], origin[1], origin[2], voxel, 0.0, 0.0, 0.0, 1.0]; MAX_GRAPH_MESHES];
+        let info = [[origin[0], origin[1], origin[2], voxel, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]; MAX_GRAPH_MESHES];
         Ok(Self::build(device, queue, &src, &c.params, seed, mesh, origin, voxel, bounds, Vec::new(), info))
     }
 
@@ -369,7 +395,14 @@ impl MeshEvaluator {
         // The Normal node steps over half a voxel of the finest loaded mesh, in the units of the mesh files.
         let eps = meshes.iter().map(|m| 0.5 * m.voxel * m.scale.abs()).fold(f32::MAX, f32::min);
         let eps = if eps.is_finite() && eps > 0.0 && eps < f32::MAX { eps } else { codegen::NORMAL_EPS };
-        let c = codegen::compile_eps(graph, &Default::default(), eps)?;
+        let mut c = codegen::compile_eps(graph, &Default::default(), eps)?;
+        // Surface Measure's automatic unit: the size (normalization radius) of the first loaded mesh, as the Noise graph tab's
+        // mesh masks measure; a graph with only a terrain keeps 1.
+        if let Some(unit) = meshes.iter().map(|m| m.scale).find(|s| *s > 0.0) {
+            for &slot in &c.unit_params {
+                c.params[slot] = unit;
+            }
+        }
         if meshes.len() > MAX_GRAPH_MESHES {
             return Err(format!("a mesh graph can load at most {MAX_GRAPH_MESHES} meshes"));
         }
@@ -381,11 +414,11 @@ impl MeshEvaluator {
             t.create_view(&Default::default())
         };
         while meshes.len() < MAX_GRAPH_MESHES {
-            meshes.push(GraphMesh { view: dummy(device, queue), origin: [0.0; 3], voxel: 1.0, centre: [0.0; 3], scale: 1.0 });
+            meshes.push(GraphMesh { view: dummy(device, queue), origin: [0.0; 3], voxel: 1.0, centre: [0.0; 3], scale: 1.0, lo: [0.0; 3], hi: [1.0; 3] });
         }
-        let info: [[f32; 8]; MAX_GRAPH_MESHES] = std::array::from_fn(|i| {
+        let info: [[f32; 16]; MAX_GRAPH_MESHES] = std::array::from_fn(|i| {
             let m = &meshes[i];
-            [m.origin[0], m.origin[1], m.origin[2], m.voxel, m.centre[0], m.centre[1], m.centre[2], m.scale]
+            [m.origin[0], m.origin[1], m.origin[2], m.voxel, m.centre[0], m.centre[1], m.centre[2], m.scale, m.lo[0], m.lo[1], m.lo[2], 0.0, m.hi[0], m.hi[1], m.hi[2], 0.0]
         });
         let mut views = meshes.into_iter().map(|m| (m.view, m.origin, m.voxel));
         let (first, origin, voxel) = views.next().unwrap();
@@ -396,7 +429,7 @@ impl MeshEvaluator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(device: &wgpu::Device, queue: &wgpu::Queue, src: &str, params: &[f32], seed: u32, mesh: wgpu::TextureView, origin: V3, voxel: f32, bounds: (V3, V3), mut extra: Vec<wgpu::TextureView>, info: [[f32; 8]; MAX_GRAPH_MESHES]) -> Self {
+    fn build(device: &wgpu::Device, queue: &wgpu::Queue, src: &str, params: &[f32], seed: u32, mesh: wgpu::TextureView, origin: V3, voxel: f32, bounds: (V3, V3), mut extra: Vec<wgpu::TextureView>, info: [[f32; 16]; MAX_GRAPH_MESHES]) -> Self {
         use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh export"), source: wgpu::ShaderSource::Wgsl(src.to_string().into()) });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
