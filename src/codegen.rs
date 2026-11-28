@@ -54,6 +54,8 @@ pub struct Compiled {
     /// Surface Measure nodes that read a baked grid (see `compile_eps`), and where their parameters start: the grid's
     /// place in `params`, origin, cell and counts go in the eight after the unit.
     pub measures: Vec<(NodeId, usize)>,
+    /// Cached nodes (see `compile_eps`) and where their grid's place, origin, cell and counts go in `params`.
+    pub grids: Vec<(NodeId, usize)>,
     /// Where each node's parameters start in `params`.
     pub slots: BTreeMap<NodeId, usize>,
 }
@@ -156,29 +158,39 @@ fn surface_measure_wgsl(id: NodeId, slot: usize, eps: f32) -> String {
     )
 }
 
-/// Surface Measure read from its baked grid (trilinear; clamped to the grid's box), the grid as `Compiled::measures` says.
-/// Before the grid is baked it reads as nothing to measure: flat, open, thick.
+/// Surface Measure read from its baked grid, the grid as `Compiled::measures` says. Before the grid is baked it reads
+/// as nothing to measure: flat, open, thick.
 fn baked_measure_wgsl(id: NodeId, s: usize) -> String {
+    grid_wgsl(&format!("sm{id}_baked"), s + 1, 3, "vec3f(0.0, 1.0, 1.0)")
+}
+
+/// `fn name(p)`: a grid in `P` read trilinearly (clamped to its box), `comps` values per point (1: f32, 3: vec3f). Its
+/// header is at `h`: the values' place, origin (3), cell and counts (3); `empty` until counts are set. A single value
+/// (a cached distance) grows by the distance to the box outside it, so a surface never appears on the box's faces.
+fn grid_wgsl(name: &str, h: usize, comps: usize, empty: &str) -> String {
+    let (ty, read, outside) = if comps == 3 { ("vec3f", "vec3f(P[j], P[j + 1u], P[j + 2u])", "") } else { ("f32", "P[j]", " + length(g - gc) * P[{h4}u]") };
+    let outside = outside.replace("{h4}", &(h + 4).to_string());
     format!(
-        "fn sm{id}_baked(p: vec3f) -> vec3f {{
-    let s = {s}u;
-    let n = vec3i(i32(P[s + 6u]), i32(P[s + 7u]), i32(P[s + 8u]));
-    if (min(n.x, min(n.y, n.z)) < 2) {{ return vec3f(0.0, 1.0, 1.0); }}
-    let at = u32(P[s + 1u]);
-    let g = clamp((p - vec3f(P[s + 2u], P[s + 3u], P[s + 4u])) / P[s + 5u], vec3f(0.0), vec3f(n - 1));
-    let i = min(vec3i(floor(g)), n - 2);
-    let f = g - vec3f(i);
-    var v = vec3f(0.0);
+        "fn {name}(p: vec3f) -> {ty} {{
+    let n = vec3i(i32(P[{h5}u]), i32(P[{h6}u]), i32(P[{h7}u]));
+    if (min(n.x, min(n.y, n.z)) < 2) {{ return {empty}; }}
+    let at = u32(P[{h}u]);
+    let g = (p - vec3f(P[{h1}u], P[{h2}u], P[{h3}u])) / P[{h4}u];
+    let gc = clamp(g, vec3f(0.0), vec3f(n - 1));
+    let i = min(vec3i(floor(gc)), n - 2);
+    let f = gc - vec3f(i);
+    var v = {ty}(0.0);
     for (var k = 0; k < 8; k++) {{
         let b = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         let w = mix(1.0 - f, f, vec3f(b));
         let c = i + b;
-        let j = at + 3u * u32((c.z * n.y + c.y) * n.x + c.x);
-        v += w.x * w.y * w.z * vec3f(P[j], P[j + 1u], P[j + 2u]);
+        let j = at + {comps}u * u32((c.z * n.y + c.y) * n.x + c.x);
+        v += w.x * w.y * w.z * {read};
     }}
-    return v;
+    return v{outside};
 }}
-"
+",
+        h1 = h + 1, h2 = h + 2, h3 = h + 3, h4 = h + 4, h5 = h + 5, h6 = h + 6, h7 = h + 7,
     )
 }
 
@@ -208,11 +220,14 @@ struct Gen<'a> {
     /// Surface Measure reads a baked grid (see `compile_eps`); the nodes that do.
     baked: bool,
     measures: Vec<(NodeId, usize)>,
+    /// Nodes read from a grid the caller bakes (mesh graph caches), and where each grid's header is.
+    grids: BTreeMap<NodeId, usize>,
+    grids_used: Vec<(NodeId, usize)>,
     out: String,
 }
 
 pub fn compile(g: &Graph) -> Result<Compiled, String> {
-    compile_inner(g, &BTreeMap::new(), NORMAL_EPS, false, false)
+    compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false)
 }
 
 /// The step the Normal node differentiates over, in position units, unless told otherwise.
@@ -222,18 +237,18 @@ pub const NORMAL_EPS: f32 = 1e-3;
 /// instead of evaluating their upstream graph. Preview only: when the Density output reads a
 /// vector, the result also defines `graph_color(p)`, the vector as a colour (see view.rs).
 pub fn compile_with(g: &Graph, caches: &BTreeMap<NodeId, u32>) -> Result<Compiled, String> {
-    compile_inner(g, caches, NORMAL_EPS, true, false)
+    compile_inner(g, caches, &BTreeSet::new(), NORMAL_EPS, true, false)
 }
 
 /// `compile` with the Normal node's differentiation step: the 1e-3 of the noise graph is right for tiles of one
 /// unit, but a mesh graph works in the units of its mesh files, where a step should follow the size of the mesh.
 /// With `baked`, a Surface Measure node reads the grid its evaluator bakes (`Compiled::measures`) instead of measuring its
 /// input, which costs some forty reads of the input per point and inlines the input's whole graph.
-pub fn compile_eps(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, baked: bool) -> Result<Compiled, String> {
-    compile_inner(g, caches, eps, false, baked)
+pub fn compile_eps(g: &Graph, grids: &BTreeSet<NodeId>, eps: f32, baked: bool) -> Result<Compiled, String> {
+    compile_inner(g, &BTreeMap::new(), grids, eps, false, baked)
 }
 
-fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: bool, baked: bool) -> Result<Compiled, String> {
+fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSet<NodeId>, eps: f32, preview: bool, baked: bool) -> Result<Compiled, String> {
     let lowered = g.lowered();
     let g = &lowered;
     // Parameter slots, in node-id order.
@@ -332,8 +347,14 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, eps: f32, preview: b
         }
     }
 
+    // A grid header (its place, origin, cell, counts) for each cached node, after every node's parameters.
+    let mut grids = BTreeMap::new();
+    for id in grid_nodes.iter().filter(|id| g.nodes.contains_key(id)) {
+        grids.insert(*id, params.len());
+        params.extend([0.0; 8]);
+    }
     let mesh_slots: Vec<NodeId> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).collect();
-    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), baked, measures: Vec::new(), out: String::new() };
+    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), baked, measures: Vec::new(), grids, grids_used: Vec::new(), out: String::new() };
     let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0));
     let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0));
     // One output of a Separate node is a component of the vector its function returns.
@@ -424,7 +445,7 @@ fn sdf{id}_top(q: vec2f, off: vec3f, s: f32, c: vec3f, zhi: f32, zlo: f32) -> f3
     wgsl += &cg.out;
     let surface_scatters = cg.sdf_used.iter().filter(|id| matches!(g.nodes[id].kind, NodeKind::ScatterSurface(_))).map(|id| (*id, cg.slots[id])).collect();
     let unit_params = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SurfaceMeasure { unit, .. } if unit <= 0.0)).map(|(id, _)| cg.slots[id]).collect();
-    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params, measures: cg.measures, slots: cg.slots })
+    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters, unit_params, measures: cg.measures, grids: cg.grids_used, slots: cg.slots })
 }
 
 /// Body of a function returning the normalized tetrahedral gradient (IQ) of the float field `sample(q)`.
@@ -509,8 +530,8 @@ impl Gen<'_> {
             return Err("graph has a cycle".into());
         }
         let kind = &self.g.nodes[&id].kind;
-        if self.caches.contains_key(&id) {
-            // A cached node is a texture read; its upstream graph isn't evaluated here.
+        if self.caches.contains_key(&id) || self.grids.contains_key(&id) {
+            // A cached node is a texture or grid read; its upstream graph isn't evaluated here.
         } else if matches!(kind, NodeKind::MeshAttr { .. }) {
             // Reads its Load Mesh's slot directly; the mesh's field is not evaluated.
         } else if self.baked && matches!(kind, NodeKind::SurfaceMeasure { .. }) {
@@ -544,7 +565,7 @@ impl Gen<'_> {
 
     /// The (slot, expression) of each wired parameter pin of a Noise or Pattern node.
     fn wired_params(&self, id: NodeId) -> Vec<(usize, String)> {
-        if self.caches.contains_key(&id) || !matches!(self.g.nodes[&id].kind, NodeKind::Noise(_) | NodeKind::Pattern(_)) {
+        if self.caches.contains_key(&id) || self.grids.contains_key(&id) || !matches!(self.g.nodes[&id].kind, NodeKind::Noise(_) | NodeKind::Pattern(_)) {
             return Vec::new();
         }
         self.g.nodes[&id].exposed().filter_map(|(port, pin)| Some((pin.slot?, self.operand(id, port, Ty::F, "")))).filter(|(_, e)| !e.is_empty()).collect()
@@ -591,6 +612,15 @@ impl Gen<'_> {
         if let Some(slot) = self.caches.get(&id) {
             self.types.insert(id, Ty::F);
             return Ok(format!("cache_sample({slot}u, p)"));
+        }
+        if let Some(&h) = self.grids.get(&id) {
+            self.types.insert(id, Ty::F);
+            if !self.grids_used.iter().any(|g| g.0 == id) {
+                self.grids_used.push((id, h));
+                // Unbaked, it reads as far from any surface.
+                self.out += &grid_wgsl(&format!("grid{id}"), h, 1, "1.0e6");
+            }
+            return Ok(format!("grid{id}(p)"));
         }
         let s = self.slots[&id];
         let (ty, expr) = match &self.g.nodes[&id].kind {

@@ -721,7 +721,11 @@ impl Editor {
             let header = Rect::from_min_size(l.rect.min, Vec2::new(l.rect.width(), HEADER_H * z));
             let header_color = if node.muted { Color32::from_gray(60) } else { header_tint(&node.kind) };
             painter.rect_filled(header, CornerRadius { nw: r.nw, ne: r.ne, sw: 0, se: 0 }, header_color);
-            let cacheable = !self.mesh_mode && matches!(node.kind, NodeKind::Noise(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Mix { .. } | NodeKind::Separate | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_));
+            let cacheable = if self.mesh_mode {
+                matches!(node.kind, NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::NoiseGraph(_) | NodeKind::LoadSdf(_) | NodeKind::LoadMesh(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_))
+            } else {
+                matches!(node.kind, NodeKind::Noise(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Mix { .. } | NodeKind::Separate | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_))
+            };
             // Keep the title clear of the header buttons.
             let title_clip = header.with_max_x(header.right() - (if cacheable { 48.0 } else { 28.0 }) * z);
             painter.with_clip_rect(title_clip).text(header.left_center() + Vec2::new(8.0 * z, 0.0), egui::Align2::LEFT_CENTER, &{ let name = node.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| title(&node.kind)); if node.muted { format!("{name} (muted)") } else { name } }, font.clone(), if node.muted { Color32::from_gray(150) } else { Color32::WHITE });
@@ -760,7 +764,7 @@ impl Editor {
             if cacheable {
                 let at = Rect::from_center_size(Pos2::new(header.right() - 38.0 * z, header.center().y), Vec2::splat(14.0 * z));
                 let cr = ui.interact(at.expand(2.0 * z), ui.scope_id().with(("cache", id)), Sense::click_and_drag());
-                let eligible = graph.cache_eligibility(id, tiling);
+                let eligible = if self.mesh_mode { crate::meshgraph::mesh_cacheable(graph, id) } else { graph.cache_eligibility(id, tiling) };
                 let on = node.cache.is_some();
                 let tint = match (&eligible, on) {
                     (Err(_), _) => Color32::from_gray(80),
@@ -772,6 +776,9 @@ impl Editor {
                 egui::Image::new(icon).tint(tint).paint_at(ui, at);
                 let tip = match (&eligible, on) {
                     (Err(why), _) => format!("Can't cache: {why}"),
+                    (Ok(()), true) if self.mesh_mode => "Cached: the field view reads this node's value from a grid, baked once, so changes after it redraw quickly. Click to evaluate live again.".into(),
+                    (Ok(()), false) if self.mesh_mode => "Cache in the field view: bake this node's value (everything upstream) into a grid, baked again only when something upstream changes.
+Remesh, Bake and Run always use the real field.".into(),
                     (Ok(()), true) => "Cached: the preview reads a baked 3D texture. Click to evaluate live again.".into(),
                     (Ok(()), false) => "Cache in preview: bake everything upstream into a 3D texture.\nExport always uses the full graph.".into(),
                 };

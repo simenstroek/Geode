@@ -240,6 +240,33 @@ pub struct MeshCache {
     meshes: BTreeMap<String, std::sync::Arc<LoadedMesh>>,
     /// Keys of the meshes a batch run read from `{batch}`: dropped when the next file starts, so a long batch does not keep every mesh.
     batch_keys: Vec<String>,
+    /// Baked grids (Surface Measure, and cached nodes in the field view) by what their node's upstream graph is (see
+    /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
+    grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
+    grids_used: std::collections::BTreeSet<u64>,
+}
+
+/// A grid of values: one or three per point, x fastest, for `dims` points from `origin` a `cell` apart.
+pub struct GridBake {
+    origin: [f32; 3],
+    cell: f32,
+    dims: [usize; 3],
+    values: Vec<f32>,
+}
+
+/// Points in a cache's grid: as many as a Surface Measure's, a third of the memory (one value each).
+const CACHE_POINTS: f32 = MEASURE_POINTS;
+
+/// Whether node `id` can be cached in a mesh graph (the field view reads its value from a grid), or why not.
+pub fn mesh_cacheable(g: &Graph, id: NodeId) -> Result<(), String> {
+    match &g.nodes.get(&id).ok_or("no such node")?.kind {
+        NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::NoiseGraph(_) | NodeKind::LoadSdf(_) | NodeKind::LoadMesh(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => {}
+        _ => return Err("only field nodes (Math, Remap, Mix, Curve, Noise Graph, Load Mesh, Load SDF, Scatter) can be cached".into()),
+    }
+    if g.yields_vector(id) {
+        return Err("this node outputs a vector; caches hold floats".into());
+    }
+    Ok(())
 }
 
 /// Set by the Mesh tab's Cancel button; a run stops before its next node. One run at a time, so one flag will do.
@@ -445,7 +472,8 @@ impl Runner<'_> {
 
     /// The evaluator of the field that feeds `source`, and the bounds and reach extraction needs.
     /// `live`: Surface Measure nodes measure as they are read (the field that bakes their grids) instead of reading one.
-    fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool, live: bool) -> Result<FieldSource, String> {
+    /// `cached`: nodes with their cache on read it from a grid (the field view only; runs always read the real field).
+    fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool, live: bool, cached: bool) -> Result<FieldSource, String> {
         // The cone of the source with an output node on it: that is all the compiler looks at.
         let mut g = lowered.clone();
         g.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal));
@@ -488,20 +516,25 @@ impl Runner<'_> {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
         }
         let compile_started = std::time::Instant::now();
-        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes, !live)?;
+        let grid_nodes: std::collections::BTreeSet<NodeId> = if cached {
+            original.nodes.iter().filter(|(id, n)| n.cache.is_some() && !n.muted && g.nodes.contains_key(id) && mesh_cacheable(original, **id).is_ok()).map(|(id, _)| *id).collect()
+        } else {
+            Default::default()
+        };
+        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes, !live, &grid_nodes)?;
         // Scatter on Surface: the copies are placed once here, so the shader looks them up instead of stepping onto the
         // surface for every sample. The surface and the mask get evaluators of their own.
         for (id, slot) in ev.surface_scatters() {
             let NodeKind::ScatterSurface(p) = &g.nodes[&id].kind else { continue };
             let Some(src) = g.input_from(id, 0) else { continue };
             let started = std::time::Instant::now();
-            let surface = self.field(original, lowered, src, false, false)?;
+            let surface = self.field(original, lowered, src, false, false, false)?;
             if surface.lo == surface.hi {
                 (self.log)("Scatter on Surface: the surface has no bounds (no Load Mesh or Load SDF), so copies are placed live (slow)");
                 continue;
             }
             let mask = match g.input_from(id, 2) {
-                Some(m) => Some(self.field(original, lowered, m, false, false)?),
+                Some(m) => Some(self.field(original, lowered, m, false, false, false)?),
                 None => None,
             };
             let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
@@ -561,49 +594,122 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let lift = (scatters.iter().map(|p| p.reach()).fold(0.0, f32::max), scatters.iter().filter(|p| p.subtract).map(|p| p.reach()).fold(0.0, f32::max));
         let reach = reach.min(2.0 * radius);
         // Surface Measure: measured once on a grid over the field's box and the reach around it, then read from the grid. A
-        // field that measures live gives each component in turn (its Dot with a unit vector, set between passes).
-        for (id, slot) in ev.measures.clone() {
-            if lo == hi {
-                return Err("Surface Measure needs a Load Mesh or Load SDF in its field, to know where to measure".into());
-            }
-            let started = std::time::Instant::now();
-            let mut probe = lowered.clone();
-            let combine = probe.add(NodeKind::Combine { vals: [0.0; 3] }, [0.0; 2]);
-            for k in 0..3 {
-                probe.connect_from(id, k, combine, k);
-            }
-            let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
-            let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
-            probe.connect(combine, dot, 0);
-            probe.connect(pick, dot, 1);
-            let mut measured = self.field(original, &probe, (dot, 0), false, true)?;
-            let pick_slot = measured.ev.slots[&pick];
-            let origin = [0, 1, 2].map(|a| lo[a] - reach);
-            let extent = [0, 1, 2].map(|a| hi[a] - lo[a] + 2.0 * reach);
-            let cell = (extent.iter().map(|e| e.max(1e-6)).product::<f32>() / MEASURE_POINTS).cbrt();
+        // field that measures live gives each component in turn (its Dot with a unit vector, set between passes). The grid
+        // is kept while the measured field stays the same, so an edit downstream does not measure again (the grid keeps
+        // the box it was made with; past it, reads clamp to its edge).
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let grid_box = |points: f32, pad: f32| {
+            let origin = [0, 1, 2].map(|a| lo[a] - pad);
+            let extent = [0, 1, 2].map(|a| hi[a] - lo[a] + 2.0 * pad);
+            let cell = (extent.iter().map(|e| e.max(1e-6)).product::<f32>() / points).cbrt();
             let dims = extent.map(|e| ((e / cell).ceil() as usize + 1).max(2));
             let pts: Vec<[f32; 3]> = (0..dims[2])
                 .flat_map(|z| (0..dims[1]).flat_map(move |y| (0..dims[0]).map(move |x| [origin[0] + x as f32 * cell, origin[1] + y as f32 * cell, origin[2] + z as f32 * cell])))
                 .collect();
-            // Curvature over at least a cell and a half, so its edges are wider than the grid's cells.
-            let sm_slot = measured.ev.slots[&id];
-            measured.ev.set_params(sm_slot + 6, &[1.5 * cell]);
-            let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
-            let mut values = vec![0.0; pts.len() * 3];
-            for k in 0..3 {
-                let mut unit = [0.0; 3];
-                unit[k] = 1.0;
-                measured.ev.set_params(pick_slot, &unit);
-                for (i, v) in measured.ev.distances(d, &pts).into_iter().enumerate() {
-                    values[i * 3 + k] = v;
+            (origin, cell, dims, pts)
+        };
+        for (id, slot) in ev.measures.clone() {
+            if lo == hi {
+                return Err("Surface Measure needs a Load Mesh or Load SDF in its field, to know where to measure".into());
+            }
+            let key = self.cone_key(lowered, id, 0);
+            if !self.cache.grids.contains_key(&key) {
+                let started = std::time::Instant::now();
+                let mut probe = lowered.clone();
+                let combine = probe.add(NodeKind::Combine { vals: [0.0; 3] }, [0.0; 2]);
+                for k in 0..3 {
+                    probe.connect_from(id, k, combine, k);
                 }
+                let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
+                let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+                probe.connect(combine, dot, 0);
+                probe.connect(pick, dot, 1);
+                let mut measured = self.field(original, &probe, (dot, 0), false, true, false)?;
+                let pick_slot = measured.ev.slots[&pick];
+                let (origin, cell, dims, pts) = grid_box(MEASURE_POINTS, reach);
+                // Curvature over at least a cell and a half, so its edges are wider than the grid's cells.
+                let sm_slot = measured.ev.slots[&id];
+                measured.ev.set_params(sm_slot + 6, &[1.5 * cell]);
+                let mut values = vec![0.0; pts.len() * 3];
+                for k in 0..3 {
+                    let mut unit = [0.0; 3];
+                    unit[k] = 1.0;
+                    measured.ev.set_params(pick_slot, &unit);
+                    for (i, v) in measured.ev.distances(d, &pts).into_iter().enumerate() {
+                        values[i * 3 + k] = v;
+                    }
+                }
+                (self.log)(&format!("Surface Measure: measured on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+                self.cache.grids.insert(key, std::sync::Arc::new(GridBake { origin, cell, dims, values }));
             }
-            if !ev.bake_measure(slot, origin, cell, dims, &values) {
-                return Err("Surface Measure: its grid is too large for the shader's parameters".into());
+            self.cache.grids_used.insert(key);
+            let b = self.cache.grids[&key].clone();
+            if !ev.bake_grid(slot + 1, b.origin, b.cell, b.dims, &b.values) {
+                return Err("Surface Measure: its grid does not fit in the shader's parameters (with the other grids)".into());
             }
-            (self.log)(&format!("Surface Measure: measured on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+        }
+        // Cached nodes (the field view): their value baked on a grid as Surface Measure's is, one number per point.
+        for (id, header) in ev.grids.clone() {
+            let key = self.cone_key(lowered, id, 1);
+            if !self.cache.grids.contains_key(&key) {
+                let started = std::time::Instant::now();
+                let real = self.field(original, lowered, (id, 0), false, false, false)?;
+                // Room for the edits after the cache to move the surface, which the reach does not count.
+                let (origin, cell, dims, pts) = grid_box(CACHE_POINTS, reach + 0.1 * radius);
+                let values = real.ev.distances(d, &pts);
+                (self.log)(&format!("cache: node {id} baked on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+                self.cache.grids.insert(key, std::sync::Arc::new(GridBake { origin, cell, dims, values }));
+            }
+            self.cache.grids_used.insert(key);
+            let b = self.cache.grids[&key].clone();
+            if !ev.bake_grid(header, b.origin, b.cell, b.dims, &b.values) {
+                return Err("the cached nodes' grids do not fit in the shader's parameters: switch some caches off".into());
+            }
         }
         Ok(FieldSource { ev, lo, hi, reach, land, lift, objects, _loaded: loaded })
+    }
+
+    /// What node `id`'s value depends on: its upstream nodes (kinds and mute, not where they sit), their wires, the seed,
+    /// and the files they read (`.sdf` reloads, mesh files' times). `tag` tells apart grids of one node (a Surface
+    /// Measure's three numbers, a cache's one).
+    fn cone_key(&self, g: &Graph, id: NodeId, tag: u8) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut cone = std::collections::BTreeSet::new();
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if g.nodes.contains_key(&n) && cone.insert(n) {
+                stack.extend(g.edges.iter().filter(|e| e.to == n).map(|e| e.from));
+            }
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (tag, id, self.seed).hash(&mut h);
+        let mut sdfs = Vec::new();
+        for n in &cone {
+            let node = &g.nodes[n];
+            (n, serde_json::to_string(&node.kind).unwrap_or_default(), node.muted).hash(&mut h);
+            match &node.kind {
+                NodeKind::LoadSdf(p) => sdfs.push(p.file.clone()),
+                NodeKind::ScatterSurface(p) => sdfs.push(p.file.clone()),
+                NodeKind::LoadMesh(p) => std::fs::metadata(self.resolve(&p.path)).and_then(|m| m.modified()).ok().hash(&mut h),
+                _ => {}
+            }
+        }
+        for e in g.edges.iter().filter(|e| cone.contains(&e.to)) {
+            (e.from, e.from_port, e.to, e.port).hash(&mut h);
+        }
+        crate::sdf_node::stamp(sdfs.iter().map(|s| s.as_str())).hash(&mut h);
+        h.finish()
+    }
+
+    /// Starts a build that keeps only the grids it uses (`end_grids`).
+    fn begin_grids(&mut self) {
+        self.cache.grids_used.clear();
+    }
+
+    /// Drops the baked grids the build did not use (each is tens of MB).
+    fn end_grids(&mut self) {
+        let used = std::mem::take(&mut self.cache.grids_used);
+        self.cache.grids.retain(|k, _| used.contains(k));
     }
 
     fn output_path(&self, o: &OutParams, suffix: &str, ext: &str) -> PathBuf {
@@ -640,12 +746,14 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
         let mut fields: Fields = BTreeMap::new();
-        let field = self.field_for(graph, &lowered, src, true, &mut fields)?;
+        self.begin_grids();
+        let field = self.field_for(graph, &lowered, src, true, true, &mut fields)?;
         let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
             // A tint that cannot be built (a node that is not a field) leaves the view untinted rather than broken.
-            Some(id) => self.field_for(graph, &lowered, (id, 0), false, &mut fields).ok(),
+            Some(id) => self.field_for(graph, &lowered, (id, 0), false, true, &mut fields).ok(),
             None => None,
         };
+        self.end_grids();
         Ok(FieldView(field, tint))
     }
 
@@ -664,7 +772,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let mut memo = BTreeMap::new();
         let mut fields: Fields = BTreeMap::new();
-        match self.value(graph, &lowered, at, &mut memo, &mut fields)? {
+        self.begin_grids();
+        let value = self.value(graph, &lowered, at, &mut memo, &mut fields)?;
+        self.end_grids();
+        match value {
             Value::Mesh(m) => Ok(m),
             _ => Err("no Remesh node found upstream of the Mesh output".into()),
         }
@@ -722,6 +833,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let mut memo: BTreeMap<NodeId, Value> = BTreeMap::new();
         let mut fields: Fields = BTreeMap::new();
         let mut written = Vec::new();
+        self.begin_grids();
         for out in outputs {
             let Some((src, port)) = graph.input_from(out, 0) else { return Err(format!("output node {out} has nothing connected")) };
             let value = self.value(graph, &lowered, src, &mut memo, &mut fields)?;
@@ -749,14 +861,15 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 _ => return Err(format!("output node {out} needs an image from a Bake node")),
             }
         }
+        self.end_grids();
         Ok(written)
     }
 
-    fn field_for(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), require_mesh: bool, fields: &mut Fields) -> Result<std::rc::Rc<FieldSource>, String> {
+    fn field_for(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), require_mesh: bool, cached: bool, fields: &mut Fields) -> Result<std::rc::Rc<FieldSource>, String> {
         if let Some(f) = fields.get(&(src.0, src.1, require_mesh)) {
             return Ok(f.clone());
         }
-        let f = std::rc::Rc::new(self.field(original, lowered, src, require_mesh, false)?);
+        let f = std::rc::Rc::new(self.field(original, lowered, src, require_mesh, false, cached)?);
         fields.insert((src.0, src.1, require_mesh), f.clone());
         Ok(f)
     }
@@ -781,7 +894,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let input = |port: usize| original.input_from(id, port).ok_or_else(|| format!("node {id} has input {} unconnected", port + 1));
         let v = match &node.kind {
             NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail } => {
-                let field = self.field_for(original, lowered, input(0)?, true, fields)?;
+                let field = self.field_for(original, lowered, input(0)?, true, false, fields)?;
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.
                 let mut triangles = *triangles;
                 if let (true, None) = (*auto_detail, &field.land) {
@@ -859,12 +972,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let (mesh_src, _) = input(0)?;
                 let field_src = input(1)?;
                 let Value::Uv(uv) = self.value(original, lowered, mesh_src, memo, fields)? else { return Err(format!("node {id} (Bake) needs a mesh with UVs: put Auto UVs before it")) };
-                let field = self.field_for(original, lowered, field_src, true, fields)?;
+                let field = self.field_for(original, lowered, field_src, true, false, fields)?;
                 // Custom maps: the fields wired into the extra inputs.
                 let mut custom_fields = Vec::new();
                 for j in 0..settings.custom.len() {
                     let src = input(2 + j)?;
-                    custom_fields.push(self.field_for(original, lowered, src, false, fields)?);
+                    custom_fields.push(self.field_for(original, lowered, src, false, false, fields)?);
                 }
                 (self.log)("baking");
                 let (lo, hi) = (field.lo, field.hi);
@@ -1142,5 +1255,62 @@ mod tint_tests {
             assert!(gr > 0.1 && r < 0.02 && b < 0.02, "0.5 is green: {:?}", tinted[i]);
         }
         assert!((0..plain.len()).filter(|i| !hits.contains(i)).all(|i| tinted[i] == plain[i]), "the background is untouched");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A ball mesh, cached, with a downstream Subtract: the field view reads the cache, close to the real field; an edit
+    /// downstream does not bake it again; runs never read it.
+    #[test]
+    fn a_cached_node_is_baked_once_and_only_for_the_view() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("noiser-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ball = crate::mesh::shapes::icosphere(1.0, 3);
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
+        let grow = g.add(NodeKind::Math { op: crate::graph::MathOp::Subtract, a: 0.0, b: 0.05, c: 0.0 }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect(mesh, grow, 0);
+        g.connect(grow, remesh, 0);
+        g.connect(remesh, out, 0);
+        g.nodes.get_mut(&mesh).unwrap().cache = Some(0);
+        let pts: Vec<[f32; 3]> = (0..200).map(|i| {
+            let t = i as f32 * 0.37;
+            let r = 0.6 + 0.9 * ((i * 7 % 13) as f32 / 13.0);
+            [r * t.cos() * (0.3 * t).sin(), r * (0.3 * t).cos(), r * t.sin() * (0.3 * t).sin()]
+        }).collect();
+        let d = crate::meshexport::Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let mut cache = MeshCache::default();
+        let mut lines: Vec<String> = Vec::new();
+        let (cached, real, runs_grids);
+        {
+            let mut log = |m: &str| lines.push(m.to_string());
+            let mut runner = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() };
+            cached = runner.tinted_view(&g, None).unwrap().0.ev.distances(d, &pts);
+            if let NodeKind::Math { b, .. } = &mut g.nodes.get_mut(&grow).unwrap().kind {
+                *b = 0.1;
+            }
+            let again = runner.tinted_view(&g, None).unwrap().0.ev.distances(d, &pts);
+            for (a, b) in cached.iter().zip(&again) {
+                assert!((a - 0.05 - b).abs() < 1e-5, "the edit downstream shows: {a} then {b}");
+            }
+            let lowered = lowered_mesh(&g, &dir).unwrap();
+            let run_field = runner.field(&g, &lowered, (grow, 0), true, false, false).unwrap();
+            runs_grids = run_field.ev.grids.len();
+            real = run_field.ev.distances(d, &pts);
+        }
+        assert_eq!(lines.iter().filter(|l| l.starts_with("cache: node")).count(), 1, "baked once: {lines:?}");
+        assert_eq!(runs_grids, 0, "a run reads the real field");
+        // The real field had b = 0.1, the first view 0.05.
+        // Inside the box (to 1.15) and near the surface the grid is close; further out it stays above the surface.
+        let worst = pts.iter().zip(cached.iter().zip(&real)).filter(|(p, _)| p.iter().all(|c| c.abs() < 1.1)).map(|(_, (c, r))| (c - 0.05 - r).abs()).fold(0.0, f32::max);
+        assert!(cached.iter().zip(&real).all(|(c, r)| c - 0.05 >= r - 0.01), "outside the box the cache never reads below the field");
+        assert!(worst < 0.01, "the cached view is close to the real field: off by up to {worst}");
     }
 }
