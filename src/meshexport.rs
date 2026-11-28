@@ -231,6 +231,9 @@ pub struct MeshEvaluator {
     /// and the (origin, voxel, centre, scale) of all four.
     extra: Vec<wgpu::TextureView>,
     info: wgpu::Buffer,
+    /// The parameters as uploaded, and where each Scatter on Surface node's start (see `set_scatter_table`).
+    params_cpu: Vec<f32>,
+    surface_scatters: Vec<(crate::graph::NodeId, usize)>,
 }
 
 /// A mesh baked as a distance grid, as a mesh graph's Load Mesh node uses it.
@@ -387,7 +390,9 @@ impl MeshEvaluator {
         let mut views = meshes.into_iter().map(|m| (m.view, m.origin, m.voxel));
         let (first, origin, voxel) = views.next().unwrap();
         let extra = views.map(|(v, _, _)| v).collect();
-        Ok(Self::build(device, queue, &src, &c.params, seed, first, origin, voxel, ([0.0; 3], [0.0; 3]), extra, info))
+        let mut ev = Self::build(device, queue, &src, &c.params, seed, first, origin, voxel, ([0.0; 3], [0.0; 3]), extra, info);
+        ev.surface_scatters = c.surface_scatters;
+        Ok(ev)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -485,7 +490,32 @@ impl MeshEvaluator {
             mesh_bounds: bounds,
             extra,
             info: init(bytemuck::cast_slice(&info), wgpu::BufferUsages::UNIFORM),
+            params_cpu: params.to_vec(),
+            surface_scatters: Vec::new(),
         }
+    }
+
+    /// The Scatter on Surface nodes of the graph and where their parameters start.
+    pub fn surface_scatters(&self) -> Vec<(crate::graph::NodeId, usize)> {
+        self.surface_scatters.clone()
+    }
+
+    /// Hands the shader the copies a Scatter on Surface node placed before the run: they are appended to the parameters,
+    /// and the node's last eight parameters say where. False when the parameters would grow past what an f32 index reaches.
+    pub fn set_scatter_table(&mut self, slot: usize, t: &crate::scatter_surface::Table) -> bool {
+        use wgpu::util::DeviceExt;
+        let index_at = self.params_cpu.len();
+        let copies_at = index_at + t.index.len();
+        if copies_at + t.copies.len() * 8 >= 1 << 24 {
+            return false;
+        }
+        let table = crate::scatter_surface::SLOTS - 8;
+        self.params_cpu.extend_from_slice(&t.index);
+        self.params_cpu.extend(t.copies.iter().flatten());
+        let at = [index_at as f32, copies_at as f32, t.origin[0] as f32, t.origin[1] as f32, t.origin[2] as f32, t.dims[0] as f32, t.dims[1] as f32, t.dims[2] as f32];
+        self.params_cpu[slot + table..slot + table + 8].copy_from_slice(&at);
+        self.params = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&self.params_cpu), usage: wgpu::BufferUsages::STORAGE });
+        true
     }
 
     /// The field at layers `z0..z0 + count` of the grid: `nx * ny` values per layer, x fastest.

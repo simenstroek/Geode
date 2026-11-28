@@ -45,6 +45,9 @@ pub struct Compiled {
     /// Where each Map node's two parameters sit in `params`, and the map it reads: the evaluator writes the map's
     /// offset (in units of `terrain_maps::ALIGN` from `MASK_BASE`) and side there once the maps are packed.
     pub map_params: Vec<(usize, String)>,
+    /// Each Scatter on Surface node and where its parameters start in `params`: copies placed before a run are written
+    /// there (`scatter_surface::place`).
+    pub surface_scatters: Vec<(NodeId, usize)>,
 }
 
 /// Samples along a painted mask's side (other terrain maps have sides of their own).
@@ -313,7 +316,8 @@ fn sdf{id}_top(q: vec2f, off: vec3f, s: f32, c: vec3f, zhi: f32, zlo: f32) -> f3
         }
     }
     wgsl += &cg.out;
-    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params })
+    let surface_scatters = cg.sdf_used.iter().filter(|id| matches!(g.nodes[id].kind, NodeKind::ScatterSurface(_))).map(|id| (*id, cg.slots[id])).collect();
+    Ok(Compiled { wgsl, params, mesh_slots, masks: mask_names, map_params, surface_scatters })
 }
 
 /// Body of a function returning the normalized tetrahedral gradient (IQ) of the float field `sample(q)`.

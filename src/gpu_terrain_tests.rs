@@ -700,3 +700,31 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
     assert!((1500..2800).contains(&plain), "a sphere keeps about the count: {plain}");
     assert!(rough > plain * 3 / 2, "a bumpy shape gets more: {rough} against {plain}");
 }
+
+/// Times one 400 x 400 frame of a mesh graph's field view (the viewport's ray-marched picture): `NOISER_TIME_GRAPH=path
+/// cargo test --release time_the_field_view -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn time_the_field_view() {
+    let Ok(path) = std::env::var("NOISER_TIME_GRAPH") else { return eprintln!("set NOISER_TIME_GRAPH") };
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let path = std::path::PathBuf::from(path);
+    let g = crate::graph::Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut cache = MeshCache::default();
+    let mut log = |s: &str| eprintln!("{s}");
+    let started = std::time::Instant::now();
+    let base = path.parent().unwrap().to_path_buf();
+    let view = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base, seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() }.field_view(&g).unwrap();
+    eprintln!("field view ready in {:.1} s", started.elapsed().as_secs_f32());
+    let (lo, hi) = view.bounds();
+    let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
+    let n = 400u32;
+    let step = size * 1.2 / n as f32;
+    let c = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5);
+    let cam = crate::meshexport::MarchCamera { origin: [c[0] - step * n as f32 * 0.5, lo[1] - size, c[2] - step * n as f32 * 0.5], step_x: [step, 0.0, 0.0], step_y: [0.0, 0.0, step], direction: [0.0, 1.0, 0.0], light: [0.3, -0.4, 0.86], t_max: 4.0 * size, hit: size * 1e-4, gradient_step: size * 1e-3, clip: None };
+    for k in 0..3 {
+        let t = std::time::Instant::now();
+        let px = view.march(&cam, n, n);
+        eprintln!("frame {k}: {:.2} s, {} pixels hit", t.elapsed().as_secs_f32(), px.iter().filter(|p| p[3] > 0.5).count());
+    }
+}

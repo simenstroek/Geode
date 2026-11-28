@@ -46,7 +46,7 @@ impl Default for ScatterSurfaceParams {
 }
 
 /// How many shader parameters the node uses (see `shader_params`).
-pub const SLOTS: usize = 20;
+pub const SLOTS: usize = 28;
 
 impl ScatterSurfaceParams {
     pub fn shader_params(&self) -> [f32; SLOTS] {
@@ -74,6 +74,16 @@ impl ScatterSurfaceParams {
             27.0,
             // Four rounds of five surface readings (three steps onto the surface, then its value and normal there).
             20.0,
+            // The copies placed before the run (`place`): where the cell index and the copies start in the parameters, the
+            // first cell and the index's size. 0: none, the shader places them itself (`MeshEvaluator::set_scatter_table`).
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ]
     }
 
@@ -91,8 +101,10 @@ pub fn wgsl(id: u32, slot: usize, surf: &str, mask: &str, eps: f32) -> String {
     let (seed, cell, density, size_lo, size_hi, jitter, align, spin, by_mask, sink, blend, subtract, roughen, inv) =
         (p(0), p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10), p(11), p(12), p(13));
     let (cx, cy, cz, half, cells, steps) = (p(14), p(15), p(16), p(17), p(18), p(19));
+    let (table, entries, ox, oy, oz, dx, dy, dz) = (p(20), p(21), p(22), p(23), p(24), p(25), p(26), p(27));
     format!(
         "
+struct SSurf{id} {{ q: vec3f, n: vec3f, size: f32, spin: f32 }}
 fn ssurf{id}_smin(a: f32, b: f32, k: f32) -> f32 {{
     if (k <= 0.0) {{ return min(a, b); }}
     let h = max(k - abs(a - b), 0.0) / k;
@@ -117,6 +129,41 @@ fn ssurf{id}_one(p: vec3f, q: vec3f, n: vec3f, size: f32, spin: f32) -> f32 {{
     let local = vec3f(dot(rel, t), dot(rel, b), dot(rel, up));
     return sdf{id}_at(centre + local, centre, sc, vec3f({cx}, {cy}, {cz}));
 }}
+// The copy cell `id3` holds, placed live: a random point of the cell stepped onto the surface (size 0: none).
+fn ssurf{id}_place(id3: vec3i, seed: u32, cell: f32) -> SSurf{id} {{
+    var none = SSurf{id}(vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0, 0.0);
+    let r = hash01(id3, seed);
+    if (r.x > {density}) {{ return none; }}
+    let r2 = hash01(id3, seed + 1u);
+    // Rounds of five readings (the value, then a tetrahedron round it for the gradient), each round a Newton step onto
+    // the surface. The surface is read at this one place: the shader compiler copies a shape's interpreter into every
+    // call, and with a call per step the compile took minutes.
+    var q = (vec3f(id3) + vec3f(0.5) + (r2 - vec3f(0.5)) * {jitter}) * cell;
+    var d = 0.0;
+    var g = vec3f(0.0);
+    let steps = i32({steps});
+    for (var j = 0; j < steps; j++) {{
+        let s = j % 5;
+        let o = tetra(u32(max(s - 1, 0)));
+        let v = {surf}(select(q + o * {eps:e}, q, s == 0));
+        if (s == 0) {{
+            d = v;
+            g = vec3f(0.0);
+            // The start is in the cell, so further than its diagonal the surface does not pass through it.
+            if (j == 0 && abs(v) > 1.74 * cell) {{ return none; }}
+        }} else {{
+            g += o * v;
+        }}
+        if (s == 4 && j < steps - 1) {{ q -= d * safe_normalize(g); }}
+    }}
+    if (abs(d) > 0.02 * cell || any(vec3i(floor(q / cell)) != id3)) {{ return none; }}
+    let m = clamp({mask}(q), 0.0, 1.0);
+    let r3 = hash01(id3, seed + 2u);
+    if (r3.x >= m) {{ return none; }}
+    var size = mix({size_lo}, {size_hi}, r3.y);
+    if ({by_mask} > 0.5) {{ size = size * m; }}
+    return SSurf{id}(q, safe_normalize(g), size, r3.z);
+}}
 fn ssurf{id}(p: vec3f, base: f32, displace: f32) -> f32 {{
     // A copy is never further from the surface than this, so further out the surface alone decides (the result stays a
     // lower bound of the distance, which keeps ray marching safe).
@@ -129,41 +176,24 @@ fn ssurf{id}(p: vec3f, base: f32, displace: f32) -> f32 {{
     let cell = {cell};
     let c0 = vec3i(floor(p / cell));
     let cells = i32({cells});
+    let org = vec3i(i32({ox}), i32({oy}), i32({oz}));
+    let dims = vec3i(i32({dx}), i32({dy}), i32({dz}));
     var near = 1.0e6;
     for (var k = 0; k < cells; k++) {{
         let id3 = c0 + vec3i(k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1);
-        let r = hash01(id3, seed);
-        if (r.x > {density}) {{ continue; }}
-        let r2 = hash01(id3, seed + 1u);
-        // Rounds of five readings (the value, then a tetrahedron round it for the gradient), each round a Newton step onto
-        // the surface. The surface is read at this one place: the shader compiler copies a shape's interpreter into every
-        // call, and with a call per step the compile took minutes.
-        var q = (vec3f(id3) + vec3f(0.5) + (r2 - vec3f(0.5)) * {jitter}) * cell;
-        var d = 0.0;
-        var g = vec3f(0.0);
-        var off = false;
-        let steps = i32({steps});
-        for (var j = 0; j < steps; j++) {{
-            let s = j % 5;
-            let o = tetra(u32(max(s - 1, 0)));
-            let v = {surf}(select(q + o * {eps:e}, q, s == 0));
-            if (s == 0) {{
-                d = v;
-                g = vec3f(0.0);
-                // The start is in the cell, so further than its diagonal the surface does not pass through it.
-                if (j == 0 && abs(v) > 1.74 * cell) {{ off = true; break; }}
-            }} else {{
-                g += o * v;
-            }}
-            if (s == 4 && j < steps - 1) {{ q -= d * safe_normalize(g); }}
+        var c = SSurf{id}(vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0, 0.0);
+        if ({table} > 0.5) {{
+            // Copies placed before the run: a cell index (0: empty, else 1 + the copy) and eight numbers per copy.
+            let rel = id3 - org;
+            if (any(rel < vec3i(0)) || any(rel >= dims)) {{ continue; }}
+            let e = u32(P[u32({table}) + u32(rel.x + dims.x * (rel.y + dims.y * rel.z))]);
+            if (e == 0u) {{ continue; }}
+            let b = u32({entries}) + (e - 1u) * 8u;
+            c = SSurf{id}(vec3f(P[b], P[b + 1u], P[b + 2u]), vec3f(P[b + 3u], P[b + 4u], P[b + 5u]), P[b + 6u], P[b + 7u]);
+        }} else {{
+            c = ssurf{id}_place(id3, seed, cell);
         }}
-        if (off || abs(d) > 0.02 * cell || any(vec3i(floor(q / cell)) != id3)) {{ continue; }}
-        let m = clamp({mask}(q), 0.0, 1.0);
-        let r3 = hash01(id3, seed + 2u);
-        if (r3.x >= m) {{ continue; }}
-        var size = mix({size_lo}, {size_hi}, r3.y);
-        if ({by_mask} > 0.5) {{ size = size * m; }}
-        near = min(near, ssurf{id}_one(p, q, safe_normalize(g), size, r3.z));
+        if (c.size > 0.0) {{ near = min(near, ssurf{id}_one(p, c.q, c.n, c.size, c.spin)); }}
     }}
     let shapes = near + displace * {roughen};
     if ({subtract} > 0.5) {{ return -ssurf{id}_smin(-base, shapes, {blend}); }}
@@ -171,6 +201,103 @@ fn ssurf{id}(p: vec3f, base: f32, displace: f32) -> f32 {{
 }}
 "
     )
+}
+
+/// The shader's `hash01` (pcg3d): three numbers in [0, 1] for a cell, the same on the CPU as on the GPU.
+fn hash01(c: [i32; 3], seed: u32) -> [f32; 3] {
+    let mut v = [(c[0] as u32).wrapping_add(seed.wrapping_mul(0x9E37_79B9)), c[1] as u32, c[2] as u32].map(|x| x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+    let mix = |v: &mut [u32; 3]| {
+        v[0] = v[0].wrapping_add(v[1].wrapping_mul(v[2]));
+        v[1] = v[1].wrapping_add(v[2].wrapping_mul(v[0]));
+        v[2] = v[2].wrapping_add(v[0].wrapping_mul(v[1]));
+    };
+    mix(&mut v);
+    for x in &mut v {
+        *x ^= *x >> 16;
+    }
+    mix(&mut v);
+    v.map(|x| x as f32 / 4_294_967_295.0)
+}
+
+/// Copies placed before a run, as the shader reads them: a cell index over the cells `origin .. origin + dims` (0 empty,
+/// else 1 + the copy), and per copy its surface point, normal, size and spin.
+pub struct Table {
+    pub origin: [i32; 3],
+    pub dims: [usize; 3],
+    pub index: Vec<f32>,
+    pub copies: Vec<[f32; 8]>,
+}
+
+/// More cells than this and the copies are placed live in the shader instead (the index would be too big).
+const MAX_CELLS: usize = 4 << 20;
+
+/// Places the copies once, as the shader's `ssurf{id}_place` would, over the cells of the box `lo..hi`. `surface` gives
+/// (distance, gradient) at points, `mask` the mask's value; both are batches on the GPU. None when the box holds too many
+/// cells.
+pub fn place(p: &ScatterSurfaceParams, lo: [f32; 3], hi: [f32; 3], surface: &mut dyn FnMut(&[[f32; 3]]) -> Vec<[f32; 4]>, mask: Option<&mut dyn FnMut(&[[f32; 3]]) -> Vec<[f32; 4]>>) -> Option<Table> {
+    let [seed, cell, density, size_lo, size_hi, jitter, _, _, by_mask, ..] = p.shader_params();
+    let seed = seed as u32;
+    let origin = [0, 1, 2].map(|a| (lo[a] / cell).floor() as i32 - 1);
+    let dims = [0, 1, 2].map(|a| ((hi[a] / cell).floor() as i32 + 1 - origin[a] + 1).max(1) as usize);
+    let total = dims.iter().product::<usize>();
+    if total > MAX_CELLS {
+        return None;
+    }
+    // The cells that roll a copy, and their starting points.
+    let mut cells: Vec<[i32; 3]> = Vec::new();
+    let mut q: Vec<[f32; 3]> = Vec::new();
+    for z in 0..dims[2] {
+        for y in 0..dims[1] {
+            for x in 0..dims[0] {
+                let id = [origin[0] + x as i32, origin[1] + y as i32, origin[2] + z as i32];
+                if hash01(id, seed)[0] > density {
+                    continue;
+                }
+                let r2 = hash01(id, seed.wrapping_add(1));
+                cells.push(id);
+                q.push([0, 1, 2].map(|a| (id[a] as f32 + 0.5 + (r2[a] - 0.5) * jitter) * cell));
+            }
+        }
+    }
+    // Three Newton steps onto the surface, then its value and normal there; cells the surface misses drop out first.
+    let mut at = surface(&q);
+    let keep: Vec<usize> = (0..q.len()).filter(|&i| at[i][0].abs() <= 1.74 * cell).collect();
+    cells = keep.iter().map(|&i| cells[i]).collect();
+    q = keep.iter().map(|&i| q[i]).collect();
+    at = keep.iter().map(|&i| at[i]).collect();
+    let unit = |g: [f32; 4]| {
+        let l = (g[1] * g[1] + g[2] * g[2] + g[3] * g[3]).sqrt().max(1e-20);
+        [g[1] / l, g[2] / l, g[3] / l]
+    };
+    for _ in 0..3 {
+        for (qi, a) in q.iter_mut().zip(&at) {
+            let n = unit(*a);
+            *qi = [0, 1, 2].map(|k| qi[k] - a[0] * n[k]);
+        }
+        at = surface(&q);
+    }
+    let landed: Vec<usize> = (0..q.len()).filter(|&i| at[i][0].abs() <= 0.02 * cell && (0..3).all(|a| (q[i][a] / cell).floor() as i32 == cells[i][a])).collect();
+    let landed_q: Vec<[f32; 3]> = landed.iter().map(|&i| q[i]).collect();
+    let m: Vec<f32> = match mask {
+        Some(mask) => mask(&landed_q).iter().map(|v| v[0].clamp(0.0, 1.0)).collect(),
+        None => vec![1.0; landed.len()],
+    };
+    let mut table = Table { origin, dims, index: vec![0.0; total], copies: Vec::new() };
+    for (k, &i) in landed.iter().enumerate() {
+        let r3 = hash01(cells[i], seed.wrapping_add(2));
+        if r3[0] >= m[k] {
+            continue;
+        }
+        let mut size = size_lo + (size_hi - size_lo) * r3[1];
+        if by_mask > 0.5 {
+            size *= m[k];
+        }
+        let n = unit(at[i]);
+        let rel = [0, 1, 2].map(|a| (cells[i][a] - origin[a]) as usize);
+        table.copies.push([q[i][0], q[i][1], q[i][2], n[0], n[1], n[2], size, r3[2]]);
+        table.index[rel[0] + dims[0] * (rel[1] + dims[1] * rel[2])] = table.copies.len() as f32;
+    }
+    Some(table)
 }
 
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterSurfaceParams) {
@@ -228,16 +355,14 @@ mod tests {
 
     /// Barnacles on the top of a ball: copies stand on the surface where the mask (made of nodes: the ball's Normal, its Z,
     /// greater than 0.5) lets them, and nowhere else.
-    #[test]
-    fn copies_stand_on_the_surface_only_where_the_mask_lets_them() {
-        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface.sdf");
+    /// The ball with copies on its top (see the test below): the graph, the ball node and the mask node.
+    fn barnacled_ball(sdf: &str) -> (Graph, crate::graph::NodeId, crate::graph::NodeId) {
         let mut g = Graph::default();
-        let rock = g.add(NodeKind::LoadSdf(crate::sdf_node::LoadSdfParams { file: sdf.clone(), size: 1.0, offset: [0.0; 3], ..Default::default() }), [0.0; 2]);
+        let rock = g.add(NodeKind::LoadSdf(crate::sdf_node::LoadSdfParams { file: sdf.to_string(), size: 1.0, offset: [0.0; 3], ..Default::default() }), [0.0; 2]);
         let normal = g.add(NodeKind::Normal { flip: false }, [0.0; 2]);
         let split = g.add(NodeKind::Separate, [0.0; 2]);
         let top = g.add(NodeKind::Math { op: MathOp::Greater, a: 0.0, b: 0.5, c: 0.0 }, [0.0; 2]);
-        let params = ScatterSurfaceParams { file: sdf, cell: 0.15, density: 1.0, size: [0.08, 0.08], sink: 0.0, blend: 0.0, ..Default::default() };
+        let params = ScatterSurfaceParams { file: sdf.to_string(), cell: 0.15, density: 1.0, size: [0.08, 0.08], sink: 0.0, blend: 0.0, ..Default::default() };
         let scatter = g.add(NodeKind::ScatterSurface(params), [0.0; 2]);
         let out = g.add(NodeKind::OutDensity, [0.0; 2]);
         g.connect(rock, normal, 0);
@@ -246,6 +371,14 @@ mod tests {
         g.connect(rock, scatter, 0);
         g.connect(top, scatter, 2);
         g.connect(scatter, out, 0);
+        (g, rock, top)
+    }
+
+    #[test]
+    fn copies_stand_on_the_surface_only_where_the_mask_lets_them() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface.sdf");
+        let (g, _, _) = barnacled_ball(&sdf);
         // Points 0.04 above the ball (radius 0.5), the middle height of a copy 0.08 across standing on it.
         let n = 3000;
         let dirs: Vec<[f32; 3]> = (0..n).map(|i| {
@@ -264,5 +397,42 @@ mod tests {
         // Away from the copies the field is the ball's.
         let far = crate::gpu_tests::eval(&gpu, &g, &[[0.0, 0.0, -0.8], [0.0, 0.0, 0.0]]);
         assert!((far[0] - 0.3).abs() < 0.02 && (far[1] + 0.5).abs() < 0.02, "{far:?}");
+    }
+
+    /// Copies placed before the run (the CPU's hash and Newton steps, the shader reading the table) make the same field as
+    /// copies the shader places itself.
+    #[test]
+    fn placed_copies_match_the_copies_the_shader_places() {
+        use crate::meshexport::{Displace, MeshEvaluator};
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface_table.sdf");
+        let (g, rock, top) = barnacled_ball(&sdf);
+        let only = |src: crate::graph::NodeId| {
+            let mut h = g.clone();
+            h.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity));
+            let o = h.add(NodeKind::OutDensity, [0.0; 2]);
+            h.connect(src, o, 0);
+            MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &h, 0, Vec::new()).unwrap()
+        };
+        let (surface, mask) = (only(rock), only(top));
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let NodeKind::ScatterSurface(p) = &g.nodes.values().find(|n| matches!(n.kind, NodeKind::ScatterSurface(_))).unwrap().kind else { unreachable!() };
+        let table = place(p, [-0.6; 3], [0.6; 3], &mut |q| surface.points(d, q, 0.0015), Some(&mut |q| mask.points(d, q, 0.0015))).unwrap();
+        assert!(table.copies.len() > 10, "{} copies", table.copies.len());
+        let live = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
+        let mut placed = MeshEvaluator::new_graph(&gpu.device, &gpu.queue, &g, 0, Vec::new()).unwrap();
+        let (_, slot) = placed.surface_scatters()[0];
+        assert!(placed.set_scatter_table(slot, &table));
+        let pts: Vec<[f32; 3]> = (0..4000).map(|i| {
+            let z = 1.0 - 2.0 * (i as f32 + 0.5) / 4000.0;
+            let r = (1.0 - z * z).sqrt();
+            let a = i as f32 * 2.399_963;
+            [r * a.cos() * 0.54, r * a.sin() * 0.54, z * 0.54]
+        }).collect();
+        let (a, b) = (live.points(d, &pts, 0.001), placed.points(d, &pts, 0.001));
+        let differ = a.iter().zip(&b).filter(|(x, y)| (x[0] - y[0]).abs() > 2e-3).count();
+        let inside = b.iter().filter(|v| v[0] < 0.0).count();
+        assert!(inside > 30, "points inside copies: {inside}");
+        assert!(differ * 100 < pts.len(), "{differ} of {} points differ", pts.len());
     }
 }

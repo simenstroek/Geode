@@ -483,7 +483,32 @@ impl Runner<'_> {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
         }
         let compile_started = std::time::Instant::now();
-        let ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes)?;
+        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes)?;
+        // Scatter on Surface: the copies are placed once here, so the shader looks them up instead of stepping onto the
+        // surface for every sample. The surface and the mask get evaluators of their own.
+        for (id, slot) in ev.surface_scatters() {
+            let NodeKind::ScatterSurface(p) = &g.nodes[&id].kind else { continue };
+            let Some(src) = g.input_from(id, 0) else { continue };
+            let started = std::time::Instant::now();
+            let surface = self.field(original, lowered, src, false)?;
+            if surface.lo == surface.hi {
+                (self.log)("Scatter on Surface: the surface has no bounds (no Load Mesh or Load SDF), so copies are placed live (slow)");
+                continue;
+            }
+            let mask = match g.input_from(id, 2) {
+                Some(m) => Some(self.field(original, lowered, m, false)?),
+                None => None,
+            };
+            let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+            let eps = p.cell.max(1e-6) * 0.01;
+            let mut read_surface = |pts: &[[f32; 3]]| surface.ev.points(d, pts, eps);
+            let mut read_mask = |pts: &[[f32; 3]]| mask.as_ref().map_or_else(Vec::new, |m| m.ev.points(d, pts, eps));
+            let mask_fn: Option<&mut dyn FnMut(&[[f32; 3]]) -> Vec<[f32; 4]>> = if mask.is_some() { Some(&mut read_mask) } else { None };
+            match crate::scatter_surface::place(p, surface.lo, surface.hi, &mut read_surface, mask_fn) {
+                Some(t) if ev.set_scatter_table(slot, &t) => (self.log)(&format!("Scatter on Surface: {} copies placed in {:.1} s", t.copies.len(), started.elapsed().as_secs_f32())),
+                _ => (self.log)("Scatter on Surface: too many cells for the surface's box, so copies are placed live (slow); a bigger cell helps"),
+            }
+        }
         (self.log)(&format!("compiled the field in {:.1} s", compile_started.elapsed().as_secs_f32()));
 let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3], [0.0; 3]) } else { ([f32::MAX; 3], [f32::MIN; 3]) };
         for m in &loaded {
