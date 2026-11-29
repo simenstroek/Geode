@@ -2,6 +2,8 @@
 
     python tools/ml/export_weights.py weights CKPT OUT.nmlw --cell 1     (stage 2: 4 m -> 1 m; --cell 4 for stage 1)
     python tools/ml/export_weights.py fixtures CKPT OUT.nmlw --cell 1    (small inputs and flow.enhance's answers, fp32 on the CPU)
+    python tools/ml/export_weights.py gen CKPT OUT.nmlw --cell 4         (the whole-terrain generator, gen.py)
+    python tools/ml/export_weights.py gen-fixtures CKPT OUT.nmlw --cell 4
 
 File format: a little-endian u32 header length, the header (JSON: "meta" and "tensors", each tensor with its name, shape,
 dtype f16 or f32, and byte offset into the data), then the data, which starts on a 4-byte boundary.
@@ -31,7 +33,7 @@ def write(path, meta, tensors):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["weights", "fixtures"])
+    ap.add_argument("cmd", choices=["weights", "fixtures", "gen", "gen-fixtures"])
     ap.add_argument("ckpt")
     ap.add_argument("out")
     ap.add_argument("--cell", type=float, required=True, help="the cell size in metres the model was trained at (NOISER_ML_CELL)")
@@ -41,6 +43,8 @@ def main():
     import terrain_ml as T
 
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+    if a.cmd.startswith("gen"):
+        return gen_export(a, ck)
     meta = {"format": 1, "scale": ck["scale"], "res": flow.RES, "cell": a.cell, "factor": T.FACTOR, "tile": T.PATCH, "types": T.TYPES, "chs": list(ck.get("chs", (32, 64, 96, 128))),
             "mode": ck.get("mode", "4x"), "lam": bool(ck.get("lam", False))}
     if a.cmd == "weights":
@@ -89,6 +93,34 @@ def main():
                         ("xt", xt[0, 0].numpy(), "f32"), ("v", v[0, 0].numpy(), "f32"), ("r", r[0, 0].numpy(), "f32"),
                         ("zbm", zbm, "f32"), ("x0", x0, "f32"), ("out", out, "f32"), ("guided", guided, "f32")] + extra)
     print("wrote", a.out, os.path.getsize(a.out), "bytes; out range", float(out.min()), float(out.max()))
+
+
+def gen_export(a, ck):
+    """The generator: no input features, so no scale or residual size (1 for the loader); its cell is the training CELL."""
+    import gen
+    import terrain_ml as T
+
+    meta = {"format": 1, "scale": 1.0, "res": 1.0, "cell": a.cell, "factor": 1, "tile": T.PATCH, "types": T.TYPES, "chs": list(ck["chs"]), "mode": "gen", "lam": False, "game": gen.GAME}
+    if a.cmd == "gen":
+        write(a.out, meta, [(k, v.float().numpy(), "f16") for k, v in ck["ema"].items()])
+        print("wrote", a.out, os.path.getsize(a.out), "bytes")
+        return
+    net = gen.make_net(ck["chs"])
+    net.load_state_dict({k: v.half().float() for k, v in ck["ema"].items()})
+    net.eval()
+    rng = np.random.default_rng(5)
+    dem = T.load_tiles("E:/_NoiserML/lidar_4m", True)["alpine"][0][0]
+    h = (dem[200:328:2, 300:428:2] * gen.GAME).astype(np.float32)  # 64 x 64 cells of held-out terrain at game scale, 4 m
+    x0 = rng.standard_normal((64, 64)).astype(np.float32)
+    xt = torch.from_numpy(rng.standard_normal((1, 1, 64, 64)).astype(np.float32))
+    sigma = float(h.std(ddof=1))
+    with torch.no_grad():
+        v = net(xt, xt[:, :0], torch.tensor([0.375]), torch.tensor([T.TYPES.index("alpine")]), torch.tensor([sigma]), torch.tensor([4.0]))
+    outs = {s: gen.img2img(h, "alpine", 4.0, net, s, steps=3, guidance=2.0, dev="cpu", x0=x0) for s in (0.7, 1.0)}
+    meta.update({"steps": 3, "kind": "alpine", "t": 0.375, "sigma": sigma, "guidance": 2.0, "gen_cell": 4.0})
+    write(a.out, meta, [("h", h, "f32"), ("x0", x0, "f32"), ("xt", xt[0, 0].numpy(), "f32"), ("v", v[0, 0].numpy(), "f32"),
+                        ("out_0.7", outs[0.7], "f32"), ("out_1", outs[1.0], "f32")])
+    print("wrote", a.out, os.path.getsize(a.out), "bytes; moved", float(np.abs(outs[0.7] - h).mean()), float(np.abs(outs[1.0] - h).mean()))
 
 
 if __name__ == "__main__":

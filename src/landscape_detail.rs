@@ -26,6 +26,8 @@ const OVERLAP: usize = 64;
 const STAGE1: &str = "detail_16m_4m.nmlw";
 const STAGE2: &str = "detail_4m_1m.nmlw";
 const SHARPEN: &str = "detail_sharpen.nmlw";
+/// The whole-terrain generator (tools/ml/gen.py): one 256-cell patch, game cells of about 2 to 8 m.
+const GENERATOR: &str = "gen_terrain.nmlw";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Weight files (`tools/ml/export_weights.py`): a u32 header length, a JSON header, then f16/f32 data.
@@ -674,7 +676,7 @@ struct Net<'a> {
     binds: Vec<(Buf, Buf, Buf)>,
     bind_groups: Vec<wgpu::BindGroup>,
     ops: Vec<Op>,
-    /// The network's input (5 channels) and output (1 channel).
+    /// The network's input (5 channels; the generator's 1) and output (1 channel).
     input: Buf,
     output: Buf,
 }
@@ -792,7 +794,8 @@ impl<'a> Net<'a> {
             lv.push([self.buffer(n), self.buffer(n), self.buffer(n), self.buffer(n), self.buffer(n), self.buffer(n), self.buffer(n)]);
         }
         let stats = self.buffer(16 + 8 * 32 * 3);
-        self.input = self.buffer(5 * s0 * s0);
+        let cin = self.w.get("inp.weight")?.len() / (chs[0] * 9);
+        self.input = self.buffer(cin * s0 * s0);
         self.output = self.buffer(s0 * s0);
         let bl = blocks(chs);
         let mut k = 0usize;
@@ -816,7 +819,7 @@ impl<'a> Net<'a> {
             Ok(())
         };
         let [a0, ..] = lv[0];
-        self.conv3("inp", 5, chs[0], s0, self.input, a0, None)?;
+        self.conv3("inp", cin, chs[0], s0, self.input, a0, None)?;
         for l in 0..4 {
             let [a, b, _, _, _, skip, _] = lv[l];
             block(self, l, a, b)?;
@@ -1098,6 +1101,63 @@ fn enhance(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, coarse: 
     Ok(upsample(coarse, h, wd).into_iter().zip(res).map(|(a, b)| a + b).collect())
 }
 
+/// The generator over one square patch (gen.img2img): `h` [n][n] metres at `cell_m` (game metres), mixed with noise at
+/// `strength` (0: `h` back; 1: a new terrain with only `h`'s mean and relief), then the rest of the flow steps.
+#[allow(clippy::too_many_arguments)]
+fn img2img(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, h: &[f32], n: usize, tid: usize, cell_m: f32, strength: f32, steps: u32, guidance: f32, seed: u32, x0: Option<&[f32]>, report: &dyn Fn(f32)) -> Result<Vec<f32>, String> {
+    let count = (n * n) as f32;
+    let mean = h.iter().sum::<f32>() / count;
+    // torch's std: the unbiased estimate.
+    let std = (h.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (count - 1.0)).sqrt().max(0.05);
+    let strength = strength.clamp(0.0, 1.0);
+    let t0 = 1.0 - strength;
+    let mut x: Vec<f32> = match x0 {
+        Some(x0) => x0.to_vec(),
+        None => (0..(n * n) as u32).into_par_iter().map(|i| noise(seed, i)).collect(),
+    };
+    x.iter_mut().zip(h).for_each(|(x, v)| *x = strength * *x + t0 * (v - mean) / std);
+    let mut net = Net::new(device, queue, w, n)?;
+    net.finish();
+    let calls = ((steps as f32 * strength).round() as u32).max(1);
+    let passes: &[(Option<usize>, f32)] = if guidance == 1.0 { &[(Some(tid), 1.0)] } else { &[(Some(tid), guidance), (None, 1.0 - guidance)] };
+    for i in 0..calls {
+        let t = t0 + strength * i as f32 / calls as f32;
+        let mut v = vec![0.0f32; n * n];
+        for &(which, weight) in passes {
+            queue.write_buffer(&net.bufs[net.input], 0, bytemuck::cast_slice(&x));
+            queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&net.film_values(which, std, cell_m, t, 0.0)?));
+            let mut enc = device.create_command_encoder(&Default::default());
+            net.encode(&mut enc, &net.ops);
+            queue.submit([enc.finish()]);
+            v.iter_mut().zip(net.read(net.output, n * n)?).for_each(|(a, b)| *a += weight * b);
+        }
+        x.iter_mut().zip(&v).for_each(|(x, v)| *x += v * strength / calls as f32);
+        report((i + 1) as f32 / calls as f32);
+    }
+    Ok(x.iter().map(|v| v * std + mean).collect())
+}
+
+/// The Erosion node's Generate kind (Learned Terrain): the input resampled to one 256-cell patch, a new terrain made from
+/// it at `gen_strength`, and resampled back to the grid. Finer detail is Learned Detail's, after it.
+/// shortcut: one patch for the whole map, so a big map gets 256-cell resolution and game cells beyond the trained 2 to 8 m
+/// (clamped); tile with shared normalisation when large maps matter.
+#[allow(clippy::too_many_arguments)]
+pub fn terrain(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usize, cell_m: f32, e: &Erosion, seed: u32, progress: &Progress) -> Result<ErosionResult, String> {
+    const G: usize = 256;
+    let tid = TYPES.iter().position(|t| *t == e.detail_type).ok_or_else(|| format!("unknown terrain type {}", e.detail_type))?;
+    if heights.len() != n * n || n < 2 {
+        return Err("the grid has the wrong size".into());
+    }
+    // Down to the patch: blurred first when the grid is finer, so it is not aliased.
+    let src = if n > G { gauss(heights, n, n, 0.5 * n as f32 / G as f32) } else { heights.to_vec() };
+    let at = |grid: &[f32], side: usize, m: usize| -> Vec<f32> { (0..m * m).map(|i| crate::landscape::bilinear(grid, side, (i % m) as f32 / (m - 1) as f32, (i / m) as f32 / (m - 1) as f32)).collect() };
+    let patch = at(&src, n, G);
+    let gen_cell = (cell_m * (n - 1) as f32 / (G - 1) as f32).clamp(2.0, 8.0);
+    let report = |f: f32| progress.store((f * 1000.0) as u32, Ordering::Relaxed);
+    let out = img2img(device, queue, load_weights(GENERATOR)?, &patch, G, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, &report)?;
+    Ok(ErosionResult { heights: at(&out, G, n), flow: vec![0.0; n * n] })
+}
+
 /// The Erosion node's Detail kind: `heights` (`n` x `n` metres, cells `cell_m` apart) averaged to `scale` (4 or 16) times
 /// coarser cells, then given learned detail back to `n` x `n`; `amount` blends from the input (0) to the result (1).
 /// The flow output is the input's flow accumulation (on the coarsest grid, smoothly upsampled).
@@ -1280,6 +1340,29 @@ mod tests {
         // Loosened: the coarse shape moves too (no zero block mean), and the residual is scaled by flow.gain.
         let lam = f.meta_f32("lam_value").unwrap();
         close("loose", &detail(&run(lam)), &detail(f.get("loose").unwrap()), 5e-3);
+    }
+
+    #[test]
+    fn generator_matches_the_python_reference() {
+        let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let Ok(w) = load_weights(GENERATOR) else { return eprintln!("no generator weights (NOISER_DETAIL_WEIGHTS); skipping") };
+        let f = read_tensors(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gen_fixture.nmlw")).unwrap()).unwrap();
+        let (h, x0, g, cell) = (f.get("h").unwrap(), f.get("x0").unwrap(), f.meta_f32("guidance").unwrap(), f.meta_f32("gen_cell").unwrap());
+        // One network call: a 1-channel input (no features).
+        let mut net = Net::new(&gpu.device, &gpu.queue, w.clone(), 64).unwrap();
+        net.finish();
+        gpu.queue.write_buffer(&net.bufs[net.input], 0, bytemuck::cast_slice(f.get("xt").unwrap()));
+        gpu.queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&net.film_values(Some(0), f.meta_f32("sigma").unwrap(), cell, f.meta_f32("t").unwrap(), 0.0).unwrap()));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        net.encode(&mut enc, &net.ops);
+        gpu.queue.submit([enc.finish()]);
+        close("network", &net.read(net.output, 64 * 64).unwrap(), f.get("v").unwrap(), 2e-3);
+        // The sampler at two strengths; compared as change from the input (heights are around 1500 m).
+        for (s, name) in [(0.7, "out_0.7"), (1.0, "out_1")] {
+            let out = img2img(&gpu.device, &gpu.queue, w.clone(), h, 64, 0, cell, s, 3, g, 0, Some(x0), &|_| ()).unwrap();
+            let change = |o: &[f32]| o.iter().zip(h).map(|(a, b)| a - b).collect::<Vec<_>>();
+            close(name, &change(&out), &change(f.get(name).unwrap()), 5e-3);
+        }
     }
 
     #[test]

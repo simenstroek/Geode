@@ -29,6 +29,9 @@ pub enum ErosionKind {
     Detail,
     /// A Gaussian blur: softens hard edges (before Learned Detail, say); shown as its own node, Blur.
     Blur,
+    /// A new terrain of a learned type, with the input only as a suggestion (`landscape_detail::terrain`); shown as its
+    /// own node, Learned Terrain.
+    Generate,
 }
 
 /// One stage of Learned Detail.
@@ -90,6 +93,11 @@ pub struct Erosion {
     /// Detail: the stages, coarse to fine: 16x to 4x (landforms), 4x to the grid (fine detail), sharpen (the finest
     /// grain, on the grid itself).
     pub detail_stages: [DetailStage; 3],
+    /// Generate: how much is new, 0 (the input back) to 1 (only the input's mean height and relief kept).
+    pub gen_strength: f32,
+    /// Generate: sampling steps at strength 1 (fewer below), and guidance (as Learned Detail's).
+    pub gen_steps: u32,
+    pub gen_guidance: f32,
     /// Blur: the Gaussian's radius (standard deviation) in metres.
     pub blur_m: f32,
     /// Run again by itself when what feeds it changes (otherwise it keeps its last result, marked out of date, until
@@ -104,7 +112,7 @@ impl Default for Erosion {
         Erosion { kind: ErosionKind::Water, wind_deg: 0.0, wind_iterations: 150, wind_lift: 0.04, wind_hop_m: 24.0, wind_shadow_deg: 12.0, wind_deposit: 0.15, iterations: 1000, rain: 0.04, capacity: 0.05, dissolve: 0.05, deposit: 0.05, evaporation: 0.05, thermal_iterations: 20, talus_deg: 35.0, detail_type: "hills".into(),
                    // Landforms a little loose: 0.9 to 0.7 draws crags and gullies the strict model does not. Sharpen off: on
                    // noise terrains it adds little but grain, and brings out the noise's own grid lines.
-                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage::default(), DetailStage { on: false, ..Default::default() }], blur_m: 10.0, auto: true, preset: String::new() }
+                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage::default(), DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0, auto: true, preset: String::new() }
     }
 }
 
@@ -196,6 +204,9 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     if e.kind == ErosionKind::Blur {
         return blur_ui(ui, e);
     }
+    if e.kind == ErosionKind::Generate {
+        return generate_ui(ui, e);
+    }
     let d = Erosion::default();
     let before = e.clone();
     ui.horizontal(|ui| {
@@ -238,7 +249,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         }
     });
     crate::row(ui, &mut e.kind, d.kind, |ui, v| {
-        egui::ComboBox::from_id_salt("erosion kind").selected_text(match v { ErosionKind::Water => "Water", ErosionKind::Wind => "Wind", ErosionKind::Detail => "Learned Detail", ErosionKind::Blur => "Blur" }).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("erosion kind").selected_text(match v { ErosionKind::Water => "Water", ErosionKind::Wind => "Wind", ErosionKind::Detail => "Learned Detail", ErosionKind::Blur => "Blur", ErosionKind::Generate => "Learned Terrain" }).show_ui(ui, |ui| {
             ui.selectable_value(v, ErosionKind::Water, "Water: rain, rivers and slides");
             ui.selectable_value(v, ErosionKind::Wind, "Wind: dunes and wear");
         });
@@ -511,6 +522,24 @@ fn blur_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     crate::row(ui, &mut e.blur_m, d.blur_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.2).prefix("radius ").suffix(" m")).on_hover_text("The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this."));
 }
 
+/// The Learned Terrain node's settings: the terrain type, how much is new, steps and guidance.
+fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
+    use eframe::egui;
+    let d = Erosion::default();
+    ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.");
+    crate::row(ui, &mut e.detail_type, d.detail_type.clone(), |ui, v| {
+        egui::ComboBox::from_id_salt("terrain type").selected_text(v.clone()).show_ui(ui, |ui| {
+            for t in crate::landscape_detail::TYPES {
+                ui.selectable_value(v, t.to_string(), t);
+            }
+        }).response.on_hover_text("The kind of real terrain to make (shrunk 2:1, game scale).");
+    });
+    crate::row(ui, &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
+    crate::row(ui, &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
+    crate::row(ui, &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
+    ui.label("Made on one 256 x 256 patch and resampled to the grid: best for maps of 0.5 to 2 km. Add Learned Detail after it for the fine detail.");
+}
+
 /// The Learned Detail node's settings: the terrain type, then each stage on or off with its own steps, guidance and amount.
 fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     use eframe::egui;
@@ -560,6 +589,9 @@ pub fn erode(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usi
     }
     if e.kind == ErosionKind::Detail {
         return crate::landscape_detail::detail(device, queue, heights, n, cell_m, e, 0, progress);
+    }
+    if e.kind == ErosionKind::Generate {
+        return crate::landscape_detail::terrain(device, queue, heights, n, cell_m, e, 0, progress);
     }
     if heights.len() != n * n {
         return Err("the grid has the wrong size".into());

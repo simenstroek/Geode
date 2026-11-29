@@ -257,6 +257,8 @@ fn run_erosion(
     let cell_m = s.world_m / (n - 1) as f32;
     let result = if params.kind == crate::landscape_erosion::ErosionKind::Detail {
         crate::landscape_detail::detail(device, queue, &metres, n, cell_m, params, s.seed, progress)?
+    } else if params.kind == crate::landscape_erosion::ErosionKind::Generate {
+        crate::landscape_detail::terrain(device, queue, &metres, n, cell_m, params, s.seed, progress)?
     } else {
         erode(device, queue, &metres, n, cell_m, params, progress)?
     };

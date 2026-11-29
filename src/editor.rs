@@ -170,6 +170,7 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::Layer(l) => if l.name.is_empty() { "Layer".into() } else { format!("Layer: {}", l.name) },
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Detail => "Learned Detail".into(),
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Blur => "Blur".into(),
+        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Generate => "Learned Terrain".into(),
         NodeKind::Erosion(e) => if e.preset.is_empty() { "Erosion".into() } else { format!("Erosion: {}", e.preset) },
         NodeKind::Noise(n) => n.kind.name().into(),
         NodeKind::OutDensity => "Density Output".into(),
@@ -271,7 +272,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         // The Landscape tab's own nodes: earth tones, like the tab.
         NodeKind::Mask { .. } => Color32::from_rgb(130, 82, 52),
         NodeKind::Slope { .. } => Color32::from_rgb(112, 96, 58),
-        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Detail => Color32::from_rgb(110, 80, 140),
+        NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Detail | crate::landscape_erosion::ErosionKind::Generate) => Color32::from_rgb(110, 80, 140),
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Blur => Color32::from_rgb(90, 100, 110),
         NodeKind::Erosion(_) => Color32::from_rgb(70, 110, 150),
         NodeKind::Select { .. } => Color32::from_rgb(120, 100, 60),
@@ -333,6 +334,7 @@ fn palette() -> Vec<(&'static str, NodeKind)> {
             // An Erosion underneath (same caching, Run and outputs), shown as its own node.
             ("Learned Detail", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Detail, ..Default::default() })),
             ("Blur", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() })),
+            ("Learned Terrain", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Generate, ..Default::default() })),
             ("Layer", NodeKind::Layer(Default::default())),
             ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
         ]);

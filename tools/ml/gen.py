@@ -103,20 +103,22 @@ def load(path, dev="cuda"):
 
 
 @torch.no_grad()
-def img2img(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev="cuda"):
-    """h [256, 256] game metres at cell_m. strength 0: h back; 1: a new terrain with h's mean and relief only."""
+def img2img(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev="cuda", x0=None):
+    """h [256, 256] game metres at cell_m. strength 0: h back; 1: a new terrain with h's mean and relief only.
+    x0: the starting noise (default from seed)."""
     x_in = torch.from_numpy(np.asarray(h, np.float32))[None, None].to(dev)
     mean, std = x_in.mean(), x_in.std().clamp(min=0.05)
     x1 = (x_in - mean) / std
     g = torch.Generator(dev).manual_seed(seed)
     t0 = 1.0 - strength
-    x = (1 - t0) * torch.randn(x1.shape, device=dev, generator=g) + t0 * x1
+    noise = torch.randn(x1.shape, device=dev, generator=g) if x0 is None else torch.from_numpy(np.asarray(x0, np.float32))[None, None].to(dev)
+    x = (1 - t0) * noise + t0 * x1
     tid = torch.tensor([T.TYPES.index(kind)], device=dev)
     sig, cell = std.view(1), torch.tensor([cell_m], device=dev)
     n = max(1, round(steps * strength))
     for i in range(n):
         t = torch.full((1,), t0 + (1 - t0) * i / n, device=dev)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
             v = net(x, x[:, :0], t, tid, sig, cell).float()
             if guidance != 1.0:
                 vm = net(x, x[:, :0], t, None, sig, cell).float()
