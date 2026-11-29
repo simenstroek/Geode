@@ -47,6 +47,7 @@ mod shaderexport;
 mod surface;
 mod noiser_file;
 mod props;
+mod update;
 mod composer;
 mod library;
 mod prefs;
@@ -1493,6 +1494,19 @@ impl eframe::App for App {
                     _ => {}
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    match update::newer(ui.ctx()) {
+                        Some(true) => {
+                            let icon = egui::Image::new(egui::include_image!("../assets/icons/install-desktop.svg")).tint(egui::Color32::from_rgb(245, 145, 40)).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                            if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Noiser is out: click to open its release page").clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                            }
+                        }
+                        Some(false) => {
+                            let icon = egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(egui::Color32::from_gray(120)).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                            ui.add(icon).on_hover_text(format!("Noiser {} is the latest release", env!("CARGO_PKG_VERSION")));
+                        }
+                        None => {}
+                    }
                     if icons::button(ui, "settings", "Preferences", None, true).on_hover_text("Preferences").clicked() {
                         self.prefs_open = true;
                     }
