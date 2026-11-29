@@ -1226,6 +1226,7 @@ impl crate::App {
                         let node = self.mesh_ws.graph.nodes.get_mut(id).unwrap();
                         crate::node_props(ui, &mut node.kind, &mut node.pins, &names);
                         crate::meshgraph_ui::set_unit_cm(None);
+                        crate::props::mesh_cache_props(ui, &mut self.mesh_ws.graph, *id);
                     }
                     [] => _ = ui.weak("Select a node to edit it. Double-click a Noise Graph node to open that graph in the Noise graph tab."),
                     _ => _ = ui.weak(format!("{} nodes selected", sel.len())),
@@ -1259,7 +1260,8 @@ impl crate::App {
                     (self.mesh_ws.map_zoom, self.mesh_ws.map_pan) = (1.0, egui::Vec2::ZERO);
                 }
             } else {
-                self.mesh_ws.yaw -= d.x * 0.01;
+                // The mesh view's yaw turns the shape where the other tabs' turns the eye: the opposite sign drags the same way.
+                self.mesh_ws.yaw += d.x * 0.01;
                 self.mesh_ws.pitch = (self.mesh_ws.pitch + d.y * 0.01).clamp(-1.5, 1.5);
                 if resp.hovered() {
                     let scroll = ui.input(|i| i.smooth_scroll_delta.y);

@@ -228,6 +228,45 @@ pub(crate) fn cache_props(ui: &mut egui::Ui, graph: &mut Graph, id: graph::NodeI
     }
 }
 
+/// The Mesh graph's cache controls: the field view reads the node from a grid of n³ points (Auto: `CACHE_POINTS`).
+pub(crate) fn mesh_cache_props(ui: &mut egui::Ui, graph: &mut Graph, id: graph::NodeId) {
+    let eligible = crate::meshgraph::mesh_cacheable(graph, id);
+    let node = graph.nodes.get_mut(&id).unwrap();
+    if eligible.is_err() && node.cache.is_none() {
+        return;
+    }
+    ui.separator();
+    let mut on = node.cache.is_some();
+    ui.horizontal(|ui| {
+        reset(ui, &mut node.cache, None);
+        let tip = match &eligible {
+            Ok(()) => "Bake this node's value into a grid the field view reads, so edits after it redraw quickly.\nRemesh, Bake and Run always use the real field.".to_string(),
+            Err(why) => format!("Can't cache: {why}"),
+        };
+        ui.checkbox(&mut on, "Cache in field view").on_hover_text(tip);
+    });
+    if on != node.cache.is_some() {
+        node.cache = on.then_some(0);
+    }
+    if let Some(cur) = node.cache {
+        let auto = crate::meshgraph::CACHE_POINTS.cbrt().round() as u32;
+        let label = |r: u32| if r == 0 { format!("Auto (~{auto}³)") } else { format!("{r}³") };
+        let mut sel = cur;
+        ui.horizontal(|ui| {
+            reset(ui, &mut sel, 0);
+            egui::ComboBox::from_label("resolution").selected_text(label(sel)).show_ui(ui, |ui| {
+                // 256³ is the most one grid can hold in the shader's parameters.
+                for r in [0, 64, 128, 192, 256] {
+                    ui.selectable_value(&mut sel, r, label(r));
+                }
+            });
+        });
+        node.cache = Some(sel);
+        let points = if sel == 0 { crate::meshgraph::CACHE_POINTS as f64 } else { (sel as f64).powi(3) };
+        ui.weak(format!("{:.0} MB for this cache, over the field's box", points * 4.0 / (1 << 20) as f64));
+    }
+}
+
 /// Properties of one node.
 pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<String>, names: &[String]) {
     match kind {
@@ -496,6 +535,25 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             .on_hover_text("How far around each point curvature is measured, in units. Sharp edges read about 1 / radius, so remap curvature from 0 to about that; a larger radius widens and softens the edges. 0: as fine as the field allows.");
         }
         NodeKind::MeshAttr { .. } => {}
+        NodeKind::ColorSelect { color, threshold, softness } => {
+            ui.weak("1 where the colour wired in is within the threshold of this colour, 0 elsewhere: a mask from a Load SDF's (or a Load Mesh's) Colour output.");
+            ui.horizontal(|ui| {
+                ui.label("colour");
+                ui.color_edit_button_rgb(color);
+            });
+            ui.horizontal(|ui| {
+                ui.label("threshold");
+                ui.add(egui::DragValue::new(threshold).update_while_editing(false).speed(0.005).range(0.0f32..=1.8f32));
+            })
+            .response
+            .on_hover_text("How far the colour may be from this one and still count, as a distance in RGB (each channel 0 to 1; black to white is 1.73).");
+            ui.horizontal(|ui| {
+                ui.label("softness");
+                ui.add(egui::DragValue::new(softness).update_while_editing(false).speed(0.005).range(0.0f32..=1.8f32));
+            })
+            .response
+            .on_hover_text("How far past the threshold the mask fades to 0. 0: a hard edge.");
+        }
         NodeKind::LoadMesh(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => _ = meshgraph_ui::props(ui, kind),
     }
 }

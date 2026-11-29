@@ -569,6 +569,15 @@ mod tests {
     use crate::sdf_model::LayerField;
     use std::path::{Path, PathBuf};
 
+    /// The view shader with the library it includes (whose `surface_color` it calls) is valid WGSL.
+    #[test]
+    fn the_view_shader_validates() {
+        let src = format!("{}
+{}", include_str!("composer_view.wgsl"), SDF_LIBRARY);
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
+    }
+
     fn sample_files() -> Vec<PathBuf> {
         let mut files = Vec::new();
         let mut folders = Vec::new();

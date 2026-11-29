@@ -151,6 +151,14 @@ pub enum NodeKind {
     /// Internal, made by `Graph::lowered`: output `attr` of the Load Mesh wired to input 0 (2: the position in its bounds,
     /// 0 to 1; 3: its vertex colour), read at the nearest point of its surface.
     MeshAttr { attr: u32 },
+    /// A mask from a colour (input 0: a Load SDF's or a Load Mesh's Colour output): 1 within `threshold` of `color`
+    /// (the distance between the two in RGB, each 0 to 1), falling to 0 over `softness` past it.
+    ColorSelect {
+        color: [f32; 3],
+        threshold: f32,
+        #[serde(default)]
+        softness: f32,
+    },
     /// Mesh graph: a noise graph as a node. Input: position (defaults to world position).
     NoiseGraph(crate::meshgraph::NoiseGraphParams),
     /// Mesh graph: the surface of a field as an adaptive triangle mesh of about `triangles` triangles.
@@ -191,6 +199,8 @@ impl NodeKind {
     pub fn output_count(&self) -> usize {
         match self {
             NodeKind::Separate | NodeKind::SurfaceMeasure { .. } => 3,
+            // Distance, and the shapes' colour.
+            NodeKind::LoadSdf(_) => 2,
             // A loaded mesh: field, mesh, position in its bounds, vertex colour.
             NodeKind::ImageSplit | NodeKind::Erosion(_) | NodeKind::LoadMesh(_) => 4,
             // The second output of a generator is its displacement vector.
@@ -232,7 +242,7 @@ impl NodeKind {
             NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal => 1,
             NodeKind::Scatter(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
-            NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } => 1,
+            NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
             NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } => 1,
             NodeKind::Bake(s) => 2 + s.custom.len(),
             NodeKind::ImageCombine => 4,
@@ -473,6 +483,20 @@ impl Graph {
             g.connect(normal, times, 0);
             g.connect(id, times, 1);
         }
+        // A Load SDF's colour (output 1): a copy of the node that gives the colour, reading the same position.
+        let colors: BTreeSet<NodeId> = self.edges.iter().filter(|e| e.from_port == 1 && matches!(self.nodes.get(&e.from).map(|n| &n.kind), Some(NodeKind::LoadSdf(_)))).map(|e| e.from).collect();
+        for id in colors {
+            let NodeKind::LoadSdf(mut p) = self.nodes[&id].kind.clone() else { continue };
+            p.color = true;
+            let copy = g.add(NodeKind::LoadSdf(p), [0.0; 2]);
+            g.nodes.get_mut(&copy).unwrap().muted = self.nodes[&id].muted;
+            for e in g.edges.iter_mut().filter(|e| e.from == id && e.from_port == 1) {
+                (e.from, e.from_port) = (copy, 0);
+            }
+            if let Some((src, port)) = self.input_from(id, 0) {
+                g.connect_typed(src, port, copy, 0);
+            }
+        }
         // A Load Mesh's bounds position and vertex colour (outputs 2 and 3): a node of their own that reads the mesh.
         let attrs: BTreeSet<(NodeId, usize)> = self.edges.iter().filter(|e| e.from_port >= 2 && matches!(self.nodes.get(&e.from).map(|n| &n.kind), Some(NodeKind::LoadMesh(_)))).map(|e| (e.from, e.from_port)).collect();
         for (id, port) in attrs {
@@ -662,6 +686,7 @@ impl Graph {
     pub fn yields_vector(&self, id: NodeId) -> bool {
         match &self.nodes[&id].kind {
             NodeKind::Vec3(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Normal { .. } | NodeKind::Combine { .. } | NodeKind::MeshAttr { .. } => true,
+            NodeKind::LoadSdf(p) => p.color,
             NodeKind::Reroute | NodeKind::NamedReroute { .. } => self.input_is_vector(id, 0),
             NodeKind::NamedRerouteUse { name } => self.named_declaration(name).is_some_and(|d| self.input_is_vector(d, 0)),
             NodeKind::Math { op, .. } => *op != MathOp::Dot && (0..2).any(|p| self.input_is_vector(id, p)),
@@ -810,6 +835,10 @@ impl Graph {
             NodeKind::Float(_) | NodeKind::Vec3(_) => Const,
             NodeKind::LoadMesh(_) | NodeKind::MeshAttr { .. } => Broken("a loaded mesh does not tile".into()),
             NodeKind::LoadSdf(_) => Broken("a loaded SDF does not tile".into()),
+            NodeKind::ColorSelect { .. } => match input(0, memo, stack).unwrap_or(Const) {
+                Coord => Broken("a colour picked from a position does not tile".into()),
+                t => t,
+            },
             NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Broken("scattered shapes do not tile".into()),
             NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => Const,
             // Each axis times a whole number (a default, or a Value node's) is still a coordinate.
@@ -1034,7 +1063,7 @@ impl Graph {
                 _ => {}
             }
         }
-        if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. })) {
+        if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } | NodeKind::LoadSdf(_))) {
             return PortType::Vector;
         }
         self.output_type(id)
@@ -1058,7 +1087,7 @@ impl Graph {
             NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::TransferUv => PortType::Mesh,
             NodeKind::Bake(_) if port == 0 => PortType::Mesh,
             NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => PortType::Image,
-            NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate => PortType::Vector,
+            NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
             NodeKind::Math { op, .. } if port < 2 => {
                 let vector = *op == MathOp::Dot || (0..2).any(|p| self.input_is_vector(id, p));
                 if vector { PortType::Vector } else { PortType::Float }
@@ -1116,6 +1145,7 @@ impl Graph {
             NodeKind::Float(v) => (*v, *v),
             NodeKind::Vec3(v) => (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max)),
             NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv => UNBOUNDED,
+            NodeKind::ColorSelect { .. } => (0.0, 1.0),
             NodeKind::Separate => match self.input(id, 0) {
                 Some(src) => self.range_of(src, stack),
                 None => (0.0, 0.0),

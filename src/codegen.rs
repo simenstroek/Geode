@@ -330,6 +330,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
             // The unit, then the baked grid: where it starts in the parameters, origin (3), cell, counts (3).
             NodeKind::SurfaceMeasure { unit, radius } => params.extend([*unit, 0.0, 0.0, 0.0, 0.0, *radius, 0.0, 0.0, 0.0]),
+            NodeKind::ColorSelect { color, threshold, softness } => params.extend([color[0], color[1], color[2], *threshold, *softness]),
             NodeKind::Scatter(p) => params.extend(p.shader_params(terrain_maps(g).iter().position(|m| *m == p.density_map && !m.is_empty()).map_or(0, |i| i + 1))),
             NodeKind::Noise(n) => params.extend([
                 n.scale,
@@ -644,6 +645,11 @@ impl Gen<'_> {
             NodeKind::LoadSdf(p) => {
                 let q = self.operand(id, 0, Ty::V, "p");
                 match crate::sdf_node::load(&p.file).as_ref() {
+                    Ok(_) if p.color => {
+                        self.sdf_used.insert(id);
+                        (Ty::V, format!("sdf{id}_color_at({q}, vec3f(P[{s}], P[{}], P[{}]), P[{}], vec3f(P[{}], P[{}], P[{}]))", s + 1, s + 2, s + 3, s + 4, s + 5, s + 6))
+                    }
+                    Err(_) if p.color => (Ty::V, "vec3f(0.0)".into()),
                     Ok(_) if p.stamp => {
                         self.sdf_used.insert(id);
                         let (lo, hi) = p.field_bounds().unwrap_or(([0.0; 3], [1.0; 3]));
@@ -701,6 +707,10 @@ impl Gen<'_> {
                     self.out += &surface_measure_wgsl(id, s, self.eps);
                 }
                 (Ty::V, format!("sm{id}(p)"))
+            }
+            NodeKind::ColorSelect { .. } => {
+                let c = self.operand(id, 0, Ty::V, "vec3f(0.0)");
+                (Ty::F, format!("clamp((P[{}] + P[{}] - distance({c}, vec3f(P[{s}], P[{}], P[{}]))) / max(P[{}], 1e-6), 0.0, 1.0)", s + 3, s + 4, s + 1, s + 2, s + 4))
             }
             // The evaluator's prelude defines mesh_attr_N(p, attr) for each loaded mesh (see meshexport.rs).
             NodeKind::MeshAttr { attr } => {

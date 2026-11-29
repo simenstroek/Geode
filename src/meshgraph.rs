@@ -255,7 +255,7 @@ pub struct GridBake {
 }
 
 /// Points in a cache's grid: as many as a Surface Measure's, a third of the memory (one value each).
-const CACHE_POINTS: f32 = MEASURE_POINTS;
+pub const CACHE_POINTS: f32 = MEASURE_POINTS;
 
 /// Whether node `id` can be cached in a mesh graph (the field view reads its value from a grid), or why not.
 pub fn mesh_cacheable(g: &Graph, id: NodeId) -> Result<(), String> {
@@ -650,12 +650,17 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         // Cached nodes (the field view): their value baked on a grid as Surface Measure's is, one number per point.
         for (id, header) in ev.grids.clone() {
-            let key = self.cone_key(lowered, id, 1);
+            // The node's resolution: n³ points (0, Auto: as many as a Surface Measure's).
+            let points = match original.nodes.get(&id).and_then(|n| n.cache) {
+                Some(n) if n > 0 => (n as f32).powi(3),
+                _ => CACHE_POINTS,
+            };
+            let key = self.cone_key(lowered, id, 1) ^ (points as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
             if !self.cache.grids.contains_key(&key) {
                 let started = std::time::Instant::now();
                 let real = self.field(original, lowered, (id, 0), false, false, false)?;
                 // Room for the edits after the cache to move the surface, which the reach does not count.
-                let (origin, cell, dims, pts) = grid_box(CACHE_POINTS, reach + 0.1 * radius);
+                let (origin, cell, dims, pts) = grid_box(points, reach + 0.1 * radius);
                 let values = real.ev.distances(d, &pts);
                 (self.log)(&format!("cache: node {id} baked on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
                 self.cache.grids.insert(key, std::sync::Arc::new(GridBake { origin, cell, dims, values }));

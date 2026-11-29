@@ -36,11 +36,15 @@ pub struct LoadSdfParams {
     pub sink: f32,
     /// The file's up (+Y, as the Composer shows it) stands along the field's +Z: for terrain graphs, where z is up.
     pub z_up: bool,
+    /// Internal, set by `Graph::lowered` on the copy that serves the Color output: the node gives the shapes' colour
+    /// (blended as the Composer shows it) instead of the distance.
+    #[serde(skip)]
+    pub color: bool,
 }
 
 impl Default for LoadSdfParams {
     fn default() -> Self {
-        LoadSdfParams { file: String::new(), fit: true, size: 0.8, offset: [0.5; 3], stamp: false, snap: false, snap_high: false, sink: 0.05, z_up: false }
+        LoadSdfParams { file: String::new(), fit: true, size: 0.8, offset: [0.5; 3], stamp: false, snap: false, snap_high: false, sink: 0.05, z_up: false, color: false }
     }
 }
 
@@ -299,6 +303,7 @@ pub fn embed(prefix: &str, scene: &GpuScene, z_up: bool) -> String {
     // The field's point to the composition's: undo the placement (offset, scale), and the up axis when asked.
     let up = if z_up { "vec3f(r.x, r.z, -r.y)" } else { "r" };
     let _ = writeln!(out, "fn {prefix}at(f: vec3f, off: vec3f, s: f32, c: vec3f) -> f32 {{ let r = (f - off) / s; return {prefix}map(c + {up}) * s; }}");
+    let _ = writeln!(out, "fn {prefix}color_at(f: vec3f, off: vec3f, s: f32, c: vec3f) -> vec3f {{ let r = (f - off) / s; return {prefix}surface_color(c + {up}); }}");
     out
 }
 
@@ -523,6 +528,33 @@ pub(crate) mod tests {
         assert!((v[0] - 0.9).abs() < 0.03, "middle: {}", v[0]);
         assert!(v[1] < v[0] - 0.02 && v[1] > 0.6, "off the middle: {}", v[1]);
         assert!(v[2] < -900.0, "off the footprint: {}", v[2]);
+    }
+
+    /// The Colour output (through `Graph::lowered`) is the shapes' colour, and a Colour Select of it a mask: two
+    /// spheres, red at x = -1 and blue at x = +1, unioned.
+    #[test]
+    fn the_colour_output_picks_a_shape_by_its_colour() {
+        use crate::graph::{Graph, NodeKind};
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let red = SPHERE.replacen(r#""position":[0,0,0],"rotation""#, r#""position":[-1,0,0],"rotation""#, 1).replace(r#""color":[1,1,1]"#, r#""color":[1,0,0]"#);
+        let start = red.find(r#"{"name":"","hidden""#).unwrap();
+        let end = red[start..].find(r#""repeat_axis":"x"}"#).unwrap() + start + r#""repeat_axis":"x"}"#.len();
+        let blue = red[start..end].replace(r#""position":[-1,0,0]"#, r#""position":[1,0,0]"#).replace(r#""color":[1,0,0]"#, r#""color":[0,0,1]"#);
+        let both = format!("{},{}{}", &red[..end], blue, &red[end..]);
+        let path = std::env::temp_dir().join("noiser_sdf_colour.sdf");
+        std::fs::write(&path, both).unwrap();
+        let mut g = Graph::default();
+        let shape = g.add(NodeKind::LoadSdf(LoadSdfParams { file: path.to_string_lossy().into_owned(), fit: false, ..Default::default() }), [0.0; 2]);
+        let pick = g.add(NodeKind::ColorSelect { color: [1.0, 0.0, 0.0], threshold: 0.1, softness: 0.05 }, [0.0; 2]);
+        let out = g.add(NodeKind::OutDensity, [0.0; 2]);
+        g.connect_from(shape, 1, pick, 0);
+        g.connect(pick, out, 0);
+        let v = crate::gpu_tests::eval(&gpu, &g, &[[-1.9, 0.0, 0.0], [1.9, 0.0, 0.0], [-1.0, 0.9, 0.0]]);
+        assert!(v[0] > 0.99 && v[2] > 0.99, "on the red sphere: {v:?}");
+        assert!(v[1] < 0.01, "on the blue sphere: {v:?}");
     }
 
     /// The node's output on the GPU is the composition's distance, fitted into the tile.
