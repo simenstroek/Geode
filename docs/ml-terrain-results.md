@@ -73,6 +73,14 @@ to 0.7 adds a pebbly texture on every type (a flaw), 0.6 to 0.3 reshapes cleanly
 alpine, hills and desert; about 8 m RMS moved at 2 m cells), towards 0 smoother. On gentler input (2-octave Perlin, 50 m relief over 4 km) the fine stage's speckle reaches down to
 0.6 and 0.5 to 0.4 only roughens, while landforms at 0.9 to 0.7 draws crag and gully networks (rocky) and ridges and
 channels (alpine, hills) that strict leaves out; below 0.6 it turns into smooth facets. Defaults: landforms 0.8, fine 1.
+**Which stages** (Perlin, scale 4, 2/4/6 octaves, 1 km at 1 m cells, heights scaled to a median slope of 10 and 18
+degrees at 16 m; real terrain is 4 to 9 degrees on gentle types, 12 to 15 on hills and rocky, 16 to 23 on alpine and up):
+any stage alone barely changes a smooth input (it reads only 4x coarser, where Perlin has nothing to correct), and
+landforms alone at adherence 0.8 adds grain (it runs at 1 m cells, trained at 4 m). Landforms + fine detail is the one
+that draws landforms. At 0.8 it comes close to real held-out terrain's roughness on alpine, hills and desert, and is 2 to
+4 times too rough on rocky (crag fields; adherence 1 is about right there). Sharpen adds only 1 to 2 m grain and, on 6
+octaves, brings out Perlin's grid lines, so it is off by default. More octaves give the stages less to do: the noise's own
+small bumps are kept as shape, and the result is bumpier and less like eroded terrain than from 2 octaves.
 Guidance is classifier-free guidance: the model is also run with the mean of the type embeddings (an average terrain,
 trained as such by type dropout), and the velocity is pushed away from that one, v_mean + w (v_type - v_mean). On a noise
 terrain at 2 m cells the types differ by 34% of the detail at w = 1, 46% at 1.5 and 60% at 2.5, and the detail is stronger
