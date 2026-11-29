@@ -111,8 +111,9 @@ impl Default for Erosion {
     fn default() -> Self {
         Erosion { kind: ErosionKind::Water, wind_deg: 0.0, wind_iterations: 150, wind_lift: 0.04, wind_hop_m: 24.0, wind_shadow_deg: 12.0, wind_deposit: 0.15, iterations: 1000, rain: 0.04, capacity: 0.05, dissolve: 0.05, deposit: 0.05, evaporation: 0.05, thermal_iterations: 20, talus_deg: 35.0, detail_type: "hills".into(),
                    // Landforms a little loose: 0.9 to 0.7 draws crags and gullies the strict model does not. Sharpen off: on
-                   // noise terrains it adds little but grain, and brings out the noise's own grid lines.
-                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage::default(), DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0, auto: true, preset: String::new() }
+                   // noise terrains it adds little but grain, and brings out the noise's own grid lines. Fine detail at 4 steps:
+                   // half the time of 8 for a little less detail (docs/ml-terrain-results.md).
+                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage { steps: 4, ..Default::default() }, DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0, auto: true, preset: String::new() }
     }
 }
 
@@ -154,7 +155,7 @@ impl Erosion {
             ErosionKind::Detail => {
                 let (guidance, amount) = suggested_detail(&self.detail_type)?;
                 let off = DetailStage { on: false, ..DetailStage::default() };
-                let fine = DetailStage { on: true, steps: 8, guidance, amount, adherence: 1.0 };
+                let fine = DetailStage { on: true, steps: 4, guidance, amount, adherence: 1.0 };
                 Some((Erosion { detail_stages: [off, fine, off], ..self.clone() }, format!("For after Learned Terrain: landforms off (Learned Terrain made them), fine detail at guidance {guidance} and amount {amount}")))
             }
             _ => None,
