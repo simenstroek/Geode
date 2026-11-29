@@ -1154,38 +1154,52 @@ fn img2img(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, h: &[f32
         }
     }
     let mut net = Net::new(device, queue, w, tile)?;
-    net.finish();
+    let mk = |net: &mut Net, data: &[f32]| {
+        net.bufs.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(data), usage: STORAGE }));
+        net.bufs.len() - 1
+    };
+    let (xs, v, ws, win) = (mk(&mut net, &x), mk(&mut net, &vec![0.0; n * n]), mk(&mut net, &wsum), mk(&mut net, &win1));
     let calls = ((steps as f32 * strength).round() as u32).max(1);
+    // As enhance: per tile, gather its state into the input and scatter its windowed velocity; one Euler step per call.
+    let n_ops = net.ops.len();
+    let tp = Params { h: tile as u32, w: tile as u32, gw: n as u32, dst_off: 0, ..Default::default() };
+    let gather_slot = net.run(Pipe::Gather, tp, (xs, net.input, 0), Net::groups_1d(tile * tile));
+    let scatter_slot = net.run(Pipe::Scatter, Params { factor: 1.0, ..tp }, (net.output, v, win), Net::groups_1d(tile * tile));
+    net.run(Pipe::Euler, Params { count: (n * n) as u32, factor: strength / calls as f32, ..Default::default() }, (v, xs, ws), Net::groups_1d(n * n));
+    let sampler: Vec<Op> = net.ops.drain(n_ops..).collect();
+    net.finish();
+    let uniform = net.uniform.as_ref().expect("finished");
     let passes: &[(Option<usize>, f32)] = if guidance == 1.0 { &[(Some(tid), 1.0)] } else { &[(Some(tid), guidance), (None, 1.0 - guidance)] };
     let total = calls as usize * tiles.len();
-    let mut crop = vec![0.0f32; tile * tile];
     for c in 0..calls {
         let t = t0 + strength * c as f32 / calls as f32;
-        let mut v = vec![0.0f32; n * n];
         for (k, &(y, xx, sig)) in tiles.iter().enumerate() {
-            for i in 0..tile {
-                crop[i * tile..(i + 1) * tile].copy_from_slice(&x[(y + i) * n + xx..(y + i) * n + xx + tile]);
-            }
-            let mut vt = vec![0.0f32; tile * tile];
             for &(which, weight) in passes {
-                queue.write_buffer(&net.bufs[net.input], 0, bytemuck::cast_slice(&crop));
                 queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&net.film_values(which, sig, cell_m, t, 0.0)?));
-                let mut enc = device.create_command_encoder(&Default::default());
-                net.encode(&mut enc, &net.ops);
-                queue.submit([enc.finish()]);
-                vt.iter_mut().zip(net.read(net.output, tile * tile)?).for_each(|(a, b)| *a += weight * b);
-            }
-            for i in 0..tile {
-                for j in 0..tile {
-                    v[(y + i) * n + xx + j] += vt[i * tile + j] * win1[i] * win1[j];
+                for slot in [gather_slot, scatter_slot] {
+                    let mut p = Params { ty: y as u32, tx: xx as u32, ..net.params[slot as usize] };
+                    if slot == scatter_slot {
+                        p.factor = weight;
+                    }
+                    queue.write_buffer(uniform, slot as u64 * SLOT, bytemuck::bytes_of(&p));
                 }
+                let mut enc = device.create_command_encoder(&Default::default());
+                net.encode(&mut enc, &sampler[..1]);
+                net.encode(&mut enc, &net.ops);
+                net.encode(&mut enc, &sampler[1..2]);
+                queue.submit([enc.finish()]);
             }
-            report((c as usize * tiles.len() + k + 1) as f32 / total as f32);
+            if k % 8 == 7 {
+                device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("{e:?}"))?;
+                report((c as usize * tiles.len() + k + 1) as f32 / total as f32);
+            }
         }
-        for i in 0..n * n {
-            x[i] += v[i] / wsum[i] * strength / calls as f32;
-        }
+        let mut enc = device.create_command_encoder(&Default::default());
+        net.encode(&mut enc, &sampler[2..]);
+        queue.submit([enc.finish()]);
     }
+    let x = net.read(xs, n * n)?;
+    report(1.0);
     Ok((0..n * n).map(|i| x[i] * s[i] + m[i]).collect())
 }
 
@@ -1437,5 +1451,45 @@ mod tests {
         let diff: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x - y).collect();
         assert!(rms(&diff) < 0.01 * rms(&b), "sharpen: RMS difference {} against {}", rms(&diff), rms(&b));
         close("sharpen", &a, &b, 6e-2);
+    }
+}
+
+#[cfg(test)]
+mod timing_scratch {
+    #[test]
+    #[ignore]
+    fn time_gauss() {
+        for n in [1024usize, 2048] {
+            let x: Vec<f32> = (0..n * n).map(|i| (i % 97) as f32).collect();
+            let t = std::time::Instant::now();
+            let _ = super::gauss(&x, n, n, 128.0);
+            eprintln!("gauss {n} sigma 128: {:?}", t.elapsed());
+        }
+    }
+
+    /// One network call of each model at tile 256, averaged: `cargo test --release time_net -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn time_net() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        for (name, tile) in [(super::GENERATOR, 256), (super::GENERATOR, 512), (super::STAGE2, 256)] {
+            let Ok(w) = super::load_weights(name) else { eprintln!("no {name}"); continue };
+            let mut net = super::Net::new(&gpu.device, &gpu.queue, w, tile).unwrap();
+            net.finish();
+            let film = net.film_values(Some(0), 1.0, 4.0, 0.5, 0.0).unwrap();
+            gpu.queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&film));
+            let run = |k: usize| {
+                for _ in 0..k {
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    net.encode(&mut enc, &net.ops);
+                    gpu.queue.submit([enc.finish()]);
+                }
+                gpu.device.poll(eframe::wgpu::PollType::wait_indefinitely()).unwrap();
+            };
+            run(5);
+            let t = std::time::Instant::now();
+            run(50);
+            eprintln!("{name} tile {tile}: {:.2} ms per call", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+        }
     }
 }

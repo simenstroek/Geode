@@ -37,6 +37,10 @@ def make_net(chs):
 def train(args):
     dev = "cuda"
     torch.backends.cudnn.benchmark = True
+    if os.environ.get("NOISER_ML_GPU_GB"):
+        # Stay in the card's own memory: on Windows a process past it spills into shared system memory, several times slower.
+        total = torch.cuda.get_device_properties(0).total_memory / 2**30
+        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["NOISER_ML_GPU_GB"]) / total))
     os.makedirs(args.out, exist_ok=True)
     tiles = T.load_tiles(args.data, False)
     print("tiles:", {k: len(v) for k, v in tiles.items()}, flush=True)
@@ -62,22 +66,23 @@ def train(args):
     log = open(os.path.join(args.out, "log.csv"), "a" if args.resume else "w")
     t0, avg = time.time(), 0.0
     for step in range(first, args.steps + 1):
-        fine, _, tid, cell, _ = q.get()
-        h = torch.from_numpy(fine).to(dev).unsqueeze(1) * GAME
-        std = h.flatten(1).std(dim=1).clamp(min=0.05)
-        x1 = (h - h.mean(dim=(2, 3), keepdim=True)) / std.view(-1, 1, 1, 1)
-        tid, cell = torch.from_numpy(tid).long().to(dev), torch.from_numpy(cell).to(dev) * GAME
-        x0 = torch.randn_like(x1)
-        t = torch.sigmoid(torch.randn(x1.shape[0], device=dev))
-        xt = (1 - t.view(-1, 1, 1, 1)) * x0 + t.view(-1, 1, 1, 1) * x1
-        feats = xt[:, :0]
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            v = net(xt, feats, t, tid, std, cell, uncond=torch.rand(tid.shape[0], device=dev) < 0.1).float()
-        loss = F.mse_loss(v, x1 - x0)
-        if not torch.isfinite(loss):
-            raise SystemExit(f"loss not finite at step {step}")
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        for _ in range(args.accum):
+            fine, _, tid, cell, _ = q.get()
+            h = torch.from_numpy(fine).to(dev).unsqueeze(1) * GAME
+            std = h.flatten(1).std(dim=1).clamp(min=0.05)
+            x1 = (h - h.mean(dim=(2, 3), keepdim=True)) / std.view(-1, 1, 1, 1)
+            tid, cell = torch.from_numpy(tid).long().to(dev), torch.from_numpy(cell).to(dev) * GAME
+            x0 = torch.randn_like(x1)
+            t = torch.sigmoid(torch.randn(x1.shape[0], device=dev))
+            xt = (1 - t.view(-1, 1, 1, 1)) * x0 + t.view(-1, 1, 1, 1) * x1
+            feats = xt[:, :0]
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                v = net(xt, feats, t, tid, std, cell, uncond=torch.rand(tid.shape[0], device=dev) < 0.1).float()
+            loss = F.mse_loss(v, x1 - x0)
+            if not torch.isfinite(loss):
+                raise SystemExit(f"loss not finite at step {step}")
+            (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
         with torch.no_grad():
@@ -180,6 +185,7 @@ if __name__ == "__main__":
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=12000)
     ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--accum", type=int, default=1, help="batches per optimiser step (less GPU memory, same effective batch)")
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--chs", type=int, nargs=4, default=[40, 80, 120, 160])
     ap.add_argument("--seed", type=int, default=0)
