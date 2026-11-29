@@ -634,18 +634,11 @@ impl Editor {
                 self.menu_fresh = true;
             }
         bg.context_menu(|ui| {
-            ui.label("Add node");
-            let search = ui.add(egui::TextEdit::singleline(&mut self.menu_search).hint_text("Search…"));
-            if std::mem::take(&mut self.menu_fresh) {
-                search.request_focus();
-            }
-            let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            for (i, (label, kind)) in palette_matching(&self.menu_search).into_iter().enumerate() {
-                if node_button(ui, label, &kind).clicked() || (enter && i == 0) {
-                    let id = graph.add(kind, [self.menu_at.x, self.menu_at.y]);
-                    self.selected = BTreeSet::from([id]);
-                    ui.close();
-                }
+            if let Some((label, kind)) = self.node_menu(ui, palette()) {
+                *self.picks.entry(label.to_string()).or_default() += 1;
+                let id = graph.add(kind, [self.menu_at.x, self.menu_at.y]);
+                self.selected = BTreeSet::from([id]);
+                ui.close();
             }
             ui.separator();
             if ui.button("Comment frame").clicked() {
@@ -1096,23 +1089,42 @@ Remesh, Bake and Run always use the real field.".into(),
         // Only on empty canvas, not when the wire is dropped on a node body.
         if canvas.contains(p) && !layouts.values().any(|l| l.rect.contains(p)) {
             self.pin_menu = Some(PinMenu { screen: p, graph: self.to_graph(origin, p), wire });
+            self.menu_search.clear();
+            self.menu_fresh = true;
         }
+    }
+
+    /// The node menu, the same for a right click on empty space and for a wire dropped there: a search box that takes
+    /// the keyboard, then `entries` whose label contains what is typed, as wide as the menu. A click, or Enter for the
+    /// first one, picks a node.
+    fn node_menu(&mut self, ui: &mut egui::Ui, entries: Vec<(&'static str, NodeKind)>) -> Option<(&'static str, NodeKind)> {
+        ui.set_width(ui.spacing().menu_width);
+        ui.label("Add node");
+        let search = ui.add(egui::TextEdit::singleline(&mut self.menu_search).hint_text("Search…").desired_width(f32::INFINITY));
+        if std::mem::take(&mut self.menu_fresh) {
+            search.request_focus();
+        }
+        let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut picked = None;
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+            for (i, (label, kind)) in matching(entries, &self.menu_search).into_iter().enumerate() {
+                if node_button(ui, label, &kind).clicked() || (enter && i == 0) {
+                    picked = Some((label, kind));
+                }
+            }
+        });
+        picked
     }
 
     /// The wire-drop node menu: picking a node creates it at the drop point, wired up.
     fn pin_menu_ui(&mut self, ui: &mut egui::Ui, graph: &mut Graph) {
         let Some(menu) = &self.pin_menu else { return };
         let mut picked = None;
+        let choices = wire_choices(menu.wire, &self.picks);
         let area = egui::Area::new(ui.scope_id().with("pin menu")).fixed_pos(menu.screen).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.weak("New node");
-                for (label, kind) in wire_choices(menu.wire, &self.picks) {
-                    if node_button(ui, label, &kind).clicked() {
-                        picked = Some((label, kind));
-                    }
-                }
-            });
+            egui::Frame::menu(ui.style()).show(ui, |ui| picked = self.node_menu(ui, choices));
         });
+        let Some(menu) = &self.pin_menu else { return };
         // Test the rect directly: the area's own contains_pointer() was false for presses on its
         // buttons in the real app, so the menu closed on mouse-down before the click landed.
         let clicked_outside = ui.input(|i| i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(|p| area.response.rect.contains(p)));
@@ -1250,10 +1262,10 @@ pub fn paste_text(graph: &mut Graph, text: &str, at: [f32; 2]) -> BTreeSet<NodeI
     }
 }
 
-/// The add-menu entries whose label contains `query` (case-insensitive); all of them when it is empty.
-fn palette_matching(query: &str) -> Vec<(&'static str, NodeKind)> {
+/// The node-menu entries whose label contains `query` (case-insensitive); all of them when it is empty.
+fn matching(entries: Vec<(&'static str, NodeKind)>, query: &str) -> Vec<(&'static str, NodeKind)> {
     let q = query.trim().to_lowercase();
-    palette().into_iter().filter(|(label, _)| label.to_lowercase().contains(&q)).collect()
+    entries.into_iter().filter(|(label, _)| label.to_lowercase().contains(&q)).collect()
 }
 
 /// Whether segment `p`-`q` crosses the wire from `a` to `b` (drawn by `bezier`).
@@ -1294,10 +1306,10 @@ mod tests {
 
     #[test]
     fn add_menu_search_filters_by_label() {
-        assert_eq!(palette_matching("").len(), palette().len());
-        let hits = palette_matching("  PERL ");
+        assert_eq!(matching(palette(), "").len(), palette().len());
+        let hits = matching(palette(), "  PERL ");
         assert!(!hits.is_empty() && hits.iter().all(|(l, _)| l.to_lowercase().contains("perl")));
-        assert!(palette_matching("zzzz-no-such-node").is_empty());
+        assert!(matching(palette(), "zzzz-no-such-node").is_empty());
     }
 
     #[test]
@@ -1416,6 +1428,30 @@ mod tests {
         let g = &h.state().1;
         assert_eq!(g.nodes.len(), 5, "Math node should be added");
         assert!(g.edges.iter().any(|e| e.from == 0 && matches!(g.nodes[&e.to].kind, NodeKind::Math { .. })));
+    }
+
+    /// The wire-drop menu is the add menu: typing filters it, Enter takes the first match, wired to the dropped wire.
+    #[test]
+    fn wire_drop_menu_filters_as_you_type() {
+        let mut h = editor_harness(Graph::default_graph());
+        h.run();
+        let ed = &h.state().0;
+        let out = ed.to_screen(ed.debug_origin, [NODE_W, HEADER_H * 0.5]); // Position's output port
+        let before = h.state().1.nodes.len();
+        drag(&mut h, out, out + Vec2::new(120.0, 150.0));
+        assert!(h.state().0.pin_menu.is_some(), "menu should open");
+        h.run();
+        h.event(egui::Event::Text("simpl".into()));
+        h.run();
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        h.run();
+        h.run();
+        let g = &h.state().1;
+        assert_eq!(g.nodes.len(), before + 1, "Enter adds the first match");
+        let new = *g.nodes.keys().max().unwrap();
+        assert!(matches!(&g.nodes[&new].kind, NodeKind::Noise(p) if p.kind == crate::graph::NoiseKind::Simplex), "{:?}", g.nodes[&new].kind);
+        assert!(g.edges.iter().any(|e| e.from == 0 && e.to == new), "wired from the dragged output");
+        assert!(h.state().0.pin_menu.is_none(), "the menu closes");
     }
 
     fn editor_harness(graph: Graph) -> egui_kittest::Harness<'static, (Editor, Graph)> {
