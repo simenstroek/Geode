@@ -75,13 +75,15 @@ pub struct OutParams {
     pub ply: bool,
     /// Mesh outputs: a binary glTF (.glb) instead (takes precedence over `ply`).
     pub glb: bool,
-    /// Mesh outputs: moved so the middle of its bounding box is the origin (the pivot the mesh view turns around).
+    /// Mesh outputs: moved so the middle of its bounding box is the origin (the pivot the mesh view turns around). Never for
+    /// a terrain: its chunks must meet. Graphs saved before it existed read it as off (same files).
+    #[serde(default)]
     pub centre: bool,
 }
 
 impl Default for OutParams {
     fn default() -> Self {
-        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false, centre: false }
+        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false, centre: true }
     }
 }
 
@@ -850,12 +852,13 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let mut fields: Fields = BTreeMap::new();
         let mut written = Vec::new();
         self.begin_grids();
+        let terrain = graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::LoadMesh(p) if crate::landscape_field::is_heightmap(&p.path)));
         for out in outputs {
             let Some((src, port)) = graph.input_from(out, 0) else { return Err(format!("output node {out} has nothing connected")) };
             let value = self.value(graph, &lowered, src, &mut memo, &mut fields)?;
             match (&graph.nodes[&out].kind, value) {
                 (NodeKind::OutMesh(o), Value::Uv(mut uv)) => {
-                    if o.centre {
+                    if o.centre && !terrain {
                         centre_on_origin(&mut uv.positions);
                     }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
@@ -864,7 +867,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     written.push(path);
                 }
                 (NodeKind::OutMesh(o), Value::Mesh(mut mesh)) => {
-                    if o.centre {
+                    if o.centre && !terrain {
                         centre_on_origin(&mut mesh.positions);
                     }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });

@@ -164,7 +164,7 @@ pub fn mesh_graph(e: &NoiseTabExport) -> Graph {
     let triangles = e.settings.remesh.unwrap_or(50_000) as u32;
     let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [1100.0, 100.0]);
     g.connect(field, remesh, 0);
-    let format = OutParams { name: format!("{stem}_displaced"), ply: e.settings.format == crate::meshexport::Format::Ply, ..Default::default() };
+    let format = OutParams { name: format!("{stem}_displaced"), ply: e.settings.format == crate::meshexport::Format::Ply, centre: false, ..Default::default() };
     let mut last = remesh;
     if e.settings.uv.is_some() || e.settings.bake.is_some() {
         let uv = g.add(NodeKind::AutoUv(e.settings.uv.clone().unwrap_or_default()), [1300.0, 100.0]);
