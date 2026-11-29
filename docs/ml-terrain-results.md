@@ -215,9 +215,19 @@ its large shapes, is the input; the chain's result is compared with the real ter
 Higher guidance makes Learned Terrain smoother, not stronger: guidance 1 (half the time) is best or near it for most
 types. These are the node's "Suggested for" values. Volcanic stays far too smooth below 16 m at every setting.
 
-After it, Learned Detail's fine stage needs amount 2 to 3 (the top of its range) to bring the 2 m band close to real
-terrain's (alpine: guidance 2, amount 3; badlands: 2, 2; desert: 2, 1), which is why a generator for the fine scales was
-tried next (`gen.py` trained on the 1 m lidar, 0.5 to 2 m game cells, `runs/genfine1`). Made from noise it matches real
+After it, Learned Detail's fine stage alone (landforms off: Learned Terrain made them) was searched over guidance 1 and 2
+and amount 1 to 3, on all bands. Guidance 1 was within 0.01 of the best for every type at half the cost, so the
+suggestions use it, with these amounts: alpine, volcanic, coastal and craters 3; hills and rocky 2.5; badlands and
+fantasy 2; icelandic 1.5; desert and karst 1. With both nodes on their suggestions the result is within about 0.15 (log
+ratio of band roughness) of the real terrain from 2 to 64 m for every type but volcanic (0.56: far too smooth below 16 m
+whatever the settings). Fewer steps: Learned Terrain at 8 instead of 16 is clearly worse (alpine 0.17 to 0.25); Learned
+Detail at 4 instead of 8 costs a little (alpine 0.17 to 0.19, rocky 0.095 to 0.107, desert the same) at half the time.
+
+Speed of the chain (both on their suggestions, the whole export, RTX 4070 SUPER): 2 km at 1024 cells 4.8 s, 2 km at 2048
+(1 m cells) 14.7 s, 4 km at 2048 18.8 s, 4 km at 4096 52 s; Learned Detail at 1 m is most of it (one network call is
+11.5 ms for a 256-cell tile). Changing only Learned Detail's amount reruns no network (the stage results are kept).
+
+Learned Detail needing amounts up to 3 is why a generator for the fine scales was tried next (`gen.py` trained on the 1 m lidar, 0.5 to 2 m game cells, `runs/genfine1`). Made from noise it matches real
 terrain's fine bands (log ratio -0.1 to +0.25 at 2 m), but as img2img on Learned Terrain's upsampled result at strength
 0.3 to 0.5 it adds almost no 2 m detail (-1.0 against -0.9 without it): the 4 to 8 m bands of its input are smooth (Learned
 Terrain at 4 m cannot make them) and survive low strengths, and the model reads smooth there as smooth everywhere. More
