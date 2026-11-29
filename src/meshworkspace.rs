@@ -248,6 +248,8 @@ pub struct MeshWorkspace {
     /// The graph as last saved, to tell whether there is anything to save.
     saved: Graph,
     cache: Arc<Mutex<MeshCache>>,
+    /// The cache's mesh and image summaries, readable while a run holds the cache (wire labels).
+    summaries: Arc<Mutex<std::collections::BTreeMap<(crate::graph::NodeId, usize), String>>>,
     job: Option<RunJob>,
     log: Vec<String>,
     written: Vec<PathBuf>,
@@ -579,7 +581,9 @@ impl Default for MeshWorkspace {
         let mut editor = crate::editor::Editor::default();
         editor.mesh_mode = true;
         editor.frame_next = true;
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(MeshCache::default())), job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        let cache = MeshCache::default();
+        let summaries = cache.summaries.clone();
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1238,16 +1242,16 @@ impl crate::App {
         self.mesh_ws.history.commit(&self.mesh_ws.graph, settled);
         egui::Panel::bottom("mesh graph editor").resizable(true).default_size(330.0).show(ui, |ui| {
             let before = self.mesh_ws.editor.preview;
-            // Wire labels: what the last run made on mesh and image wires (a run holds the cache: keep the old ones).
+            // Wire labels: what the last run made on mesh and image wires.
             if !self.prefs.wire_labels {
                 self.mesh_ws.editor.wire_labels.clear();
-            } else if let Ok(cache) = self.mesh_ws.cache.try_lock() {
+            } else if let Ok(summaries) = self.mesh_ws.summaries.lock() {
                 let g = &self.mesh_ws.graph;
                 self.mesh_ws.editor.wire_labels = g
                     .edges
                     .iter()
                     .filter(|e| matches!(g.output_type_at(e.from, e.from_port), crate::graph::PortType::Mesh | crate::graph::PortType::Image))
-                    .map(|e| ((e.from, e.from_port), cache.summaries.get(&(e.from, e.from_port)).cloned().unwrap_or_else(|| "n/a".into())))
+                    .map(|e| ((e.from, e.from_port), summaries.get(&(e.from, e.from_port)).cloned().unwrap_or_else(|| "n/a".into())))
                     .collect();
             }
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
