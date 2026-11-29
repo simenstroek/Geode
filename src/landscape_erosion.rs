@@ -577,12 +577,12 @@ fn suggested_terrain(kind: &str) -> Option<(f32, f32)> {
 
 /// Learned Detail's fine stage after Learned Terrain (with its suggested settings), per terrain type: (guidance,
 /// amount), searched the same way over guidance 1 and 2 and amount 1 to 3, scored on every band from 2 to 64 m.
-/// Guidance 1 was within 0.01 of the best everywhere and costs half, so it is the one suggested.
+/// Guidance 1 was within 0.01 of the best everywhere and costs half, so it is the one suggested. Tuned on 1 m grids; on
+/// 2 m grids rocky and hills do best at 1 (alpine and desert keep theirs), so those two take 2, close to both.
 fn suggested_detail(kind: &str) -> Option<(f32, f32)> {
     Some(match kind {
         "alpine" | "volcanic" | "coastal" | "craters" => (1.0, 3.0),
-        "hills" | "rocky" => (1.0, 2.5),
-        "badlands" | "fantasy" => (1.0, 2.0),
+        "hills" | "rocky" | "badlands" | "fantasy" => (1.0, 2.0),
         "icelandic" => (1.0, 1.5),
         "desert" | "karst" => (1.0, 1.0),
         _ => return None,

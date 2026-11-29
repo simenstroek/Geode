@@ -217,8 +217,10 @@ types. These are the node's "Suggested for" values. Volcanic stays far too smoot
 
 After it, Learned Detail's fine stage alone (landforms off: Learned Terrain made them) was searched over guidance 1 and 2
 and amount 1 to 3, on all bands. Guidance 1 was within 0.01 of the best for every type at half the cost, so the
-suggestions use it, with these amounts: alpine, volcanic, coastal and craters 3; hills and rocky 2.5; badlands and
-fantasy 2; icelandic 1.5; desert and karst 1. With both nodes on their suggestions the result is within about 0.15 (log
+suggestions use it, with these amounts: alpine, volcanic, coastal and craters 3; hills, rocky, badlands and fantasy 2;
+icelandic 1.5; desert and karst 1. The search ran on 1 m grids. Checked on 2 m grids (Learned Detail then reads 8 m):
+alpine (3) and desert (1) keep their best amount, but rocky and hills do best at 1 there (0.067 and 0.088) against 2.5 on
+1 m grids; at 2 both are close on either grid (rocky 0.119 and 0.092, hills 0.132 and 0.114), so they take 2. With both nodes on their suggestions the result is within about 0.15 (log
 ratio of band roughness) of the real terrain from 2 to 64 m for every type but volcanic (0.56: far too smooth below 16 m
 whatever the settings). Fewer steps: Learned Terrain at 8 instead of 16 is clearly worse (alpine 0.17 to 0.25); Learned
 Detail at 4 instead of 8 costs a little (alpine 0.17 to 0.19, rocky 0.095 to 0.107, desert the same) at half the time.
@@ -232,5 +234,7 @@ terrain's fine bands (log ratio -0.1 to +0.25 at 2 m), but as img2img on Learned
 0.3 to 0.5 it adds almost no 2 m detail (-1.0 against -0.9 without it): the 4 to 8 m bands of its input are smooth (Learned
 Terrain at 4 m cannot make them) and survive low strengths, and the model reads smooth there as smooth everywhere. More
 steps (100) do not change it; a small normalisation radius (8 cells) keeps the shapes but then the model sees almost no
-relief and adds nothing. Next to try: one octave at a time (Learned Terrain at 4 m, then the fine generator at 2 m, then
+relief and adds nothing. Single patches (no tiles) at strength 0.3 and 0.5 do a little better at 2 m (-0.70 and -0.58)
+but are still far from Learned Detail's -0.07; tiled at strength 1 the fine bands come out about 0.4 lower than a single
+patch's, as the local spread it is conditioned on is smaller. So it is mostly the strength, partly the tiling. Next to try: one octave at a time (Learned Terrain at 4 m, then the fine generator at 2 m, then
 at 1 m), or Learned Terrain at 2 m cells directly.
