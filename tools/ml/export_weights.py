@@ -117,9 +117,13 @@ def gen_export(a, ck):
     with torch.no_grad():
         v = net(xt, xt[:, :0], torch.tensor([0.375]), torch.tensor([T.TYPES.index("alpine")]), torch.tensor([sigma]), torch.tensor([4.0]))
     outs = {s: gen.img2img(h, "alpine", 4.0, net, s, steps=3, guidance=2.0, dev="cpu", x0=x0) for s in (0.7, 1.0)}
+    # Tiled: a 128 x 128 map in tiles of 64 overlapping by 16.
+    big = (dem[200:456:2, 300:556:2] * gen.GAME).astype(np.float32)
+    x0big = rng.standard_normal((128, 128)).astype(np.float32)
+    tiled = gen.img2img_tiled(big, "alpine", 4.0, net, 0.8, steps=3, guidance=2.0, dev="cpu", x0=x0big, tile=64, overlap=16).astype(np.float32)
     meta.update({"steps": 3, "kind": "alpine", "t": 0.375, "sigma": sigma, "guidance": 2.0, "gen_cell": 4.0})
     write(a.out, meta, [("h", h, "f32"), ("x0", x0, "f32"), ("xt", xt[0, 0].numpy(), "f32"), ("v", v[0, 0].numpy(), "f32"),
-                        ("out_0.7", outs[0.7], "f32"), ("out_1", outs[1.0], "f32")])
+                        ("out_0.7", outs[0.7], "f32"), ("out_1", outs[1.0], "f32"), ("big", big, "f32"), ("x0big", x0big, "f32"), ("tiled", tiled, "f32")])
     print("wrote", a.out, os.path.getsize(a.out), "bytes; moved", float(np.abs(outs[0.7] - h).mean()), float(np.abs(outs[1.0] - h).mean()))
 
 

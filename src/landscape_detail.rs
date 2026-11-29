@@ -26,7 +26,7 @@ const OVERLAP: usize = 64;
 const STAGE1: &str = "detail_16m_4m.nmlw";
 const STAGE2: &str = "detail_4m_1m.nmlw";
 const SHARPEN: &str = "detail_sharpen.nmlw";
-/// The whole-terrain generator (tools/ml/gen.py): one 256-cell patch, game cells of about 2 to 8 m.
+/// The whole-terrain generator (tools/ml/gen.py): 256-cell tiles, game cells of about 2 to 8 m.
 const GENERATOR: &str = "gen_terrain.nmlw";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1101,61 +1101,113 @@ fn enhance(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, coarse: 
     Ok(upsample(coarse, h, wd).into_iter().zip(res).map(|(a, b)| a + b).collect())
 }
 
-/// The generator over one square patch (gen.img2img): `h` [n][n] metres at `cell_m` (game metres), mixed with noise at
-/// `strength` (0: `h` back; 1: a new terrain with only `h`'s mean and relief), then the rest of the flow steps.
+/// The generator (gen.img2img_tiled): `h` [n][n] metres at `cell_m` (game metres), mixed with noise at `strength` (0: `h`
+/// back; 1: a new terrain with only `h`'s mean and relief), then the rest of the flow steps. Larger than a tile: tiles
+/// share one state, their velocities blended with Hann windows every step; the state is normalised by smooth local fields
+/// (a Gaussian of half a tile) so each tile sees about zero mean and unit spread. One tile: the patch's own mean and std.
 #[allow(clippy::too_many_arguments)]
-fn img2img(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, h: &[f32], n: usize, tid: usize, cell_m: f32, strength: f32, steps: u32, guidance: f32, seed: u32, x0: Option<&[f32]>, report: &dyn Fn(f32)) -> Result<Vec<f32>, String> {
-    let count = (n * n) as f32;
-    let mean = h.iter().sum::<f32>() / count;
-    // torch's std: the unbiased estimate.
-    let std = (h.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (count - 1.0)).sqrt().max(0.05);
+fn img2img(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, h: &[f32], n: usize, tid: usize, cell_m: f32, strength: f32, steps: u32, guidance: f32, seed: u32, x0: Option<&[f32]>, tile: usize, overlap: usize, report: &dyn Fn(f32)) -> Result<Vec<f32>, String> {
+    if n < tile {
+        return Err(format!("the map ({n}) is smaller than a tile ({tile})"));
+    }
+    let (m, s): (Vec<f32>, Vec<f32>) = if n == tile {
+        let count = (n * n) as f32;
+        let mean = h.iter().sum::<f32>() / count;
+        // torch's std: the unbiased estimate.
+        let std = (h.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (count - 1.0)).sqrt().max(0.05);
+        (vec![mean; n * n], vec![std; n * n])
+    } else {
+        let sigma = tile as f32 / 2.0;
+        let m = gauss(h, n, n, sigma);
+        let sq: Vec<f32> = h.iter().zip(&m).map(|(a, b)| (a - b) * (a - b)).collect();
+        (m, gauss(&sq, n, n, sigma).iter().map(|v| v.sqrt().max(0.05)).collect())
+    };
     let strength = strength.clamp(0.0, 1.0);
     let t0 = 1.0 - strength;
     let mut x: Vec<f32> = match x0 {
         Some(x0) => x0.to_vec(),
         None => (0..(n * n) as u32).into_par_iter().map(|i| noise(seed, i)).collect(),
     };
-    x.iter_mut().zip(h).for_each(|(x, v)| *x = strength * *x + t0 * (v - mean) / std);
-    let mut net = Net::new(device, queue, w, n)?;
+    for i in 0..n * n {
+        x[i] = strength * x[i] + t0 * (h[i] - m[i]) / s[i];
+    }
+    let starts: Vec<usize> = {
+        let mut v: Vec<usize> = (0..=n - tile).step_by(tile - overlap).collect();
+        if *v.last().expect("n >= tile") != n - tile {
+            v.push(n - tile);
+        }
+        v
+    };
+    let win1: Vec<f32> = (0..tile).map(|i| (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (tile - 1) as f32).cos()).max(1e-3)).collect();
+    // Per tile: its corner and its mean local spread (the relief it is conditioned on).
+    let tiles: Vec<(usize, usize, f32)> = starts
+        .iter()
+        .flat_map(|&y| starts.iter().map(move |&xx| (y, xx)))
+        .map(|(y, xx)| (y, xx, (0..tile * tile).map(|k| s[(y + k / tile) * n + xx + k % tile]).sum::<f32>() / (tile * tile) as f32))
+        .collect();
+    let mut wsum = vec![0.0f32; n * n];
+    for &(y, xx, _) in &tiles {
+        for i in 0..tile {
+            for j in 0..tile {
+                wsum[(y + i) * n + xx + j] += win1[i] * win1[j];
+            }
+        }
+    }
+    let mut net = Net::new(device, queue, w, tile)?;
     net.finish();
     let calls = ((steps as f32 * strength).round() as u32).max(1);
     let passes: &[(Option<usize>, f32)] = if guidance == 1.0 { &[(Some(tid), 1.0)] } else { &[(Some(tid), guidance), (None, 1.0 - guidance)] };
-    for i in 0..calls {
-        let t = t0 + strength * i as f32 / calls as f32;
+    let total = calls as usize * tiles.len();
+    let mut crop = vec![0.0f32; tile * tile];
+    for c in 0..calls {
+        let t = t0 + strength * c as f32 / calls as f32;
         let mut v = vec![0.0f32; n * n];
-        for &(which, weight) in passes {
-            queue.write_buffer(&net.bufs[net.input], 0, bytemuck::cast_slice(&x));
-            queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&net.film_values(which, std, cell_m, t, 0.0)?));
-            let mut enc = device.create_command_encoder(&Default::default());
-            net.encode(&mut enc, &net.ops);
-            queue.submit([enc.finish()]);
-            v.iter_mut().zip(net.read(net.output, n * n)?).for_each(|(a, b)| *a += weight * b);
+        for (k, &(y, xx, sig)) in tiles.iter().enumerate() {
+            for i in 0..tile {
+                crop[i * tile..(i + 1) * tile].copy_from_slice(&x[(y + i) * n + xx..(y + i) * n + xx + tile]);
+            }
+            let mut vt = vec![0.0f32; tile * tile];
+            for &(which, weight) in passes {
+                queue.write_buffer(&net.bufs[net.input], 0, bytemuck::cast_slice(&crop));
+                queue.write_buffer(&net.film, 0, bytemuck::cast_slice(&net.film_values(which, sig, cell_m, t, 0.0)?));
+                let mut enc = device.create_command_encoder(&Default::default());
+                net.encode(&mut enc, &net.ops);
+                queue.submit([enc.finish()]);
+                vt.iter_mut().zip(net.read(net.output, tile * tile)?).for_each(|(a, b)| *a += weight * b);
+            }
+            for i in 0..tile {
+                for j in 0..tile {
+                    v[(y + i) * n + xx + j] += vt[i * tile + j] * win1[i] * win1[j];
+                }
+            }
+            report((c as usize * tiles.len() + k + 1) as f32 / total as f32);
         }
-        x.iter_mut().zip(&v).for_each(|(x, v)| *x += v * strength / calls as f32);
-        report((i + 1) as f32 / calls as f32);
+        for i in 0..n * n {
+            x[i] += v[i] / wsum[i] * strength / calls as f32;
+        }
     }
-    Ok(x.iter().map(|v| v * std + mean).collect())
+    Ok((0..n * n).map(|i| x[i] * s[i] + m[i]).collect())
 }
 
-/// The Erosion node's Generate kind (Learned Terrain): the input resampled to one 256-cell patch, a new terrain made from
-/// it at `gen_strength`, and resampled back to the grid. Finer detail is Learned Detail's, after it.
-/// shortcut: one patch for the whole map, so a big map gets 256-cell resolution and game cells beyond the trained 2 to 8 m
-/// (clamped); tile with shared normalisation when large maps matter.
+/// The Erosion node's Generate kind (Learned Terrain): the input resampled to about 4 m cells (the model's; at least one
+/// 256-cell tile, at most 4096 cells), a new terrain made from it at `gen_strength`, and resampled back to the grid.
+/// Finer detail is Learned Detail's, after it.
 #[allow(clippy::too_many_arguments)]
 pub fn terrain(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usize, cell_m: f32, e: &Erosion, seed: u32, progress: &Progress) -> Result<ErosionResult, String> {
-    const G: usize = 256;
     let tid = TYPES.iter().position(|t| *t == e.detail_type).ok_or_else(|| format!("unknown terrain type {}", e.detail_type))?;
     if heights.len() != n * n || n < 2 {
         return Err("the grid has the wrong size".into());
     }
+    // About 4 m cells, at least a tile, at most 4096 (16 km).
+    let g = ((((n - 1) as f32 * cell_m / 4.0).round() as usize) + 1).clamp(TILE, 4096);
     // Down to the patch: blurred first when the grid is finer, so it is not aliased.
-    let src = if n > G { gauss(heights, n, n, 0.5 * n as f32 / G as f32) } else { heights.to_vec() };
+    let src = if n > g { gauss(heights, n, n, 0.5 * n as f32 / g as f32) } else { heights.to_vec() };
     let at = |grid: &[f32], side: usize, m: usize| -> Vec<f32> { (0..m * m).map(|i| crate::landscape::bilinear(grid, side, (i % m) as f32 / (m - 1) as f32, (i / m) as f32 / (m - 1) as f32)).collect() };
-    let patch = at(&src, n, G);
-    let gen_cell = (cell_m * (n - 1) as f32 / (G - 1) as f32).clamp(2.0, 8.0);
+    let patch = at(&src, n, g);
+    let gen_cell = (cell_m * (n - 1) as f32 / (g - 1) as f32).clamp(2.0, 8.0);
     let report = |f: f32| progress.store((f * 1000.0) as u32, Ordering::Relaxed);
-    let out = img2img(device, queue, load_weights(GENERATOR)?, &patch, G, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, &report)?;
-    Ok(ErosionResult { heights: at(&out, G, n), flow: vec![0.0; n * n] })
+    let out = img2img(device, queue, load_weights(GENERATOR)?, &patch, g, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, TILE, OVERLAP, &report)?;
+    Ok(ErosionResult { heights: at(&out, g, n), flow: vec![0.0; n * n] })
 }
 
 /// The Erosion node's Detail kind: `heights` (`n` x `n` metres, cells `cell_m` apart) averaged to `scale` (4 or 16) times
@@ -1359,10 +1411,15 @@ mod tests {
         close("network", &net.read(net.output, 64 * 64).unwrap(), f.get("v").unwrap(), 2e-3);
         // The sampler at two strengths; compared as change from the input (heights are around 1500 m).
         for (s, name) in [(0.7, "out_0.7"), (1.0, "out_1")] {
-            let out = img2img(&gpu.device, &gpu.queue, w.clone(), h, 64, 0, cell, s, 3, g, 0, Some(x0), &|_| ()).unwrap();
+            let out = img2img(&gpu.device, &gpu.queue, w.clone(), h, 64, 0, cell, s, 3, g, 0, Some(x0), 64, 16, &|_| ()).unwrap();
             let change = |o: &[f32]| o.iter().zip(h).map(|(a, b)| a - b).collect::<Vec<_>>();
             close(name, &change(&out), &change(f.get(name).unwrap()), 5e-3);
         }
+        // Tiled: 128 x 128 in tiles of 64 overlapping by 16, normalised by local fields.
+        let big = f.get("big").unwrap();
+        let out = img2img(&gpu.device, &gpu.queue, w.clone(), big, 128, 0, cell, 0.8, 3, g, 0, Some(f.get("x0big").unwrap()), 64, 16, &|_| ()).unwrap();
+        let change = |o: &[f32]| o.iter().zip(big).map(|(a, b)| a - b).collect::<Vec<_>>();
+        close("tiled", &change(&out), &change(f.get("tiled").unwrap()), 5e-3);
     }
 
     #[test]

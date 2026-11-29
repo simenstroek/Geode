@@ -57,7 +57,7 @@ and a 3D view side by side (Erosion nodes run, Layer colours painted); `--descri
 `Map` (a painted mask), `Heightmap` (a PNG/EXR image), `Stamp` (an `.sdf` pressed in from above: Add, Max or Cut), `Slope`,
 `Select` (a range with soft edges), `Terrace`, `Craters`, `Erosion` (kind Water or Wind; outputs height, flow, deposition, wear),
 **Learned Detail** (in a spec: `Erosion` with kind Detail; three stages, each on/off with steps, guidance and amount: landforms
-16x to 4x, fine detail 4x to the grid, sharpen; see `docs/ml-terrain-results.md`), **Blur** (`Erosion` with kind Blur, `blur_m`), **Learned Terrain** (`Erosion` with kind Generate: a new terrain of `detail_type` with the input only as a suggestion, `gen_strength` 0..1; one 256-cell patch resampled to the grid, so best for 0.5 to 2 km; follow it with Learned Detail),
+16x to 4x, fine detail 4x to the grid, sharpen; see `docs/ml-terrain-results.md`), **Blur** (`Erosion` with kind Blur, `blur_m`), **Learned Terrain** (`Erosion` with kind Generate: a new terrain of `detail_type` with the input only as a suggestion, `gen_strength` 0..1; made at about 4 m cells in blended tiles and resampled to the grid; follow it with Learned Detail),
 `Layer` (an output: a paint layer; exports write one normalised 8-bit weightmap each), `Noise Graph`.
 
 * **Set `fit: false`.** With fit on, the whole terrain is rescaled to 0..`height_m` after your nodes, so heights and thresholds in

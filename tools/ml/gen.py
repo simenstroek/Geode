@@ -127,6 +127,52 @@ def img2img(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev=
     return (x * std + mean)[0, 0].cpu().numpy()
 
 
+def starts(n, tile, overlap):
+    s = list(range(0, n - tile + 1, tile - overlap))
+    return s if s[-1] == n - tile else s + [n - tile]
+
+
+@torch.no_grad()
+def img2img_tiled(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev="cuda", x0=None, tile=256, overlap=64):
+    """img2img over a map larger than a patch: tiles share one state, their velocities blended (Hann windows) every step.
+    The state is normalised by smooth local fields (a Gaussian of half a tile), so every tile sees about zero mean and
+    unit spread, as in training; each tile is conditioned on its mean local spread. A map of one tile is img2img."""
+    H, W = h.shape
+    if H == tile and W == tile:
+        return img2img(h, kind, cell_m, net, strength, steps, seed, guidance, dev, x0)
+    from scipy.ndimage import gaussian_filter
+    h = np.asarray(h, np.float64)
+    m = gaussian_filter(h, tile / 2, mode="nearest", truncate=3.0)
+    s = np.maximum(np.sqrt(gaussian_filter((h - m) ** 2, tile / 2, mode="nearest", truncate=3.0)), 0.05)
+    t0 = 1.0 - strength
+    if x0 is None:
+        x0 = torch.randn((H, W), generator=torch.Generator().manual_seed(seed)).numpy()
+    x = torch.from_numpy((strength * x0 + t0 * (h - m) / s).astype(np.float32)).to(dev)
+    win1 = np.maximum(0.5 - 0.5 * np.cos(2 * np.pi * np.arange(tile) / (tile - 1)), 1e-3)
+    win = torch.from_numpy(np.outer(win1, win1).astype(np.float32)).to(dev)
+    tiles = [(y, xx, float(s[y:y + tile, xx:xx + tile].mean())) for y in starts(H, tile, overlap) for xx in starts(W, tile, overlap)]
+    wsum = torch.zeros((H, W), device=dev)
+    for y, xx, _ in tiles:
+        wsum[y:y + tile, xx:xx + tile] += win
+    tid = torch.tensor([T.TYPES.index(kind)], device=dev)
+    cell = torch.tensor([cell_m], device=dev, dtype=torch.float32)
+    n = max(1, round(steps * strength))
+    for i in range(n):
+        t = torch.full((1,), t0 + strength * i / n, device=dev)
+        V = torch.zeros((H, W), device=dev)
+        for y, xx, sig in tiles:
+            xin = x[y:y + tile, xx:xx + tile][None, None]
+            sg = torch.tensor([sig], device=dev, dtype=torch.float32)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
+                v = net(xin, xin[:, :0], t, tid, sg, cell).float()
+                if guidance != 1.0:
+                    vm = net(xin, xin[:, :0], t, None, sg, cell).float()
+                    v = vm + guidance * (v - vm)
+            V[y:y + tile, xx:xx + tile] += v[0, 0] * win
+        x = x + V / wsum * strength / n
+    return x.cpu().numpy() * s + m
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["train"])

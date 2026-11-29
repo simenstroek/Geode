@@ -174,3 +174,18 @@ block means, and straight compass-line channels from single-direction (D8) flow 
 Reproduce: `python tools/ml/fetch_lidar.py && python tools/ml/prep_lidar.py && python tools/ml/prep_lidar.py E:/_NoiserML/lidar 4 E:/_NoiserML/lidar_4m`,
 `python tools/ml/prep_gaea.py` (the Gaea exports in `E:/_NoiserML/gaea`; needs OpenEXR), then the two `flow.py train` commands in its docstring, then `python tools/ml/demo.py over.png zoom.png`. Needs PyTorch with
 CUDA, numpy, numba, scikit-image, rasterio (data prep only), Pillow.
+
+## Learned Terrain: the whole-terrain generator
+
+`tools/ml/gen.py` makes the whole terrain (not a residual on the input), used like img2img: the input mixed with noise
+at a strength, then the remaining flow steps. Training data is read at game scale, 2:1 (heights and cell sizes halved).
+At strength 0.5 to 0.9 the input's layout stays and is redrawn as faceted terrain of the type; at 1 only its mean height
+and relief are kept. A copy check (normalised cross-correlation of 128-cell windows against every training tile, at all
+three training scales and eight symmetries) found generated samples match the training data less closely than held-out
+real terrain does (median best match 0.906 against 0.932), so it does not copy.
+
+In the app it is the Learned Terrain node (Erosion kind Generate, weights `ml/gen_terrain.nmlw`, ckpt 12000). Maps are
+resampled to about 4 m cells and made in 256-cell tiles overlapping by 64, sharing one state with their velocities
+blended by Hann windows every step (`gen.img2img_tiled`). The state is normalised by smooth local fields (a Gaussian of
+half a tile for the mean and spread), so each tile sees what training did. On a 2 km map the tiles match running the
+whole map as one patch; on a 4 km map no seams show (tile-edge roughness 0.96 m against 0.91 m elsewhere), in 14 s.

@@ -537,7 +537,7 @@ fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     crate::row(ui, &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
     crate::row(ui, &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
     crate::row(ui, &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
-    ui.label("Made on one 256 x 256 patch and resampled to the grid: best for maps of 0.5 to 2 km. Add Learned Detail after it for the fine detail.");
+    ui.label("Made at about 4 m cells and resampled to the grid (a 4 km map takes about 15 s). Add Learned Detail after it for the fine detail.");
 }
 
 /// The Learned Detail node's settings: the terrain type, then each stage on or off with its own steps, guidance and amount.
