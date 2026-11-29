@@ -21,7 +21,7 @@ use wgpu::util::DeviceExt;
 pub const TYPES: [&str; 11] = ["alpine", "desert", "badlands", "hills", "volcanic", "karst", "coastal", "craters", "fantasy", "rocky", "icelandic"];
 const FACTOR: usize = 4;
 const TILE: usize = 256;
-const OVERLAP: usize = 64;
+const OVERLAP: usize = 32;
 /// Weight files: stage 1 (16 m -> 4 m cells) and stage 2 (4 m -> 1 m).
 const STAGE1: &str = "detail_16m_4m.nmlw";
 const STAGE2: &str = "detail_4m_1m.nmlw";
