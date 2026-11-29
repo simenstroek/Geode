@@ -70,7 +70,9 @@ Strict detail on held-out lidar (4x alone, 4 steps, guidance 2; alpine / desert 
 by 24 000 (0.15 / 0.06 / 0.05 / 0.04), but loosened output is a dense speckle until late and only at 24 000 turns into
 crags and gullies, so the app has the 24 000-step model. Chained on a noise terrain, its slider has three ranges: 0.95
 to 0.7 adds a pebbly texture on every type (a flaw), 0.6 to 0.3 reshapes cleanly (crags on rocky, faceted slopes on
-alpine, hills and desert; about 8 m RMS moved at 2 m cells), towards 0 smoother. Both stages default to adherence 1.
+alpine, hills and desert; about 8 m RMS moved at 2 m cells), towards 0 smoother. On gentler input (2-octave Perlin, 50 m relief over 4 km) the fine stage's speckle reaches down to
+0.6 and 0.5 to 0.4 only roughens, while landforms at 0.9 to 0.7 draws crag and gully networks (rocky) and ridges and
+channels (alpine, hills) that strict leaves out; below 0.6 it turns into smooth facets. Defaults: landforms 0.8, fine 1.
 Guidance is classifier-free guidance: the model is also run with the mean of the type embeddings (an average terrain,
 trained as such by type dropout), and the velocity is pushed away from that one, v_mean + w (v_type - v_mean). On a noise
 terrain at 2 m cells the types differ by 34% of the detail at w = 1, 46% at 1.5 and 60% at 2.5, and the detail is stronger
