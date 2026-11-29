@@ -28,6 +28,8 @@ const STAGE2: &str = "detail_4m_1m.nmlw";
 const SHARPEN: &str = "detail_sharpen.nmlw";
 /// The whole-terrain generator (tools/ml/gen.py): 256-cell tiles, game cells of about 2 to 8 m.
 const GENERATOR: &str = "gen_terrain.nmlw";
+/// The fine generator: the same network, trained on 1 m lidar at game scale (0.5 to 2 m cells).
+const GENERATOR_FINE: &str = "gen_fine.nmlw";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Weight files (`tools/ml/export_weights.py`): a u32 header length, a JSON header, then f16/f32 data.
@@ -1247,15 +1249,17 @@ pub fn terrain(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: u
     if heights.len() != n * n || n < 2 {
         return Err("the grid has the wrong size".into());
     }
-    // About 4 m cells, at least a tile, at most 4096 (16 km).
-    let g = ((((n - 1) as f32 * cell_m / 4.0).round() as usize) + 1).clamp(TILE, 4096);
+    // Landforms: about 4 m cells. Fine: the grid's own, within the 0.5 to 2 m it was trained on. At least a tile, at
+    // most 4096 cells.
+    let target = if e.gen_fine { cell_m.clamp(0.5, 2.0) } else { 4.0 };
+    let g = ((((n - 1) as f32 * cell_m / target).round() as usize) + 1).clamp(TILE, 4096);
     // Down to the patch: blurred first when the grid is finer, so it is not aliased.
     let src = if n > g { gauss(heights, n, n, 0.5 * n as f32 / g as f32) } else { heights.to_vec() };
     let at = |grid: &[f32], side: usize, m: usize| -> Vec<f32> { (0..m * m).map(|i| crate::landscape::bilinear(grid, side, (i % m) as f32 / (m - 1) as f32, (i / m) as f32 / (m - 1) as f32)).collect() };
     let patch = at(&src, n, g);
-    let gen_cell = (cell_m * (n - 1) as f32 / (g - 1) as f32).clamp(2.0, 8.0);
+    let gen_cell = (cell_m * (n - 1) as f32 / (g - 1) as f32).clamp(if e.gen_fine { 0.5 } else { 2.0 }, if e.gen_fine { 2.0 } else { 8.0 });
     let report = |f: f32| progress.store((f * 1000.0) as u32, Ordering::Relaxed);
-    let out = img2img(device, queue, load_weights(GENERATOR)?, &patch, g, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, TILE, OVERLAP, &report)?;
+    let out = img2img(device, queue, load_weights(if e.gen_fine { GENERATOR_FINE } else { GENERATOR })?, &patch, g, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, TILE, OVERLAP, &report)?;
     Ok(ErosionResult { heights: at(&out, g, n), flow: vec![0.0; n * n] })
 }
 

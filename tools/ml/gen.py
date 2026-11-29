@@ -138,17 +138,20 @@ def starts(n, tile, overlap):
 
 
 @torch.no_grad()
-def img2img_tiled(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev="cuda", x0=None, tile=256, overlap=64):
+def img2img_tiled(h, kind, cell_m, net, strength, steps=16, seed=0, guidance=2.0, dev="cuda", x0=None, tile=256, overlap=64, norm=None):
     """img2img over a map larger than a patch: tiles share one state, their velocities blended (Hann windows) every step.
     The state is normalised by smooth local fields (a Gaussian of half a tile), so every tile sees about zero mean and
-    unit spread, as in training; each tile is conditioned on its mean local spread. A map of one tile is img2img."""
+    unit spread, as in training; each tile is conditioned on its mean local spread. A map of one tile is img2img.
+    `norm`: the fields' radius in cells (default half a tile). Smaller keeps the larger shapes in the mean field, so they
+    come back as they were at any strength, and only the smaller scales are made anew."""
     H, W = h.shape
-    if H == tile and W == tile:
+    if H == tile and W == tile and norm is None:
         return img2img(h, kind, cell_m, net, strength, steps, seed, guidance, dev, x0)
     from scipy.ndimage import gaussian_filter
     h = np.asarray(h, np.float64)
-    m = gaussian_filter(h, tile / 2, mode="nearest", truncate=3.0)
-    s = np.maximum(np.sqrt(gaussian_filter((h - m) ** 2, tile / 2, mode="nearest", truncate=3.0)), 0.05)
+    ns = tile / 2 if norm is None else norm
+    m = gaussian_filter(h, ns, mode="nearest", truncate=3.0)
+    s = np.maximum(np.sqrt(gaussian_filter((h - m) ** 2, ns, mode="nearest", truncate=3.0)), 0.05)
     t0 = 1.0 - strength
     if x0 is None:
         x0 = torch.randn((H, W), generator=torch.Generator().manual_seed(seed)).numpy()

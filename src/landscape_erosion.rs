@@ -98,6 +98,9 @@ pub struct Erosion {
     /// Generate: sampling steps at strength 1 (fewer below), and guidance (as Learned Detail's).
     pub gen_steps: u32,
     pub gen_guidance: f32,
+    /// Generate: the fine model (on the grid's own cells, 0.5 to 2 m: crags, gullies, rubble) instead of the landforms
+    /// one (about 4 m cells: ridges, valleys, slopes). A chain is landforms, then fine.
+    pub gen_fine: bool,
     /// Blur: the Gaussian's radius (standard deviation) in metres.
     pub blur_m: f32,
     /// Run again by itself when what feeds it changes (otherwise it keeps its last result, marked out of date, until
@@ -112,7 +115,7 @@ impl Default for Erosion {
         Erosion { kind: ErosionKind::Water, wind_deg: 0.0, wind_iterations: 150, wind_lift: 0.04, wind_hop_m: 24.0, wind_shadow_deg: 12.0, wind_deposit: 0.15, iterations: 1000, rain: 0.04, capacity: 0.05, dissolve: 0.05, deposit: 0.05, evaporation: 0.05, thermal_iterations: 20, talus_deg: 35.0, detail_type: "hills".into(),
                    // Landforms a little loose: 0.9 to 0.7 draws crags and gullies the strict model does not. Sharpen off: on
                    // noise terrains it adds little but grain, and brings out the noise's own grid lines.
-                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage::default(), DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0, auto: true, preset: String::new() }
+                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage::default(), DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, gen_fine: false, blur_m: 10.0, auto: true, preset: String::new() }
     }
 }
 
@@ -142,6 +145,13 @@ impl Erosion {
         Ok(Erosion { auto: self.auto, preset: name.to_string(), ..preset })
     }
 
+    /// Learned Terrain's suggested strength and guidance for `detail_type` (see `suggested_terrain`); None for a type
+    /// with no tuned values (and for the Fine scale, not tuned yet).
+    pub fn suggested(&self) -> Option<Erosion> {
+        let (strength, guidance) = suggested_terrain(&self.detail_type).filter(|_| !self.gen_fine)?;
+        Some(Erosion { gen_strength: strength, gen_guidance: guidance, gen_steps: 16, ..self.clone() })
+    }
+
     /// These settings back at their defaults (whether the node runs by itself stays).
     pub fn reset(&self) -> Erosion {
         Erosion { auto: self.auto, ..Erosion::default() }
@@ -161,6 +171,17 @@ impl Erosion {
 #[cfg(test)]
 mod preset_tests {
     use super::*;
+
+    #[test]
+    fn every_terrain_type_has_suggested_landforms_settings() {
+        for t in crate::landscape_detail::TYPES {
+            let e = Erosion { kind: ErosionKind::Generate, detail_type: t.into(), ..Default::default() };
+            let s = e.suggested().unwrap_or_else(|| panic!("{t}"));
+            assert!((0.5..=0.9).contains(&s.gen_strength) && (1.0..=3.0).contains(&s.gen_guidance), "{t}");
+            assert_eq!(s.detail_type, t, "the type stays");
+        }
+        assert!(Erosion { gen_fine: true, ..Default::default() }.suggested().is_none(), "fine: not tuned yet");
+    }
 
     #[test]
     fn a_preset_round_trips_without_the_node_s_own_settings() {
@@ -522,6 +543,27 @@ fn blur_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     crate::row(ui, &mut e.blur_m, d.blur_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.2).prefix("radius ").suffix(" m")).on_hover_text("The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this."));
 }
 
+/// Learned Terrain (Landforms) settings per terrain type, (strength, guidance): the ones whose result matched held-out
+/// real terrain of the type best, scale by scale from 8 to 64 m (the roughness of each band against the real one's), when
+/// the input is the real terrain's large shapes (blurred over 32 m). Searched over strength 0.5 to 0.9 and guidance 1 to
+/// 3 (docs/ml-terrain-results.md, "Suggested settings").
+fn suggested_terrain(kind: &str) -> Option<(f32, f32)> {
+    Some(match kind {
+        "alpine" => (0.8, 1.0),
+        "desert" => (0.8, 1.5),
+        "badlands" => (0.8, 1.0),
+        "hills" => (0.5, 3.0),
+        "volcanic" => (0.9, 1.0),
+        "karst" => (0.7, 1.0),
+        "coastal" => (0.8, 1.5),
+        "craters" => (0.8, 1.5),
+        "fantasy" => (0.8, 1.0),
+        "rocky" => (0.7, 1.5),
+        "icelandic" => (0.6, 1.0),
+        _ => return None,
+    })
+}
+
 /// The Learned Terrain node's settings: the terrain type, how much is new, steps and guidance.
 fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     use eframe::egui;
@@ -534,10 +576,25 @@ fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
             }
         }).response.on_hover_text("The kind of real terrain to make (shrunk 2:1, game scale).");
     });
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut e.gen_fine, false, "Landforms").on_hover_text("Ridges, valleys and slopes, made at about 4 m cells and resampled to the grid.");
+        ui.selectable_value(&mut e.gen_fine, true, "Fine").on_hover_text("Crags, gullies and rubble on the grid's own cells (0.5 to 2 m; finer or coarser grids are resampled). Put it after a Landforms node.");
+    });
+    let suggestion = e.suggested();
+    let button = ui.add_enabled(suggestion.as_ref().is_some_and(|s| !s.same_as(e)), egui::Button::new(format!("Suggested for {}", e.detail_type)));
+    let tip = match &suggestion {
+        Some(s) => format!("Strength {} and guidance {}: the settings that came closest to real {} terrain, scale by scale, in tests.", s.gen_strength, s.gen_guidance, e.detail_type),
+        None => "No suggested settings for the Fine scale yet.".into(),
+    };
+    if button.on_hover_text(tip).on_disabled_hover_text("These are the suggested settings.").clicked()
+        && let Some(s) = suggestion
+    {
+        *e = s;
+    }
     crate::row(ui, &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
     crate::row(ui, &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
     crate::row(ui, &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
-    ui.label("Made at about 4 m cells and resampled to the grid (a 4 km map takes about 15 s). Add Learned Detail after it for the fine detail.");
+    ui.label(if e.gen_fine { "Made on the grid's cells, 0.5 to 2 m. After a Landforms node, a strength around 0.3 adds the fine detail and keeps the shapes." } else { "Made at about 4 m cells and resampled to the grid. Add a second Learned Terrain node set to Fine after it for the fine detail." });
 }
 
 /// The Learned Detail node's settings: the terrain type, then each stage on or off with its own steps, guidance and amount.
