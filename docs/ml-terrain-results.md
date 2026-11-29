@@ -189,3 +189,38 @@ resampled to about 4 m cells and made in 256-cell tiles overlapping by 64, shari
 blended by Hann windows every step (`gen.img2img_tiled`). The state is normalised by smooth local fields (a Gaussian of
 half a tile for the mean and spread), so each tile sees what training did. On a 2 km map the tiles match running the
 whole map as one patch; on a 4 km map no seams show (tile-edge roughness 0.96 m against 0.91 m elsewhere), in 14 s.
+
+### Suggested settings
+
+The test: held-out real terrain of each type at game scale (1024 m crops, 1 m cells, three crops), blurred over 32 m to
+its large shapes, is the input; the chain's result is compared with the real terrain by the roughness of each band
+(difference of Gaussians, 1 to 32 m radius; |log| of the ratio of their standard deviations, averaged). Learned Terrain
+(Landforms, at 4 m) was searched over strength 0.5 to 0.9 and guidance 1, 1.5, 2 and 3, scored on the bands it can make
+(8 m and up), two seeds:
+
+| type | strength | guidance | error |
+|---|---|---|---|
+| alpine | 0.8 | 1 | 0.11 |
+| desert | 0.8 | 1.5 | 0.04 |
+| badlands | 0.8 | 1 | 0.12 |
+| hills | 0.5 | 3 | 0.08 |
+| volcanic | 0.9 | 1 | 0.28 |
+| karst | 0.7 | 1 | 0.21 |
+| coastal | 0.8 | 1.5 | 0.15 |
+| craters | 0.8 | 1.5 | 0.10 |
+| fantasy | 0.8 | 1 | 0.10 |
+| rocky | 0.7 | 1.5 | 0.10 |
+| icelandic | 0.6 | 1 | 0.12 |
+
+Higher guidance makes Learned Terrain smoother, not stronger: guidance 1 (half the time) is best or near it for most
+types. These are the node's "Suggested for" values. Volcanic stays far too smooth below 16 m at every setting.
+
+After it, Learned Detail's fine stage needs amount 2 to 3 (the top of its range) to bring the 2 m band close to real
+terrain's (alpine: guidance 2, amount 3; badlands: 2, 2; desert: 2, 1), which is why a generator for the fine scales was
+tried next (`gen.py` trained on the 1 m lidar, 0.5 to 2 m game cells, `runs/genfine1`). Made from noise it matches real
+terrain's fine bands (log ratio -0.1 to +0.25 at 2 m), but as img2img on Learned Terrain's upsampled result at strength
+0.3 to 0.5 it adds almost no 2 m detail (-1.0 against -0.9 without it): the 4 to 8 m bands of its input are smooth (Learned
+Terrain at 4 m cannot make them) and survive low strengths, and the model reads smooth there as smooth everywhere. More
+steps (100) do not change it; a small normalisation radius (8 cells) keeps the shapes but then the model sees almost no
+relief and adds nothing. Next to try: one octave at a time (Learned Terrain at 4 m, then the fine generator at 2 m, then
+at 1 m), or Learned Terrain at 2 m cells directly.
