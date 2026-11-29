@@ -249,6 +249,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                     (o.ply, o.glb) = (ply, glb);
                 });
+                ui.checkbox(&mut o.centre, "pivot at centre").on_hover_text("Move the mesh so the middle of its bounding box is the origin: the point the mesh view turns around. Off: the field's own origin.");
             }
             path_row(ui, "output folder", &mut o.folder, "folder (empty: library Bakes, else next to the graph)", None);
             ui.horizontal(|ui| {

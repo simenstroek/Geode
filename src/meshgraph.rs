@@ -75,11 +75,22 @@ pub struct OutParams {
     pub ply: bool,
     /// Mesh outputs: a binary glTF (.glb) instead (takes precedence over `ply`).
     pub glb: bool,
+    /// Mesh outputs: moved so the middle of its bounding box is the origin (the pivot the mesh view turns around).
+    pub centre: bool,
 }
 
 impl Default for OutParams {
     fn default() -> Self {
-        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false }
+        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false, centre: false }
+    }
+}
+
+/// Moves the points so the middle of their bounding box is the origin.
+fn centre_on_origin(points: &mut [[f32; 3]]) {
+    let (lo, hi) = points.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| (std::array::from_fn(|a| lo[a].min(p[a])), std::array::from_fn(|a| hi[a].max(p[a]))));
+    let mid: [f32; 3] = std::array::from_fn(|a| 0.5 * (lo[a] + hi[a]));
+    for p in points {
+        *p = std::array::from_fn(|a| p[a] - mid[a]);
     }
 }
 
@@ -843,13 +854,19 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             let Some((src, port)) = graph.input_from(out, 0) else { return Err(format!("output node {out} has nothing connected")) };
             let value = self.value(graph, &lowered, src, &mut memo, &mut fields)?;
             match (&graph.nodes[&out].kind, value) {
-                (NodeKind::OutMesh(o), Value::Uv(uv)) => {
+                (NodeKind::OutMesh(o), Value::Uv(mut uv)) => {
+                    if o.centre {
+                        centre_on_origin(&mut uv.positions);
+                    }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
                     (if o.glb { crate::meshformats::write_glb(&path, &uv.positions, &uv.normals, Some(&uv.uvs), &uv.triangles) } else if o.ply { uv.write_ply(&path) } else { uv.write_obj(&path) }).map_err(|e| format!("{}: {e}", path.display()))?;
                     (self.log)(&format!("wrote {}", path.display()));
                     written.push(path);
                 }
-                (NodeKind::OutMesh(o), Value::Mesh(mesh)) => {
+                (NodeKind::OutMesh(o), Value::Mesh(mut mesh)) => {
+                    if o.centre {
+                        centre_on_origin(&mut mesh.positions);
+                    }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
                     (if o.glb { crate::meshformats::write_glb(&path, &mesh.positions, &mesh.normals, None, &mesh.triangles) } else if o.ply { mesh.write_ply(&path) } else { mesh.write_obj(&path) }).map_err(|e| format!("{}: {e}", path.display()))?;
                     (self.log)(&format!("wrote {}", path.display()));
@@ -1144,6 +1161,15 @@ struct FieldSource {
 #[cfg(test)]
 mod tag_tests {
     use super::*;
+
+    #[test]
+    fn centring_puts_the_bounding_box_middle_on_the_origin() {
+        let mut p = vec![[0.4, 0.1, 0.3], [0.6, 0.9, 0.7], [0.5, 0.2, 0.4]];
+        centre_on_origin(&mut p);
+        for (got, want) in p.iter().flatten().zip([-0.1, -0.4, -0.2, 0.1, 0.4, 0.2, 0.0, -0.3, -0.1]) {
+            assert!((got - want).abs() < 1e-6, "{p:?}");
+        }
+    }
 
     #[test]
     fn smart_tags_fill_in_names_for_a_batch_with_and_without_meshes() {
