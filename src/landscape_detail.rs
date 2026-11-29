@@ -1101,6 +1101,41 @@ fn enhance(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, coarse: 
     Ok(upsample(coarse, h, wd).into_iter().zip(res).map(|(a, b)| a + b).collect())
 }
 
+/// A Gaussian of `sigma` cells over `x` [n][n] (edges extended with their own values, as `gauss`). A wide one (64 cells
+/// and up) is made on a grid 16 times coarser (block means, then bilinear back up), some fifty times faster and within
+/// a fraction of a percent of the field's spread. The map is first extended by the kernel's reach, so the coarse grid
+/// sees the same edges as the full Gaussian.
+fn smooth_field(x: &[f32], n: usize, sigma: f32) -> Vec<f32> {
+    const F: usize = 16;
+    if sigma < 64.0 {
+        return gauss(x, n, n, sigma);
+    }
+    let m = (3.0 * sigma).ceil() as usize;
+    let c = (n + 2 * m).div_ceil(F);
+    let coarse: Vec<f32> = (0..c * c)
+        .into_par_iter()
+        .map(|i| {
+            let (y0, x0) = ((i / c) * F, (i % c) * F);
+            let src = |v: usize| v.saturating_sub(m).min(n - 1);
+            (0..F * F).map(|k| x[src(y0 + k / F) * n + src(x0 + k % F)]).sum::<f32>() / (F * F) as f32
+        })
+        .collect();
+    let g = gauss(&coarse, c, c, sigma / F as f32);
+    // Coarse cell k covers extended cells k*F .. k*F+F-1, centred at k*F + (F-1)/2; fine cell v is extended cell v+m.
+    let at = |v: f32| ((v + m as f32 - (F as f32 - 1.0) / 2.0) / F as f32).clamp(0.0, (c - 1) as f32);
+    (0..n * n)
+        .into_par_iter()
+        .map(|i| {
+            let (fy, fx) = (at((i / n) as f32), at((i % n) as f32));
+            let (y0, x0) = (fy.floor() as usize, fx.floor() as usize);
+            let (y1, x1) = ((y0 + 1).min(c - 1), (x0 + 1).min(c - 1));
+            let (ty, tx) = (fy - y0 as f32, fx - x0 as f32);
+            let row = |y: usize| g[y * c + x0] * (1.0 - tx) + g[y * c + x1] * tx;
+            row(y0) * (1.0 - ty) + row(y1) * ty
+        })
+        .collect()
+}
+
 /// The generator (gen.img2img_tiled): `h` [n][n] metres at `cell_m` (game metres), mixed with noise at `strength` (0: `h`
 /// back; 1: a new terrain with only `h`'s mean and relief), then the rest of the flow steps. Larger than a tile: tiles
 /// share one state, their velocities blended with Hann windows every step; the state is normalised by smooth local fields
@@ -1118,9 +1153,9 @@ fn img2img(device: &wgpu::Device, queue: &wgpu::Queue, w: Arc<Tensors>, h: &[f32
         (vec![mean; n * n], vec![std; n * n])
     } else {
         let sigma = tile as f32 / 2.0;
-        let m = gauss(h, n, n, sigma);
+        let m = smooth_field(h, n, sigma);
         let sq: Vec<f32> = h.iter().zip(&m).map(|(a, b)| (a - b) * (a - b)).collect();
-        (m, gauss(&sq, n, n, sigma).iter().map(|v| v.sqrt().max(0.05)).collect())
+        (m, smooth_field(&sq, n, sigma).iter().map(|v| v.sqrt().max(0.05)).collect())
     };
     let strength = strength.clamp(0.0, 1.0);
     let t0 = 1.0 - strength;
@@ -1456,6 +1491,19 @@ mod tests {
 
 #[cfg(test)]
 mod timing_scratch {
+    /// The coarse-grid shortcut for wide Gaussians stays within a small fraction of the field's spread.
+    #[test]
+    fn smooth_field_matches_the_full_gaussian() {
+        let n = 700;
+        let x: Vec<f32> = (0..n * n).map(|i| { let (y, x) = ((i / n) as f32, (i % n) as f32); (x * 0.013).sin() * 40.0 + (y * 0.007).cos() * 25.0 + ((i * 7919) % 101) as f32 * 0.3 }).collect();
+        let (a, b) = (super::gauss(&x, n, n, 128.0), super::smooth_field(&x, n, 128.0));
+        let spread = a.iter().fold(f32::MIN, |m, v| m.max(*v)) - a.iter().fold(f32::MAX, |m, v| m.min(*v));
+        let err = |edge: bool| (0..n * n).filter(|&i| { let (y, x) = (i / n, i % n); (y.min(x).min(n - 1 - y).min(n - 1 - x) < 64) == edge }).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+        let (inner, edge) = (err(false), err(true));
+        eprintln!("inner {inner} edge {edge} spread {spread}");
+        assert!(inner < 0.005 * spread && edge < 0.005 * spread, "inner {inner}, within 64 cells of the edge {edge}, of spread {spread}");
+    }
+
     #[test]
     #[ignore]
     fn time_gauss() {
@@ -1464,6 +1512,9 @@ mod timing_scratch {
             let t = std::time::Instant::now();
             let _ = super::gauss(&x, n, n, 128.0);
             eprintln!("gauss {n} sigma 128: {:?}", t.elapsed());
+            let t = std::time::Instant::now();
+            let _ = super::smooth_field(&x, n, 128.0);
+            eprintln!("smooth_field {n} sigma 128: {:?}", t.elapsed());
         }
     }
 
