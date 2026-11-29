@@ -43,7 +43,7 @@ pub struct DetailStage {
     pub guidance: f32,
     /// How much of this stage's added detail is kept: 0 none, 1 all, above 1 strengthened.
     pub amount: f32,
-    /// How closely the input's shape is kept: 1 exactly; lower lets the model reshape it (landforms stage only).
+    /// How closely the input's shape is kept: 1 exactly; lower lets the model reshape it (landforms and fine detail).
     pub adherence: f32,
 }
 
@@ -532,8 +532,13 @@ fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
                 crate::row(ui, &mut s.steps, ds.steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps: more is slower."));
                 crate::row(ui, &mut s.guidance, ds.guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long."));
                 crate::row(ui, &mut s.amount, ds.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=3.0).speed(0.01).prefix("amount ")).on_hover_text("How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened."));
-                if i == 0 {
-                    crate::row(ui, &mut s.adherence, ds.adherence, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("adherence ")).on_hover_text("How closely the input's shape is followed: 1 keeps it exactly; lower lets the model reshape it into landforms of the chosen type. Around 0.9 the shapes stay and the ground gets rougher; at 0.75 and below, hills up to about a kilometre across are replaced. Below 1 the result no longer matches the input exactly."));
+                let tip = match i {
+                    0 => Some("How closely the input's shape is followed: 1 keeps it exactly; lower lets the model reshape it into landforms of the chosen type. Around 0.9 the shapes stay and the ground gets rougher; at 0.75 and below, hills up to about a kilometre across are replaced. Below 1 the result no longer matches the input exactly."),
+                    1 => Some("How closely the shape this stage reads is followed: 1 keeps it exactly; lower lets the model reshape slopes and crags up to a few hundred metres across. 0.95 to 0.7 adds a pebbly texture; 0.6 to 0.3 reshapes cleanly (crags on rocky, faceted slopes elsewhere); towards 0 smoother. Below 1 the result no longer matches the input exactly."),
+                    _ => None,
+                };
+                if let Some(tip) = tip {
+                    crate::row(ui, &mut s.adherence, ds.adherence, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("adherence ")).on_hover_text(tip));
                 }
             });
         });
