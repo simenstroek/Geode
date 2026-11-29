@@ -260,8 +260,23 @@ impl Evaluator {
     /// `new` with the terrain maps the graph's Map (Mask) nodes read, by name (a missing map reads 0). They sit in the
     /// parameter buffer from `codegen::MASK_BASE` on, each at its own offset with its own side.
     pub fn with_maps(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, maps: &crate::terrain_maps::TerrainMaps) -> Result<Self, String> {
+        Self::from_compiled(device, queue, codegen::compile(graph)?, seed, maps)
+    }
+
+    /// An evaluator of the values on wires (`codegen::compile_probes`): read them with `eval_probe`.
+    pub fn probes(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, maps: &crate::terrain_maps::TerrainMaps, probes: &[(crate::graph::NodeId, usize)]) -> Result<Self, String> {
+        Self::from_compiled(device, queue, codegen::compile_probes(graph, probes)?, 0, maps)
+    }
+
+    /// Component `component` (0 to 2; a float is 0) of probe `probe` on the n³ grid (or the slice z = 0 with `flat`).
+    pub fn eval_probe(&self, probe: usize, component: usize, n: u32, flat: bool) -> Vec<f32> {
+        let block = Block { n, origin: [0; 3], size: [n, n, if flat { 1 } else { n }], normal: 0, two_d: flat as u32, axis: 2, pos: 0.0, _pad: (probe * 3 + component) as u32 };
+        let count = block.size.iter().map(|&s| s as u64).product::<u64>();
+        self.dispatch(block, count, None)
+    }
+
+    fn from_compiled(device: &wgpu::Device, queue: &wgpu::Queue, c: codegen::Compiled, seed: u32, maps: &crate::terrain_maps::TerrainMaps) -> Result<Self, String> {
         use wgpu::util::DeviceExt;
-        let c = codegen::compile(graph)?;
         let params = map_params(&c, maps, device.limits().max_storage_buffer_binding_size as u64)?;
         let src = format!("{NOISE_LIB}\n{}\n{EVAL_BINDINGS}\n{EXPORT_WGSL}", c.wgsl);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("export"), source: wgpu::ShaderSource::Wgsl(src.into()) });

@@ -1238,6 +1238,18 @@ impl crate::App {
         self.mesh_ws.history.commit(&self.mesh_ws.graph, settled);
         egui::Panel::bottom("mesh graph editor").resizable(true).default_size(330.0).show(ui, |ui| {
             let before = self.mesh_ws.editor.preview;
+            // Wire labels: what the last run made on mesh and image wires (a run holds the cache: keep the old ones).
+            if !self.prefs.wire_labels {
+                self.mesh_ws.editor.wire_labels.clear();
+            } else if let Ok(cache) = self.mesh_ws.cache.try_lock() {
+                let g = &self.mesh_ws.graph;
+                self.mesh_ws.editor.wire_labels = g
+                    .edges
+                    .iter()
+                    .filter(|e| matches!(g.output_type_at(e.from, e.from_port), crate::graph::PortType::Mesh | crate::graph::PortType::Image))
+                    .map(|e| ((e.from, e.from_port), cache.summaries.get(&(e.from, e.from_port)).cloned().unwrap_or_else(|| "n/a".into())))
+                    .collect();
+            }
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
             // The eye colours the field view, so switching one on shows it.
             if self.mesh_ws.editor.preview.is_some() && self.mesh_ws.editor.preview != before {

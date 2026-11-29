@@ -37,6 +37,7 @@ mod scatter;
 mod scatter_surface;
 mod mesh_convert;
 mod tone;
+mod wire_values;
 mod landscape_masks;
 mod landscape_erosion;
 mod udim;
@@ -239,6 +240,8 @@ struct App {
     recent: Vec<std::path::PathBuf>,
     shortcuts_open: bool,
     prefs: Prefs,
+    /// The values on the wires of the noise, landscape and mesh graphs (sampled while labels are shown).
+    wire_values: [Option<wire_values::WireValues>; 3],
     /// The preferences the window and the app were last brought in line with.
     applied_prefs: Option<Prefs>,
     prefs_open: bool,
@@ -276,6 +279,7 @@ impl App {
         let (mut graph_arg, mut mesh_arg, mut open_mesh_export) = (None, None, false);
         let mut mesh_tab = false;
         let mut landscape_tab = false;
+        let mut wire_labels = false;
         let mut landscape_map = false;
         let mut landscape_arg: Option<std::path::PathBuf> = None;
         let mut library_root_arg: Option<String> = None;
@@ -344,6 +348,8 @@ impl App {
                 mesh_tab = true;
             } else if a == "--landscape-tab" {
                 landscape_tab = true;
+            } else if a == "--wire-labels" {
+                wire_labels = true;
             } else if a == "--landscape-map" {
                 (landscape_tab, landscape_map) = (true, true);
             } else if a == "--window" {
@@ -461,6 +467,7 @@ impl App {
             shortcuts_open: false,
             prefs: prefs.clone(),
             applied_prefs: None,
+            wire_values: Default::default(),
             prefs_open: false,
             prefs_tab: Default::default(),
             drawer: Default::default(),
@@ -504,6 +511,9 @@ impl App {
         if let Some(p) = landscape_arg {
             app.landscape.open_path(p);
             landscape_tab = true;
+        }
+        if wire_labels {
+            app.prefs.wire_labels = true;
         }
         if landscape_tab {
             app.workspace = meshworkspace::Workspace::Landscape;
@@ -1510,6 +1520,12 @@ impl eframe::App for App {
                     if icons::button(ui, "settings", "Preferences", None, true).on_hover_text("Preferences").clicked() {
                         self.prefs_open = true;
                     }
+                    if icons::button(ui, "wire_values", "Wire values", Some(self.prefs.wire_labels), true)
+                        .on_hover_text("Wire values: over each wire, the range of the field it carries (sampled, so approximate), a mesh's triangles or an image's size")
+                        .clicked()
+                    {
+                        self.prefs.wire_labels = !self.prefs.wire_labels;
+                    }
                     let key = keymap::text(keymap::Action::Library);
                     if icons::button(ui, "library", "Library", Some(self.drawer.open), true).on_hover_text(format!("Library: saved SDFs, noise graphs and mesh graphs ({key})")).clicked() {
                         self.drawer.open = !self.drawer.open;
@@ -1582,6 +1598,10 @@ impl eframe::App for App {
             });
         });
         self.graph.prune_edges(); // a Math node switched away from smooth min/max loses its third input
+        let graph = &self.graph;
+        self.editor.wire_labels = wire_values::refresh(&mut self.wire_values[0], self.prefs.wire_labels, &self.rs, ui.ctx(), graph, false, || Some((graph.clone(), Default::default())))
+            .map(|wv| wv.labels.clone())
+            .unwrap_or_default();
         egui::Panel::bottom("graph").resizable(true).default_size(330.0).show(ui, |ui| {
             self.editor.show(ui, &mut self.graph, &tiling);
         });

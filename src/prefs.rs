@@ -85,6 +85,8 @@ pub struct Prefs {
     pub sdf_mesh_resolution: u32,
     /// Starting value of the Composer's mesh export.
     pub export_samples: u32,
+    /// Labels over the middle of graph wires: the range of a field, a mesh's triangles, an image's size.
+    pub wire_labels: bool,
 }
 
 impl Default for Prefs {
@@ -93,6 +95,7 @@ impl Default for Prefs {
             ui_scale: 1.0,
             backups: true,
             snap_nodes: false,
+            wire_labels: false,
             seen_about: false,
             library_root: String::new(),
             thumbnails: true,

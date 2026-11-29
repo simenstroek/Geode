@@ -227,7 +227,13 @@ struct Gen<'a> {
 }
 
 pub fn compile(g: &Graph) -> Result<Compiled, String> {
-    compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false)
+    compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false, &[])
+}
+
+/// `compile` for reading the values on wires: `graph_density(p)` returns component `x._pad % 3` of the value of
+/// output `probes[x._pad / 3]` (a float in x), where `x` is the export shader's uniform (`export::Evaluator::probes`).
+pub fn compile_probes(g: &Graph, probes: &[(NodeId, usize)]) -> Result<Compiled, String> {
+    compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false, probes)
 }
 
 /// The step the Normal node differentiates over, in position units, unless told otherwise.
@@ -237,7 +243,7 @@ pub const NORMAL_EPS: f32 = 1e-3;
 /// instead of evaluating their upstream graph. Preview only: when the Density output reads a
 /// vector, the result also defines `graph_color(p)`, the vector as a colour (see view.rs).
 pub fn compile_with(g: &Graph, caches: &BTreeMap<NodeId, u32>) -> Result<Compiled, String> {
-    compile_inner(g, caches, &BTreeSet::new(), NORMAL_EPS, true, false)
+    compile_inner(g, caches, &BTreeSet::new(), NORMAL_EPS, true, false, &[])
 }
 
 /// `compile` with the Normal node's differentiation step: the 1e-3 of the noise graph is right for tiles of one
@@ -245,10 +251,10 @@ pub fn compile_with(g: &Graph, caches: &BTreeMap<NodeId, u32>) -> Result<Compile
 /// With `baked`, a Surface Measure node reads the grid its evaluator bakes (`Compiled::measures`) instead of measuring its
 /// input, which costs some forty reads of the input per point and inlines the input's whole graph.
 pub fn compile_eps(g: &Graph, grids: &BTreeSet<NodeId>, eps: f32, baked: bool) -> Result<Compiled, String> {
-    compile_inner(g, &BTreeMap::new(), grids, eps, false, baked)
+    compile_inner(g, &BTreeMap::new(), grids, eps, false, baked, &[])
 }
 
-fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSet<NodeId>, eps: f32, preview: bool, baked: bool) -> Result<Compiled, String> {
+fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSet<NodeId>, eps: f32, preview: bool, baked: bool, probes: &[(NodeId, usize)]) -> Result<Compiled, String> {
     let lowered = g.lowered();
     let g = &lowered;
     // Parameter slots, in node-id order.
@@ -356,8 +362,9 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
     }
     let mesh_slots: Vec<NodeId> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).collect();
     let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), baked, measures: Vec::new(), grids, grids_used: Vec::new(), out: String::new() };
-    let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0));
-    let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0));
+    // Reading wires, the outputs are not needed (and may not compile, as an Erosion node before them does not).
+    let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
+    let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
     // One output of a Separate node is a component of the vector its function returns.
     let component = |src: NodeId, port: usize| if splits(&g.nodes[&src].kind) { Some(["x", "y", "z"][port.min(2)]) } else { None };
 
@@ -377,7 +384,27 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
         }
         None => "0.0".into(),
     };
-    writeln!(cg.out, "fn graph_density(p: vec3f) -> f32 {{ return {density_expr}; }}").unwrap();
+    if probes.is_empty() {
+        writeln!(cg.out, "fn graph_density(p: vec3f) -> f32 {{ return {density_expr}; }}").unwrap();
+    } else {
+        let mut cases = String::new();
+        for (k, &(src, port)) in probes.iter().enumerate() {
+            let ty = cg.cone(src)?;
+            let v = match component(src, port) {
+                Some(c) => format!("vec3f(c{src}(p).{c}, 0.0, 0.0)"),
+                None if ty == Ty::V => format!("c{src}(p)"),
+                None => format!("vec3f({}, 0.0, 0.0)", convert(&format!("c{src}(p)"), ty, Ty::F)),
+            };
+            writeln!(cases, "        case {k}u: {{ v = {v}; }}").unwrap();
+        }
+        writeln!(cg.out, "fn graph_density(p: vec3f) -> f32 {{
+    var v = vec3f(0.0);
+    switch (x._pad / 3u) {{
+{cases}        default: {{}}
+    }}
+    return v[x._pad % 3u];
+}}").unwrap();
+    }
     if let (true, Some(src)) = (preview, color_source) {
         writeln!(cg.out, "fn graph_color(p: vec3f) -> vec3f {{ return safe_normalize(c{src}(p)) * 0.5 + 0.5; }}").unwrap();
     }

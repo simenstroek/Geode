@@ -494,13 +494,18 @@ fn add_layers_to_sidecar(heightmap: &Path, files: &[(String, String)], layers: &
 /// The evaluator for the terrain: Noise Graph nodes inlined, the slope scale set from the size and height, the terrain
 /// maps in.
 pub(crate) fn build_evaluator(device: &eframe::wgpu::Device, queue: &eframe::wgpu::Queue, graph: &Graph, s: &Settings, masks: &crate::terrain_maps::TerrainMaps, base: &Path) -> Result<Evaluator, String> {
+    Evaluator::with_maps(device, queue, &evaluator_graph(graph, s, base)?, s.seed, masks)
+}
+
+/// The graph the terrain evaluator compiles: Noise Graph nodes inlined, the slope scale set from the size and height.
+pub(crate) fn evaluator_graph(graph: &Graph, s: &Settings, base: &Path) -> Result<Graph, String> {
     let mut g = crate::meshgraph::lowered_landscape(graph, base)?;
     for n in g.nodes.values_mut() {
         if let NodeKind::Slope { scale } = &mut n.kind {
             *scale = s.height_m / s.world_m.max(1.0);
         }
     }
-    Evaluator::with_maps(device, queue, &g, s.seed, masks)
+    Ok(g)
 }
 
 /// The map: the terrain from above, lit from the north-west (`m` x `m` metres, `world_m` across).
@@ -1303,6 +1308,20 @@ impl crate::App {
             view_toggle(ui, rect, &mut ls.map_mode);
         });
         ls.view = new_view;
+        let (base, graph, settings) = (ls.base_dir(), &ls.graph, &ls.settings);
+        ls.editor.wire_labels = match crate::wire_values::refresh(&mut self.wire_values[1], self.prefs.wire_labels, &self.rs, ui.ctx(), graph, true, || Some((evaluator_graph(graph, settings, &base).ok()?, ls.mask_map()))) {
+            Some(wv) => {
+                let mut labels = wv.labels.clone();
+                // An Erosion node's outputs are whole maps: their range is exact, from the last run.
+                let cache = ls.erosion_cache.lock().map(|c| c.clone()).unwrap_or_default();
+                for e in ls.graph.edges.iter().filter(|e| matches!(ls.graph.nodes.get(&e.from).map(|n| &n.kind), Some(NodeKind::Erosion(_)))) {
+                    let text = cache.get(&e.from).and_then(|eroded| eroded.outputs.get(e.from_port)).and_then(|map| wv.map_label((e.from, e.from_port), map));
+                    labels.insert((e.from, e.from_port), text.map_or_else(|| "n/a".into(), |t| t.replace("≈ ", "")));
+                }
+                labels
+            }
+            None => Default::default(),
+        };
         let tiling = ls.graph.tiling();
         ls.editor.show(ui, &mut ls.graph, &tiling);
         ls.graph.prune_edges();

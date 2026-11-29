@@ -87,6 +87,8 @@ pub struct Editor {
     node_dragged: bool,
     /// Node shown in the 3D and slice views instead of the Density output.
     pub preview: Option<NodeId>,
+    /// Text over the middle of wires, by their source (node, output port): what flows through them. Empty: none.
+    pub wire_labels: crate::wire_values::Labels,
     /// How often each node was picked from the wire-drop menu; most used are listed first.
     pub picks: BTreeMap<String, u32>,
     wire: Option<Wire>,
@@ -123,6 +125,7 @@ impl Default for Editor {
             frame_next: false,
             node_dragged: false,
             preview: None,
+            wire_labels: Default::default(),
             picks: BTreeMap::new(),
             wire: None,
             pin_menu: None,
@@ -683,7 +686,6 @@ impl Editor {
                 painter.add(bezier(a, *b, Stroke::new(2.0 * self.zoom, output_color(graph, tiling, e.from, e.from_port))));
             }
         }
-
         // Nodes.
         let z = self.zoom;
         let font = egui::FontId::proportional(13.0 * z);
@@ -960,6 +962,18 @@ Remesh, Bake and Run always use the real field.".into(),
         if released {
             self.node_dragged = false;
         }
+        // Wire labels over the nodes (a short wire's middle is often under one), just above each wire's middle (the bezier's t = 0.5 point is halfway between its ends).
+        if self.zoom >= 0.45 {
+            for e in &graph.edges {
+                let (Some(text), Some(a), Some(b)) = (self.wire_labels.get(&(e.from, e.from_port)), layouts.get(&e.from).and_then(|l| l.outputs.get(e.from_port).copied().or(l.output)), layouts.get(&e.to).and_then(|l| l.inputs.get(e.port))) else { continue };
+                let galley = painter.layout_no_wrap(text.clone(), egui::FontId::monospace(10.0 * self.zoom), Color32::from_gray(225));
+                let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                let rect = Rect::from_center_size(mid - Vec2::new(0.0, galley.size().y / 2.0 + 5.0 * self.zoom), galley.size() + Vec2::splat(6.0 * self.zoom));
+                painter.rect_filled(rect, 3.0 * self.zoom, Color32::from_black_alpha(170));
+                painter.galley(rect.min + Vec2::splat(3.0 * self.zoom), galley, Color32::from_gray(225));
+            }
+        }
+
         if let (Some(wire), Some(p)) = (self.wire, ui.input(|i| i.pointer.interact_pos())) {
             let drag_stroke = Stroke::new(
                 2.0 * z,

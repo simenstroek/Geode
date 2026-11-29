@@ -257,6 +257,8 @@ pub struct MeshCache {
     /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
     grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
     grids_used: std::collections::BTreeSet<u64>,
+    /// What the last run made at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
+    pub summaries: BTreeMap<(NodeId, usize), String>,
 }
 
 /// A grid of values: one or three per point, x fastest, for `dims` points from `origin` a `cell` apart.
@@ -1060,6 +1062,17 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             }
             _ => return Err(format!("node {id} cannot be run: it is not an operation (Remesh, Auto UVs or Bake)")),
         };
+        match &v {
+            Value::Mesh(m) => _ = self.cache.summaries.insert((id, 0), format!("{} tri", m.triangles.len())),
+            Value::Uv(m) => _ = self.cache.summaries.insert((id, 0), format!("{} tri, UV", m.triangles.len())),
+            Value::Source(m) => _ = self.cache.summaries.insert((id, 0), format!("{} tri", m.triangles.len())),
+            Value::Images(images) => {
+                for (port, img) in images.iter().enumerate() {
+                    let channels = ["R", "RG", "RGB", "RGBA"].get(img.components.saturating_sub(1)).copied().unwrap_or("?");
+                    self.cache.summaries.insert((id, port), format!("{}² {channels}", img.size));
+                }
+            }
+        }
         memo.insert(id, v.clone());
         Ok(v)
     }
