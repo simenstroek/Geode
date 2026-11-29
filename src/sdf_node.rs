@@ -36,6 +36,9 @@ pub struct LoadSdfParams {
     pub sink: f32,
     /// The file's up (+Y, as the Composer shows it) stands along the field's +Z: for terrain graphs, where z is up.
     pub z_up: bool,
+    /// Only this layer of the file (by name; empty: all of them), where it sits in the whole composition: a mask of one
+    /// layer. Fitting and placing still use the whole file's box.
+    pub layer: String,
     /// Internal, set by `Graph::lowered` on the copy that serves the Color output: the node gives the shapes' colour
     /// (blended as the Composer shows it) instead of the distance.
     #[serde(skip)]
@@ -44,7 +47,7 @@ pub struct LoadSdfParams {
 
 impl Default for LoadSdfParams {
     fn default() -> Self {
-        LoadSdfParams { file: String::new(), fit: true, size: 0.8, offset: [0.5; 3], stamp: false, snap: false, snap_high: false, sink: 0.05, z_up: false, color: false }
+        LoadSdfParams { file: String::new(), fit: true, size: 0.8, offset: [0.5; 3], stamp: false, snap: false, snap_high: false, sink: 0.05, z_up: false, layer: String::new(), color: false }
     }
 }
 
@@ -54,6 +57,8 @@ pub struct SdfData {
     /// The box the surface really fills, found by sampling the distance field: `scene.bounds` is a union of spheres round the
     /// shapes (safe to extract inside of, but far too roomy to stand a shape on the ground or to give it a size).
     pub tight: Option<([f64; 3], [f64; 3])>,
+    /// The names of the file's layers (all of them, whichever one was loaded).
+    pub layers: Vec<String>,
 }
 
 /// Where the shape really is: the distance field sampled on a grid of 80 cells over the loose bounds, the box of the cells
@@ -88,6 +93,11 @@ fn tight_bounds(fields: &[crate::sdf_model::LayerField], loose: Option<([f64; 3]
 }
 
 impl LoadSdfParams {
+    /// The composition this node reads: its file, or only its layer.
+    pub fn load(&self) -> Arc<Result<SdfData, String>> {
+        load_layer(&self.file, &self.layer)
+    }
+
     /// The seven numbers the shader reads: offset (3), tile units per file unit, and the point of the shape's own
     /// coordinates that lands on the offset (3). Seven floats in all.
     pub fn shader_params(&self, data: Option<&SdfData>) -> [f32; 7] {
@@ -106,7 +116,7 @@ impl LoadSdfParams {
 impl LoadSdfParams {
     /// The box the shape fills in the field's own coordinates (after fitting), when the file can be read.
     pub fn field_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
-        let loaded = load(&self.file);
+        let loaded = self.load();
         let data = loaded.as_ref().as_ref().ok()?;
         let (lo, hi) = data.tight.or(data.scene.bounds)?;
         let [ox, oy, oz, scale, cx, cy, cz] = self.shader_params(Some(data));
@@ -137,18 +147,37 @@ static CACHE: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 /// How often a file is looked at again for changes.
 const RECHECK: Duration = Duration::from_millis(750);
 
-fn read(path: &str) -> Result<SdfData, String> {
+/// The file's composition, or only its layer `layer` (empty: all; a hidden layer is shown when picked by name). The
+/// bounds are the whole composition's either way.
+fn read(path: &str, layer: &str) -> Result<SdfData, String> {
     let file = SdfFile::load(std::path::Path::new(path))?;
     let fields = layer_fields(&file);
-    let scene = file_scene(&fields, None);
+    let layers = fields.iter().map(|f| f.name.clone()).collect();
+    let whole = file_scene(&fields, None);
+    let tight = tight_bounds(&fields, whole.bounds).or(whole.bounds);
+    let scene = if layer.is_empty() {
+        whole
+    } else {
+        let picked: Vec<_> = fields
+            .into_iter()
+            .filter(|f| f.name == layer)
+            .map(|mut f| {
+                f.hidden = false;
+                f
+            })
+            .collect();
+        if picked.is_empty() {
+            return Err(format!("this .sdf file has no layer called {layer}"));
+        }
+        file_scene(&picked, None)
+    };
     if scene.shape_count == 0 {
-        return Err("this .sdf file has nothing to draw: no visible shapes (splines are not supported)".into());
+        return Err(if layer.is_empty() { "this .sdf file has nothing to draw: no visible shapes (splines are not supported)".into() } else { format!("layer {layer} has nothing to draw") });
     }
     if scene.shape_count > MAX_SHAPES || scene.ops.len() > MAX_OPS {
         return Err(format!("this composition is too large for a graph ({} shapes, {} operations; the limits are {MAX_SHAPES} and {MAX_OPS})", scene.shape_count, scene.ops.len()));
     }
-    let tight = tight_bounds(&fields, scene.bounds);
-    Ok(SdfData { scene, tight })
+    Ok(SdfData { scene, tight, layers })
 }
 
 /// The folders of the graph files that are open (one slot per tab): a relative path in a Load SDF node is looked for
@@ -176,24 +205,33 @@ pub fn resolve(path: &str) -> String {
 
 /// The composition in `path`, read again when the file changes. Cheap to call every frame.
 pub fn load(path: &str) -> Arc<Result<SdfData, String>> {
+    load_layer(path, "")
+}
+
+/// Keeps the layer apart from the path in a cache key (a layer of a file has its own entry).
+const LAYER_MARK: char = '\u{1}';
+
+/// One layer of the composition in `path` (empty: all of them), as `load`.
+pub fn load_layer(path: &str, layer: &str) -> Arc<Result<SdfData, String>> {
     let resolved = resolve(path);
     let path = resolved.as_str();
+    let key = if layer.is_empty() { resolved.clone() } else { format!("{resolved}{LAYER_MARK}{layer}") };
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = guard.get_or_insert_with(HashMap::new);
-    if let Some(entry) = cache.get_mut(path)
+    if let Some(entry) = cache.get_mut(&key)
         && entry.checked.elapsed() < RECHECK
     {
         return entry.result.clone();
     }
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    if let Some(entry) = cache.get_mut(path)
+    if let Some(entry) = cache.get_mut(&key)
         && entry.modified == modified
     {
         entry.checked = Instant::now();
         return entry.result.clone();
     }
-    let result = Arc::new(read(path));
-    cache.insert(path.to_string(), Entry { checked: Instant::now(), modified, result: result.clone() });
+    let result = Arc::new(read(path, layer));
+    cache.insert(key, Entry { checked: Instant::now(), modified, result: result.clone() });
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     result
 }
@@ -213,7 +251,7 @@ pub fn stamp<'a>(files: impl IntoIterator<Item = &'a str>) -> u64 {
 pub fn reload(path: &str) {
     let path = resolve(path);
     if let Some(cache) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        cache.remove(&path);
+        cache.retain(|k, _| k != &path && !k.starts_with(&format!("{path}{LAYER_MARK}")));
     }
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -330,7 +368,23 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
     if p.file.is_empty() {
         ui.weak("No file chosen: the node outputs a large positive distance.");
     } else {
-        match &*load(&p.file) {
+        if let Ok(all) = &*load(&p.file)
+            && (all.layers.len() > 1 || !p.layer.is_empty())
+        {
+            ui.horizontal(|ui| {
+                ui.label("layer");
+                let shown = if p.layer.is_empty() { "All layers".to_string() } else { p.layer.clone() };
+                egui::ComboBox::from_id_salt("load sdf layer").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p.layer, String::new(), "All layers");
+                    for name in &all.layers {
+                        ui.selectable_value(&mut p.layer, name.clone(), name);
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Only this layer, where it sits in the whole shape: its distance (and colour) make a mask of that layer. Fitting still uses the whole file. A layer cut by another counts without the cut.");
+        }
+        match &*p.load() {
             Ok(data) => {
                 ui.weak(format!("{} shapes", data.scene.shape_count));
             }
@@ -555,6 +609,37 @@ pub(crate) mod tests {
         let v = crate::gpu_tests::eval(&gpu, &g, &[[-1.9, 0.0, 0.0], [1.9, 0.0, 0.0], [-1.0, 0.9, 0.0]]);
         assert!(v[0] > 0.99 && v[2] > 0.99, "on the red sphere: {v:?}");
         assert!(v[1] < 0.01, "on the blue sphere: {v:?}");
+    }
+
+    /// A layer picked by name is that layer alone, where it sits in the whole file; fitting still uses the whole file.
+    #[test]
+    fn a_layer_is_drawn_alone_where_it_sits() {
+        use crate::graph::{Graph, NodeKind};
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let layer = |name: &str, x: i32| format!(r#"{{"name":"{name}","assembly":0,"hidden":false,"position":[{x},0,0],"rotation":[0,0,0],"scale":[1,1,1]}}"#);
+        let start = SPHERE.find(r#""layers":["#).unwrap();
+        let two = format!(r#"{}"layers":[{},{}]}}"#, &SPHERE[..start], layer("A", -1), layer("B", 1));
+        let path = std::env::temp_dir().join("noiser_sdf_layers.sdf").to_string_lossy().into_owned();
+        std::fs::write(&path, two).unwrap();
+        reload(&path);
+        let all = LoadSdfParams { file: path.clone(), ..Default::default() };
+        let b = LoadSdfParams { layer: "B".into(), ..all.clone() };
+        let (a_data, b_data) = (all.load(), b.load());
+        let (a_data, b_data) = (a_data.as_ref().as_ref().unwrap(), b_data.as_ref().as_ref().unwrap());
+        assert_eq!(a_data.layers, ["A", "B"]);
+        assert_eq!(all.shader_params(Some(a_data)), b.shader_params(Some(b_data)), "fitted by the whole file either way");
+        assert!(LoadSdfParams { layer: "C".into(), ..all.clone() }.load().is_err());
+        let unfitted = LoadSdfParams { fit: false, ..b };
+        let mut g = Graph::default();
+        let node = g.add(NodeKind::LoadSdf(unfitted), [0.0; 2]);
+        let out = g.add(NodeKind::OutDensity, [0.0; 2]);
+        g.connect(node, out, 0);
+        let v = crate::gpu_tests::eval(&gpu, &g, &[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
+        assert!((v[0] + 1.0).abs() < 0.05, "inside B's sphere: {v:?}");
+        assert!(v[1] > 0.9, "A's sphere is not there: {v:?}");
     }
 
     /// The node's output on the GPU is the composition's distance, fitted into the tile.

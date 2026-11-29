@@ -324,7 +324,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
                 p.iterations as f32,
             ]),
             NodeKind::LoadSdf(p) => {
-                let loaded = crate::sdf_node::load(&p.file);
+                let loaded = p.load();
                 params.extend(p.shader_params(loaded.as_ref().as_ref().ok()));
             }
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
@@ -422,7 +422,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
             wgsl += &crate::scatter_surface::wgsl(*id, cg.slots[id], &format!("ssurf{id}_surf"), &format!("ssurf{id}_mask"), cg.eps);
         }
         if let NodeKind::LoadSdf(p) = &g.nodes[id].kind
-            && let Ok(data) = crate::sdf_node::load(&p.file).as_ref()
+            && let Ok(data) = p.load().as_ref()
         {
             wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, p.z_up);
             if p.stamp {
@@ -644,7 +644,7 @@ impl Gen<'_> {
             // unreadable file gives a far-away positive distance.
             NodeKind::LoadSdf(p) => {
                 let q = self.operand(id, 0, Ty::V, "p");
-                match crate::sdf_node::load(&p.file).as_ref() {
+                match p.load().as_ref() {
                     Ok(_) if p.color => {
                         self.sdf_used.insert(id);
                         (Ty::V, format!("sdf{id}_color_at({q}, vec3f(P[{s}], P[{}], P[{}]), P[{}], vec3f(P[{}], P[{}], P[{}]))", s + 1, s + 2, s + 3, s + 4, s + 5, s + 6))
