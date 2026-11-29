@@ -1259,6 +1259,32 @@ pub fn terrain(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: u
     Ok(ErosionResult { heights: at(&out, g, n), flow: vec![0.0; n * n] })
 }
 
+/// What one Learned Detail stage is run on and with (everything but its amount, which is applied after).
+#[allow(clippy::too_many_arguments)]
+fn stage_key(file: &str, input: &[f32], tid: usize, cell: f32, steps: u32, guidance: f32, adherence: f32, seed: u32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (file, tid, cell.to_bits(), steps, guidance.to_bits(), adherence.to_bits(), seed).hash(&mut h);
+    bytemuck::cast_slice::<f32, u8>(input).hash(&mut h);
+    h.finish()
+}
+
+/// The last few stage results by `stage_key`, so changing only a stage's amount does not run the network again.
+fn remembered(key: u64, run: impl FnOnce() -> Result<Vec<f32>, String>) -> Result<Vec<f32>, String> {
+    static RESULTS: std::sync::Mutex<Vec<(u64, Arc<Vec<f32>>)>> = std::sync::Mutex::new(Vec::new());
+    if let Some(out) = RESULTS.lock().ok().and_then(|r| r.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        return Ok(out.to_vec());
+    }
+    let out = run()?;
+    if let Ok(mut r) = RESULTS.lock() {
+        r.push((key, Arc::new(out.clone())));
+        // Four stage results: a 4096-cell map is 64 MB each.
+        let extra = r.len().saturating_sub(4);
+        r.drain(..extra);
+    }
+    Ok(out)
+}
+
 /// The Erosion node's Detail kind: `heights` (`n` x `n` metres, cells `cell_m` apart) averaged to `scale` (4 or 16) times
 /// coarser cells, then given learned detail back to `n` x `n`; `amount` blends from the input (0) to the result (1).
 /// The flow output is the input's flow accumulation (on the coarsest grid, smoothly upsampled).
@@ -1290,7 +1316,8 @@ pub fn detail(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: us
     let c = n / scale;
     let (mut cur, mut side) = (coarse.clone(), c);
     for (i, (file, st, cell)) in stages.iter().enumerate() {
-        let out = enhance(device, queue, load_weights(file)?, &cur, side, side, tid, *cell, st.steps.clamp(1, 256), st.guidance.clamp(0.0, 8.0), 1.0 - st.adherence, seed.wrapping_add(100 * i as u32), None, TILE, OVERLAP, &report(i, total))?;
+        let key = stage_key(file, &cur, tid, *cell, st.steps, st.guidance, st.adherence, seed.wrapping_add(100 * i as u32));
+        let out = remembered(key, || enhance(device, queue, load_weights(file)?, &cur, side, side, tid, *cell, st.steps.clamp(1, 256), st.guidance.clamp(0.0, 8.0), 1.0 - st.adherence, seed.wrapping_add(100 * i as u32), None, TILE, OVERLAP, &report(i, total)))?;
         // amount scales what this stage added to the smooth upsample of its input.
         let base = upsample(&cur, side, side);
         cur = base.iter().zip(&out).map(|(a, b)| a + (b - a) * st.amount).collect();
@@ -1300,7 +1327,8 @@ pub fn detail(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: us
         if !n.is_multiple_of(FACTOR) {
             return Err(format!("the working grid ({n}) must be a multiple of 4"));
         }
-        let out = enhance(device, queue, load_weights(SHARPEN)?, &cur, n, n, tid, cell_m, s3.steps.clamp(1, 256), s3.guidance.clamp(0.0, 8.0), 0.0, seed.wrapping_add(300), None, TILE, OVERLAP, &report(stages.len(), total))?;
+        let key = stage_key(SHARPEN, &cur, tid, cell_m, s3.steps, s3.guidance, 1.0, seed.wrapping_add(300));
+        let out = remembered(key, || enhance(device, queue, load_weights(SHARPEN)?, &cur, n, n, tid, cell_m, s3.steps.clamp(1, 256), s3.guidance.clamp(0.0, 8.0), 0.0, seed.wrapping_add(300), None, TILE, OVERLAP, &report(stages.len(), total)))?;
         cur = cur.iter().zip(&out).map(|(a, b)| a + (b - a) * s3.amount).collect();
     }
     let (heights_out, flow_side, flow_src) = (cur, c, coarse);
