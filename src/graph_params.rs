@@ -177,6 +177,34 @@ impl MathOp {
         }
     }
 
+    /// The node menu's entry for a Math node set to this operator: the node is Math, the operator after the bar, so
+    /// typing "max" finds `Math | Maximum`.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            MathOp::Add => "Math | Add",
+            MathOp::Subtract => "Math | Subtract",
+            MathOp::Multiply => "Math | Multiply",
+            MathOp::Divide => "Math | Divide",
+            MathOp::Min => "Math | Minimum",
+            MathOp::Max => "Math | Maximum",
+            MathOp::Power => "Math | Power",
+            MathOp::SmoothMin => "Math | Smooth minimum",
+            MathOp::SmoothMax => "Math | Smooth maximum",
+            MathOp::Dot => "Math | Dot product",
+            MathOp::Absolute => "Math | Absolute",
+            MathOp::Ridge => "Math | Ridge",
+            MathOp::Floor => "Math | Floor",
+            MathOp::Fract => "Math | Fraction",
+            MathOp::Sine => "Math | Sine",
+            MathOp::Sqrt => "Math | Square root",
+            MathOp::Modulo => "Math | Modulo",
+            MathOp::Greater => "Math | Greater than",
+            MathOp::Lerp => "Math | Lerp",
+            MathOp::InverseLerp => "Math | Inverse lerp",
+            MathOp::Clamp => "Math | Clamp",
+        }
+    }
+
     /// The ops with a third input: the blend width of smooth min/max, the factor of Lerp, the value of Inverse lerp, the
     /// maximum of Clamp.
     pub fn is_ternary(self) -> bool {

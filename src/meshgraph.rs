@@ -778,6 +778,74 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         Ok(FieldView(field, tint))
     }
 
+    /// The range of every float and vector wire of `graph`, as the wire labels show it: the values sampled on a grid over
+    /// the fields' bounds (approximate: the true range can be wider). Each wire is compiled as a field of its own, so a
+    /// big graph takes a while; wires that cannot be built get no label. Keyed by the wire's source as drawn.
+    pub fn wire_ranges(&mut self, graph: &Graph) -> Result<BTreeMap<(NodeId, usize), String>, String> {
+        /// Wires beyond this many are left unlabelled: each costs a shader compile.
+        const MOST_WIRES: usize = 40;
+        const SAMPLES: usize = 20;
+        let lowered = lowered_mesh(graph, &self.base)?;
+        let mut probed = lowered.clone();
+        // (the wire as drawn, the field source of each component).
+        let mut wires: Vec<((NodeId, usize), Vec<(NodeId, usize)>)> = Vec::new();
+        for e in &graph.edges {
+            let vector = match graph.output_type_at(e.from, e.from_port) {
+                crate::graph::PortType::Float => false,
+                crate::graph::PortType::Vector => true,
+                _ => continue,
+            };
+            if wires.len() >= MOST_WIRES || wires.iter().any(|w| w.0 == (e.from, e.from_port)) {
+                continue;
+            }
+            let Some((src, port)) = lowered.input_from(e.to, e.port) else { continue };
+            let sources = if vector {
+                let split = probed.add(NodeKind::Separate, [0.0; 2]);
+                probed.connect_from(src, port, split, 0);
+                (0..3).map(|c| (split, c)).collect()
+            } else {
+                vec![(src, port)]
+            };
+            wires.push(((e.from, e.from_port), sources));
+        }
+        let mut fields: Fields = BTreeMap::new();
+        self.begin_grids();
+        let built: Vec<_> = wires
+            .iter()
+            .map(|(wire, sources)| {
+                let parts: Option<Vec<_>> = sources.iter().map(|&s| self.field_for(graph, &probed, s, false, false, &mut fields).ok()).collect();
+                (*wire, parts)
+            })
+            .collect();
+        self.end_grids();
+        // One box for all of them: where the meshes and shapes are, or the unit cube when the graph has none.
+        let mut bounds: Option<([f32; 3], [f32; 3])> = None;
+        for field in built.iter().filter_map(|(_, parts)| parts.as_ref()).flatten().filter(|f| f.lo != f.hi) {
+            let (lo, hi) = bounds.get_or_insert((field.lo, field.hi));
+            for a in 0..3 {
+                lo[a] = lo[a].min(field.lo[a]);
+                hi[a] = hi[a].max(field.hi[a]);
+            }
+        }
+        let (lo, hi) = bounds.unwrap_or(([0.0; 3], [1.0; 3]));
+        let points: Vec<[f32; 3]> = (0..SAMPLES * SAMPLES * SAMPLES)
+            .map(|i| {
+                let cell = [i % SAMPLES, i / SAMPLES % SAMPLES, i / (SAMPLES * SAMPLES)];
+                std::array::from_fn(|a| lo[a] + (hi[a] - lo[a]) * (cell[a] as f32 + 0.5) / SAMPLES as f32)
+            })
+            .collect();
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let mut labels = BTreeMap::new();
+        for (wire, parts) in built {
+            let Some(parts) = parts else { continue };
+            let ranges: Option<Vec<(f32, f32)>> = parts.iter().map(|f| crate::wire_values::range(&f.ev.distances(d, &points))).collect();
+            if let Some(ranges) = ranges {
+                labels.insert(wire, crate::wire_values::text(&ranges));
+            }
+        }
+        Ok(labels)
+    }
+
     /// The first Remesh result upstream of the first mesh output, at the triangle limit: a quick look at the shape
     /// while the noise graphs are being tuned.
     pub fn preview(&mut self, graph: &Graph) -> Result<RawMesh, String> {
@@ -1271,6 +1339,37 @@ pub(crate) mod mask_tests {
             let want = if s[1] > 0.3 { 1.0 } else if s[1] < -0.3 { 0.0 } else { red[k] };
             assert!((red[k] - want).abs() < 0.1, "red {} at {p:?}, want {want}", red[k]);
         }
+    }
+}
+
+#[cfg(test)]
+mod wire_range_tests {
+    use super::*;
+
+    #[test]
+    fn float_and_vector_wires_get_their_ranges() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("noiser-wire-ranges");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ball = crate::mesh::shapes::icosphere(1.0, 3);
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
+        let two = g.add(NodeKind::Float(2.0), [0.0; 2]);
+        let position = g.add(NodeKind::position(), [0.0; 2]);
+        let sum = g.add(NodeKind::Math { op: crate::graph::MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect(mesh, remesh, 0);
+        g.connect(remesh, out, 0);
+        g.connect(two, sum, 0);
+        g.connect(position, sum, 1);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let labels = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir, seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.wire_ranges(&g).unwrap();
+        assert_eq!(labels.get(&(two, 0)).map(String::as_str), Some("≈ +2.00 / +2.00"), "{labels:?}");
+        let vector = labels.get(&(position, 0)).expect("the position wire has a label");
+        assert!(vector.starts_with("X: -") && vector.lines().count() == 3, "{vector}");
     }
 }
 

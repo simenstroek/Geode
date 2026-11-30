@@ -8,7 +8,7 @@
 
 use crate::graph::{Graph, MathOp, NodeId, NodeKind, NoiseKind, NoiseParams, PortType, Tiling};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, epaint::CubicBezierShape};
-use crate::keymap::{Action, pressed};
+use crate::keymap::{Action, first_pressed, held, pressed, released as key_released};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ORANGE: Color32 = Color32::from_rgb(255, 150, 40);
@@ -98,6 +98,8 @@ pub struct Editor {
     menu_at: Pos2,
     /// Text typed into the add menu's search box, and whether it still needs the keyboard focus.
     menu_search: String,
+    /// A node was placed by hold-and-click since the last Mute or Comment key went down (those act when let go).
+    placed_since_press: bool,
     menu_fresh: bool,
     /// A scroll gesture over an operator dropdown already stepped it (egui smooths one wheel notch
     /// over several frames, so a step happens once per gesture, not per frame).
@@ -132,6 +134,7 @@ impl Default for Editor {
             box_start: None,
             menu_at: Pos2::ZERO,
             menu_search: String::new(),
+            placed_since_press: false,
             menu_fresh: false,
             op_scroll_stepped: false,
             #[cfg(test)]
@@ -372,10 +375,10 @@ fn noise_palette() -> Vec<(&'static str, NodeKind)> {
         .into_iter()
         .chain([
             ("Value", NodeKind::Float(1.0)),
+            ("Vector", NodeKind::Vec3([0.0; 3])),
             ("Load SDF", NodeKind::LoadSdf(Default::default())),
             ("Colour Select", NodeKind::ColorSelect { color: [1.0, 0.0, 0.0], threshold: 0.1, softness: 0.05 }),
-            ("Math", NodeKind::Math { op: MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }),
-            ("Clamp", NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 }),
+            ("Math", math_node(MathOp::Add)),
             ("Remap", NodeKind::Remap { vals: [0.0, 0.0, 1.0, 0.0, 1.0], clamp: false }),
             ("Separate XYZ", NodeKind::Separate),
             ("Combine XYZ", NodeKind::Combine { vals: [0.0; 3] }),
@@ -400,7 +403,32 @@ fn noise_palette() -> Vec<(&'static str, NodeKind)> {
             ("Density Output", NodeKind::OutDensity),
             ("Normal Output", NodeKind::OutNormal),
         ])
+        .chain(MathOp::ALL.map(|op| (op.menu_label(), math_node(op))))
         .collect()
+}
+
+/// The node a hold-and-click key adds: the menu's own entry, so defaults stay the same as from the menu.
+fn placement(action: Action) -> Option<NodeKind> {
+    let label = match action {
+        Action::PlaceValue => "Value",
+        Action::PlaceVector => "Vector",
+        Action::PlaceMultiply => MathOp::Multiply.menu_label(),
+        Action::PlaceAdd => MathOp::Add.menu_label(),
+        Action::PlaceSubtract => MathOp::Subtract.menu_label(),
+        Action::PlaceDivide => MathOp::Divide.menu_label(),
+        Action::PlaceClamp => MathOp::Clamp.menu_label(),
+        Action::PlaceRemap => "Remap",
+        Action::PlacePosition => "Position",
+        Action::PlaceCurve => "Curve",
+        Action::PlaceNoise => "Perlin",
+        _ => return None,
+    };
+    noise_palette().into_iter().find(|(l, _)| *l == label).map(|(_, kind)| kind)
+}
+
+/// A Math node set to `op`, with the stored operands the menu has always given it.
+fn math_node(op: MathOp) -> NodeKind {
+    NodeKind::Math { op, a: 0.0, b: 0.0, c: if op == MathOp::Clamp { 1.0 } else { 0.5 } }
 }
 
 /// Nodes that can take the dragged wire, most picked first (palette order breaks ties).
@@ -620,11 +648,19 @@ impl Editor {
         }
         self.grid(&painter, canvas);
 
-        // Box select / clear selection / add menu on empty space.
-        if bg.drag_started_by(egui::PointerButton::Primary) {
+        // Box select / clear selection / add menu on empty space. Holding a node key (see `placement`) and clicking adds
+        // that node instead.
+        let placing = ui.input(|i| Action::ALL.into_iter().filter(|a| a.is_place()).find(|a| held(i, *a)));
+        if bg.drag_started_by(egui::PointerButton::Primary) && placing.is_none() {
             self.box_start = bg.interact_pointer_pos();
         }
-        if bg.clicked() {
+        if let (Some(action), true, Some(p)) = (placing, bg.clicked(), bg.interact_pointer_pos()) {
+            if let Some(kind) = placement(action) {
+                let at = self.to_graph(origin, p);
+                self.selected = BTreeSet::from([graph.add(kind, [at.x, at.y])]);
+                self.placed_since_press = true;
+            }
+        } else if bg.clicked() {
             self.selected.clear();
         }
         if bg.secondary_clicked()
@@ -635,7 +671,7 @@ impl Editor {
             }
         bg.context_menu(|ui| {
             if let Some((label, kind)) = self.node_menu(ui, palette()) {
-                *self.picks.entry(label.to_string()).or_default() += 1;
+                self.record_pick(label);
                 let id = graph.add(kind, [self.menu_at.x, self.menu_at.y]);
                 self.selected = BTreeSet::from([id]);
                 ui.close();
@@ -1055,7 +1091,10 @@ Remesh, Bake and Run always use the real field.".into(),
             if ui.input(|i| pressed(i, Action::SelectAll)) {
                 self.selected = graph.nodes.keys().copied().collect();
             }
-            if ui.input(|i| pressed(i, Action::Mute)) {
+            if ui.input(|i| first_pressed(i, Action::Mute) || first_pressed(i, Action::CommentFrame)) {
+                self.placed_since_press = false;
+            }
+            if ui.input(|i| key_released(i, Action::Mute)) && !self.placed_since_press {
                 for id in &self.selected {
                     if let Some(n) = graph.nodes.get_mut(id).filter(|n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal)) {
                         n.muted = !n.muted;
@@ -1063,7 +1102,7 @@ Remesh, Bake and Run always use the real field.".into(),
                 }
             }
             // C: a comment frame around the selected nodes (with room for its title bar).
-            if ui.input(|i| pressed(i, Action::CommentFrame)) && !self.selected.is_empty() {
+            if ui.input(|i| key_released(i, Action::CommentFrame)) && !self.placed_since_press && self.selected.len() > 1 {
                 let bounds = self.selected.iter().filter_map(|id| layouts.get(id)).map(|l| l.rect).reduce(|a, b| a.union(b));
                 if let Some(b) = bounds {
                     let (lo, hi) = (self.to_graph(origin, b.min), self.to_graph(origin, b.max));
@@ -1082,6 +1121,14 @@ Remesh, Bake and Run always use the real field.".into(),
                     let at = self.to_graph(origin, p);
                     self.selected = duplicate(graph, &self.selected, [at.x, at.y]);
                 }
+        }
+    }
+
+    /// Counts a menu pick so the wire menu offers the favourites first; any Math entry also counts for plain Math.
+    fn record_pick(&mut self, label: &str) {
+        *self.picks.entry(label.to_string()).or_default() += 1;
+        if label.starts_with(MATH_PREFIX) {
+            *self.picks.entry("Math".to_string()).or_default() += 1;
         }
     }
 
@@ -1140,7 +1187,7 @@ Remesh, Bake and Run always use the real field.".into(),
                 Wire::FromOutput(from) => graph.connect_from(from, self.wire_port, id, 0),
                 Wire::FromInput(to, port) => graph.connect(id, to, port),
             }
-            *self.picks.entry(label.to_string()).or_default() += 1;
+            self.record_pick(label);
             self.selected = BTreeSet::from([id]);
             self.pin_menu = None;
         } else if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1263,10 +1310,18 @@ pub fn paste_text(graph: &mut Graph, text: &str, at: [f32; 2]) -> BTreeSet<NodeI
 }
 
 /// The node-menu entries whose label contains `query` (case-insensitive); all of them when it is empty.
+///
+/// Math is one entry per operator (`Math | Maximum`), but only until something is typed: the list shows a single `Math`
+/// (which makes an Add node, its operator being a dropdown on the node) and typing finds the operators.
 fn matching(entries: Vec<(&'static str, NodeKind)>, query: &str) -> Vec<(&'static str, NodeKind)> {
     let q = query.trim().to_lowercase();
-    entries.into_iter().filter(|(label, _)| label.to_lowercase().contains(&q)).collect()
+    if q.is_empty() {
+        return entries.into_iter().filter(|(label, _)| !label.starts_with(MATH_PREFIX)).collect();
+    }
+    entries.into_iter().filter(|(label, _)| *label != "Math" && label.to_lowercase().contains(&q)).collect()
 }
+
+const MATH_PREFIX: &str = "Math | ";
 
 /// Whether segment `p`-`q` crosses the wire from `a` to `b` (drawn by `bezier`).
 fn wire_crosses(a: Pos2, b: Pos2, p: Pos2, q: Pos2) -> bool {
@@ -1306,10 +1361,107 @@ mod tests {
 
     #[test]
     fn add_menu_search_filters_by_label() {
-        assert_eq!(matching(palette(), "").len(), palette().len());
+        let collapsed = matching(palette(), "");
+        assert!(collapsed.iter().any(|(l, _)| *l == "Math") && collapsed.iter().all(|(l, _)| !l.starts_with(MATH_PREFIX)), "Math is one entry until something is typed");
+        assert_eq!(collapsed.len() + MathOp::ALL.len(), palette().len(), "the operators are the rest of the palette");
         let hits = matching(palette(), "  PERL ");
         assert!(!hits.is_empty() && hits.iter().all(|(l, _)| l.to_lowercase().contains("perl")));
         assert!(matching(palette(), "zzzz-no-such-node").is_empty());
+    }
+
+    #[test]
+    fn typing_finds_math_operators_by_name_and_clamp_is_one_of_them() {
+        let labels = |q: &str| matching(palette(), q).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        assert_eq!(labels("max"), ["Math | Maximum", "Math | Smooth maximum"]);
+        assert!(labels("math").len() == MathOp::ALL.len() && !labels("math").contains(&"Math"));
+        assert_eq!(labels("clamp"), ["Math | Clamp"]);
+        let clamp = matching(palette(), "clamp").remove(0).1;
+        assert_eq!(clamp, NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 });
+    }
+
+    #[test]
+    fn a_pick_of_a_math_operator_also_counts_for_math() {
+        let mut ed = Editor::default();
+        ed.record_pick("Math | Maximum");
+        assert_eq!(ed.picks.get("Math"), Some(&1));
+        assert_eq!(ed.picks.get("Math | Maximum"), Some(&1));
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() }
+    }
+
+    fn click_at(h: &mut egui_kittest::Harness<'static, (Editor, Graph)>, p: Pos2) {
+        h.hover_at(p);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run();
+        }
+    }
+
+    #[test]
+    fn holding_a_node_key_and_clicking_the_canvas_adds_that_node() {
+        let mut h = editor_harness(Graph::default_graph());
+        h.run();
+        let before = h.state().1.nodes.len();
+        h.event(key_event(egui::Key::A, true));
+        h.run();
+        click_at(&mut h, Pos2::new(800.0, 550.0));
+        h.event(key_event(egui::Key::A, false));
+        h.run();
+        let (ed, g) = h.state();
+        assert_eq!(g.nodes.len(), before + 1);
+        let id = *ed.selected.iter().next().expect("the new node is selected");
+        assert!(matches!(g.nodes[&id].kind, NodeKind::Math { op: MathOp::Add, .. }));
+        // Without the key, the same click only clears the selection.
+        click_at(&mut h, Pos2::new(780.0, 500.0));
+        assert_eq!(h.state().1.nodes.len(), before + 1);
+        assert!(h.state().0.selected.is_empty());
+    }
+
+    #[test]
+    fn m_mutes_when_tapped_but_places_a_multiply_when_used_with_a_click() {
+        let mut h = editor_harness(Graph::default_graph());
+        h.run();
+        h.state_mut().0.selected = BTreeSet::from([0]);
+        h.hover_at(Pos2::new(800.0, 550.0));
+        h.run();
+        h.key_press(egui::Key::M);
+        h.run();
+        assert!(h.state().1.nodes[&0].muted, "a tap mutes the selection");
+        let before = h.state().1.nodes.len();
+        h.event(key_event(egui::Key::M, true));
+        h.run();
+        click_at(&mut h, Pos2::new(800.0, 550.0));
+        h.event(key_event(egui::Key::M, false));
+        h.run();
+        let (ed, g) = h.state();
+        assert_eq!(g.nodes.len(), before + 1);
+        let id = *ed.selected.iter().next().unwrap();
+        assert!(matches!(g.nodes[&id].kind, NodeKind::Math { op: MathOp::Multiply, .. }));
+        assert!(!g.nodes[&id].muted, "letting go of the key after placing does not mute the new node");
+    }
+
+    #[test]
+    fn c_needs_two_nodes_for_a_comment_frame() {
+        let mut h = editor_harness(Graph::default_graph());
+        h.run();
+        h.state_mut().0.selected = BTreeSet::from([0]);
+        h.hover_at(Pos2::new(450.0, 300.0));
+        h.run();
+        h.key_press(egui::Key::C);
+        h.run();
+        assert!(h.state().1.frames.is_empty(), "one node: nothing");
+    }
+
+    #[test]
+    fn every_hold_and_click_key_has_a_node() {
+        for action in Action::ALL.into_iter().filter(|a| a.is_place()) {
+            assert!(placement(action).is_some(), "{action:?}");
+        }
+        assert_eq!(placement(Action::PlaceClamp), Some(NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 }));
+        assert!(matches!(placement(Action::PlaceNoise), Some(NodeKind::Noise(p)) if p.kind == NoiseKind::Perlin));
     }
 
     #[test]
@@ -1646,7 +1798,7 @@ mod tests {
         h.run();
         assert_eq!(h.state().1.nodes.len(), 6, "Position and Noise were pasted next to the originals");
         // Mute whatever the paste selected.
-        h.event(egui::Event::Key { key: egui::Key::M, physical_key: Some(egui::Key::M), pressed: true, repeat: false, modifiers: Default::default() });
+        h.key_press(egui::Key::M);
         h.run();
         assert!(h.state().1.nodes.values().filter(|n| n.muted).count() == 2);
     }
@@ -1667,7 +1819,7 @@ mod tests {
         h.state_mut().0.selected = BTreeSet::from([0, 1]);
         h.hover_at(Pos2::new(450.0, 300.0));
         h.run();
-        h.event(egui::Event::Key { key: egui::Key::C, physical_key: Some(egui::Key::C), pressed: true, repeat: false, modifiers: Default::default() });
+        h.key_press(egui::Key::C);
         h.run();
         let g = &h.state().1;
         assert_eq!(g.frames.len(), 1);

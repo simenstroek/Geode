@@ -167,6 +167,79 @@ impl RayWorker {
     }
 }
 
+/// How long the graph must stay the same before the wires' ranges are sampled again.
+const WIRE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+type WireLabels = std::collections::BTreeMap<(crate::graph::NodeId, usize), String>;
+
+/// Samples the ranges of the graph's float and vector wires on a thread of its own (see `Runner::wire_ranges`), once the
+/// graph has stopped changing. It keeps its own mesh cache, so it never waits for a run or the field view.
+struct WireWorker {
+    tx: mpsc::Sender<(u64, Graph, PathBuf, u32)>,
+    rx: mpsc::Receiver<(u64, WireLabels)>,
+    seen: Option<(u64, std::time::Instant)>,
+    sent: Option<u64>,
+    labels: WireLabels,
+}
+
+impl WireWorker {
+    fn spawn(device: eframe::wgpu::Device, queue: eframe::wgpu::Queue) -> WireWorker {
+        let (tx, requests) = mpsc::channel::<(u64, Graph, PathBuf, u32)>();
+        let (answers, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut cache = MeshCache::default();
+            while let Ok(mut request) = requests.recv() {
+                // Only the newest graph matters.
+                while let Ok(newer) = requests.try_recv() {
+                    request = newer;
+                }
+                let (key, graph, base, seed) = request;
+                let mut quiet = |_: &str| {};
+                let labels = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.wire_ranges(&graph)
+                }));
+                if answers.send((key, labels.ok().and_then(Result::ok).unwrap_or_default())).is_err() {
+                    break;
+                }
+            }
+        });
+        WireWorker { tx, rx, seen: None, sent: None, labels: WireLabels::new() }
+    }
+
+    /// Call every frame the labels are shown: asks for a new sample once `graph` has been still for a moment, and picks up
+    /// the answers.
+    fn update(&mut self, ctx: &egui::Context, graph: &Graph, base: PathBuf, seed: u32) {
+        while let Ok((key, labels)) = self.rx.try_recv() {
+            if Some(key) == self.sent {
+                self.labels = labels;
+            }
+        }
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            crate::wire_values::key(graph).hash(&mut h);
+            seed.hash(&mut h);
+            shapes_stamp(graph).hash(&mut h);
+            h.finish()
+        };
+        if self.seen.is_none_or(|(k, _)| k != key) {
+            self.seen = Some((key, std::time::Instant::now()));
+        }
+        let since = self.seen.map_or(std::time::Duration::ZERO, |(_, t)| t.elapsed());
+        if self.sent != Some(key) {
+            if since >= WIRE_SETTLE {
+                self.sent = Some(key);
+                let _ = self.tx.send((key, graph.clone(), base, seed));
+            } else {
+                ctx.request_repaint_after(WIRE_SETTLE - since);
+            }
+        }
+        if self.sent.is_some_and(|k| self.seen.is_some_and(|(s, _)| s == k)) && self.labels.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+}
+
 struct RunJob {
     progress: crate::meshexport::Progress,
     /// How many of the `total` files are finished (a batch run has more than one).
@@ -284,6 +357,7 @@ pub struct MeshWorkspace {
     surface_tex: Option<egui::TextureHandle>,
     surface_key: Option<(i32, i32, i32, usize, usize, bool)>,
     ray: Option<RayWorker>,
+    wire_worker: Option<WireWorker>,
     ray_tex: Option<egui::TextureHandle>,
     ray_error: Option<String>,
     ray_sent: Option<(u64, [i32; 3], u32)>,
@@ -583,7 +657,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1240,6 +1314,13 @@ impl crate::App {
         self.mesh_ws.graph.prune_edges();
         let settled = !ui.input(|i| i.pointer.any_down());
         self.mesh_ws.history.commit(&self.mesh_ws.graph, settled);
+        // The ranges of the float and vector wires are sampled by a worker thread.
+        if self.prefs.wire_labels {
+            let graph = self.graph_for_run();
+            let base = self.mesh_ws.path.as_ref().and_then(|p| p.parent()).map_or(PathBuf::from("."), |p| p.to_path_buf());
+            let worker = self.mesh_ws.wire_worker.get_or_insert_with(|| WireWorker::spawn(self.rs.device.clone(), self.rs.queue.clone()));
+            worker.update(&ctx, &graph, base, self.mesh_ws.seed);
+        }
         egui::Panel::bottom("mesh graph editor").resizable(true).default_size(330.0).show(ui, |ui| {
             let before = self.mesh_ws.editor.preview;
             // Wire labels: what the last run made on mesh and image wires.
@@ -1253,6 +1334,9 @@ impl crate::App {
                     .filter(|e| matches!(g.output_type_at(e.from, e.from_port), crate::graph::PortType::Mesh | crate::graph::PortType::Image))
                     .map(|e| ((e.from, e.from_port), summaries.get(&(e.from, e.from_port)).cloned().unwrap_or_else(|| "n/a".into())))
                     .collect();
+                if let Some(worker) = &self.mesh_ws.wire_worker {
+                    self.mesh_ws.editor.wire_labels.extend(worker.labels.iter().map(|(wire, text)| (*wire, text.clone())));
+                }
             }
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
             // The eye colours the field view, so switching one on shows it.

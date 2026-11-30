@@ -124,9 +124,10 @@ A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a
 
 | | |
 |---|---|
-| Node graph | Middle-drag pans, scroll zooms, left-drag on empty space box-selects, right-click adds a node |
+| Node graph | Middle-drag pans, scroll zooms, left-drag on empty space box-selects, right-click adds a node (type to search; Math is one entry until you type, then `Math | Maximum`, `Math | Clamp` and the other operators are found by name). Hold a key and click empty canvas to place a node: 1 Value, 3 Vector, M Multiply, A Add, S Subtract, D Divide, C Clamp, R Remap, P Position, U Curve, N Perlin noise |
 | | Drag from a pin to connect; drag a connected input away to disconnect; drop a wire on empty space to pick a node for it |
-| | Delete or X removes the selection, Ctrl+D duplicates, Ctrl+C / Ctrl+V copy and paste, M mutes, F / Home frame, Ctrl+A selects all, Ctrl+S / Ctrl+O save and open (all remappable in Preferences > Keybinds) |
+| | The wire-values button (top right) labels every float and vector wire with its sampled range, in the Noise graph, the Landscape and the Mesh graph (there it is sampled over the meshes' box, on its own thread, and a big graph takes a while: each wire compiles as a field) |
+| | Delete or X removes the selection, Ctrl+D duplicates, Ctrl+C / Ctrl+V copy and paste, M mutes (tap it; M held with a click places a Multiply), C puts a comment frame around two or more selected nodes (tap it), F / Home frame, Ctrl+A selects all, Ctrl+S / Ctrl+O save and open (all remappable in Preferences > Keybinds, including the hold-and-click node keys) |
 | 3D view | Drag orbits, scroll zooms |
 | Slice view | Scroll moves the slice; hovering shows the value under the pointer |
 | SDF Composer | Drag orbits, Shift-drag or right-drag pans, scroll zooms; W / E / R pick move, rotate, scale; F frames everything, C the selection; Ctrl+D duplicates, Ctrl+G groups |

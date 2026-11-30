@@ -32,6 +32,17 @@ pub enum Action {
     ViewTop,
     ComposerFrameAll,
     ComposerFrameSelection,
+    PlaceValue,
+    PlaceVector,
+    PlaceMultiply,
+    PlaceAdd,
+    PlaceSubtract,
+    PlaceDivide,
+    PlaceClamp,
+    PlaceRemap,
+    PlacePosition,
+    PlaceCurve,
+    PlaceNoise,
 }
 
 /// Where an action works; two actions can share a key as long as they never work in the same place.
@@ -40,7 +51,7 @@ const COMPOSER: u8 = 2;
 const EVERYWHERE: u8 = 7;
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 34] = [
         Action::New,
         Action::Open,
         Action::Save,
@@ -64,6 +75,17 @@ impl Action {
         Action::ViewTop,
         Action::ComposerFrameAll,
         Action::ComposerFrameSelection,
+        Action::PlaceValue,
+        Action::PlaceVector,
+        Action::PlaceMultiply,
+        Action::PlaceAdd,
+        Action::PlaceSubtract,
+        Action::PlaceDivide,
+        Action::PlaceClamp,
+        Action::PlaceRemap,
+        Action::PlacePosition,
+        Action::PlaceCurve,
+        Action::PlaceNoise,
     ];
 
     /// The stable name the action is saved under.
@@ -92,6 +114,17 @@ impl Action {
             Action::ViewTop => "view_top",
             Action::ComposerFrameAll => "composer_frame_all",
             Action::ComposerFrameSelection => "composer_frame_selection",
+            Action::PlaceValue => "place_value",
+            Action::PlaceVector => "place_vector",
+            Action::PlaceMultiply => "place_multiply",
+            Action::PlaceAdd => "place_add",
+            Action::PlaceSubtract => "place_subtract",
+            Action::PlaceDivide => "place_divide",
+            Action::PlaceClamp => "place_clamp",
+            Action::PlaceRemap => "place_remap",
+            Action::PlacePosition => "place_position",
+            Action::PlaceCurve => "place_curve",
+            Action::PlaceNoise => "place_noise",
         }
     }
 
@@ -120,7 +153,42 @@ impl Action {
             Action::ViewTop => "Look from the top",
             Action::ComposerFrameAll => "Frame the whole composition",
             Action::ComposerFrameSelection => "Frame the selected shape",
+            Action::PlaceValue => "Hold and click: Value",
+            Action::PlaceVector => "Hold and click: Vector",
+            Action::PlaceMultiply => "Hold and click: Multiply",
+            Action::PlaceAdd => "Hold and click: Add",
+            Action::PlaceSubtract => "Hold and click: Subtract",
+            Action::PlaceDivide => "Hold and click: Divide",
+            Action::PlaceClamp => "Hold and click: Clamp",
+            Action::PlaceRemap => "Hold and click: Remap",
+            Action::PlacePosition => "Hold and click: Position",
+            Action::PlaceCurve => "Hold and click: Curve",
+            Action::PlaceNoise => "Hold and click: Perlin noise",
         }
+    }
+
+    /// The "hold the key and click the canvas to add a node" actions.
+    pub fn is_place(self) -> bool {
+        matches!(
+            self,
+            Action::PlaceValue
+                | Action::PlaceVector
+                | Action::PlaceMultiply
+                | Action::PlaceAdd
+                | Action::PlaceSubtract
+                | Action::PlaceDivide
+                | Action::PlaceClamp
+                | Action::PlaceRemap
+                | Action::PlacePosition
+                | Action::PlaceCurve
+                | Action::PlaceNoise
+        )
+    }
+
+    /// Actions that happen when their key is let go, and only if it was not used to place a node meanwhile, so a key can
+    /// be both: tap C for a comment frame, hold it and click for a Clamp.
+    pub fn is_tap(self) -> bool {
+        matches!(self, Action::Mute | Action::CommentFrame)
     }
 
     fn places(self) -> u8 {
@@ -128,6 +196,7 @@ impl Action {
             Action::New | Action::Open | Action::Save | Action::SaveAs | Action::Undo | Action::Redo | Action::Library => EVERYWHERE,
             Action::Delete | Action::Duplicate => GRAPH | COMPOSER,
             Action::SelectAll | Action::Mute | Action::CommentFrame | Action::NodesFrameSelected | Action::NodesFrameAll => GRAPH,
+            a if a.is_place() => GRAPH,
             _ => COMPOSER,
         }
     }
@@ -168,6 +237,17 @@ impl Action {
             Action::ViewTop => [Some(Binding::plain(K::Num7)), None],
             Action::ComposerFrameAll => [Some(Binding::plain(K::F)), None],
             Action::ComposerFrameSelection => [Some(Binding::plain(K::C)), None],
+            Action::PlaceValue => [Some(Binding::plain(K::Num1)), None],
+            Action::PlaceVector => [Some(Binding::plain(K::Num3)), None],
+            Action::PlaceMultiply => [Some(Binding::plain(K::M)), None],
+            Action::PlaceAdd => [Some(Binding::plain(K::A)), None],
+            Action::PlaceSubtract => [Some(Binding::plain(K::S)), None],
+            Action::PlaceDivide => [Some(Binding::plain(K::D)), None],
+            Action::PlaceClamp => [Some(Binding::plain(K::C)), None],
+            Action::PlaceRemap => [Some(Binding::plain(K::R)), None],
+            Action::PlacePosition => [Some(Binding::plain(K::P)), None],
+            Action::PlaceCurve => [Some(Binding::plain(K::U)), None],
+            Action::PlaceNoise => [Some(Binding::plain(K::N)), None],
         }
     }
 }
@@ -279,7 +359,7 @@ impl Keymap {
 
     /// Another action that works in the same place and has this binding.
     pub fn conflict(&self, action: Action, binding: Binding) -> Option<Action> {
-        Action::ALL.into_iter().find(|&other| other != action && other.places() & action.places() != 0 && self.get(other).contains(&Some(binding)))
+        Action::ALL.into_iter().find(|&other| other != action && other.places() & action.places() != 0 && !(other.is_place() && action.is_tap() || other.is_tap() && action.is_place()) && self.get(other).contains(&Some(binding)))
     }
 }
 
@@ -322,6 +402,32 @@ pub fn consume(input: &mut egui::InputState, action: Action) -> bool {
 /// A raw key press bound to `action` (never while a shortcut is being recorded).
 pub fn is_bound(action: Action, key: egui::Key, modifiers: &egui::Modifiers) -> bool {
     !CAPTURING.load(Ordering::Relaxed) && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| b.key == key && b.modifiers_match(modifiers)))
+}
+
+/// Whether the action's key is being held (with exactly its modifiers).
+pub fn held(input: &egui::InputState, action: Action) -> bool {
+    !CAPTURING.load(Ordering::Relaxed) && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| input.key_down(b.key) && b.modifiers_match(&input.modifiers)))
+}
+
+/// The action's key went down this frame, not as a key repeat.
+pub fn first_pressed(input: &egui::InputState, action: Action) -> bool {
+    key_event(input, action, true)
+}
+
+/// The action's key was let go this frame.
+pub fn released(input: &egui::InputState, action: Action) -> bool {
+    key_event(input, action, false)
+}
+
+fn key_event(input: &egui::InputState, action: Action, down: bool) -> bool {
+    if CAPTURING.load(Ordering::Relaxed) {
+        return false;
+    }
+    let slots = ACTIVE.read().map(|keymap| keymap.get(action)).unwrap_or_default();
+    input.events.iter().any(|e| match e {
+        egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if *pressed == down => slots.iter().flatten().any(|b| b.key == *key && (!down || b.modifiers_match(modifiers))),
+        _ => false,
+    })
 }
 
 pub fn text(action: Action) -> String {

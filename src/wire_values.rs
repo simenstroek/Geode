@@ -117,7 +117,7 @@ impl WireValues {
 }
 
 /// The graph without where its nodes sit (moving a node changes no value).
-fn key(graph: &Graph) -> u64 {
+pub(crate) fn key(graph: &Graph) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut g = graph.clone();
     for n in g.nodes.values_mut() {
@@ -188,7 +188,7 @@ fn sample(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, flat: bool,
     labels
 }
 
-fn range(v: &[f32]) -> Option<(f32, f32)> {
+pub(crate) fn range(v: &[f32]) -> Option<(f32, f32)> {
     let mut it = v.iter().copied().filter(|x| x.is_finite());
     let first = it.next()?;
     Some(it.fold((first, first), |(lo, hi), x| (lo.min(x), hi.max(x))))
