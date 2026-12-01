@@ -412,6 +412,32 @@ mod tests {
         assert_eq!(run(None, &cache), State::Ran, "and so is no sea at all");
     }
 
+    /// Each mode that needs no model files runs through the whole pipeline (as the Landscape tab runs it) and gives a map
+    /// for every output pin.
+    #[test]
+    fn every_mode_runs_through_prepare_and_makes_its_maps() {
+        let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+        for kind in [ErosionKind::Water, ErosionKind::Wind, ErosionKind::Droplet, ErosionKind::StreamPower, ErosionKind::Thermal, ErosionKind::Blur, ErosionKind::Strata, ErosionKind::Flow, ErosionKind::Coast] {
+            let mut g = Graph::default();
+            let pos = g.add(NodeKind::position(), [0.0, 0.0]);
+            let noise = g.add(NodeKind::Noise(NoiseParams { scale: 3.0, octaves: 6, ..Default::default() }), [200.0, 0.0]);
+            let ero = g.add(NodeKind::Erosion(Erosion { kind, ..Default::default() }), [400.0, 0.0]);
+            let out = g.add(NodeKind::OutDensity, [600.0, 0.0]);
+            g.connect(pos, noise, 0);
+            g.connect(noise, ero, 0);
+            g.connect(ero, out, 0);
+            let s = Settings { resolution: 96, water_m: Some(10.0), ..Default::default() };
+            let started = std::time::Instant::now();
+            let prepared = prepare(&gpu.device, &gpu.queue, &g, &s, &TerrainMaps::default(), 0, Path::new("."), &ErosionCache::default(), &BTreeSet::new(), &Default::default()).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert_eq!(prepared.states[&ero], State::Ran, "{kind:?}");
+            for slot in kind.outputs() {
+                let map = prepared.maps.get(&map_name(ero, *slot)).unwrap_or_else(|| panic!("{kind:?}: no {slot:?} map"));
+                assert_eq!(map.side, 96, "{kind:?} {slot:?}");
+            }
+            eprintln!("{kind:?}: {:?}", started.elapsed());
+        }
+    }
+
     /// Every Erosion mode has the pins its kind lists, and a wire from any of its outputs survives pruning.
     #[test]
     fn an_erosion_node_has_the_pins_of_its_mode() {
