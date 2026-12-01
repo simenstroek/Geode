@@ -65,10 +65,36 @@ struct RayRequest {
     tint: Option<crate::graph::NodeId>,
 }
 
-/// What the worker sends back: the picture (RGBA bytes) for a request, or why there is none.
+/// What the worker sends back: the surface seen (`FieldView::surface`, normals turned Y-up as the views draw them) for a
+/// request, or why there is none.
 struct RayResult {
     size: u32,
-    rgba: Result<Vec<u8>, String>,
+    rgba: Result<RaySurface, String>,
+}
+
+/// The surface each pixel of the field view shows, and the view's ray direction, both in the views' Y-up space: lit on
+/// the UI thread, so a change of lighting needs no new march.
+struct RaySurface {
+    rd: [f32; 3],
+    pixels: Vec<Option<([f32; 3], Option<[f32; 3]>)>>,
+}
+
+impl RaySurface {
+    fn image(&self, size: u32, shading: &crate::Shading, colour: [f32; 3]) -> egui::ColorImage {
+        let sun = shading.sun();
+        let pixels = self
+            .pixels
+            .iter()
+            .map(|p| match p {
+                Some((n, tint)) => {
+                    let c = shading.shade(*n, self.rd, [0.0, 1.0, 0.0], sun, tint.unwrap_or(colour), tint.is_none());
+                    egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
+                }
+                None => egui::Color32::TRANSPARENT,
+            })
+            .collect();
+        egui::ColorImage { size: [size as usize, size as usize], source_size: egui::vec2(size as f32, size as f32), pixels }
+    }
 }
 
 /// Draws the field of the first Remesh by ray marching on its own thread: it keeps the compiled field for as long as
@@ -84,6 +110,17 @@ struct RayWorker {
 /// the view's Y, `(x, y, z) -> (x, z, -y)` (a rotation, so nothing is mirrored).
 fn view_space(p: [f32; 3], z_up: bool) -> [f32; 3] {
     if z_up { [p[0], p[2], -p[1]] } else { p }
+}
+
+/// The software views' rotation of a Y-up point: about the vertical axis, then tilted; the camera looks down -z, z points
+/// at the viewer.
+fn turn(yaw: f32, pitch: f32) -> impl Fn([f32; 3]) -> [f32; 3] {
+    let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
+    move |p| {
+        let x = cy * p[0] + sy * p[2];
+        let z = -sy * p[0] + cy * p[2];
+        [x, cp * p[1] - sp * z, sp * p[1] + cp * z]
+    }
 }
 
 /// The inverse of `view_space`: a vector in the view's Y-up space, in the field's.
@@ -158,9 +195,8 @@ impl RayWorker {
                 let (lo, hi) = view.bounds();
                 let mut cam = ray_camera(lo, hi, req.view, req.size, req.z_up);
                 cam.clip = view.trace_box();
-                let pixels = view.march(&cam, req.size, req.size);
-                let rgba = pixels.iter().flat_map(|p| p.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)).collect();
-                let _ = answers.send(RayResult { size: req.size, rgba: Ok(rgba) });
+                let pixels = view.surface(&cam, req.size, req.size).into_iter().map(|p| p.map(|(n, tint)| (view_space(n, req.z_up), tint))).collect();
+                let _ = answers.send(RayResult { size: req.size, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }) });
             }
         });
         RayWorker { tx, rx, outstanding: 0 }
@@ -355,9 +391,12 @@ pub struct MeshWorkspace {
     /// The mesh view's surface: 0 baked normal and occlusion lit (default), 1 smooth grey, 2 and up map k - 2 unlit.
     surface: usize,
     surface_tex: Option<egui::TextureHandle>,
-    surface_key: Option<(i32, i32, i32, usize, usize, bool)>,
+    surface_key: Option<(i32, i32, i32, usize, usize, bool, crate::Shading)>,
     ray: Option<RayWorker>,
     wire_worker: Option<WireWorker>,
+    /// The field view's last surface and the look its picture was lit with.
+    ray_surface: Option<(u32, RaySurface)>,
+    ray_look: Option<crate::Shading>,
     ray_tex: Option<egui::TextureHandle>,
     ray_error: Option<String>,
     ray_sent: Option<(u64, [i32; 3], u32)>,
@@ -492,20 +531,19 @@ impl Preview {
     /// The mesh as a picture of `size` pixels, rasterized in software with the baked maps: `surface` 0 lights the
     /// normal map and multiplies the occlusion map, 1 and up show map `surface - 1` as it is, without light.
     /// None when there is nothing to texture (no UVs or maps).
-    fn render(&self, size: usize, yaw: f32, pitch: f32, zoom: f32, surface: usize, z_up: bool) -> Option<egui::ColorImage> {
+    /// Lit with `shading` (the material colour `colour`), as the other tabs' views are, without shadows.
+    #[allow(clippy::too_many_arguments)]
+    fn render(&self, size: usize, yaw: f32, pitch: f32, zoom: f32, surface: usize, z_up: bool, shading: &crate::Shading, colour: [f32; 3]) -> Option<egui::ColorImage> {
         if self.uvs.is_empty() || self.maps.is_empty() || size < 8 {
             return None;
         }
         let normal_map = self.maps.iter().find(|m| m.is("normal"));
         let occlusion = self.maps.iter().find(|m| m.is("occlusion"));
         let unlit = surface.checked_sub(1).and_then(|k| self.maps.get(k));
-        let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
-        let view = |p: [f32; 3]| {
-            let p = view_space(p, z_up);
-            let x = cy * p[0] + sy * p[2];
-            let z = -sy * p[0] + cy * p[2];
-            [x, cp * p[1] - sp * z, sp * p[1] + cp * z]
-        };
+        let turn = turn(yaw, pitch);
+        let view = |p: [f32; 3]| turn(view_space(p, z_up));
+        // The sun and the sky's up stay put in the world while the view turns.
+        let (sun, up) = (turn(shading.sun()), turn([0.0, 1.0, 0.0]));
         let v: Vec<[f32; 3]> = self.positions.iter().map(|p| view(*p)).collect();
         let vn: Vec<[f32; 3]> = self.normals.iter().map(|n| view(*n)).collect();
         let scale = 0.45 * size as f32 * zoom;
@@ -517,7 +555,6 @@ impl Preview {
             let l = dot(a, a).sqrt().max(1e-20);
             [a[0] / l, a[1] / l, a[2] / l]
         };
-        let light = unit([0.35, 0.55, 0.75]);
         let mut depth = vec![f32::MIN; size * size];
         let mut pixels = vec![egui::Color32::TRANSPARENT; size * size];
         for (t, tri) in self.triangles.iter().enumerate() {
@@ -581,10 +618,9 @@ impl Preview {
                                 }
                                 None => n_low,
                             };
-                            let lit = 0.2 + 0.8 * dot(n, light).max(0.0);
                             let ao = occlusion.map_or(1.0, |m| m.sample(tu, tv)[0]);
-                            let k = lit * (0.25 + 0.75 * ao);
-                            [0.804 * k, 0.765 * k, 0.686 * k]
+                            let k = 0.25 + 0.75 * ao;
+                            shading.shade(n, [0.0, 0.0, -1.0], up, sun, colour.map(|c| c * k), true)
                         }
                     };
                     pixels[y * size + x] = egui::Color32::from_rgb((colour[0].clamp(0.0, 1.0) * 255.0) as u8, (colour[1].clamp(0.0, 1.0) * 255.0) as u8, (colour[2].clamp(0.0, 1.0) * 255.0) as u8);
@@ -595,29 +631,20 @@ impl Preview {
     }
 
     /// Smooth-shaded triangles, far ones first, as one egui mesh in `rect`.
-    fn paint(&self, painter: &egui::Painter, rect: egui::Rect, yaw: f32, pitch: f32, zoom: f32, z_up: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, painter: &egui::Painter, rect: egui::Rect, yaw: f32, pitch: f32, zoom: f32, z_up: bool, shading: &crate::Shading, colour: [f32; 3]) {
         const LIMIT: usize = 150_000;
         if self.triangles.len() > LIMIT {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("{} triangles: too many to preview here", self.triangles.len()), egui::FontId::proportional(14.0), egui::Color32::GRAY);
             return;
         }
-        let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
-        // Rotate about the vertical axis, then tilt; the camera looks down -z, z points at the viewer.
-        let view = |p: [f32; 3]| {
-            let p = view_space(p, z_up);
-            let x = cy * p[0] + sy * p[2];
-            let z = -sy * p[0] + cy * p[2];
-            [x, cp * p[1] - sp * z, sp * p[1] + cp * z]
-        };
+        let turn = turn(yaw, pitch);
+        let view = |p: [f32; 3]| turn(view_space(p, z_up));
+        let (sun, up) = (turn(shading.sun()), turn([0.0, 1.0, 0.0]));
         let v: Vec<[f32; 3]> = self.positions.iter().map(|p| view(*p)).collect();
         let vn: Vec<[f32; 3]> = self.normals.iter().map(|n| view(*n)).collect();
         let scale = 0.45 * rect.width().min(rect.height()) * zoom;
         let to_screen = |p: [f32; 3]| egui::pos2(rect.center().x + p[0] * scale, rect.center().y - p[1] * scale);
-        let light = {
-            let l = [0.35f32, 0.55, 0.75];
-            let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-            [l[0] / n, l[1] / n, l[2] / n]
-        };
         let mut order: Vec<(f32, usize)> = self.triangles.iter().enumerate().map(|(i, t)| (t.iter().map(|&k| v[k as usize][2]).sum::<f32>(), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut mesh = egui::epaint::Mesh::default();
@@ -636,10 +663,8 @@ impl Preview {
                 let colour = if back {
                     egui::Color32::from_rgb(110, 25, 25)
                 } else {
-                    let q = vn[t[j] as usize];
-                    let facing = q[0] * light[0] + q[1] * light[1] + q[2] * light[2];
-                    let k = 0.2 + 0.8 * facing.max(0.0);
-                    egui::Color32::from_rgb((205.0 * k) as u8, (195.0 * k) as u8, (175.0 * k) as u8)
+                    let c = shading.shade(vn[t[j] as usize], [0.0, 0.0, -1.0], up, sun, colour, true);
+                    egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
                 };
                 mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(p), uv: egui::epaint::WHITE_UV, color: colour });
             }
@@ -657,7 +682,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1251,6 +1276,7 @@ impl crate::App {
                 if crate::icons::tinted_button(ui, "stop", "Cancel", None, running, Some(egui::Color32::from_rgb(230, 110, 100))).on_hover_text("Stops the run before its next node (a node that is already working finishes first).").clicked() {
                     crate::meshgraph::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                crate::props::look_button(ui, &mut self.pv);
             });
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.mesh_ws.seed).prefix("seed "));
@@ -1372,7 +1398,12 @@ impl crate::App {
                 }
             }
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_gray(28));
+            let shading = self.pv.shading();
+            if map_view || self.mesh_ws.show_uv {
+                painter.rect_filled(rect, 0.0, egui::Color32::from_gray(28));
+            } else {
+                shading.paint_sky(&painter, rect);
+            }
             // The maps the run wrote, in a strip along the bottom.
             let mut view_rect = rect;
             if !self.mesh_ws.thumbnails.is_empty() {
@@ -1468,9 +1499,9 @@ impl crate::App {
                     while let Ok(r) = w.rx.try_recv() {
                         w.outstanding = w.outstanding.saturating_sub(1);
                         match r.rgba {
-                            Ok(rgba) => {
-                                let image = egui::ColorImage::from_rgba_unmultiplied([r.size as usize, r.size as usize], &rgba);
-                                ws.ray_tex = Some(ctx.load_texture("field view", image, egui::TextureOptions::LINEAR));
+                            Ok(surface) => {
+                                ws.ray_surface = Some((r.size, surface));
+                                ws.ray_look = None;
                                 ws.ray_error = None;
                             }
                             Err(e) if e.is_empty() => {}
@@ -1480,6 +1511,13 @@ impl crate::App {
                     if w.outstanding > 0 {
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
+                }
+                // Lit here, again whenever the material or lighting changes.
+                if ws.ray_look != Some(shading)
+                    && let Some((size, surface)) = &ws.ray_surface
+                {
+                    ws.ray_tex = Some(ctx.load_texture("field view", surface.image(*size, &shading, self.pv.color), egui::TextureOptions::LINEAR));
+                    ws.ray_look = Some(shading);
                 }
                 let fr = field_rect.unwrap();
                 match (&ws.ray_tex, &ws.ray_error) {
@@ -1506,10 +1544,10 @@ impl crate::App {
                         let ws = &mut self.mesh_ws;
                         let side = (view_rect.width().min(view_rect.height()) as usize).clamp(64, 800);
                         let textured = ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= 150_000;
-                        let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up);
+                        let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up, shading);
                         if textured {
                             if (ws.surface_key != Some(key) || ws.surface_tex.is_none())
-                                && let Some(img) = p.render(side, ws.yaw, ws.pitch, ws.zoom, ws.surface, z_up) {
+                                && let Some(img) = p.render(side, ws.yaw, ws.pitch, ws.zoom, ws.surface, z_up, &shading, self.pv.color) {
                                     ws.surface_tex = Some(ctx.load_texture("mesh surface", img, egui::TextureOptions::LINEAR));
                                     ws.surface_key = Some(key);
                                 }
@@ -1518,7 +1556,7 @@ impl crate::App {
                                 painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                             }
                         } else {
-                            p.paint(&painter, view_rect, ws.yaw, ws.pitch, ws.zoom, z_up);
+                            p.paint(&painter, view_rect, ws.yaw, ws.pitch, ws.zoom, z_up, &shading, self.pv.color);
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };

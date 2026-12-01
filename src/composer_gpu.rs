@@ -25,12 +25,14 @@ pub struct Uniforms {
     forward: [f32; 4],
     right: [f32; 4],
     up: [f32; 4],
-    light: [f32; 4],
     params: [f32; 4],
     counts: [u32; 4],
     box_lo: [f32; 4],
     box_hi: [f32; 4],
     settings: [f32; 4],
+    /// The viewport look (`crate::Shading`): sun, sky and material.
+    lighting: [[f32; 4]; 4],
+    look: [[f32; 4]; 2],
 }
 
 fn light_direction(forward: [f64; 3], right: [f64; 3], up: [f64; 3]) -> [f32; 4] {
@@ -47,6 +49,12 @@ impl Uniforms {
     /// Whether the shapes are drawn in their own colours (else all grey).
     pub fn with_colors(mut self, on: bool) -> Uniforms {
         self.counts[3] = on as u32;
+        self
+    }
+
+    /// The viewport's Material and Lighting settings (else the defaults).
+    pub fn with_shading(mut self, shading: crate::Shading) -> Uniforms {
+        (self.lighting, self.look) = (shading.light, shading.look);
         self
     }
 
@@ -75,10 +83,11 @@ impl Uniforms {
             forward: f(forward),
             right: f(right),
             up: f(up),
-            light: light_direction(forward, right, up),
             params: [aspect, (FIELD_OF_VIEW * 0.5).tan() as f32, (camera.distance * 3.0 + 60.0) as f32, if show_selection { 1.0 } else { 0.0 }],
             counts: [scene.ops.len() as u32, scene.shape_count as u32, 0, 0],
             settings: [DEFAULT_STEPS as f32, 1.0, 0.0, 0.0],
+            lighting: crate::Lighting::default().pack(),
+            look: [[0.8, 0.78, 0.74, 0.0], [0.5, 0.0, 0.0, 0.0]],
         }
     }
 }

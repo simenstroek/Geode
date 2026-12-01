@@ -114,7 +114,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 // Sphere tracing of the field for a picture (an orthographic camera): pts[0] is the first ray origin and pts[1] and
 // pts[2] the world steps per pixel along the image's x and y; pts[3] the ray direction; pts[4] = (light dir, t_max);
 // pts[5] = (step scale, hit distance, gradient step, 0); pts[6] = (box low corner, 1 to trace only inside the box) and
-// pts[7] = (box high corner, 0); pts[5].w = 1 writes the hit points (alpha 1) instead of colours. The picture is x.nx by x.ny in `samples`.
+// pts[7] = (box high corner, 0); pts[5].w = 1 writes the hit points (alpha 1) instead of colours, 2 the normals. The picture is x.nx by x.ny in `samples`.
 @compute @workgroup_size(8, 8)
 fn march(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= x.nx || id.y >= x.ny) { return; }
@@ -152,7 +152,7 @@ fn march(@builtin(global_invocation_id) id: vec3u) {
         if (t > t_max) { break; }
     }
     var colour = vec4f(0.11, 0.11, 0.11, 0.0);
-    if (hit && pts[5].w > 0.5) {
+    if (hit && pts[5].w > 0.5 && pts[5].w < 1.5) {
         colour = vec4f(o + d * t, 1.0);
     } else if (hit) {
         let p = o + d * t;
@@ -162,7 +162,7 @@ fn march(@builtin(global_invocation_id) id: vec3u) {
             field_at(p + vec3f(0.0, 0.0, e)) - field_at(p - vec3f(0.0, 0.0, e)));
         let n = normalize(g + vec3f(1e-9));
         let k = 0.2 + 0.8 * max(dot(n, light), 0.0);
-        colour = vec4f(0.804 * k, 0.765 * k, 0.686 * k, 1.0);
+        colour = select(vec4f(0.804 * k, 0.765 * k, 0.686 * k, 1.0), vec4f(n, 1.0), pts[5].w > 1.5);
     }
     samples[id.y * x.nx + id.x] = colour;
 }
@@ -664,8 +664,8 @@ impl MeshEvaluator {
 
     /// A picture of the field's zero surface seen by an orthographic camera (`cam`), `w` by `h` pixels as RGBA in 0 to 1
     /// (alpha 0 where nothing was hit).
-    /// With `hits`, each pixel is instead the point where its ray hit the surface (alpha 1), or alpha 0.
-    pub fn march(&self, d: Displace, cam: &MarchCamera, w: u32, h: u32, hits: bool) -> Vec<[f32; 4]> {
+    /// `out` picks what a hit pixel holds instead of the colour: the point where its ray hit, or the surface normal.
+    pub fn march(&self, d: Displace, cam: &MarchCamera, w: u32, h: u32, out: MarchOut) -> Vec<[f32; 4]> {
         use wgpu::util::DeviceExt;
         let dev = &self.device;
         let block = Block {
@@ -693,7 +693,7 @@ impl MeshEvaluator {
             Some((lo, hi)) => (lo, hi, 1.0),
             None => ([0.0; 3], [0.0; 3], 0.0),
         };
-        let input = [v4(cam.origin, 0.0), v4(cam.step_x, 0.0), v4(cam.step_y, 0.0), v4(cam.direction, 0.0), v4(cam.light, cam.t_max), [0.8, cam.hit, cam.gradient_step, if hits { 1.0 } else { 0.0 }], v4(clip_lo, clipped), v4(clip_hi, 0.0)];
+        let input = [v4(cam.origin, 0.0), v4(cam.step_x, 0.0), v4(cam.step_y, 0.0), v4(cam.direction, 0.0), v4(cam.light, cam.t_max), [0.8, cam.hit, cam.gradient_step, out as u32 as f32], v4(clip_lo, clipped), v4(clip_hi, 0.0)];
         let input = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&input), usage: wgpu::BufferUsages::STORAGE });
         let bytes = (w as u64) * (h as u64) * 16;
         let out = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
@@ -800,6 +800,18 @@ impl MeshEvaluator {
         }
         all
     }
+}
+
+/// What `MeshEvaluator::march` writes for a pixel whose ray hit the surface (alpha 1; misses are alpha 0).
+#[derive(Clone, Copy, PartialEq)]
+pub enum MarchOut {
+    /// The surface lit by the camera's light.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Colour = 0,
+    /// The point hit.
+    Hits = 1,
+    /// The surface normal there (unit length).
+    Normals = 2,
 }
 
 /// An orthographic camera for `MeshEvaluator::march`: the first pixel's ray origin, the world step per pixel along the

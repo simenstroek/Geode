@@ -347,6 +347,8 @@ pub struct Composer {
     render_scale: f32,
     /// The most steps a ray of the viewport may take.
     max_steps: u32,
+    /// The viewport's material and lighting (the app's, shared with the other tabs), as of this frame.
+    shading: crate::Shading,
     /// The model drawn beside the composition to model on top of; not part of the document.
     reference: Option<Reference>,
     reference_load: Option<std::sync::mpsc::Receiver<Result<(PathBuf, ReferenceMesh), String>>>,
@@ -387,6 +389,7 @@ impl Default for Composer {
             last_view: egui::Rect::NOTHING,
             render_scale: 1.0,
             max_steps: DEFAULT_STEPS,
+            shading: crate::Shading::default(),
             reference: None,
             reference_load: None,
             reference_settings_pending: None,
@@ -1754,7 +1757,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_steps(self.max_steps);
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_steps(self.max_steps).with_shading(self.shading);
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let scale = ctx.pixels_per_point() * self.render_scale;
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
@@ -2006,7 +2009,8 @@ impl Composer {
 
     // ---- the whole tab ----
 
-    pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat) {
+    /// The tab; `pv` holds the viewport material and lighting every tab shares.
+    pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
         if !ctx.egui_wants_keyboard_input() {
@@ -2163,6 +2167,7 @@ impl Composer {
                 self.reference_menu(&reference_button);
                 let quality_button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this viewport: lower them when a big composition gets slow");
                 self.quality_menu(&quality_button);
+                crate::props::look_button(ui, pv);
                 let title = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().into_owned());
                 ui.weak(format!("{title}{}", if self.modified { " *" } else { "" }));
                 if !self.status.is_empty() {
@@ -2174,6 +2179,7 @@ impl Composer {
         egui::Panel::right("composer inspector").default_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector(ui));
         });
+        self.shading = pv.shading();
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui, format));
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         self.commit_if_settled(pointer_down);
@@ -2648,7 +2654,7 @@ mod ui_tests {
 
     fn harness() -> Harness<'static, Composer> {
         Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, composer: &mut Composer| composer.show(ui, wgpu::TextureFormat::Rgba8Unorm),
+            |ui, composer: &mut Composer| composer.show(ui, wgpu::TextureFormat::Rgba8Unorm, &mut crate::Preview::default()),
             Composer::default(),
         )
     }

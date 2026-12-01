@@ -1187,21 +1187,41 @@ impl FieldView {
         Some((lo, hi))
     }
 
+    /// A picture lit by the camera's light, tinted as `surface` (the views shade `surface` themselves).
+    #[cfg(test)]
     pub fn march(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<[f32; 4]> {
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
-        let mut pixels = self.0.ev.march(d, cam, w, h, false);
-        if let Some(tint) = &self.1 {
-            // Where the surface was hit, its shading times the colour of the tint's value there.
-            let hits = self.0.ev.march(d, cam, w, h, true);
-            let at: Vec<usize> = (0..hits.len()).filter(|&i| hits[i][3] > 0.5).collect();
-            let values = tint.ev.distances(d, &at.iter().map(|&i| [hits[i][0], hits[i][1], hits[i][2]]).collect::<Vec<_>>());
-            for (&i, v) in at.iter().zip(values) {
-                let shade = pixels[i][0] / 0.804;
-                let c = mask_colour(v);
-                pixels[i] = [c[0] * shade, c[1] * shade, c[2] * shade, 1.0];
+        let mut pixels = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Colour);
+        for (p, s) in pixels.iter_mut().zip(self.tints(cam, w, h)) {
+            if let Some(c) = s {
+                let shade = p[0] / 0.804;
+                *p = [c[0] * shade, c[1] * shade, c[2] * shade, 1.0];
             }
         }
         pixels
+    }
+
+    /// What each pixel shows: where its ray hit the surface, the normal there (unit, in the field's space) and, with a
+    /// tint, the colour of the tint's value there.
+    pub fn surface(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<Option<([f32; 3], Option<[f32; 3]>)>> {
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let normals = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Normals);
+        normals.iter().zip(self.tints(cam, w, h)).map(|(n, t)| (n[3] > 0.5).then_some(([n[0], n[1], n[2]], t))).collect()
+    }
+
+    /// The tint's colour at each pixel's hit point (None where there is no tint or no hit).
+    fn tints(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<Option<[f32; 3]>> {
+        let mut out = vec![None; (w * h) as usize];
+        if let Some(tint) = &self.1 {
+            let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+            let hits = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Hits);
+            let at: Vec<usize> = (0..hits.len()).filter(|&i| hits[i][3] > 0.5).collect();
+            let values = tint.ev.distances(d, &at.iter().map(|&i| [hits[i][0], hits[i][1], hits[i][2]]).collect::<Vec<_>>());
+            for (&i, v) in at.iter().zip(values) {
+                out[i] = Some(mask_colour(v));
+            }
+        }
+        out
     }
 
     /// The field's value at each point.

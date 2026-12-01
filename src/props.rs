@@ -127,41 +127,8 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
         row(ui, &mut pv.max_steps, d.max_steps, |ui, v| _ = ui.add(egui::Slider::new(v, 32..=600).logarithmic(true).text("max march steps")));
         }
         }
-        SideTab::Material => {
-            ui.weak("Viewport only: never exported.");
-        row(ui, &mut pv.color, d.color, |ui, v| _ = ui.color_edit_button_rgb(v));
-        row(ui, &mut pv.specular, d.specular, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("specular")));
-        row(ui, &mut pv.roughness, d.roughness, |ui, v| _ = ui.add(egui::Slider::new(v, 0.05..=1.0).text("roughness")));
-        row(ui, &mut pv.shadows, d.shadows, |ui, v| _ = ui.checkbox(v, "soft shadows"));
-        }
-        SideTab::Lighting => {
-            ui.weak("Viewport only: never exported.");
-        ui.horizontal(|ui| {
-            for (name, preset) in Lighting::PRESETS {
-                if ui.button(name).clicked() {
-                    pv.lighting = preset();
-                }
-            }
-        });
-        let l = &mut pv.lighting;
-        let ld = Lighting::default();
-        row(ui, &mut l.azimuth, ld.azimuth, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°").text("sun direction")));
-        row(ui, &mut l.elevation, ld.elevation, |ui, v| _ = ui.add(egui::Slider::new(v, -10.0..=90.0).suffix("°").text("sun height")));
-        row(ui, &mut l.sun, ld.sun, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=3.0).text("sun strength")));
-        row(ui, &mut l.sun_color, ld.sun_color, |ui, v| {
-            ui.color_edit_button_rgb(v);
-            ui.label("sun colour");
-        });
-        row(ui, &mut l.ambient, ld.ambient, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=3.0).text("sky light")));
-        row(ui, &mut l.sky_top, ld.sky_top, |ui, v| {
-            ui.color_edit_button_rgb(v);
-            ui.label("sky top");
-        });
-        row(ui, &mut l.sky_bottom, ld.sky_bottom, |ui, v| {
-            ui.color_edit_button_rgb(v);
-            ui.label("sky bottom");
-        });
-        }
+        SideTab::Material => material_props(ui, pv),
+        SideTab::Lighting => lighting_props(ui, pv),
         SideTab::Slice => {
     row(ui, &mut pv.slice_axis, d.slice_axis, |ui, v| {
         ui.label("axis");
@@ -178,6 +145,60 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
         }
         SideTab::Mesh => {}
     }
+}
+
+/// The viewport material (every tab's 3D view uses it).
+pub(crate) fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
+    let d = Preview::default();
+    ui.weak("Viewport only, the same in every tab: never exported.");
+    row(ui, &mut pv.color, d.color, |ui, v| _ = ui.color_edit_button_rgb(v));
+    row(ui, &mut pv.specular, d.specular, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("specular")));
+    row(ui, &mut pv.roughness, d.roughness, |ui, v| _ = ui.add(egui::Slider::new(v, 0.05..=1.0).text("roughness")));
+    row(ui, &mut pv.shadows, d.shadows, |ui, v| _ = ui.checkbox(v, "soft shadows"));
+}
+
+/// A "Lighting" toolbar button whose menu holds the Material and Lighting settings (for the tabs without a side panel
+/// for them).
+pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview) {
+    let button = crate::icons::button(ui, "lighting", "Lighting", None, true).on_hover_text("Viewport material and lighting, the same as in the Noise graph tab");
+    egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width(300.0);
+        ui.strong("Material");
+        material_props(ui, pv);
+        ui.separator();
+        ui.strong("Lighting");
+        lighting_props(ui, pv);
+    });
+}
+
+/// The viewport lighting (every tab's 3D view uses it).
+pub(crate) fn lighting_props(ui: &mut egui::Ui, pv: &mut Preview) {
+    ui.weak("Viewport only, the same in every tab: never exported.");
+    ui.horizontal(|ui| {
+        for (name, preset) in Lighting::PRESETS {
+            if ui.button(name).clicked() {
+                pv.lighting = preset();
+            }
+        }
+    });
+    let l = &mut pv.lighting;
+    let ld = Lighting::default();
+    row(ui, &mut l.azimuth, ld.azimuth, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°").text("sun direction")));
+    row(ui, &mut l.elevation, ld.elevation, |ui, v| _ = ui.add(egui::Slider::new(v, -10.0..=90.0).suffix("°").text("sun height")));
+    row(ui, &mut l.sun, ld.sun, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=3.0).text("sun strength")));
+    row(ui, &mut l.sun_color, ld.sun_color, |ui, v| {
+        ui.color_edit_button_rgb(v);
+        ui.label("sun colour");
+    });
+    row(ui, &mut l.ambient, ld.ambient, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=3.0).text("sky light")));
+    row(ui, &mut l.sky_top, ld.sky_top, |ui, v| {
+        ui.color_edit_button_rgb(v);
+        ui.label("sky top");
+    });
+    row(ui, &mut l.sky_bottom, ld.sky_bottom, |ui, v| {
+        ui.color_edit_button_rgb(v);
+        ui.label("sky bottom");
+    });
 }
 
 /// The per-node cache controls: preview-only, so they sit apart from the node's own parameters.

@@ -121,9 +121,77 @@ impl Lighting {
     }
 }
 
+/// The viewport look of every tab: the Lighting (`Lighting::pack`) and Material settings ([colour, specular],
+/// [roughness, soft shadows, 0, 0]) as the shaders take them.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Shading {
+    pub light: [[f32; 4]; 4],
+    pub look: [[f32; 4]; 2],
+}
+
+impl Shading {
+    pub fn sun(&self) -> [f32; 3] {
+        [self.light[0][0], self.light[0][1], self.light[0][2]]
+    }
+
+    /// raymarch.wgsl's `solid` shading on the CPU, without shadows: the normal `n`, the view ray `rd`, the `up` axis and
+    /// the `sun` direction in one space; `gloss` false leaves out the highlight (a colour that must stay readable). Display
+    /// gamma applied, 0 to 1.
+    pub fn shade(&self, n: [f32; 3], rd: [f32; 3], up: [f32; 3], sun: [f32; 3], albedo: [f32; 3], gloss: bool) -> [f32; 3] {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let [l0, l1, top, bottom] = self.light;
+        let diff = dot(n, sun).max(0.0);
+        let sky = 0.5 + 0.5 * dot(n, up);
+        let rough = self.look[1][0].max(0.05);
+        let specular = if gloss { self.look[0][3] } else { 0.0 };
+        let h: [f32; 3] = std::array::from_fn(|a| sun[a] - rd[a]);
+        let hl = dot(h, h).sqrt().max(1e-20);
+        let spec = if diff > 0.0 { specular * (dot(n, h) / hl).max(0.0).powf(2.0 / (rough * rough)) } else { 0.0 };
+        let rn = dot(rd, n);
+        let r: [f32; 3] = std::array::from_fn(|a| rd[a] - 2.0 * rn * n[a]);
+        let m = dot(r, up) * 0.5 + 0.5;
+        std::array::from_fn(|a| {
+            let env = (bottom[a] + (top[a] - bottom[a]) * m) * 3.0 * l1[3];
+            let c = albedo[a] * (diff * 0.9 * l0[3] * l1[a] + sky * 0.25 * l1[3]) + spec * l0[3] + env * specular * (1.0 - rough);
+            c.max(0.0).powf(1.0 / 2.2).min(1.0)
+        })
+    }
+
+    /// The background at height `y`, -1 at the bottom of the view to 1 at the top (display gamma applied).
+    pub fn sky(&self, y: f32) -> egui::Color32 {
+        let m = y * 0.5 + 0.5;
+        let c: [u8; 3] = std::array::from_fn(|a| ((self.light[3][a] + (self.light[2][a] - self.light[3][a]) * m).max(0.0).powf(1.0 / 2.2).min(1.0) * 255.0) as u8);
+        egui::Color32::from_rgb(c[0], c[1], c[2])
+    }
+
+    /// Fills `rect` with the sky gradient.
+    pub fn paint_sky(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let mut mesh = egui::epaint::Mesh::default();
+        let (top, bottom) = (self.sky(1.0), self.sky(-1.0));
+        for (p, c) in [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+            mesh.colored_vertex(p, c);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+impl Default for Shading {
+    fn default() -> Self {
+        Preview::default().shading()
+    }
+}
+
+impl Preview {
+    pub(crate) fn shading(&self) -> Shading {
+        Shading { light: self.lighting.pack(), look: [[self.color[0], self.color[1], self.color[2], self.specular], [self.roughness, self.shadows as u32 as f32, 0.0, 0.0]] }
+    }
+}
+
 /// Settings for the 3D and slice views (not part of the graph file).
 #[derive(Clone, PartialEq)]
-struct Preview {
+pub(crate) struct Preview {
     amount: f32,
     tile_size: f32,
     seed: u32,
@@ -798,8 +866,8 @@ impl App {
             mesh_hi,
             _pad_mask: 0.0,
             mask: std::array::from_fn(|i| mask.terms[i]),
-            look: [[pv.color[0], pv.color[1], pv.color[2], pv.specular], [pv.roughness, pv.shadows as u32 as f32, 0.0, 0.0]],
-            light: pv.lighting.pack(),
+            look: pv.shading().look,
+            light: pv.shading().light,
         }
     }
 
@@ -1540,7 +1608,7 @@ impl eframe::App for App {
                 return;
             }
             meshworkspace::Workspace::Composer => {
-                self.composer.show(ui, self.rs.target_format);
+                self.composer.show(ui, self.rs.target_format, &mut self.pv);
                 return;
             }
             meshworkspace::Workspace::Landscape => {
@@ -1848,6 +1916,23 @@ mod prefs_tests {
 #[cfg(test)]
 mod lighting_tests {
     use super::Lighting;
+
+    #[test]
+    fn cpu_shading_follows_the_sun_and_the_material() {
+        let mut pv = super::Preview::default();
+        let s = pv.shading();
+        let (rd, up, sun) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], s.sun());
+        let lit = s.shade(sun, rd, up, sun, pv.color, true);
+        let dark = s.shade(sun.map(|c| -c), rd, up, sun, pv.color, true);
+        assert!(lit.iter().zip(dark).all(|(a, b)| *a > b + 0.2), "{lit:?} {dark:?}");
+        assert!(lit.iter().all(|c| (0.0..=1.0).contains(c)));
+        // A red material on a red sunset reads red.
+        pv.color = [0.8, 0.1, 0.1];
+        pv.lighting = (Lighting::PRESETS[1].1)();
+        let s = pv.shading();
+        let c = s.shade(s.sun(), rd, up, s.sun(), pv.color, true);
+        assert!(c[0] > c[1] && c[0] > c[2], "{c:?}");
+    }
 
     #[test]
     fn default_lighting_is_the_old_fixed_sun() {

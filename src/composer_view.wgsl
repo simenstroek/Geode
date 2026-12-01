@@ -6,7 +6,6 @@ struct U {
     forward: vec4f,
     right: vec4f,
     up: vec4f,
-    light: vec4f,
     // aspect, tan(fov / 2), far, selected shapes tint strength
     params: vec4f,
     // operation count, shape count, test point count, 0
@@ -16,6 +15,10 @@ struct U {
     box_hi: vec4f,
     // march step limit, reference opacity, reference drawn (0 or 1), 0
     settings: vec4f,
+    // The viewport look, as the Noise graph's raymarch.wgsl takes it: [sun direction, strength], [sun colour, sky light],
+    // [sky top], [sky bottom]; [colour, specular], [roughness, soft shadows, 0, 0]. Colours are linear.
+    lighting: array<vec4f, 4>,
+    look: array<vec4f, 2>,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -61,13 +64,14 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     return VsOut(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
 }
 
-fn normal_at(p: vec3f, t: f32) -> vec3f {
+// The field's gradient; its length is 1 for an exact distance and less inside smooth blends.
+fn gradient_at(p: vec3f, t: f32) -> vec3f {
     let h = 0.0008 * (1.0 + t);
     let k0 = vec3f(1.0, -1.0, -1.0);
     let k1 = vec3f(-1.0, -1.0, 1.0);
     let k2 = vec3f(-1.0, 1.0, -1.0);
     let k3 = vec3f(1.0, 1.0, 1.0);
-    return normalize(k0 * map(p + k0 * h) + k1 * map(p + k1 * h) + k2 * map(p + k2 * h) + k3 * map(p + k3 * h));
+    return (k0 * map(p + k0 * h) + k1 * map(p + k1 * h) + k2 * map(p + k2 * h) + k3 * map(p + k3 * h)) / (4.0 * h);
 }
 
 fn selected_distance(p: vec3f) -> f32 {
@@ -97,13 +101,13 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     let hs = u.params.y;
     let direction = normalize(u.forward.xyz + u.right.xyz * (ndc.x * hs * u.params.x) + u.up.xyz * (ndc.y * hs));
     let origin = u.eye.xyz;
-    let background = 0.20 + 0.10 * (1.0 - in.uv.y);
+    let background = pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, ndc.y * 0.5 + 0.5), vec3f(1.0 / 2.2));
     let inverse = 1.0 / select(direction, vec3f(1e-9), abs(direction) < vec3f(1e-9));
     let t0 = (u.box_lo.xyz - origin) * inverse;
     let t1 = (u.box_hi.xyz - origin) * inverse;
     let near_t = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0));
     let far_t = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
-    if (near_t > far_t) { return vec4f(composite(vec3f(background), 1e30), 1.0); }
+    if (near_t > far_t) { return vec4f(composite(background, 1e30), 1.0); }
     // A reference that hides everything behind it ends the march at its surface.
     var far = min(u.params.z, far_t);
     if (u.settings.y > 0.999) { far = min(far, reference_t); }
@@ -120,30 +124,56 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         if (t > far) { break; }
     }
     if (!hit) {
-        return vec4f(composite(vec3f(background), 1e30), 1.0);
+        return vec4f(composite(background, 1e30), 1.0);
     }
     let p = origin + direction * t;
-    let n = normal_at(p, t);
-    let diffuse = max(dot(n, u.light.xyz), 0.0);
+    let gradient = gradient_at(p, t);
+    let n = normalize(gradient);
+    let sun = u.lighting[0].xyz;
+    let diffuse = max(dot(n, sun), 0.0);
     let rim = pow(1.0 - max(dot(n, -direction), 0.0), 3.0) * 0.15;
     // Ambient occlusion: how much the distance field closes in along the normal, five steps out to a few percent of
-    // the scene's size.
+    // the scene's size. Measured against the field's own slope here, so a wide smooth blend (whose distances are too
+    // small everywhere) does not read as occluded.
     let reach = length(u.box_hi.xyz - u.box_lo.xyz) * 0.05;
+    let slope = clamp(length(gradient), 0.05, 2.0);
     var occlusion = 0.0;
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {
         let h = reach * f32(i) / 5.0;
-        occlusion += max(h - map(p + n * h), 0.0) / reach * weight;
+        occlusion += max(slope * h - map(p + n * h), 0.0) / (slope * reach) * weight;
         weight *= 0.75;
     }
     let ao = clamp(1.0 - 0.9 * occlusion, 0.25, 1.0);
-    var color = vec3f(0.74, 0.75, 0.78);
+    // Soft shadow towards the sun, in steps scaled to the scene.
+    var shadow = 1.0;
+    if (u.look[1].y > 0.5 && diffuse > 0.0) {
+        let size = length(u.box_hi.xyz - u.box_lo.xyz);
+        let start = p + n * 0.002 * size;
+        var s = 0.01 * size;
+        for (var k = 0; k < 48; k++) {
+            let d = map(start + sun * s);
+            shadow = min(shadow, 8.0 * d / s);
+            s += clamp(d, 0.004 * size, 0.1 * size);
+            if (shadow < 0.0 || s > 1.5 * size) { break; }
+        }
+        shadow = clamp(shadow, 0.0, 1.0);
+    }
+    // File colours are display colours; the material colour is linear, as in the Noise graph.
+    var albedo = u.look[0].xyz;
     if (u.counts.w == 1u) {
-        color = surface_color(p) * 0.92;
+        albedo = pow(surface_color(p), vec3f(2.2));
     }
     if (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t)) {
-        color = vec3f(0.98, 0.58, 0.18);
+        albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
     }
-    let light_amount = 0.28 * ao + 0.72 * diffuse * (0.5 + 0.5 * ao) + rim;
-    return vec4f(composite(min(color * light_amount, vec3f(1.0)), t), 1.0);
+    // raymarch.wgsl's shading, with the occlusion on the sky light and the rim kept.
+    let rough = max(u.look[1].x, 0.05);
+    let h = normalize(sun - direction);
+    let spec = u.look[0].w * pow(max(dot(n, h), 0.0), 2.0 / (rough * rough)) * (0.15 + 0.85 * shadow) * select(0.0, 1.0, diffuse > 0.0);
+    let r = reflect(direction, n);
+    let env = mix(u.lighting[3].xyz, u.lighting[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.lighting[1].w;
+    let sky = (0.5 + 0.5 * n.y) * ao;
+    let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough) * ao;
+    return vec4f(composite(min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0);
 }
