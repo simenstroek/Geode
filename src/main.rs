@@ -23,6 +23,7 @@ mod bake;
 mod meshgraph;
 mod meshgraph_ui;
 mod meshworkspace;
+mod multiedit;
 mod landscape;
 mod landscape_field;
 mod landscape_gpu;
@@ -1775,7 +1776,10 @@ impl eframe::App for App {
                         cache_props(ui, &mut self.graph, *id, &tiling, self.caches.bytes());
                     }
                     [] => _ = ui.weak("Select a node to edit it."),
-                    _ => _ = ui.weak(format!("{} nodes selected", sel.len())),
+                    _ => {
+                        let names = self.graph.declared_names();
+                        multi_node_props(ui, &mut self.graph, &sel, &names, true);
+                    }
                 }
                 });
             });

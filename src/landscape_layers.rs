@@ -157,11 +157,11 @@ pub fn write_weightmaps(heightmap: &Path, n: usize, layers: &[Layer]) -> Result<
 pub fn node_ui(ui: &mut eframe::egui::Ui, l: &mut LayerParams) {
     use eframe::egui;
     let d = LayerParams::default();
-    crate::row(ui, &mut l.name, d.name, |ui, v| {
+    crate::setting(ui, "name", &mut l.name, d.name, |ui, v| {
         ui.label("name");
         ui.add(egui::TextEdit::singleline(v).desired_width(120.0));
     });
-    crate::row(ui, &mut l.color, d.color, |ui, v| {
+    crate::setting(ui, "color", &mut l.color, d.color, |ui, v| {
         ui.label("colour");
         ui.color_edit_button_rgb(v);
     });

@@ -183,22 +183,22 @@ pub fn files_stamp(graph: &crate::graph::Graph, base: &Path) -> u64 {
 pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut StampParams) {
     use eframe::egui;
     ui.weak("An .sdf shape pressed into the terrain, seen from above: its height over its lowest point, at this place, size and turn. Wire the terrain's height in. Caves and overhangs belong in the Mesh graph.");
-    crate::meshgraph_ui::path_row(ui, "stamp path", &mut p.file, "shape .sdf", Some(("SDF shape", &["sdf"])));
+    crate::setting_ui(ui, "file", |ui| crate::meshgraph_ui::path_row(ui, "stamp path", &mut p.file, "shape .sdf", Some(("SDF shape", &["sdf"]))));
     let d = StampParams::default();
-    crate::row(ui, &mut p.mode, d.mode, |ui, v| {
+    crate::setting(ui, "mode", &mut p.mode, d.mode, |ui, v| {
         egui::ComboBox::from_id_salt("stamp mode").selected_text(v.label()).show_ui(ui, |ui| {
             for m in StampMode::ALL {
                 ui.selectable_value(v, m, m.label());
             }
         });
     });
-    crate::row(ui, &mut p.size_m, d.size_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.1..=100_000.0).speed(1.0).prefix("size ").suffix(" m")).on_hover_text("The widest side of the shape's box."));
-    crate::row(ui, &mut p.height_factor, d.height_factor, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01).prefix("height × ")).on_hover_text("1 keeps the shape's proportions; more makes it taller."));
-    crate::row(ui, &mut p.center, d.center, |ui, v| {
+    crate::setting(ui, "size_m", &mut p.size_m, d.size_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.1..=100_000.0).speed(1.0).prefix("size ").suffix(" m")).on_hover_text("The widest side of the shape's box."));
+    crate::setting(ui, "height_factor", &mut p.height_factor, d.height_factor, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01).prefix("height × ")).on_hover_text("1 keeps the shape's proportions; more makes it taller."));
+    crate::setting(ui, "center", &mut p.center, d.center, |ui, v| {
         ui.add(egui::DragValue::new(&mut v[0]).range(-0.5..=1.5).speed(0.002).prefix("x "));
         ui.add(egui::DragValue::new(&mut v[1]).range(-0.5..=1.5).speed(0.002).prefix("y "));
     });
-    crate::row(ui, &mut p.rotation_deg, d.rotation_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.5).suffix("°").prefix("turn ")));
+    crate::setting(ui, "rotation_deg", &mut p.rotation_deg, d.rotation_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.5).suffix("°").prefix("turn ")));
 }
 
 #[cfg(test)]
