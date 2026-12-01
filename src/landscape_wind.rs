@@ -7,7 +7,7 @@
 //! See docs/terrain-maps-plan.md.
 
 use crate::export::Progress;
-use crate::landscape_erosion::{Erosion, ErosionResult};
+use crate::landscape_erosion::{Erosion, ErosionResult, GridInputs};
 use eframe::wgpu;
 use std::sync::atomic::Ordering;
 use wgpu::util::DeviceExt;
@@ -29,17 +29,22 @@ struct Params {
     talus_h: f32,
     rate: f32,
     step_cells: f32,
-    pad: [f32; 2],
+    /// The height difference hard ground stands at next to a neighbour (`talus_h` is the soft ground's).
+    talus_h_hard: f32,
+    pad: f32,
 }
 
 const SHADER: &str = "
-struct P { n: u32, reach_steps: u32, dx: f32, hop_cells: f32, dir_x: f32, dir_y: f32, lift: f32, deposit_shadow: f32, deposit_open: f32, shadow_slope: f32, max_step: f32, talus_h: f32, rate: f32, step_cells: f32, pad0: f32, pad1: f32 };
+struct P { n: u32, reach_steps: u32, dx: f32, hop_cells: f32, dir_x: f32, dir_y: f32, lift: f32, deposit_shadow: f32, deposit_open: f32, shadow_slope: f32, max_step: f32, talus_h: f32, rate: f32, step_cells: f32, talus_h_hard: f32, pad1: f32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read_write> b: array<f32>;
 @group(0) @binding(2) var<storage, read_write> c: array<f32>;
 @group(0) @binding(3) var<storage, read_write> c_mid: array<f32>;
 @group(0) @binding(4) var<storage, read_write> db: array<f32>;
 @group(0) @binding(5) var<storage, read_write> carried: array<f32>;
+// Per cell: x the hardness (0 soft to 1 hard), y the mask (how much of the wind's work a cell takes). Hardness 0 and mask 1
+// leave the cell as it was before these existed.
+@group(0) @binding(6) var<storage, read_write> m: array<vec2f>;
 
 fn cell(x: i32, y: i32) -> u32 {
     return u32(clamp(y, 0, i32(p.n) - 1)) * p.n + u32(clamp(x, 0, i32(p.n) - 1));
@@ -77,9 +82,9 @@ fn wind_calc(@builtin(global_invocation_id) id: vec3u) {
     // Positive where the ground rises downwind (the windward face), negative on the lee face.
     let along = gx * dir.x + gy * dir.y;
     let exposure = 1.0 - shade;
-    let lift = min(exposure * p.lift * clamp(0.4 + 2.0 * along, 0.0, 1.6), p.max_step);
+    let lift = min(exposure * p.lift * clamp(0.4 + 2.0 * along, 0.0, 1.6), p.max_step) * (1.0 - 0.9 * m[i].x) * m[i].y;
     let held = c[i] + lift;
-    let rate = clamp(mix(p.deposit_open, p.deposit_shadow, shade) + clamp(-along, 0.0, 1.0) * 0.4, 0.0, 1.0);
+    let rate = clamp(mix(p.deposit_open, p.deposit_shadow, shade) + clamp(-along, 0.0, 1.0) * 0.4, 0.0, 1.0) * m[i].y;
     let dep = held * rate;
     db[i] = dep - lift;
     c_mid[i] = held - dep;
@@ -106,8 +111,13 @@ fn wind_move(@builtin(global_invocation_id) id: vec3u) {
     b[i] = b[i] + db[i];
 }
 
-fn give(from_h: f32, to_h: f32) -> f32 {
-    return max(0.0, from_h - to_h - p.talus_h) * p.rate * 0.25;
+fn give(from_h: f32, to_h: f32, talus: f32) -> f32 {
+    return max(0.0, from_h - to_h - talus) * p.rate * 0.25;
+}
+
+// The height difference a cell stands next to a neighbour: soft ground at the angle of repose, hard ground steeper.
+fn talus_at(i: u32) -> f32 {
+    return mix(p.talus_h, p.talus_h_hard, m[i].x);
 }
 
 @compute @workgroup_size(8, 8)
@@ -122,7 +132,10 @@ fn thermal_calc(@builtin(global_invocation_id) id: vec3u) {
         let dy = select(0, select(-1, 1, k == 3), k >= 2);
         let j = cell(x + dx, y + dy);
         if (j == i) { continue; }
-        delta = delta - give(h, b[j]) + give(b[j], h);
+        // Both cells of a pair work out the same amount: the steeper stance of the two, and the smaller mask.
+        let talus = max(talus_at(i), talus_at(j));
+        let take = min(m[i].y, m[j].y);
+        delta = delta - give(h, b[j], talus) * take + give(b[j], h, talus) * take;
     }
     db[i] = delta;
 }
@@ -146,7 +159,8 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
 
 /// Erodes `heights` (`n` x `n` metres, rows along y) with wind on a grid whose cells are `cell_m` metres apart. The
 /// result's `flow` is the material carried through each cell over the run.
-pub fn erode_wind(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usize, cell_m: f32, e: &Erosion, progress: &Progress) -> Result<ErosionResult, String> {
+pub fn erode_wind(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInputs, e: &Erosion, progress: &Progress) -> Result<ErosionResult, String> {
+    let (heights, n, cell_m) = (inputs.heights, inputs.n, inputs.cell_m);
     if heights.len() != n * n {
         return Err("the grid has the wrong size".into());
     }
@@ -162,6 +176,9 @@ pub fn erode_wind(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n
     };
     let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(heights), usage: storage });
     let (c, c_mid, db, carried) = (zeroed(), zeroed(), zeroed(), zeroed());
+    // Per cell: hardness and mask (see the shader).
+    let material: Vec<[f32; 2]> = (0..n * n).map(|i| [inputs.hardness_at(i), inputs.mask_at(i)]).collect();
+    let m = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&material), usage: storage });
     let (sin, cos) = e.wind_deg.to_radians().sin_cos();
     let hop_cells = (e.wind_hop_m / cell_m).clamp(1.0, 64.0);
     // The shadow march covers about three hops upwind, in at most 32 steps.
@@ -182,18 +199,19 @@ pub fn erode_wind(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n
         talus_h: e.talus_deg.to_radians().tan() * cell_m,
         rate: 1.0,
         step_cells: reach_cells / reach_steps as f32,
-        pad: [0.0; 2],
+        talus_h_hard: (e.talus_deg + crate::landscape_erosion::HARD_REPOSE_BONUS_DEG).min(85.0).to_radians().tan() * cell_m,
+        pad: 0.0,
     };
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&params), usage: wgpu::BufferUsages::UNIFORM });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("wind erosion"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
     let storage_entry = |binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }, count: None };
     let mut entries = vec![wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }];
-    entries.extend((1..6).map(storage_entry));
+    entries.extend((1..7).map(storage_entry));
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("wind erosion"), entries: &entries });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
     let pipeline = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
     let (wind_calc, wind_move, thermal_calc, thermal_apply, finish) = (pipeline("wind_calc"), pipeline("wind_move"), pipeline("thermal_calc"), pipeline("thermal_apply"), pipeline("finish"));
-    let bufs = [&uniform, &b, &c, &c_mid, &db, &carried];
+    let bufs = [&uniform, &b, &c, &c_mid, &db, &carried, &m];
     let group_entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate().map(|(k, buf)| wgpu::BindGroupEntry { binding: k as u32, resource: buf.as_entire_binding() }).collect();
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &group_entries });
     let groups = (n as u32).div_ceil(8);
@@ -266,7 +284,7 @@ mod tests {
             })
             .collect();
         let e = Erosion { wind_deg: 0.0, ..small() };
-        let r = erode_wind(&gpu.device, &gpu.queue, &hill, n, 4.0, &e, &Default::default()).unwrap();
+        let r = erode_wind(&gpu.device, &gpu.queue, &GridInputs::new(&hill, n, 4.0), &e, &Default::default()).unwrap();
         assert!(r.heights.iter().all(|v| v.is_finite()));
         let sum = |v: &[f32]| v.iter().sum::<f32>();
         let kept = sum(&r.heights) / sum(&hill);
@@ -278,10 +296,10 @@ mod tests {
         let moved: f32 = r.heights.iter().zip(&hill).map(|(a, b)| (a - b).abs()).sum();
         assert!(moved > 10.0, "something moved: {moved}");
         // The same input gives the same result.
-        let again = erode_wind(&gpu.device, &gpu.queue, &hill, n, 4.0, &e, &Default::default()).unwrap();
+        let again = erode_wind(&gpu.device, &gpu.queue, &GridInputs::new(&hill, n, 4.0), &e, &Default::default()).unwrap();
         assert_eq!(r.heights, again.heights);
         // Reversing the wind mirrors where material goes.
-        let west = erode_wind(&gpu.device, &gpu.queue, &hill, n, 4.0, &Erosion { wind_deg: 180.0, ..e.clone() }, &Default::default()).unwrap();
+        let west = erode_wind(&gpu.device, &gpu.queue, &GridInputs::new(&hill, n, 4.0), &Erosion { wind_deg: 180.0, ..e.clone() }, &Default::default()).unwrap();
         assert!(half(&west.heights, true) < half(&hill, true), "with the wind from the other side the east wears");
     }
 }

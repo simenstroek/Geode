@@ -412,9 +412,113 @@ mod preset_tests {
         }
         assert_eq!(sampled.len(), GOLDEN_WATER.len());
         for (k, (got, want)) in sampled.iter().zip(GOLDEN_WATER).enumerate() {
-            assert!((got - want).abs() < 2e-3, "cell {k}: {got} against {want}");
+            assert!((got - want).abs() < 1e-4, "cell {k}: {got} against {want}");
         }
-        assert!((flow - GOLDEN_WATER_FLOW).abs() < GOLDEN_WATER_FLOW * 2e-3, "flow {flow} against {GOLDEN_WATER_FLOW}");
+        assert!((flow - GOLDEN_WATER_FLOW).abs() < GOLDEN_WATER_FLOW * 1e-4, "flow {flow} against {GOLDEN_WATER_FLOW}");
+    }
+
+    /// What the optional maps of the water mode do. Runs the rolling terrain on a 64 x 64 grid of 4 m cells.
+    fn run_with(gpu: &crate::gpu_tests::Gpu, e: &Erosion, maps: Maps) -> (Vec<f32>, ErosionResult) {
+        let n = 64;
+        let terrain = rolling_terrain(n);
+        let mut inputs = GridInputs::new(&terrain, n, 4.0);
+        (inputs.hardness, inputs.rain, inputs.mask, inputs.sediment) = (maps.hardness, maps.rain, maps.mask, maps.sediment);
+        let r = erode_inputs(&gpu.device, &gpu.queue, &inputs, e, &Default::default()).unwrap();
+        (terrain, r)
+    }
+
+    /// The optional maps of a run (on a 64 x 64 grid).
+    #[derive(Default, Clone, Copy)]
+    struct Maps<'a> {
+        hardness: Option<&'a [f32]>,
+        rain: Option<&'a [f32]>,
+        mask: Option<&'a [f32]>,
+        sediment: Option<&'a [f32]>,
+    }
+
+    /// The total change of the heights, in metres summed over the cells in `cells`.
+    fn change(before: &[f32], after: &[f32], cells: impl Iterator<Item = usize>) -> f32 {
+        cells.map(|i| (after[i] - before[i]).abs()).sum()
+    }
+
+    #[test]
+    fn hard_ground_resists_and_loose_sediment_on_it_does_not() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let n = 64;
+        let cells = n * n;
+        let e = Erosion { iterations: 60, thermal_iterations: 0, ..Default::default() };
+        let (before, soft) = run_with(&gpu, &e, Maps::default());
+        let (_, hard) = run_with(&gpu, &e, Maps { hardness: Some(&[1.0; 64 * 64]), ..Default::default() });
+        let (soft_change, hard_change) = (change(&before, &soft.heights, 0..cells), change(&before, &hard.heights, 0..cells));
+        assert!(hard_change < 0.4 * soft_change, "hard rock erodes far less: {hard_change} against {soft_change}");
+        // Loose sediment on hard ground erodes as easily as soft ground does: more changes than on bare hard ground.
+        let (_, loose) = run_with(&gpu, &e, Maps { hardness: Some(&[1.0; 64 * 64]), sediment: Some(&[1.0; 64 * 64]), ..Default::default() });
+        let loose_change = change(&before, &loose.heights, 0..cells);
+        assert!(loose_change > 2.0 * hard_change, "{loose_change} against {hard_change}");
+        // The loose layer left is never negative, and where it started it is mostly still there or thinner.
+        assert!(loose.sediment.len() == cells && loose.sediment.iter().all(|s| *s >= 0.0 && s.is_finite()));
+    }
+
+    #[test]
+    fn hard_ground_resists_the_wind_and_the_mask_limits_it() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let cells = 64 * 64;
+        let e = Erosion { kind: ErosionKind::Wind, wind_iterations: 60, thermal_iterations: 5, ..Default::default() };
+        let (before, soft) = run_with(&gpu, &e, Maps::default());
+        let (_, hard) = run_with(&gpu, &e, Maps { hardness: Some(&[1.0; 64 * 64]), ..Default::default() });
+        let (soft_change, hard_change) = (change(&before, &soft.heights, 0..cells), change(&before, &hard.heights, 0..cells));
+        assert!(hard_change < 0.5 * soft_change, "hard rock wears less: {hard_change} against {soft_change}");
+        let (_, none) = run_with(&gpu, &e, Maps { mask: Some(&[0.0; 64 * 64]), ..Default::default() });
+        assert!(change(&before, &none.heights, 0..cells) < 1e-3, "a mask of 0 leaves the terrain alone");
+    }
+
+    #[test]
+    fn the_rain_map_scales_the_water_and_no_rain_means_no_change() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let cells = 64 * 64;
+        let e = Erosion { iterations: 60, thermal_iterations: 0, ..Default::default() };
+        let (before, dry) = run_with(&gpu, &e, Maps { rain: Some(&[0.0; 64 * 64]), ..Default::default() });
+        assert!(change(&before, &dry.heights, 0..cells) < 1e-3, "nothing falls, nothing flows, nothing changes");
+        let (_, one) = run_with(&gpu, &e, Maps::default());
+        let (_, wet) = run_with(&gpu, &e, Maps { rain: Some(&[2.0; 64 * 64]), ..Default::default() });
+        assert!(change(&before, &wet.heights, 0..cells) > change(&before, &one.heights, 0..cells), "twice the rain cuts more");
+    }
+
+    #[test]
+    fn the_mask_limits_where_erosion_acts() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let n = 64;
+        let e = Erosion { iterations: 60, thermal_iterations: 10, ..Default::default() };
+        let (before, none) = run_with(&gpu, &e, Maps { mask: Some(&[0.0; 64 * 64]), ..Default::default() });
+        assert!(change(&before, &none.heights, 0..n * n) < 1e-3, "a mask of 0 everywhere leaves the terrain alone");
+        let half: Vec<f32> = (0..n * n).map(|k| if k % n < n / 2 { 0.0 } else { 1.0 }).collect();
+        let (_, some) = run_with(&gpu, &e, Maps { mask: Some(&half), ..Default::default() });
+        let left = change(&before, &some.heights, (0..n * n).filter(|k| k % n < n / 2));
+        let right = change(&before, &some.heights, (0..n * n).filter(|k| k % n >= n / 2));
+        assert!(left < 0.5 * right, "the unmasked half takes the erosion: {left} against {right}");
+    }
+
+    #[test]
+    fn the_loose_layer_is_passed_on_and_hard_cliffs_stand_steeper() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let n = 64;
+        // A node that does nothing hands the loose layer it was given on unchanged (that is how two erosions chain).
+        let idle = Erosion { iterations: 0, thermal_iterations: 0, ..Default::default() };
+        let layer: Vec<f32> = (0..n * n).map(|k| (k % 7) as f32 * 0.1).collect();
+        let (_, passed) = run_with(&gpu, &idle, Maps { sediment: Some(&layer), ..Default::default() });
+        assert!(passed.sediment.iter().zip(&layer).all(|(a, b)| (a - b).abs() < 1e-6), "thickness out equals thickness in");
+        // A 20 m cliff: soft ground slides down to the angle of repose, hard rock keeps a much steeper face.
+        let step: Vec<f32> = (0..n * n).map(|k| if k % n < n / 2 { 0.0 } else { 20.0 }).collect();
+        let slides = Erosion { kind: ErosionKind::Thermal, thermal: Thermal { iterations: 600, repose_deg: 33.0, hard_repose_deg: 70.0 }, ..Default::default() };
+        let steepest = |r: &ErosionResult| (0..n * n).filter(|k| k % n + 1 < n).map(|k| (r.heights[k + 1] - r.heights[k]).abs()).fold(0.0f32, f32::max);
+        let run_step = |hardness: Option<&[f32]>| {
+            let mut inputs = GridInputs::new(&step, n, 4.0);
+            inputs.hardness = hardness;
+            erode_inputs(&gpu.device, &gpu.queue, &inputs, &slides, &Default::default()).unwrap()
+        };
+        let (soft, hard) = (steepest(&run_step(None)), steepest(&run_step(Some(&vec![1.0; n * n]))));
+        assert!(soft < 4.0, "soft ground ends near the angle of repose: a step of {soft} m between cells");
+        assert!(hard > 2.5 * soft, "hard rock keeps its face: {hard} m against {soft} m");
     }
 
     /// The same for wind erosion and for thermal erosion alone (the hydraulic iterations at 0).
@@ -432,7 +536,7 @@ mod preset_tests {
                 eprintln!("GOLDEN {name} {sampled:?}");
             }
             for (k, (got, want)) in sampled.iter().zip(want).enumerate() {
-                assert!((got - want).abs() < 2e-3, "{name} cell {k}: {got} against {want}");
+                assert!((got - want).abs() < 1e-4, "{name} cell {k}: {got} against {want}");
             }
         }
     }
@@ -667,22 +771,28 @@ struct Params {
     talus_h: f32,
     rate: f32,
     damp: f32,
-    pad2: f32,
+    /// The height difference hard ground stands at next to a neighbour (`talus_h` is the soft ground's).
+    talus_h_hard: f32,
 }
 
 const SHADER: &str = "
-struct P { n: u32, pad: u32, dx: f32, dt: f32, g: f32, rain: f32, kc: f32, ks: f32, kd: f32, ke: f32, min_tilt: f32, max_step: f32, talus_h: f32, rate: f32, damp: f32, pad2: f32 };
+struct P { n: u32, pad: u32, dx: f32, dt: f32, g: f32, rain: f32, kc: f32, ks: f32, kd: f32, ke: f32, min_tilt: f32, max_step: f32, talus_h: f32, rate: f32, damp: f32, talus_h_hard: f32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read_write> b: array<f32>;
 @group(0) @binding(2) var<storage, read_write> d: array<f32>;
-@group(0) @binding(3) var<storage, read_write> s: array<f32>;
-@group(0) @binding(4) var<storage, read_write> s_mid: array<f32>;
-@group(0) @binding(5) var<storage, read_write> db: array<f32>;
-@group(0) @binding(6) var<storage, read_write> flux: array<vec4f>;
-@group(0) @binding(7) var<storage, read_write> vel: array<vec2f>;
+// The sediment the water holds: x as it is, y as this iteration's erosion leaves it (separate components, so a pass can
+// write one while neighbouring cells read the other).
+@group(0) @binding(3) var<storage, read_write> ss: array<vec2f>;
+@group(0) @binding(4) var<storage, read_write> db: array<f32>;
+@group(0) @binding(5) var<storage, read_write> flux: array<vec4f>;
+@group(0) @binding(6) var<storage, read_write> vel: array<vec2f>;
 // The diagonal pipes: outflows towards (-1,-1), (+1,-1), (-1,+1) and (+1,+1). With them water spreads about equally in
 // every direction: four pipes alone cut straight, axis-aligned gullies.
-@group(0) @binding(8) var<storage, read_write> flux2: array<vec4f>;
+@group(0) @binding(7) var<storage, read_write> flux2: array<vec4f>;
+// Per cell: x the hardness (0 soft to 1 hard), y a multiplier on the rain, z the mask (how much of the erosion a cell
+// takes), w the loose sediment lying on the ground, in metres. A cell with hardness 0, rain 1, mask 1 and no sediment
+// behaves as it did before these existed.
+@group(0) @binding(8) var<storage, read_write> m: array<vec4f>;
 
 const DIAG: f32 = 0.70710678;
 
@@ -765,15 +875,19 @@ fn erode_pass(@builtin(global_invocation_id) id: vec3u) {
     // Little water, little erosion: the capacity fades out below a few centimetres of depth.
     let wet = clamp(d[i] * 20.0, 0.0, 1.0);
     let capacity = p.kc * tilt * length(vel[i]) * wet;
-    let held = s[i];
+    let held = ss[i].x;
+    let mat = m[i];
+    // Hard ground resists, loose sediment on it does not: the more loose sediment (up to 20 cm), the less the hardness counts.
+    let bed = 1.0 - 0.95 * mat.x;
+    let erodibility = bed + (1.0 - bed) * clamp(mat.w / 0.2, 0.0, 1.0);
     if (capacity > held) {
-        let amount = min(p.ks * (capacity - held), p.max_step);
+        let amount = min(p.ks * erodibility * (capacity - held), p.max_step) * mat.z;
         db[i] = -amount;
-        s_mid[i] = held + amount;
+        ss[i].y = held + amount;
     } else {
-        let amount = p.kd * (held - capacity);
+        let amount = p.kd * (held - capacity) * mat.z;
         db[i] = amount;
-        s_mid[i] = held - amount;
+        ss[i].y = held - amount;
     }
 }
 
@@ -788,16 +902,24 @@ fn transport_pass(@builtin(global_invocation_id) id: vec3u) {
     let fx = clamp(src.x, 0.0, f32(p.n) - 1.001); let fy = clamp(src.y, 0.0, f32(p.n) - 1.001);
     let x0 = i32(fx); let y0 = i32(fy);
     let ax = fx - f32(x0); let ay = fy - f32(y0);
-    let top = mix(s_mid[cell(x0, y0)], s_mid[cell(x0 + 1, y0)], ax);
-    let bottom = mix(s_mid[cell(x0, y0 + 1)], s_mid[cell(x0 + 1, y0 + 1)], ax);
-    s[i] = mix(top, bottom, ay);
-    b[i] = b[i] + db[i];
-    d[i] = d[i] * (1.0 - p.ke * p.dt) + p.rain * p.dt;
+    let top = mix(ss[cell(x0, y0)].y, ss[cell(x0 + 1, y0)].y, ax);
+    let bottom = mix(ss[cell(x0, y0 + 1)].y, ss[cell(x0 + 1, y0 + 1)].y, ax);
+    ss[i].x = mix(top, bottom, ay);
+    let change = db[i];
+    b[i] = b[i] + change;
+    // What is eroded comes off the loose sediment first; what is laid down joins it.
+    m[i].w = max(0.0, m[i].w + change);
+    d[i] = d[i] * (1.0 - p.ke * p.dt) + p.rain * m[i].y * p.dt;
 }
 
 // Thermal erosion: what each cell gives its lower neighbours and takes from its higher ones, in one go.
-fn give(from_h: f32, to_h: f32) -> f32 {
-    return max(0.0, from_h - to_h - p.talus_h) * p.rate * 0.25;
+fn give(from_h: f32, to_h: f32, talus: f32) -> f32 {
+    return max(0.0, from_h - to_h - talus) * p.rate * 0.25;
+}
+
+// How much height difference a cell stands next to a neighbour: soft ground at the angle of repose, hard ground steeper.
+fn talus_at(i: u32) -> f32 {
+    return mix(p.talus_h, p.talus_h_hard, m[i].x);
 }
 
 @compute @workgroup_size(8, 8)
@@ -812,7 +934,10 @@ fn thermal_calc(@builtin(global_invocation_id) id: vec3u) {
         let dy = select(0, select(-1, 1, k == 3), k >= 2);
         let j = cell(x + dx, y + dy);
         if (j == i) { continue; }
-        delta = delta - give(h, b[j]) + give(b[j], h);
+        // Both cells of a pair work out the same amount: the steeper stance of the two, and the smaller mask.
+        let talus = max(talus_at(i), talus_at(j));
+        let take = min(m[i].z, m[j].z);
+        delta = delta - give(h, b[j], talus) * take + give(b[j], h, talus) * take;
     }
     db[i] = delta;
 }
@@ -829,15 +954,16 @@ fn thermal_apply(@builtin(global_invocation_id) id: vec3u) {
 fn finish(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= p.n || id.y >= p.n) { return; }
     let i = cell(i32(id.x), i32(id.y));
-    b[i] = b[i] + s[i];
-    s[i] = 0.0;
+    b[i] = b[i] + ss[i].x;
+    m[i].w = m[i].w + ss[i].x;
+    ss[i].x = 0.0;
 }
 ";
 
 /// How much water passed through each cell: a pass of its own (its own bind group), so the hydraulic passes stay
 /// within the default limit of 8 storage buffers.
 const FLOW_SHADER: &str = "
-struct P { n: u32, pad: u32, dx: f32, dt: f32, g: f32, rain: f32, kc: f32, ks: f32, kd: f32, ke: f32, min_tilt: f32, max_step: f32, talus_h: f32, rate: f32, damp: f32, pad2: f32 };
+struct P { n: u32, pad: u32, dx: f32, dt: f32, g: f32, rain: f32, kc: f32, ks: f32, kd: f32, ke: f32, min_tilt: f32, max_step: f32, talus_h: f32, rate: f32, damp: f32, talus_h_hard: f32 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> d: array<f32>;
 @group(0) @binding(2) var<storage, read> vel: array<vec2f>;
@@ -987,12 +1113,12 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
         // Slides alone are the slide passes of the water simulation with no water iterations.
         ErosionKind::Thermal => {
             let slides = Erosion { kind: ErosionKind::Water, iterations: 0, thermal_iterations: e.thermal.iterations, talus_deg: e.thermal.repose_deg, ..e.clone() };
-            return erode_inputs(device, queue, inputs, &slides, progress);
+            return hydraulic(device, queue, inputs, &slides, e.thermal.hard_repose_deg, progress);
         }
         _ => {}
     }
     if e.kind == ErosionKind::Wind {
-        return crate::landscape_wind::erode_wind(device, queue, heights, n, cell_m, e, progress);
+        return crate::landscape_wind::erode_wind(device, queue, inputs, e, progress);
     }
     if e.kind == ErosionKind::Blur {
         let sigma = e.blur_m / cell_m;
@@ -1005,6 +1131,17 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
     if e.kind == ErosionKind::Generate {
         return crate::landscape_detail::terrain(device, queue, heights, n, cell_m, e, 0, progress);
     }
+    // Hard ground stands this much steeper than the angle of repose.
+    hydraulic(device, queue, inputs, e, (e.talus_deg + HARD_REPOSE_BONUS_DEG).min(85.0), progress)
+}
+
+/// How many degrees steeper than the angle of repose fully hard ground stands in the water and wind modes.
+pub(crate) const HARD_REPOSE_BONUS_DEG: f32 = 30.0;
+
+/// The water simulation and the slides after it on `inputs` (with no water iterations: slides alone). `hard_repose_deg`
+/// is the angle fully hard ground stands at; soft ground stands at `e.talus_deg`.
+fn hydraulic(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInputs, e: &Erosion, hard_repose_deg: f32, progress: &Progress) -> Result<ErosionResult, String> {
+    let (heights, n, cell_m) = (inputs.heights, inputs.n, inputs.cell_m);
     if heights.len() != n * n {
         return Err("the grid has the wrong size".into());
     }
@@ -1015,10 +1152,13 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
     let buffer = |per_cell: u64| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: cells * per_cell * 4, usage: storage, mapped_at_creation: false });
     let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(heights), usage: storage });
-    let (d, s, s_mid, db, flux, vel, flux2) = (buffer(1), buffer(1), buffer(1), buffer(1), buffer(4), buffer(2), buffer(4));
-    for buf in [&d, &s, &s_mid, &db, &flux, &vel, &flux2] {
+    let (d, ss, db, flux, vel, flux2) = (buffer(1), buffer(2), buffer(1), buffer(4), buffer(2), buffer(4));
+    for buf in [&d, &ss, &db, &flux, &vel, &flux2] {
         queue.write_buffer(buf, 0, &vec![0u8; (buf.size()) as usize]);
     }
+    // Per cell: hardness, rain multiplier, mask and loose sediment (see the shader).
+    let material: Vec<[f32; 4]> = (0..n * n).map(|i| [inputs.hardness_at(i), inputs.rain_at(i), inputs.mask_at(i), inputs.sediment_at(i)]).collect();
+    let m = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&material), usage: storage });
     let base = Params {
         n: n as u32,
         pad: 0,
@@ -1035,7 +1175,7 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
         talus_h: e.talus_deg.to_radians().tan() * cell_m,
         rate: 1.0,
         damp: 0.995,
-        pad2: 0.0,
+        talus_h_hard: hard_repose_deg.to_radians().tan() * cell_m,
     };
     // The last fifth of the iterations has no rain and evaporates faster, so the sediment settles.
     let settle = Params { rain: 0.0, ke: e.evaporation * 4.0, ..base };
@@ -1050,7 +1190,7 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
     let pipeline = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
     let (flux_pass, water_pass, erode_pass, transport_pass, thermal_calc, thermal_apply, finish) = (pipeline("flux_pass"), pipeline("water_pass"), pipeline("erode_pass"), pipeline("transport_pass"), pipeline("thermal_calc"), pipeline("thermal_apply"), pipeline("finish"));
     let bind = |u: &wgpu::Buffer| {
-        let bufs = [u, &b, &d, &s, &s_mid, &db, &flux, &vel, &flux2];
+        let bufs = [u, &b, &d, &ss, &db, &flux, &vel, &flux2, &m];
         let entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate().map(|(k, buf)| wgpu::BindGroupEntry { binding: k as u32, resource: buf.as_entire_binding() }).collect();
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &entries })
     };
@@ -1127,7 +1267,18 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
         let view = read.get_mapped_range(..).map_err(|e| format!("{e:?}"))?;
         Ok(bytemuck::cast_slice(&view).to_vec())
     };
-    Ok(ErosionResult { heights: read_back(&b)?, flow: read_back(&flow)?, ..Default::default() })
+    // The loose sediment is the fourth component of the material buffer.
+    let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: cells * 16, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(&m, 0, &read, 0, cells * 16);
+    queue.submit([enc.finish()]);
+    read.map_async(wgpu::MapMode::Read, .., |r| r.expect("map erosion material"));
+    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("{e:?}"))?;
+    let sediment: Vec<f32> = {
+        let view = read.get_mapped_range(..).map_err(|e| format!("{e:?}"))?;
+        bytemuck::cast_slice::<u8, f32>(&view).chunks(4).map(|c| c[3]).collect()
+    };
+    Ok(ErosionResult { heights: read_back(&b)?, flow: read_back(&flow)?, sediment, ..Default::default() })
 }
 
 /// The 0..1 maps an erosion run leaves besides the height: where water ran (flow, on a log scale, since rivers carry
