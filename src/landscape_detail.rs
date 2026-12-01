@@ -1256,7 +1256,7 @@ pub fn terrain(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: u
     let gen_cell = (cell_m * (n - 1) as f32 / (g - 1) as f32).clamp(2.0, 8.0);
     let report = |f: f32| progress.store((f * 1000.0) as u32, Ordering::Relaxed);
     let out = img2img(device, queue, load_weights(GENERATOR)?, &patch, g, tid, gen_cell, e.gen_strength, e.gen_steps.clamp(1, 256), e.gen_guidance.clamp(0.0, 8.0), seed, None, TILE, OVERLAP, &report)?;
-    Ok(ErosionResult { heights: at(&out, g, n), flow: vec![0.0; n * n] })
+    Ok(ErosionResult { heights: at(&out, g, n), flow: vec![0.0; n * n], ..Default::default() })
 }
 
 /// What one Learned Detail stage is run on and with (everything but its amount, which is applied after).
@@ -1302,7 +1302,7 @@ pub fn detail(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: us
     let scale = 4usize.pow(stages.len() as u32);
     let total = stages.len() + s3.on as usize;
     if total == 0 {
-        return Ok(ErosionResult { heights: heights.to_vec(), flow: vec![0.0; heights.len()] });
+        return Ok(ErosionResult { heights: heights.to_vec(), flow: vec![0.0; heights.len()], ..Default::default() });
     }
     if heights.len() != n * n || !n.is_multiple_of(scale) {
         return Err(format!("the working grid ({n}) must be a multiple of {scale}"));
@@ -1340,7 +1340,7 @@ pub fn detail(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: us
         side *= FACTOR;
     }
     let flow = acc.iter().map(|v| v.exp_m1() * 0.01).collect();
-    Ok(ErosionResult { heights: heights_out, flow })
+    Ok(ErosionResult { heights: heights_out, flow, ..Default::default() })
 }
 
 #[cfg(test)]

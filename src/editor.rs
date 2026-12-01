@@ -174,10 +174,8 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::Stamp(s) => std::path::Path::new(&s.file).file_stem().map_or("Stamp".into(), |f| format!("Stamp: {}", f.to_string_lossy())),
         NodeKind::Heightmap(h) => std::path::Path::new(&h.file).file_stem().map_or("Heightmap".into(), |s| format!("Heightmap: {}", s.to_string_lossy())),
         NodeKind::Layer(l) => if l.name.is_empty() { "Layer".into() } else { format!("Layer: {}", l.name) },
-        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Detail => "Learned Detail".into(),
-        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Blur => "Blur".into(),
-        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Generate => "Learned Terrain".into(),
-        NodeKind::Erosion(e) => if e.preset.is_empty() { "Erosion".into() } else { format!("Erosion: {}", e.preset) },
+        NodeKind::Erosion(e) if !e.kind.is_mode() => e.kind.mode_name().into(),
+        NodeKind::Erosion(e) => if e.preset.is_empty() { format!("Erosion | {}", e.kind.mode_name()) } else { format!("Erosion | {}: {}", e.kind.mode_name(), e.preset) },
         NodeKind::Noise(n) => n.kind.name().into(),
         NodeKind::OutDensity => "Density Output".into(),
         NodeKind::OutNormal => "Normal Output".into(),
@@ -235,7 +233,7 @@ fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::Noise(_) | NodeKind::Radial(_), _) => "Position",
         (NodeKind::Normal { .. } | NodeKind::Slope { .. }, _) => "Field",
         (NodeKind::Mask { .. }, _) => "Position",
-        (NodeKind::Erosion(_), _) => "Height",
+        (NodeKind::Erosion(e), port) => e.kind.inputs().get(port).copied().unwrap_or(""),
         (NodeKind::Select { .. }, _) => "Value",
         (NodeKind::Terrace { .. }, _) => "Height",
         (NodeKind::Craters(_), _) => "Position",
@@ -280,6 +278,8 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         NodeKind::Slope { .. } => Color32::from_rgb(112, 96, 58),
         NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Detail | crate::landscape_erosion::ErosionKind::Generate) => Color32::from_rgb(110, 80, 140),
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Blur => Color32::from_rgb(90, 100, 110),
+        NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Strata => Color32::from_rgb(112, 96, 58),
+        NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Flow | crate::landscape_erosion::ErosionKind::Coast) => Color32::from_rgb(60, 105, 135),
         NodeKind::Erosion(_) => Color32::from_rgb(70, 110, 150),
         NodeKind::Select { .. } => Color32::from_rgb(120, 100, 60),
         NodeKind::Terrace { .. } | NodeKind::Craters(_) => Color32::from_rgb(112, 96, 58),
@@ -347,14 +347,29 @@ fn landscape_palette() -> Vec<(&'static str, NodeKind)> {
         ("Select", NodeKind::Select { lo: 0.0, hi: 1.0, soft: 0.1 }),
         ("Terrace", NodeKind::Terrace { steps: 8.0, sharpness: 4.0 }),
         ("Craters", NodeKind::Craters(Default::default())),
+        // One entry per mode (`Erosion | Wind`), but only until something is typed: the list shows a single `Erosion` (a
+        // water erosion, its mode being a dropdown in the settings) and typing finds the modes.
         ("Erosion", NodeKind::Erosion(Default::default())),
+        ("Erosion | Water", erosion_mode(crate::landscape_erosion::ErosionKind::Water)),
+        ("Erosion | Wind", erosion_mode(crate::landscape_erosion::ErosionKind::Wind)),
+        ("Erosion | Droplet", erosion_mode(crate::landscape_erosion::ErosionKind::Droplet)),
+        ("Erosion | Stream Power", erosion_mode(crate::landscape_erosion::ErosionKind::StreamPower)),
+        ("Erosion | Thermal", erosion_mode(crate::landscape_erosion::ErosionKind::Thermal)),
         // An Erosion underneath (same caching, Run and outputs), shown as its own node.
+        ("Strata", erosion_mode(crate::landscape_erosion::ErosionKind::Strata)),
+        ("Flow", erosion_mode(crate::landscape_erosion::ErosionKind::Flow)),
+        ("Coast", erosion_mode(crate::landscape_erosion::ErosionKind::Coast)),
         ("Learned Detail", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Detail, ..Default::default() })),
         ("Blur", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() })),
         ("Learned Terrain", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Generate, ..Default::default() })),
         ("Layer", NodeKind::Layer(Default::default())),
         ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
     ]
+}
+
+/// An Erosion node set to `kind`.
+fn erosion_mode(kind: crate::landscape_erosion::ErosionKind) -> NodeKind {
+    NodeKind::Erosion(crate::landscape_erosion::Erosion { kind, ..Default::default() })
 }
 
 /// The nodes the Mesh graph's add menu offers besides the noise graph's.
@@ -938,7 +953,7 @@ Remesh, Bake and Run always use the real field.".into(),
                     let name = match &node.kind {
                         NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or(""),
                         NodeKind::ImageSplit => ["R", "G", "B", "A"][k.min(3)],
-                        NodeKind::Erosion(_) => ["Height", "Flow", "Deposition", "Wear"][k.min(3)],
+                        NodeKind::Erosion(e) => e.kind.outputs().get(k).map_or("", |slot| slot.label()),
                         NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)],
                         NodeKind::LoadSdf(_) => ["Distance", "Colour"][k.min(1)],
                         NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)],
@@ -1147,8 +1162,9 @@ Remesh, Bake and Run always use the real field.".into(),
     /// Counts a menu pick so the wire menu offers the favourites first; any Math entry also counts for plain Math.
     fn record_pick(&mut self, label: &str) {
         *self.picks.entry(label.to_string()).or_default() += 1;
-        if label.starts_with(MATH_PREFIX) {
-            *self.picks.entry("Math".to_string()).or_default() += 1;
+        // An entry of a group also counts for the group's collapsed entry.
+        if let Some((_, group)) = GROUPS.iter().find(|(prefix, _)| label.starts_with(prefix)) {
+            *self.picks.entry(group.to_string()).or_default() += 1;
         }
     }
 
@@ -1336,11 +1352,13 @@ pub fn paste_text(graph: &mut Graph, text: &str, at: [f32; 2]) -> BTreeSet<NodeI
 fn matching(entries: Vec<(&'static str, NodeKind)>, query: &str) -> Vec<(&'static str, NodeKind)> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return entries.into_iter().filter(|(label, _)| !label.starts_with(MATH_PREFIX)).collect();
+        return entries.into_iter().filter(|(label, _)| !GROUPS.iter().any(|(prefix, _)| label.starts_with(prefix))).collect();
     }
-    entries.into_iter().filter(|(label, _)| *label != "Math" && label.to_lowercase().contains(&q)).collect()
+    entries.into_iter().filter(|(label, _)| !GROUPS.iter().any(|(_, group)| label == group) && label.to_lowercase().contains(&q)).collect()
 }
 
+/// The groups of menu entries that are one entry until something is typed: (the entries' prefix, the collapsed entry).
+const GROUPS: [(&str, &str); 2] = [(MATH_PREFIX, "Math"), ("Erosion | ", "Erosion")];
 const MATH_PREFIX: &str = "Math | ";
 
 /// Whether segment `p`-`q` crosses the wire from `a` to `b` (drawn by `bezier`).
@@ -1397,6 +1415,28 @@ mod tests {
         assert_eq!(labels("clamp"), ["Math | Clamp"]);
         let clamp = matching(palette(), "clamp").remove(0).1;
         assert_eq!(clamp, NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 });
+    }
+
+    #[test]
+    fn erosion_modes_are_one_menu_entry_until_something_is_typed() {
+        use crate::landscape_erosion::ErosionKind;
+        let labels = |q: &str| matching(landscape_palette(), q).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        let collapsed = labels("");
+        assert!(collapsed.contains(&"Erosion") && collapsed.iter().all(|l| !l.starts_with("Erosion | ")), "{collapsed:?}");
+        for own in ["Strata", "Flow", "Coast", "Blur", "Learned Detail", "Learned Terrain"] {
+            assert!(collapsed.contains(&own), "{own} is a node of its own");
+        }
+        assert_eq!(labels("wind"), ["Erosion | Wind"]);
+        assert_eq!(labels("stream"), ["Erosion | Stream Power"]);
+        assert_eq!(labels("erosion").len(), ErosionKind::MODES.len(), "every mode, and not the collapsed entry");
+        // The entry makes a node of its mode.
+        let wind = matching(landscape_palette(), "wind").remove(0).1;
+        assert!(matches!(&wind, NodeKind::Erosion(e) if e.kind == ErosionKind::Wind));
+        assert_eq!(title(&wind), "Erosion | Wind");
+        // A pick of a mode also counts for the collapsed entry.
+        let mut ed = Editor::default();
+        ed.record_pick("Erosion | Droplet");
+        assert_eq!((ed.picks.get("Erosion"), ed.picks.get("Erosion | Droplet")), (Some(&1), Some(&1)));
     }
 
     #[test]

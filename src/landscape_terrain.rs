@@ -8,26 +8,24 @@
 use crate::export::Progress;
 use crate::graph::{Graph, NodeId, NodeKind};
 use crate::landscape::{build_evaluator, sample, Settings};
-use crate::landscape_erosion::{erode, Erosion, ErosionMaps};
+use crate::landscape_erosion::{erode_inputs, Erosion, ErosionKind, GridInputs, Slot};
 use crate::terrain_maps::{Source, TerrainMaps};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The names of an Erosion node's outputs, in port order (they end its maps' names).
-pub const OUTPUTS: [&str; 4] = ["height", "flow", "deposition", "wear"];
-
-/// The name of output `port` of Erosion node `id` as a terrain map.
-pub fn map_name(id: NodeId, port: usize) -> String {
-    format!("erosion#{id}.{}", OUTPUTS[port.min(3)])
+/// The name of the map Erosion node `id` makes for `slot`.
+pub fn map_name(id: NodeId, slot: Slot) -> String {
+    format!("erosion#{id}.{}", slot.label().to_lowercase())
 }
 
-/// What one Erosion node made: its four outputs on an `side` x `side` grid (the height in the graph's units).
+/// What one Erosion node made: its outputs on an `side` x `side` grid, in the order of its kind's output pins (the height
+/// and the sediment in the graph's units).
 pub struct Eroded {
     pub key: u64,
     pub side: usize,
-    pub outputs: [Arc<Vec<f32>>; 4],
+    pub outputs: Vec<Arc<Vec<f32>>>,
 }
 
 /// Results by node, kept between runs so editing what comes after an Erosion node never runs it again.
@@ -98,16 +96,18 @@ pub fn prepare(
     let mut map_keys: HashMap<String, u64> = HashMap::new();
     loop {
         let erosion: Vec<NodeId> = g.nodes.iter().filter(|(_, node)| !node.muted && matches!(node.kind, NodeKind::Erosion(_))).map(|(id, _)| *id).collect();
-        // The first whose input has no Erosion node of its own before it.
-        let Some(&id) = erosion.iter().find(|&&id| g.input_from(id, 0).is_none_or(|(src, _)| !upstream(&g, src).iter().any(|u| erosion.contains(u)))) else {
+        // The first none of whose inputs has an Erosion node of its own before it.
+        let inputs_of = |g: &Graph, id: NodeId| g.nodes.get(&id).map_or(0, |node| node.kind.input_count());
+        let Some(&id) = erosion.iter().find(|&&id| (0..inputs_of(&g, id)).all(|port| g.input_from(id, port).is_none_or(|(src, _)| !upstream(&g, src).iter().any(|u| erosion.contains(u))))) else {
             break;
         };
         let NodeKind::Erosion(params) = g.nodes[&id].kind.clone() else { unreachable!() };
-        let source = g.input_from(id, 0);
-        // What the result depends on: everything upstream, the settings, the grid and the maps.
+        let sources: Vec<Option<(NodeId, usize)>> = (0..inputs_of(&g, id)).map(|port| g.input_from(id, port)).collect();
+        // What the result depends on: everything upstream of every input, the settings, the grid, the sea level and the maps.
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        if let Some((src, port)) = source {
-            (src, port).hash(&mut h);
+        for (port, source) in sources.iter().enumerate() {
+            let Some((src, src_port)) = *source else { continue };
+            (port, src, src_port).hash(&mut h);
             for u in upstream(&g, src) {
                 let node = &g.nodes[&u];
                 (u, serde_json::to_string(&node.kind).unwrap_or_default()).hash(&mut h);
@@ -119,39 +119,41 @@ pub fn prepare(
                 }
             }
         }
-        (params.key(), n, s.seed, s.world_m.to_bits(), s.height_m.to_bits(), maps_key).hash(&mut h);
+        (params.key(), n, s.seed, s.world_m.to_bits(), s.height_m.to_bits(), s.water_m.map(f32::to_bits), maps_key).hash(&mut h);
         let key = h.finish();
         let cached = cache.lock().map_err(|_| "the erosion cache is unusable")?.get(&id).cloned();
+        let by_itself = params.auto || params.kind.runs_always();
         let eroded = match cached {
             Some(c) if c.key == key => {
                 states.insert(id, State::Cached);
                 Some(c)
             }
-            c if !params.auto && !run.contains(&id) => {
+            c if !by_itself && !run.contains(&id) => {
                 states.insert(id, State::OutOfDate);
                 c
             }
             _ => {
-                let e = Arc::new(run_erosion(device, queue, &g, source, &params, s, &maps, base, n, key, progress)?);
+                let e = Arc::new(run_erosion(device, queue, &g, &sources, &params, s, &maps, base, n, key, progress)?);
                 cache.lock().map_err(|_| "the erosion cache is unusable")?.insert(id, e.clone());
                 states.insert(id, State::Ran);
                 Some(e)
             }
         };
         // Its outputs as maps (all zero before a first run), and Map nodes in its place.
-        for port in 0..4 {
-            let (side, data) = match &eroded {
-                Some(e) => (e.side, e.outputs[port].clone()),
+        let slots = params.kind.outputs();
+        for (port, slot) in slots.iter().enumerate() {
+            let (side, data) = match eroded.as_ref().and_then(|e| e.outputs.get(port).map(|data| (e.side, data.clone()))) {
+                Some(found) => found,
                 None => (2, Arc::new(vec![0.0; 4])),
             };
-            maps.insert(map_name(id, port), side, data, Source::Erosion);
-            map_keys.insert(map_name(id, port), eroded.as_ref().map_or(0, |e| e.key));
+            maps.insert(map_name(id, *slot), side, data, Source::Erosion);
+            map_keys.insert(map_name(id, *slot), eroded.as_ref().map_or(0, |e| e.key));
         }
         let pos = g.nodes[&id].pos;
-        let readers: Vec<NodeId> = (0..4).map(|port| g.add(NodeKind::Mask { name: map_name(id, port) }, pos)).collect();
+        let readers: Vec<NodeId> = slots.iter().map(|slot| g.add(NodeKind::Mask { name: map_name(id, *slot) }, pos)).collect();
         for e in &mut g.edges {
             if e.from == id {
-                e.from = readers[e.from_port.min(3)];
+                e.from = readers[e.from_port.min(readers.len() - 1)];
                 e.from_port = 0;
             }
         }
@@ -223,13 +225,13 @@ fn lower_stamps(g: &mut Graph, maps: &mut TerrainMaps, base: &Path, s: &Settings
     Ok(())
 }
 
-/// Samples what feeds an Erosion node onto the grid and erodes it.
+/// Samples what feeds an Erosion node's pins onto the grid and runs its mode.
 #[allow(clippy::too_many_arguments)]
 fn run_erosion(
     device: &eframe::wgpu::Device,
     queue: &eframe::wgpu::Queue,
     g: &Graph,
-    source: Option<(NodeId, usize)>,
+    sources: &[Option<(NodeId, usize)>],
     params: &Erosion,
     s: &Settings,
     maps: &TerrainMaps,
@@ -238,33 +240,38 @@ fn run_erosion(
     key: u64,
     progress: &Progress,
 ) -> Result<Eroded, String> {
-    // The input alone as the graph's output (nodes that do not feed it are not compiled).
-    let values = match source {
-        Some((src, port)) => {
-            let mut sub = g.clone();
-            sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal));
-            sub.prune_edges();
-            let out = sub.add(NodeKind::OutDensity, [0.0; 2]);
-            sub.connect_from(src, port, out, 0);
-            let ev = build_evaluator(device, queue, &sub, s, maps, base)?;
-            sample(&ev, n, &Progress::default())
-        }
-        None => vec![0.0; n * n],
+    // One source alone as the graph's output (nodes that do not feed it are not compiled), sampled onto the grid.
+    let sample_source = |source: (NodeId, usize)| -> Result<Vec<f32>, String> {
+        let mut sub = g.clone();
+        sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal));
+        sub.prune_edges();
+        let out = sub.add(NodeKind::OutDensity, [0.0; 2]);
+        sub.connect_from(source.0, source.1, out, 0);
+        let ev = build_evaluator(device, queue, &sub, s, maps, base)?;
+        Ok(sample(&ev, n, &Progress::default()))
     };
+    // What feeds the pin called `label` (the mode decides which pins there are); `None` while nothing is connected.
+    let pin = |label: &str| -> Result<Option<Vec<f32>>, String> {
+        match params.kind.inputs().iter().position(|l| *l == label).and_then(|port| sources.get(port).copied().flatten()) {
+            Some(source) => sample_source(source).map(Some),
+            None => Ok(None),
+        }
+    };
+    let values = pin("Height")?.unwrap_or_else(|| vec![0.0; n * n]);
     // Erosion works in metres: one unit of the graph is the height setting.
     let k = s.height_m.max(1e-3);
     let metres: Vec<f32> = values.iter().map(|v| v * k).collect();
+    let (hardness, mask, rain) = (pin("Hardness")?, pin("Mask")?, pin("Rain")?);
+    let sediment: Option<Vec<f32>> = pin("Sediment")?.map(|v| v.iter().map(|x| x * k).collect());
     let cell_m = s.world_m / (n - 1) as f32;
-    let result = if params.kind == crate::landscape_erosion::ErosionKind::Detail {
-        crate::landscape_detail::detail(device, queue, &metres, n, cell_m, params, s.seed, progress)?
-    } else if params.kind == crate::landscape_erosion::ErosionKind::Generate {
-        crate::landscape_detail::terrain(device, queue, &metres, n, cell_m, params, s.seed, progress)?
-    } else {
-        erode(device, queue, &metres, n, cell_m, params, progress)?
+    let inputs = GridInputs { heights: &metres, n, cell_m, hardness: hardness.as_deref(), rain: rain.as_deref(), mask: mask.as_deref(), sediment: sediment.as_deref(), water_level_m: s.water_m, seed: s.seed };
+    let result = match params.kind {
+        ErosionKind::Detail => crate::landscape_detail::detail(device, queue, &metres, n, cell_m, params, s.seed, progress)?,
+        ErosionKind::Generate => crate::landscape_detail::terrain(device, queue, &metres, n, cell_m, params, s.seed, progress)?,
+        _ => erode_inputs(device, queue, &inputs, params, progress)?,
     };
-    let extra = ErosionMaps::new(&metres, &result);
-    let height: Vec<f32> = result.heights.iter().map(|m| m / k).collect();
-    Ok(Eroded { key, side: n, outputs: [Arc::new(height), Arc::new(extra.flow), Arc::new(extra.deposition), Arc::new(extra.wear)] })
+    let outputs = crate::landscape_erosion::outputs(params.kind, &metres, sediment.as_deref(), &result, k).into_iter().map(Arc::new).collect();
+    Ok(Eroded { key, side: n, outputs })
 }
 
 #[cfg(test)]
@@ -300,8 +307,8 @@ mod tests {
         let first = prep(&gpu, &g, &cache, &BTreeSet::new());
         assert_eq!(first.states[&ero], State::Ran);
         assert!(!has_erosion(&first.graph), "the Erosion node is gone");
-        for port in 0..4 {
-            assert!(first.maps.get(&map_name(ero, port)).is_some(), "output {port} is a map");
+        for slot in ErosionKind::Water.outputs() {
+            assert!(first.maps.get(&map_name(ero, *slot)).is_some(), "output {slot:?} is a map");
         }
         // Same graph again: the cached result is used.
         assert_eq!(prep(&gpu, &g, &cache, &BTreeSet::new()).states[&ero], State::Cached);
@@ -346,6 +353,99 @@ mod tests {
         assert_eq!(prep(&gpu, &g, &cache, &BTreeSet::new()).states[&ero], State::OutOfDate, "never ran: out of date, maps are zero");
         assert_eq!(prep(&gpu, &g, &cache, &BTreeSet::from([ero])).states[&ero], State::Ran, "Run runs it");
         assert_eq!(prep(&gpu, &g, &cache, &BTreeSet::new()).states[&ero], State::Cached);
+    }
+
+    /// noise -> Strata -> the Hardness pin of a water erosion that also reads the noise, then the output.
+    fn graph_with_strata() -> (Graph, NodeId, NodeId) {
+        let mut g = Graph::default();
+        let pos = g.add(NodeKind::position(), [0.0, 0.0]);
+        let noise = g.add(NodeKind::Noise(NoiseParams { scale: 3.0, octaves: 4, ..Default::default() }), [200.0, 0.0]);
+        let strata = g.add(NodeKind::Erosion(Erosion { kind: ErosionKind::Strata, ..Default::default() }), [400.0, 100.0]);
+        let ero = g.add(NodeKind::Erosion(Erosion { iterations: 10, thermal_iterations: 2, ..Default::default() }), [600.0, 0.0]);
+        let out = g.add(NodeKind::OutDensity, [800.0, 0.0]);
+        g.connect(pos, noise, 0);
+        g.connect(noise, strata, 0);
+        g.connect(noise, ero, 0);
+        g.connect(strata, ero, 1);
+        g.connect(ero, out, 0);
+        (g, strata, ero)
+    }
+
+    #[test]
+    fn what_feeds_a_hardness_pin_runs_first_and_reruns_the_erosion_when_it_changes() {
+        let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let (g, strata, ero) = graph_with_strata();
+        let cache = ErosionCache::default();
+        let first = prep(&gpu, &g, &cache, &BTreeSet::new());
+        assert_eq!((first.states[&strata], first.states[&ero]), (State::Ran, State::Ran), "the Strata node ran, then the erosion");
+        assert!(!has_erosion(&first.graph), "both nodes were replaced by maps");
+        assert_eq!(prep(&gpu, &g, &cache, &BTreeSet::new()).states[&ero], State::Cached);
+        // A Strata setting changes: only its output changed, and the erosion that reads it runs again.
+        let mut changed = g.clone();
+        if let Some(NodeKind::Erosion(e)) = changed.nodes.get_mut(&strata).map(|n| &mut n.kind) {
+            e.strata.layer_m = 55.0;
+        }
+        let again = prep(&gpu, &changed, &cache, &BTreeSet::new());
+        assert_eq!(again.states[&strata], State::Ran);
+        assert_eq!(again.states[&ero], State::Ran, "the erosion reruns when the map feeding its Hardness pin changes");
+    }
+
+    #[test]
+    fn a_coast_reruns_when_the_water_level_changes() {
+        let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let mut g = Graph::default();
+        let pos = g.add(NodeKind::position(), [0.0, 0.0]);
+        let noise = g.add(NodeKind::Noise(NoiseParams { scale: 3.0, octaves: 3, ..Default::default() }), [200.0, 0.0]);
+        let coast = g.add(NodeKind::Erosion(Erosion { kind: ErosionKind::Coast, ..Default::default() }), [400.0, 0.0]);
+        let out = g.add(NodeKind::OutDensity, [600.0, 0.0]);
+        g.connect(pos, noise, 0);
+        g.connect(noise, coast, 0);
+        g.connect(coast, out, 0);
+        let run = |water_m: Option<f32>, cache: &ErosionCache| {
+            let s = Settings { resolution: 64, water_m, ..Default::default() };
+            prepare(&gpu.device, &gpu.queue, &g, &s, &TerrainMaps::default(), 0, Path::new("."), cache, &BTreeSet::new(), &Default::default()).unwrap().states[&coast]
+        };
+        let cache = ErosionCache::default();
+        assert_eq!(run(Some(10.0), &cache), State::Ran);
+        assert_eq!(run(Some(10.0), &cache), State::Cached);
+        assert_eq!(run(Some(25.0), &cache), State::Ran, "another water level is another result");
+        assert_eq!(run(None, &cache), State::Ran, "and so is no sea at all");
+    }
+
+    /// Every Erosion mode has the pins its kind lists, and a wire from any of its outputs survives pruning.
+    #[test]
+    fn an_erosion_node_has_the_pins_of_its_mode() {
+        let all = [ErosionKind::Water, ErosionKind::Wind, ErosionKind::Droplet, ErosionKind::StreamPower, ErosionKind::Thermal, ErosionKind::Detail, ErosionKind::Blur, ErosionKind::Generate, ErosionKind::Strata, ErosionKind::Flow, ErosionKind::Coast];
+        for kind in all {
+            let node = NodeKind::Erosion(Erosion { kind, ..Default::default() });
+            assert_eq!((node.input_count(), node.output_count()), (kind.inputs().len(), kind.outputs().len()), "{kind:?}");
+            let mut g = Graph::default();
+            let ero = g.add(node, [0.0; 2]);
+            let outs: Vec<NodeId> = (0..kind.outputs().len()).map(|_| g.add(NodeKind::Reroute, [0.0; 2])).collect();
+            for (port, out) in outs.iter().enumerate() {
+                g.connect_from(ero, port, *out, 0);
+            }
+            g.prune_edges();
+            assert_eq!(g.edges.len(), outs.len(), "{kind:?}: the wires from every output pin stay");
+        }
+        // The pins an Erosion node always had are where they were.
+        assert_eq!(ErosionKind::Water.outputs()[..4], [Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear]);
+        assert_eq!(ErosionKind::Blur.outputs(), [Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear]);
+    }
+
+    #[test]
+    fn a_wire_keeps_its_pin_when_the_mode_changes_and_goes_when_the_pin_does() {
+        let (mut g, _, ero) = graph_with_strata();
+        let rain = g.add(NodeKind::Float(1.0), [0.0, 0.0]);
+        g.connect(rain, ero, 3);
+        assert_eq!(g.edges.iter().filter(|e| e.to == ero).count(), 3, "height, hardness and rain are wired");
+        // Thermal has Height, Hardness and Mask: the rain wire goes, the others stay.
+        if let Some(NodeKind::Erosion(e)) = g.nodes.get_mut(&ero).map(|n| &mut n.kind) {
+            e.kind = ErosionKind::Thermal;
+        }
+        g.prune_edges();
+        let ports: Vec<usize> = g.edges.iter().filter(|e| e.to == ero).map(|e| e.port).collect();
+        assert!(ports.contains(&0) && ports.contains(&1) && !ports.contains(&3), "{ports:?}");
     }
 
     #[test]

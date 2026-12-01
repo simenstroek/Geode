@@ -1027,7 +1027,7 @@ impl crate::App {
         }
         ls.editor.landscape_mode = true;
         let working = matches!(ls.job, Some(Job::Preview(..)));
-        ls.editor.badges = ls.graph.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::Erosion(_))).map(|(id, _)| {
+        ls.editor.badges = ls.graph.nodes.iter().filter(|(_, n)| matches!(&n.kind, NodeKind::Erosion(e) if !e.kind.runs_always())).map(|(id, _)| {
             let text = match ls.erosion_states.get(id) {
                 _ if working => "running…",
                 Some(crate::landscape_terrain::State::OutOfDate) => "out of date",
@@ -1230,7 +1230,9 @@ impl crate::App {
             if let [id] = selected.as_slice()
                 && let Some(node) = ls.graph.nodes.get_mut(id) {
                 ui.heading(crate::editor::title(&node.kind));
-                if let NodeKind::Erosion(e) = &node.kind {
+                // Strata and Flow always follow their input: nothing to run.
+                if let NodeKind::Erosion(e) = &node.kind
+                    && !e.kind.runs_always() {
                     let state = ls.erosion_states.get(id).copied();
                     let working = matches!(ls.job, Some(Job::Preview(..)));
                     ui.horizontal(|ui| {

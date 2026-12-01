@@ -202,7 +202,8 @@ impl NodeKind {
             // Distance, and the shapes' colour.
             NodeKind::LoadSdf(_) => 2,
             // A loaded mesh: field, mesh, position in its bounds, vertex colour.
-            NodeKind::ImageSplit | NodeKind::Erosion(_) | NodeKind::LoadMesh(_) => 4,
+            NodeKind::ImageSplit | NodeKind::LoadMesh(_) => 4,
+            NodeKind::Erosion(e) => e.output_count(),
             // The second output of a generator is its displacement vector.
             NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => 2,
             NodeKind::Bake(s) => (s.channels.len() + s.custom.len()).max(1),
@@ -239,7 +240,8 @@ impl NodeKind {
             NodeKind::Separate => 1,
             NodeKind::Curve { .. } => 1,
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) => 1 + self.param_pins().len(),
-            NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal => 1,
+            NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal => 1,
+            NodeKind::Erosion(e) => e.input_count(),
             NodeKind::Scatter(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
             NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,

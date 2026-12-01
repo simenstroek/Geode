@@ -53,6 +53,59 @@ pub(crate) fn setting<T: PartialEq>(ui: &mut egui::Ui, key: &str, value: &mut T,
     });
 }
 
+/// Width of the label column of a `param_row`, so every field of a panel starts at the same x.
+const PARAM_LABEL_WIDTH: f32 = 112.0;
+
+/// The label column of a parameter row: `label` in a fixed width (cut short with an ellipsis when it does not fit), with
+/// `tip` shown on hover.
+fn param_label(ui: &mut egui::Ui, label: &str, tip: &str) {
+    ui.allocate_ui_with_layout(egui::vec2(PARAM_LABEL_WIDTH, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(PARAM_LABEL_WIDTH);
+        ui.add(egui::Label::new(label).truncate()).on_hover_text(tip);
+    });
+}
+
+/// A row for the node setting `key`: a reset button, `label` in its own column (with `tip` on hover) and the widget
+/// beside it, which gets the rest of the row. The label is not inside the field, so every field has the same width.
+pub(crate) fn param_row<T: PartialEq>(ui: &mut egui::Ui, key: &str, label: &str, tip: &str, value: &mut T, default: T, widget: impl FnOnce(&mut egui::Ui, &mut T)) {
+    let mixed = crate::multiedit::is_mixed(key);
+    setting_ui(ui, key, |ui| {
+        ui.horizontal(|ui| {
+            reset_button(ui, value, default, mixed);
+            param_label(ui, label, tip);
+            widget(ui, value);
+        });
+    });
+}
+
+/// A number setting: a drag field over `range`, `speed` per pixel and `suffix` (a unit) after the value.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn param<T: PartialEq + egui::emath::Numeric>(ui: &mut egui::Ui, key: &str, label: &str, tip: &str, value: &mut T, default: T, range: std::ops::RangeInclusive<T>, speed: f64, suffix: &str) {
+    param_row(ui, key, label, tip, value, default, |ui, v| {
+        let size = [ui.available_width(), ui.spacing().interact_size.y];
+        ui.add_sized(size, egui::DragValue::new(v).range(range).speed(speed).suffix(suffix)).on_hover_text(tip);
+    });
+}
+
+/// A yes/no setting: the label column and a check box.
+pub(crate) fn param_bool(ui: &mut egui::Ui, key: &str, label: &str, tip: &str, value: &mut bool, default: bool) {
+    param_row(ui, key, label, tip, value, default, |ui, v| _ = ui.checkbox(v, "").on_hover_text(tip));
+}
+
+/// A setting chosen from a list: the label column and a drop-down as wide as the rest of the row.
+pub(crate) fn param_choice<T: PartialEq + Clone>(ui: &mut egui::Ui, key: &str, label: &str, tip: &str, value: &mut T, default: T, options: &[(T, &str)]) {
+    param_row(ui, key, label, tip, value, default, |ui, v| {
+        let shown = options.iter().find(|(o, _)| o == v).map_or("", |(_, name)| name);
+        egui::ComboBox::from_id_salt(("param", key)).selected_text(shown).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+            for (option, name) in options {
+                ui.selectable_value(v, option.clone(), *name);
+            }
+        })
+        .response
+        .on_hover_text(tip);
+    });
+}
+
 /// A number field's parser: a typed value below `min` (a 0 where only more than 0 makes sense) is refused, so the field
 /// keeps its old value instead of clamping up to the minimum.
 pub(crate) fn at_least(text: &str, min: f64) -> Option<f64> {
@@ -958,4 +1011,28 @@ pub(crate) fn pattern_seed(ui: &mut egui::Ui, p: &mut graph::PatternParams, d: &
             *seed = None;
         }
     });
+}
+
+#[cfg(test)]
+mod param_tests {
+    use super::*;
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    /// Fields start and end at the same x whatever their label says, and a label that does not fit is cut short.
+    #[test]
+    fn parameter_fields_line_up_whatever_the_label_says() {
+        let (mut a, mut b, mut c) = (0.04f32, 1000u32, 7.5f64);
+        let mut h = Harness::builder().with_size(egui::vec2(340.0, 260.0)).build_ui(move |ui| {
+            egui_extras::install_image_loaders(ui.ctx());
+            param(ui, "a", "rain", "Rain in metres per second.", &mut a, 0.04, 0.0..=1.0, 0.001, " m/s");
+            param(ui, "b", "slide iterations that go on for a very long time", "Steps that let slopes slip.", &mut b, 20, 0..=5000, 1.0, "");
+            param(ui, "c", "repose", "The angle of repose.", &mut c, 35.0, 1.0..=89.0, 0.5, "°");
+        });
+        h.run();
+        let fields: Vec<_> = h.get_all_by_role(egui::accesskit::Role::SpinButton).map(|n| n.rect()).collect();
+        assert_eq!(fields.len(), 3);
+        for f in &fields[1..] {
+            assert!((f.left() - fields[0].left()).abs() < 0.5 && (f.right() - fields[0].right()).abs() < 0.5, "{fields:?}");
+        }
+    }
 }

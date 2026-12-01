@@ -242,7 +242,7 @@ pub fn erode_wind(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n
     };
     // The airborne material per cell is sand in metres of depth per hop; scale it like the water flow (depth x distance).
     let flow = read_back(&carried)?.into_iter().map(|v| v * cell_m).collect();
-    Ok(ErosionResult { heights: read_back(&b)?, flow })
+    Ok(ErosionResult { heights: read_back(&b)?, flow, ..Default::default() })
 }
 
 #[cfg(test)]

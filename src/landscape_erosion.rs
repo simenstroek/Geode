@@ -32,6 +32,167 @@ pub enum ErosionKind {
     /// A new terrain of a learned type, with the input only as a suggestion (`landscape_detail::terrain`); shown as its
     /// own node, Learned Terrain.
     Generate,
+    /// Droplets that each run downhill and carve (`landscape_droplet`): sharp, branching gullies.
+    Droplet,
+    /// Large-scale erosion by stream power and uplift (`landscape_stream`): drainage basins and valleys.
+    StreamPower,
+    /// Only slides: slopes steeper than the angle of repose give way, with the angle depending on the hardness.
+    Thermal,
+    /// Layered rock as a hardness map (`landscape_strata`); shown as its own node, Strata.
+    Strata,
+    /// Fills sinks and works out where the water drains (`landscape_flow`); shown as its own node, Flow.
+    Flow,
+    /// Waves and the shore (`landscape_coast`): cliffs, beaches and a shelf at the water level; shown as its own node,
+    /// Coast.
+    Coast,
+}
+
+/// One of the maps a node of this family can output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Height,
+    Flow,
+    Deposition,
+    Wear,
+    Sediment,
+    Water,
+    Hardness,
+}
+
+impl Slot {
+    /// The pin's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Slot::Height => "Height",
+            Slot::Flow => "Flow",
+            Slot::Deposition => "Deposition",
+            Slot::Wear => "Wear",
+            Slot::Sediment => "Sediment",
+            Slot::Water => "Water",
+            Slot::Hardness => "Hardness",
+        }
+    }
+}
+
+impl ErosionKind {
+    /// The input pins, in port order. The order is the same for every kind (a kind has a prefix of it), so changing the
+    /// mode of a node keeps the wires to pins both modes have.
+    pub fn inputs(self) -> &'static [&'static str] {
+        match self {
+            ErosionKind::Water => &["Height", "Hardness", "Mask", "Rain", "Sediment"],
+            ErosionKind::Droplet | ErosionKind::StreamPower => &["Height", "Hardness", "Mask", "Rain"],
+            ErosionKind::Wind | ErosionKind::Thermal | ErosionKind::Coast => &["Height", "Hardness", "Mask"],
+            ErosionKind::Detail | ErosionKind::Blur | ErosionKind::Generate | ErosionKind::Strata | ErosionKind::Flow => &["Height"],
+        }
+    }
+
+    /// The output pins, in port order. The first four of the erosion modes and of the learned nodes are the ones an
+    /// Erosion node always had.
+    pub fn outputs(self) -> &'static [Slot] {
+        match self {
+            ErosionKind::Water | ErosionKind::Wind | ErosionKind::Droplet | ErosionKind::StreamPower | ErosionKind::Thermal => &[Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear, Slot::Sediment],
+            ErosionKind::Detail | ErosionKind::Blur | ErosionKind::Generate => &[Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear],
+            ErosionKind::Strata => &[Slot::Hardness],
+            ErosionKind::Flow => &[Slot::Height, Slot::Flow, Slot::Water],
+            ErosionKind::Coast => &[Slot::Height, Slot::Deposition, Slot::Wear, Slot::Water],
+        }
+    }
+
+    /// The modes of the Erosion node itself (the others are shown as their own nodes).
+    pub const MODES: [ErosionKind; 5] = [ErosionKind::Water, ErosionKind::Wind, ErosionKind::Droplet, ErosionKind::StreamPower, ErosionKind::Thermal];
+
+    /// The mode's name, as the menu and the node's title show it.
+    pub fn mode_name(self) -> &'static str {
+        match self {
+            ErosionKind::Water => "Water",
+            ErosionKind::Wind => "Wind",
+            ErosionKind::Droplet => "Droplet",
+            ErosionKind::StreamPower => "Stream Power",
+            ErosionKind::Thermal => "Thermal",
+            ErosionKind::Detail => "Learned Detail",
+            ErosionKind::Blur => "Blur",
+            ErosionKind::Generate => "Learned Terrain",
+            ErosionKind::Strata => "Strata",
+            ErosionKind::Flow => "Flow",
+            ErosionKind::Coast => "Coast",
+        }
+    }
+
+    /// True for the modes of the Erosion node (they share a preset box and the "Erosion | " menu entries).
+    pub fn is_mode(self) -> bool {
+        Self::MODES.contains(&self)
+    }
+
+    /// True when the result is cheap and always follows its input, so the node has no Run button and never waits.
+    pub fn runs_always(self) -> bool {
+        matches!(self, ErosionKind::Strata | ErosionKind::Flow)
+    }
+}
+
+/// What a grid simulation reads: everything on the working grid, with the optional maps from the node's input pins.
+// TODO: the mode modules read the maps; remove the allowance when the last one does.
+#[allow(dead_code)]
+pub struct GridInputs<'a> {
+    /// Heights in metres, `n` x `n`, rows along y.
+    pub heights: &'a [f32],
+    pub n: usize,
+    /// The distance between samples, in metres.
+    pub cell_m: f32,
+    /// 0 (soft) to 1 (hard): how much the ground resists. `None` is 0 everywhere, which is how erosion behaved before the
+    /// pin existed.
+    pub hardness: Option<&'a [f32]>,
+    /// A multiplier on the water arriving per cell, 0 and up. `None` is 1.
+    pub rain: Option<&'a [f32]>,
+    /// 0 to 1: how much of the effect a cell takes. `None` is 1 everywhere.
+    pub mask: Option<&'a [f32]>,
+    /// Loose sediment lying on the ground, in metres (it is part of `heights`). `None` is none.
+    pub sediment: Option<&'a [f32]>,
+    /// The sea level in metres, in the same datum as `heights`. `None`: there is no sea.
+    pub water_level_m: Option<f32>,
+    pub seed: u32,
+}
+
+#[allow(dead_code)]
+impl<'a> GridInputs<'a> {
+    /// `heights` alone: no maps, no sea, seed 0.
+    pub fn new(heights: &'a [f32], n: usize, cell_m: f32) -> GridInputs<'a> {
+        GridInputs { heights, n, cell_m, hardness: None, rain: None, mask: None, sediment: None, water_level_m: None, seed: 0 }
+    }
+
+    pub fn hardness_at(&self, i: usize) -> f32 {
+        self.hardness.map_or(0.0, |m| m[i].clamp(0.0, 1.0))
+    }
+
+    pub fn rain_at(&self, i: usize) -> f32 {
+        self.rain.map_or(1.0, |m| m[i].max(0.0))
+    }
+
+    pub fn mask_at(&self, i: usize) -> f32 {
+        self.mask.map_or(1.0, |m| m[i].clamp(0.0, 1.0))
+    }
+
+    pub fn sediment_at(&self, i: usize) -> f32 {
+        self.sediment.map_or(0.0, |m| m[i].max(0.0))
+    }
+}
+
+/// The Thermal mode's settings: slides alone. The angle of repose is what a soft cell can stand; a hard one stands up to
+/// `hard_repose_deg`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Thermal {
+    /// Steps that let slopes steeper than the angle of repose slip.
+    pub iterations: u32,
+    /// The steepest slope soft ground stands at, in degrees.
+    pub repose_deg: f32,
+    /// The steepest slope fully hard ground stands at, in degrees (cliffs).
+    pub hard_repose_deg: f32,
+}
+
+impl Default for Thermal {
+    fn default() -> Self {
+        Thermal { iterations: 300, repose_deg: 33.0, hard_repose_deg: 70.0 }
+    }
 }
 
 /// One stage of Learned Detail.
@@ -100,6 +261,13 @@ pub struct Erosion {
     pub gen_guidance: f32,
     /// Blur: the Gaussian's radius (standard deviation) in metres.
     pub blur_m: f32,
+    /// The settings of the newer modes, one struct each so this one does not grow.
+    pub thermal: Thermal,
+    pub droplet: crate::landscape_droplet::Droplet,
+    pub stream: crate::landscape_stream::StreamPower,
+    pub strata: crate::landscape_strata::Strata,
+    pub flow_fill: crate::landscape_flow::FlowFill,
+    pub coast: crate::landscape_coast::Coast,
     /// Run again by itself when what feeds it changes (otherwise it keeps its last result, marked out of date, until
     /// Run is pressed).
     pub auto: bool,
@@ -113,7 +281,8 @@ impl Default for Erosion {
                    // Landforms a little loose: 0.9 to 0.7 draws crags and gullies the strict model does not. Sharpen off: on
                    // noise terrains it adds little but grain, and brings out the noise's own grid lines. Fine detail at 4 steps:
                    // half the time of 8 for a little less detail (docs/ml-terrain-results.md).
-                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage { steps: 4, ..Default::default() }, DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0, auto: true, preset: String::new() }
+                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage { steps: 4, ..Default::default() }, DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0,
+                   thermal: Thermal::default(), droplet: Default::default(), stream: Default::default(), strata: Default::default(), flow_fill: Default::default(), coast: Default::default(), auto: true, preset: String::new() }
     }
 }
 
@@ -140,7 +309,9 @@ impl Erosion {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let settings = v.get("settings").filter(|_| v.get("noiser_erosion").is_some()).ok_or("not an erosion preset")?;
         let preset: Erosion = serde_json::from_value(settings.clone()).map_err(|e| e.to_string())?;
-        Ok(Erosion { auto: self.auto, preset: name.to_string(), ..preset })
+        // A preset made for one of the Erosion modes sets the mode; a node that is not one of them stays what it is.
+        let kind = if preset.kind.is_mode() && self.kind.is_mode() { preset.kind } else { self.kind };
+        Ok(Erosion { auto: self.auto, preset: name.to_string(), kind, ..preset })
     }
 
     /// The suggested settings for `detail_type` with a short description: Learned Terrain's strength and guidance
@@ -162,9 +333,19 @@ impl Erosion {
         }
     }
 
-    /// These settings back at their defaults (whether the node runs by itself stays).
+    /// These settings back at their defaults (whether the node runs by itself, and which mode it is, stay).
     pub fn reset(&self) -> Erosion {
-        Erosion { auto: self.auto, ..Erosion::default() }
+        Erosion { auto: self.auto, kind: self.kind, ..Erosion::default() }
+    }
+
+    /// The number of input pins (see `ErosionKind::inputs`).
+    pub fn input_count(&self) -> usize {
+        self.kind.inputs().len()
+    }
+
+    /// The number of output pins (see `ErosionKind::outputs`).
+    pub fn output_count(&self) -> usize {
+        self.kind.outputs().len()
     }
 
     /// The same erosion as `other`: the settings that shape the result are equal.
@@ -284,6 +465,24 @@ mod preset_tests {
     }
 
     #[test]
+    fn reset_and_presets_keep_the_mode_and_old_files_still_load() {
+        let wind = Erosion { kind: ErosionKind::Wind, wind_deg: 90.0, auto: false, ..Default::default() };
+        let reset = wind.reset();
+        assert_eq!((reset.kind, reset.auto, reset.wind_deg), (ErosionKind::Wind, false, Erosion::default().wind_deg), "reset keeps the mode");
+        // A node that is not one of the Erosion modes keeps what it is when a preset is loaded onto it.
+        let coast = Erosion { kind: ErosionKind::Coast, ..Default::default() };
+        let loaded = coast.with_preset(&wind.to_preset(), "dunes").unwrap();
+        assert_eq!(loaded.kind, ErosionKind::Coast);
+        // A mode loads a preset of another mode (that is how a preset sets the mode).
+        assert_eq!(Erosion::default().with_preset(&wind.to_preset(), "dunes").unwrap().kind, ErosionKind::Wind);
+        // A node saved before the newer modes existed has none of their settings and loads with the defaults.
+        let old: Erosion = serde_json::from_str(r#"{"kind":"Blur","blur_m":4.0,"auto":false,"preset":""}"#).unwrap();
+        assert_eq!((old.kind, old.blur_m, old.thermal.clone(), old.coast.clone()), (ErosionKind::Blur, 4.0, Thermal::default(), Default::default()));
+        assert_eq!((old.input_count(), old.output_count()), (1, 4), "a Blur node has the pins it always had");
+        assert_eq!((Erosion::default().input_count(), Erosion::default().output_count()), (5, 5), "water takes the new pins and gives sediment");
+    }
+
+    #[test]
     fn a_preset_missing_settings_gets_the_defaults_and_reset_keeps_auto() {
         let base = Erosion { iterations: 7, auto: false, ..Default::default() };
         let loaded = base.with_preset("{\"noiser_erosion\": 1, \"settings\": {\"rain\": 0.2, \"resolution\": 4096}}", "p").unwrap();
@@ -292,23 +491,33 @@ mod preset_tests {
         assert!(reset.same_as(&Erosion::default()) && !reset.auto);
     }
 }
-/// The Erosion node's settings: its preset (pick from the library, save, load, reset), whether it runs by itself, and
-/// the simulation settings. Whether its result is up to date, and Run, are shown by the Landscape tab beside this.
-pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
+/// The tooltip of the "run by itself" setting.
+const AUTO_TIP: &str = "Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.";
+
+/// The "run by itself" row (the nodes that always follow their input do not have one).
+fn auto_row(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
+    if !e.kind.runs_always() {
+        crate::param_bool(ui, "auto", "run by itself", AUTO_TIP, &mut e.auto, true);
+    }
+}
+
+/// What the pins of a mode take and give, as a hint under its settings.
+fn pins_note(kind: ErosionKind) -> &'static str {
+    match kind {
+        ErosionKind::Water => "Inputs: Height, then optional Hardness (0 soft to 1 hard rock: hard ground resists the water and stands steeper), Mask (0 to 1: where erosion acts), Rain (a multiplier on the rain per cell) and Sediment (loose ground, from another erosion's Sediment output: it washes away first). Outputs: the eroded height (in the input's units), then flow, deposition and wear (0 to 1), and the loose sediment left (in height units).",
+        ErosionKind::Wind => "Inputs: Height, then optional Hardness (hard ground resists the wind) and Mask (0 to 1: where the wind acts). Outputs: the eroded height (in the input's units), then flow, deposition and wear (0 to 1), and the loose sediment left.",
+        ErosionKind::Droplet => "Inputs: Height, then optional Hardness (hard ground resists the droplets), Mask (0 to 1: where erosion acts) and Rain (where droplets are born: more rain, more droplets). Outputs: the eroded height (in the input's units), then how many droplets crossed (flow), deposition and wear (0 to 1), and the loose sediment left.",
+        ErosionKind::StreamPower => "Inputs: Height, then optional Hardness (hard ground erodes slowly), Mask (0 to 1: where uplift and erosion act) and Rain (precipitation: wetter ground drains more water). Outputs: the eroded height (in the input's units), then drainage (flow), deposition and wear (0 to 1), and the loose sediment left.",
+        ErosionKind::Thermal => "Inputs: Height, then optional Hardness (0 soft to 1 hard rock: hard ground stands steeper) and Mask (0 to 1: where slides happen). Outputs: the eroded height (in the input's units), then flow (none), deposition (scree) and wear (0 to 1), and the loose sediment left.",
+        _ => "",
+    }
+}
+
+/// The preset row of the erosion modes: pick one from the library, load one from a file, save these settings, reset.
+fn preset_row(ui: &mut eframe::egui::Ui, e: &mut Erosion, d: &Erosion) {
     use eframe::egui;
-    if e.kind == ErosionKind::Detail {
-        return detail_ui(ui, e);
-    }
-    if e.kind == ErosionKind::Blur {
-        return blur_ui(ui, e);
-    }
-    if e.kind == ErosionKind::Generate {
-        return generate_ui(ui, e);
-    }
-    let d = Erosion::default();
-    let before = e.clone();
     crate::setting_ui(ui, "preset", |ui| ui.horizontal(|ui| {
-        let shown = if !e.preset.is_empty() { e.preset.clone() } else if e.same_as(&d) { "default".to_string() } else { "custom".to_string() };
+        let shown = if !e.preset.is_empty() { e.preset.clone() } else if e.same_as(d) { "default".to_string() } else { "custom".to_string() };
         let mut pick = None;
         egui::ComboBox::from_id_salt("erosion preset").selected_text(shown).width(130.0).show_ui(ui, |ui| {
             // Read when the list opens, not every frame: the library may be on a network drive.
@@ -343,42 +552,77 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
                     e.preset = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
                 }
         }
-        if crate::icons::button(ui, "reset", "Reset erosion", None, !e.same_as(&d)).on_hover_text("Put every erosion setting back to its default").clicked() {
+        if crate::icons::button(ui, "reset", "Reset erosion", None, !e.same_as(d)).on_hover_text("Put every erosion setting back to its default").clicked() {
             *e = e.reset();
             crate::multiedit::click("");
         }
     }));
-    crate::setting(ui, "kind", &mut e.kind, d.kind, |ui, v| {
-        egui::ComboBox::from_id_salt("erosion kind").selected_text(match v { ErosionKind::Water => "Water", ErosionKind::Wind => "Wind", ErosionKind::Detail => "Learned Detail", ErosionKind::Blur => "Blur", ErosionKind::Generate => "Learned Terrain" }).show_ui(ui, |ui| {
-            ui.selectable_value(v, ErosionKind::Water, "Water: rain, rivers and slides");
-            ui.selectable_value(v, ErosionKind::Wind, "Wind: dunes and wear");
-        });
-    });
-    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
-    if e.kind == ErosionKind::Wind {
-        crate::setting(ui, "wind_deg", &mut e.wind_deg, d.wind_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(1.0).prefix("blows towards ").suffix("°")).on_hover_text("Counter-clockwise from east (the +x side of the terrain): 90 blows towards north."));
-        crate::setting(ui, "wind_iterations", &mut e.wind_iterations, d.wind_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(5.0).prefix("iterations ")));
-        crate::setting(ui, "wind_lift", &mut e.wind_lift, d.wind_lift, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("lift ").suffix(" m")).on_hover_text("How much ground the wind picks up per iteration where it reaches it."));
-        crate::setting(ui, "wind_hop_m", &mut e.wind_hop_m, d.wind_hop_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=500.0).speed(0.5).prefix("hop ").suffix(" m")).on_hover_text("How far the material travels per iteration: longer hops make longer dunes."));
-        crate::setting(ui, "wind_shadow_deg", &mut e.wind_shadow_deg, d.wind_shadow_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=60.0).speed(0.2).prefix("shadow ").suffix("°")).on_hover_text("The angle of the sheltered zone behind higher ground, where material settles."));
-        crate::setting(ui, "wind_deposit", &mut e.wind_deposit, d.wind_deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("settling ")).on_hover_text("The share of airborne material that settles per hop on open ground."));
-        crate::setting(ui, "thermal_iterations", &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("slide iterations ")).on_hover_text("Steps that let slopes steeper than the angle of repose slip."));
-        crate::setting(ui, "talus_deg", &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
-    } else {
-    crate::setting(ui, "iterations", &mut e.iterations, d.iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(10.0).prefix("iterations ")));
-    crate::setting(ui, "rain", &mut e.rain, d.rain, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("rain ").suffix(" m/s")));
-    crate::setting(ui, "capacity", &mut e.capacity, d.capacity, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("capacity ")).on_hover_text("How much sediment fast water on a slope can carry: more means deeper channels."));
-    crate::setting(ui, "dissolve", &mut e.dissolve, d.dissolve, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("dissolve ")).on_hover_text("How quickly water picks sediment up."));
-    crate::setting(ui, "deposit", &mut e.deposit, d.deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("deposit ")).on_hover_text("How quickly water drops sediment."));
-    crate::setting(ui, "evaporation", &mut e.evaporation, d.evaporation, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("evaporation ")));
-    crate::setting(ui, "thermal_iterations", &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("thermal iterations ")));
-    crate::setting(ui, "talus_deg", &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
+}
+
+/// The Erosion node's settings: its preset (pick from the library, save, load, reset), the mode, whether it runs by
+/// itself, and the settings of the mode. Whether its result is up to date, and Run, are shown by the Landscape tab beside
+/// this. The nodes that are an Erosion underneath but shown as their own (Strata, Flow, Coast, Blur and the learned ones)
+/// have their own panels.
+pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
+    match e.kind {
+        ErosionKind::Detail => return detail_ui(ui, e),
+        ErosionKind::Blur => return blur_ui(ui, e),
+        ErosionKind::Generate => return generate_ui(ui, e),
+        ErosionKind::Strata => return crate::landscape_strata::ui(ui, &mut e.strata),
+        ErosionKind::Flow => return crate::landscape_flow::ui(ui, &mut e.flow_fill),
+        ErosionKind::Coast => {
+            auto_row(ui, e);
+            return crate::landscape_coast::ui(ui, &mut e.coast);
+        }
+        _ => {}
+    }
+    let d = Erosion::default();
+    let before = e.clone();
+    preset_row(ui, e, &d);
+    let modes = ErosionKind::MODES.map(|k| (k, k.mode_name()));
+    crate::param_choice(ui, "kind", "mode", "Water: rain, rivers and slides. Wind: dunes and wear. Droplet: droplets that carve sharp gullies. Stream Power: valleys and drainage basins over kilometres. Thermal: only slides, steeper where the rock is hard.", &mut e.kind, d.kind, &modes);
+    auto_row(ui, e);
+    match e.kind {
+        ErosionKind::Wind => wind_ui(ui, e, &d),
+        ErosionKind::Droplet => crate::landscape_droplet::ui(ui, &mut e.droplet),
+        ErosionKind::StreamPower => crate::landscape_stream::ui(ui, &mut e.stream),
+        ErosionKind::Thermal => thermal_ui(ui, e),
+        _ => water_ui(ui, e, &d),
     }
     // Changed by hand: no longer the preset it was.
     if !e.same_as(&before) && e.preset == before.preset {
         e.preset.clear();
     }
-    ui.weak("Outputs: the eroded height (in the input's units), then flow, deposition and wear (0 to 1), for layers, masks and Scatter.");
+    ui.weak(pins_note(e.kind));
+}
+
+fn wind_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion, d: &Erosion) {
+    crate::param(ui, "wind_deg", "blows towards", "The direction the wind blows towards, in degrees counter-clockwise from east (the +x side of the terrain): 90 blows towards north.", &mut e.wind_deg, d.wind_deg, f32::NEG_INFINITY..=f32::INFINITY, 1.0, "°");
+    crate::param(ui, "wind_iterations", "iterations", "Wind steps: each lifts material, carries it one hop and lets it settle. More builds bigger dunes and wears the windward faces further.", &mut e.wind_iterations, d.wind_iterations, 0..=20000, 5.0, "");
+    crate::param(ui, "wind_lift", "lift", "How much ground the wind picks up per iteration, in metres, where it reaches it.", &mut e.wind_lift, d.wind_lift, 0.0..=1.0, 0.001, " m");
+    crate::param(ui, "wind_hop_m", "hop", "How far the material travels per iteration, in metres: longer hops make longer dunes.", &mut e.wind_hop_m, d.wind_hop_m, 1.0..=500.0, 0.5, " m");
+    crate::param(ui, "wind_shadow_deg", "shadow", "The angle of the sheltered zone behind higher ground, in degrees: material settles in it.", &mut e.wind_shadow_deg, d.wind_shadow_deg, 1.0..=60.0, 0.2, "°");
+    crate::param(ui, "wind_deposit", "settling", "The share of airborne material that settles per hop on open ground, 0 to 1.", &mut e.wind_deposit, d.wind_deposit, 0.0..=1.0, 0.005, "");
+    crate::param(ui, "thermal_iterations", "slide iterations", "Steps that let slopes steeper than the angle of repose slip, after the wind.", &mut e.thermal_iterations, d.thermal_iterations, 0..=5000, 1.0, "");
+    crate::param(ui, "talus_deg", "repose", "The angle of repose: the steepest slope loose material stands at, in degrees. Steeper slopes slip during the slide iterations.", &mut e.talus_deg, d.talus_deg, 1.0..=89.0, 0.5, "°");
+}
+
+fn water_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion, d: &Erosion) {
+    crate::param(ui, "iterations", "iterations", "Steps of the water simulation (a fifth more follow with no rain, so the sediment settles). More gives deeper, better connected channels but takes longer.", &mut e.iterations, d.iterations, 0..=20000, 10.0, "");
+    crate::param(ui, "rain", "rain", "Rain in metres of water per second (each step is a fixed time step). More water cuts more.", &mut e.rain, d.rain, 0.0..=1.0, 0.001, " m/s");
+    crate::param(ui, "capacity", "capacity", "How much sediment fast water on a slope can carry: more means deeper channels.", &mut e.capacity, d.capacity, 0.0..=1.0, 0.001, "");
+    crate::param(ui, "dissolve", "dissolve", "How quickly water picks sediment up, 0 to 1.", &mut e.dissolve, d.dissolve, 0.0..=1.0, 0.005, "");
+    crate::param(ui, "deposit", "deposit", "How quickly water drops sediment, 0 to 1.", &mut e.deposit, d.deposit, 0.0..=1.0, 0.005, "");
+    crate::param(ui, "evaporation", "evaporation", "How quickly water evaporates, per second: higher, and rivers dry up before they carve far.", &mut e.evaporation, d.evaporation, 0.0..=1.0, 0.001, "");
+    crate::param(ui, "thermal_iterations", "thermal iterations", "Steps that let slopes steeper than the angle of repose slip, after the water.", &mut e.thermal_iterations, d.thermal_iterations, 0..=5000, 1.0, "");
+    crate::param(ui, "talus_deg", "repose", "The angle of repose: the steepest slope loose material stands at, in degrees. Steeper slopes slip during the thermal iterations.", &mut e.talus_deg, d.talus_deg, 1.0..=89.0, 0.5, "°");
+}
+
+fn thermal_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
+    let d = Thermal::default();
+    crate::param(ui, "thermal/iterations", "iterations", "Steps that let slopes steeper than the angle of repose slip. More lets material travel further down and builds longer scree slopes.", &mut e.thermal.iterations, d.iterations, 0..=5000, 1.0, "");
+    crate::param(ui, "thermal/repose_deg", "repose", "The angle of repose: the steepest slope soft ground stands at, in degrees. Steeper slopes slip and pile up as scree at their foot.", &mut e.thermal.repose_deg, d.repose_deg, 1.0..=89.0, 0.5, "°");
+    crate::param(ui, "thermal/hard_repose_deg", "hard repose", "The steepest slope fully hard rock stands at, in degrees: with a Hardness input, ledges and cliffs stay steeper than the soft ground around them.", &mut e.thermal.hard_repose_deg, d.hard_repose_deg, 1.0..=89.0, 0.5, "°");
 }
 
 /// The presets in the library's folder, by name, sorted.
@@ -609,17 +853,22 @@ fn flow_pass(@builtin(global_invocation_id) id: vec3u) {
 
 /// What an erosion run gives: the eroded heights (metres) and the water that flowed through each cell over the run
 /// (metres of depth times metres travelled; see `ErosionMaps` for the 0..1 maps).
+#[derive(Default)]
 pub struct ErosionResult {
     pub heights: Vec<f32>,
+    /// Water that flowed through each cell (empty: none).
     pub flow: Vec<f32>,
+    /// Loose sediment left on the ground, in metres (empty: the input's sediment, if any, is passed on).
+    pub sediment: Vec<f32>,
+    /// Water standing in each cell in metres: lakes and the sea (empty: none).
+    pub water: Vec<f32>,
 }
 
 /// The Blur node's settings: the radius, and whether it runs by itself.
 fn blur_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
-    use eframe::egui;
     let d = Erosion::default();
-    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
-    crate::setting(ui, "blur_m", &mut e.blur_m, d.blur_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.2).prefix("radius ").suffix(" m")).on_hover_text("The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this."));
+    auto_row(ui, e);
+    crate::param(ui, "blur_m", "radius", "The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this.", &mut e.blur_m, d.blur_m, 0.0..=100.0, 0.2, " m");
 }
 
 /// Learned Terrain (Landforms) settings per terrain type, (strength, guidance): the ones whose result matched held-out
@@ -675,35 +924,23 @@ fn suggest_button(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
 
 /// The Learned Terrain node's settings: the terrain type, how much is new, steps and guidance.
 fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
-    use eframe::egui;
     let d = Erosion::default();
-    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
-    crate::setting(ui, "detail_type", &mut e.detail_type, d.detail_type.clone(), |ui, v| {
-        egui::ComboBox::from_id_salt("terrain type").selected_text(v.clone()).show_ui(ui, |ui| {
-            for t in crate::landscape_detail::TYPES {
-                ui.selectable_value(v, t.to_string(), t);
-            }
-        }).response.on_hover_text("The kind of real terrain to make (shrunk 2:1, game scale).");
-    });
+    auto_row(ui, e);
+    let types: Vec<(String, &str)> = crate::landscape_detail::TYPES.iter().map(|t| (t.to_string(), *t)).collect();
+    crate::param_choice(ui, "detail_type", "terrain type", "The kind of real terrain to make (shrunk 2:1, game scale).", &mut e.detail_type, d.detail_type.clone(), &types);
     suggest_button(ui, e);
-    crate::setting(ui, "gen_strength", &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
-    crate::setting(ui, "gen_steps", &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
-    crate::setting(ui, "gen_guidance", &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
+    crate::param(ui, "gen_strength", "strength", "How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief.", &mut e.gen_strength, d.gen_strength, 0.0..=1.0, 0.005, "");
+    crate::param(ui, "gen_steps", "steps", "Sampling steps at strength 1 (fewer below it): more is slower.", &mut e.gen_steps, d.gen_steps, 1..=64, 0.2, "");
+    crate::param(ui, "gen_guidance", "guidance", "How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long.", &mut e.gen_guidance, d.gen_guidance, 0.0..=8.0, 0.01, "");
     ui.label("Made at about 4 m cells and resampled to the grid. Add Learned Detail after it for the fine detail.");
 }
 
 /// The Learned Detail node's settings: the terrain type, then each stage on or off with its own steps, guidance and amount.
 fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
-    use eframe::egui;
     let d = Erosion::default();
-    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
-    crate::setting(ui, "detail_type", &mut e.detail_type, d.detail_type.clone(), |ui, v| {
-        egui::ComboBox::from_id_salt("detail type").selected_text(v.clone()).show_ui(ui, |ui| {
-            for t in crate::landscape_detail::TYPES {
-                ui.selectable_value(v, t.to_string(), t);
-            }
-        }).response.on_hover_text("The kind of real terrain whose detail is added.");
-    });
+    auto_row(ui, e);
+    let types: Vec<(String, &str)> = crate::landscape_detail::TYPES.iter().map(|t| (t.to_string(), *t)).collect();
+    crate::param_choice(ui, "detail_type", "terrain type", "The kind of real terrain whose detail is added.", &mut e.detail_type, d.detail_type.clone(), &types);
     suggest_button(ui, e);
     let names = [("Landforms: 16x to 4x", "Reads the input 16 times coarser and adds ridges, gullies and slopes back to 4 times coarser. Trained for 4 m output cells."),
                  ("Fine detail: 4x to the grid", "Reads the input (or the stage before) 4 times coarser and adds the finest detail back to the working grid. Trained for 1 m cells (a 1 km terrain at 1024)."),
@@ -714,31 +951,53 @@ fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         crate::setting_ui(ui, &format!("detail_stages/{i}/on"), |ui| ui.checkbox(&mut s.on, *name).on_hover_text(*tip));
         ui.add_enabled_ui(s.on, |ui| {
             ui.push_id(i, |ui| {
-                crate::setting(ui, &format!("detail_stages/{i}/steps"), &mut s.steps, ds.steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps: more is slower."));
-                crate::setting(ui, &format!("detail_stages/{i}/guidance"), &mut s.guidance, ds.guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long."));
-                crate::setting(ui, &format!("detail_stages/{i}/amount"), &mut s.amount, ds.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=3.0).speed(0.01).prefix("amount ")).on_hover_text("How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened."));
+                crate::param(ui, &format!("detail_stages/{i}/steps"), "steps", "Sampling steps: more is slower.", &mut s.steps, ds.steps, 1..=64, 0.2, "");
+                crate::param(ui, &format!("detail_stages/{i}/guidance"), "guidance", "How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long.", &mut s.guidance, ds.guidance, 0.0..=8.0, 0.01, "");
+                crate::param(ui, &format!("detail_stages/{i}/amount"), "amount", "How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened.", &mut s.amount, ds.amount, 0.0..=3.0, 0.01, "");
                 let tip = match i {
                     0 => Some("How closely the input's shape is followed: 1 keeps it exactly; lower lets the model reshape it into landforms of the chosen type. Around 0.9 to 0.7 (default 0.8) the shapes stay and gain crags, gullies and channels; at 0.75 and below, hills up to about a kilometre across are replaced. Below 1 the result no longer matches the input exactly."),
                     1 => Some("How closely the shape this stage reads is followed: 1 keeps it exactly; lower lets the model reshape slopes and crags up to a few hundred metres across. 0.95 to 0.6 adds a pebbly texture; around 0.5 to 0.3 it reshapes into rough ground (on steep input: crags on rocky, faceted slopes elsewhere); towards 0 smoother. 1 is usually best. Below 1 the result no longer matches the input exactly."),
                     _ => None,
                 };
                 if let Some(tip) = tip {
-                    crate::setting(ui, &format!("detail_stages/{i}/adherence"), &mut s.adherence, ds.adherence, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("adherence ")).on_hover_text(tip));
+                    crate::param(ui, &format!("detail_stages/{i}/adherence"), "adherence", tip, &mut s.adherence, ds.adherence, 0.0..=1.0, 0.005, "");
                 }
             });
         });
     }
 }
 
-/// Erodes `heights` (`n` x `n` metres, rows along y) on a grid whose cells are `cell_m` metres apart.
+/// Erodes `heights` (`n` x `n` metres, rows along y) on a grid whose cells are `cell_m` metres apart, with none of the
+/// optional maps.
+#[cfg(test)]
 pub fn erode(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usize, cell_m: f32, e: &Erosion, progress: &Progress) -> Result<ErosionResult, String> {
+    erode_inputs(device, queue, &GridInputs::new(heights, n, cell_m), e, progress)
+}
+
+/// Runs the node's mode on `inputs`.
+pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInputs, e: &Erosion, progress: &Progress) -> Result<ErosionResult, String> {
+    let (heights, n, cell_m) = (inputs.heights, inputs.n, inputs.cell_m);
+    match e.kind {
+        ErosionKind::Droplet | ErosionKind::StreamPower | ErosionKind::Strata | ErosionKind::Flow | ErosionKind::Coast if heights.len() != n * n => return Err("the grid has the wrong size".into()),
+        ErosionKind::Droplet => return crate::landscape_droplet::run(inputs, &e.droplet, progress),
+        ErosionKind::StreamPower => return crate::landscape_stream::run(inputs, &e.stream, progress),
+        ErosionKind::Strata => return crate::landscape_strata::run(inputs, &e.strata, progress),
+        ErosionKind::Flow => return crate::landscape_flow::run(inputs, &e.flow_fill, progress),
+        ErosionKind::Coast => return crate::landscape_coast::run(inputs, &e.coast, progress),
+        // Slides alone are the slide passes of the water simulation with no water iterations.
+        ErosionKind::Thermal => {
+            let slides = Erosion { kind: ErosionKind::Water, iterations: 0, thermal_iterations: e.thermal.iterations, talus_deg: e.thermal.repose_deg, ..e.clone() };
+            return erode_inputs(device, queue, inputs, &slides, progress);
+        }
+        _ => {}
+    }
     if e.kind == ErosionKind::Wind {
         return crate::landscape_wind::erode_wind(device, queue, heights, n, cell_m, e, progress);
     }
     if e.kind == ErosionKind::Blur {
         let sigma = e.blur_m / cell_m;
         let heights = if sigma < 0.1 || heights.len() != n * n { heights.to_vec() } else { crate::landscape_detail::gauss(heights, n, n, sigma) };
-        return Ok(ErosionResult { heights, flow: vec![0.0; n * n] });
+        return Ok(ErosionResult { heights, flow: vec![0.0; n * n], ..Default::default() });
     }
     if e.kind == ErosionKind::Detail {
         return crate::landscape_detail::detail(device, queue, heights, n, cell_m, e, 0, progress);
@@ -868,7 +1127,7 @@ pub fn erode(device: &wgpu::Device, queue: &wgpu::Queue, heights: &[f32], n: usi
         let view = read.get_mapped_range(..).map_err(|e| format!("{e:?}"))?;
         Ok(bytemuck::cast_slice(&view).to_vec())
     };
-    Ok(ErosionResult { heights: read_back(&b)?, flow: read_back(&flow)? })
+    Ok(ErosionResult { heights: read_back(&b)?, flow: read_back(&flow)?, ..Default::default() })
 }
 
 /// The 0..1 maps an erosion run leaves besides the height: where water ran (flow, on a log scale, since rivers carry
@@ -881,21 +1140,48 @@ pub struct ErosionMaps {
     pub wear: Vec<f32>,
 }
 
+/// `values` over their 99th percentile, 0 to 1: a high percentile rather than the maximum, so a few extreme cells don't
+/// make the rest of a map dark.
+fn scaled_by_top(values: Vec<f32>) -> Vec<f32> {
+    let top = percentile(&values, 0.99).max(1e-6);
+    values.iter().map(|v| (v / top).clamp(0.0, 1.0)).collect()
+}
+
 impl ErosionMaps {
     pub fn new(before: &[f32], result: &ErosionResult) -> ErosionMaps {
         let change: Vec<f32> = result.heights.iter().zip(before).map(|(a, b)| a - b).collect();
-        // Scaled by a high percentile rather than the maximum, so a few extreme cells don't make the rest of the map dark.
-        let scale_by = |values: Vec<f32>| -> Vec<f32> {
-            let top = percentile(&values, 0.99).max(1e-6);
-            values.iter().map(|v| (v / top).clamp(0.0, 1.0)).collect()
-        };
-        let flow: Vec<f32> = result.flow.iter().map(|f| (1.0 + f.max(0.0) * 100.0).ln()).collect();
+        // A mode with no water leaves `flow` empty: the map is zero.
+        let flow: Vec<f32> = if result.flow.len() == before.len() { result.flow.iter().map(|f| (1.0 + f.max(0.0) * 100.0).ln()).collect() } else { vec![0.0; before.len()] };
         ErosionMaps {
-            flow: scale_by(flow),
-            deposition: scale_by(change.iter().map(|c| c.max(0.0)).collect()),
-            wear: scale_by(change.iter().map(|c| (-c).max(0.0)).collect()),
+            flow: scaled_by_top(flow),
+            deposition: scaled_by_top(change.iter().map(|c| c.max(0.0)).collect()),
+            wear: scaled_by_top(change.iter().map(|c| (-c).max(0.0)).collect()),
         }
     }
+}
+
+/// The maps a node of `kind` outputs, in the order of its output pins. The height and the sediment are in the graph's
+/// units (`k` metres to the unit); flow, deposition, wear and water are 0..1 maps (see `ErosionMaps`); a Strata node's
+/// output is its hardness map. `before` is the input's heights and `input_sediment` its loose sediment, both in metres:
+/// a mode that leaves the sediment alone passes the input's on.
+pub fn outputs(kind: ErosionKind, before: &[f32], input_sediment: Option<&[f32]>, result: &ErosionResult, k: f32) -> Vec<Vec<f32>> {
+    let cells = before.len();
+    let maps = if kind == ErosionKind::Strata { ErosionMaps { flow: Vec::new(), deposition: Vec::new(), wear: Vec::new() } } else { ErosionMaps::new(before, result) };
+    kind.outputs()
+        .iter()
+        .map(|slot| match slot {
+            Slot::Height => result.heights.iter().map(|m| m / k).collect(),
+            Slot::Flow => maps.flow.clone(),
+            Slot::Deposition => maps.deposition.clone(),
+            Slot::Wear => maps.wear.clone(),
+            Slot::Sediment => {
+                let metres = if result.sediment.len() == cells { Some(&result.sediment[..]) } else { input_sediment };
+                metres.map_or_else(|| vec![0.0; cells], |m| m.iter().map(|v| v / k).collect())
+            }
+            Slot::Water => if result.water.len() == cells { scaled_by_top(result.water.clone()) } else { vec![0.0; cells] },
+            Slot::Hardness => result.heights.iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+        })
+        .collect()
 }
 
 /// The value below which `fraction` of the positive values lie (0 when there are none).
