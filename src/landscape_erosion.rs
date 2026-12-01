@@ -206,6 +206,71 @@ mod preset_tests {
         assert!(other.with_preset("{\"graph\": 1}", "x").is_err(), "a file that is not a preset is refused");
     }
 
+    /// A terrain with ridges, valleys and a slope, in metres.
+    fn rolling_terrain(n: usize) -> Vec<f32> {
+        (0..n * n)
+            .map(|k| {
+                let (x, y) = ((k % n) as f32 / n as f32, (k / n) as f32 / n as f32);
+                30.0 * (6.0 * x).sin() * (5.0 * y).cos() + 12.0 * (17.0 * x + 3.0 * y).sin() + 40.0 * x + 4.0 * (31.0 * y).sin() * (23.0 * x).cos()
+            })
+            .collect()
+    }
+
+    /// Water erosion with its defaults keeps giving the same terrain: the heights at 24 fixed cells. New inputs and modes
+    /// must not change what an Erosion node with nothing wired into them makes.
+    #[test]
+    fn default_water_erosion_gives_the_recorded_heights() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let n = 64;
+        let e = Erosion { iterations: 60, thermal_iterations: 8, ..Default::default() };
+        let r = erode(&gpu.device, &gpu.queue, &rolling_terrain(n), n, 4.0, &e, &Default::default()).unwrap();
+        let sampled: Vec<f32> = (0..24).map(|k| r.heights[(k * 173 + 11) % (n * n)]).collect();
+        let flow: f32 = r.flow.iter().sum();
+        if std::env::var_os("NOISER_PRINT_GOLDEN").is_some() {
+            eprintln!("GOLDEN heights {sampled:?}\nGOLDEN flow {flow:?}");
+        }
+        assert_eq!(sampled.len(), GOLDEN_WATER.len());
+        for (k, (got, want)) in sampled.iter().zip(GOLDEN_WATER).enumerate() {
+            assert!((got - want).abs() < 2e-3, "cell {k}: {got} against {want}");
+        }
+        assert!((flow - GOLDEN_WATER_FLOW).abs() < GOLDEN_WATER_FLOW * 2e-3, "flow {flow} against {GOLDEN_WATER_FLOW}");
+    }
+
+    /// The same for wind erosion and for thermal erosion alone (the hydraulic iterations at 0).
+    #[test]
+    fn default_wind_and_thermal_erosion_give_the_recorded_heights() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let n = 64;
+        let terrain = rolling_terrain(n);
+        let wind = Erosion { kind: ErosionKind::Wind, wind_iterations: 40, thermal_iterations: 5, ..Default::default() };
+        let thermal = Erosion { iterations: 0, thermal_iterations: 30, ..Default::default() };
+        for (name, e, want) in [("wind", wind, GOLDEN_WIND), ("thermal", thermal, GOLDEN_THERMAL)] {
+            let r = erode(&gpu.device, &gpu.queue, &terrain, n, 4.0, &e, &Default::default()).unwrap();
+            let sampled: Vec<f32> = (0..16).map(|k| r.heights[(k * 251 + 7) % (n * n)]).collect();
+            if std::env::var_os("NOISER_PRINT_GOLDEN").is_some() {
+                eprintln!("GOLDEN {name} {sampled:?}");
+            }
+            for (k, (got, want)) in sampled.iter().zip(want).enumerate() {
+                assert!((got - want).abs() < 2e-3, "{name} cell {k}: {got} against {want}");
+            }
+        }
+    }
+
+    const GOLDEN_WIND: [f32; 16] = [
+        32.2906, 14.295662, 15.911753, 20.898745, 33.471153, 29.800438, 23.688568, 15.163122, 10.844922, 10.536546, -5.890107, -16.437155,
+        -24.395721, -14.69837, 5.9531236, 36.040436,
+    ];
+    const GOLDEN_THERMAL: [f32; 16] = [
+        31.862782, 16.634768, 16.600292, 20.96975, 34.0739, 31.368725, 25.928156, 16.052345, 11.367149, 11.422029, -4.9629536, -16.56504,
+        -24.395721, -13.768458, 3.8864555, 38.221447,
+    ];
+
+    const GOLDEN_WATER: [f32; 24] = [
+        35.22765, 18.580023, 9.593505, 21.81974, 22.727137, 11.303399, 29.516539, 11.949415, 42.69978, 14.76417, -18.404716, 39.436146,
+        29.244453, -8.770294, 6.0726132, 66.29516, -0.5447983, -22.79191, 46.39505, 11.001486, -0.70780194, 36.897274, 38.11885, 24.906078,
+    ];
+    const GOLDEN_WATER_FLOW: f32 = 9084.396;
+
     #[test]
     fn blur_softens_a_step_and_keeps_flat_ground() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
