@@ -130,8 +130,6 @@ impl ErosionKind {
 }
 
 /// What a grid simulation reads: everything on the working grid, with the optional maps from the node's input pins.
-// TODO: the mode modules read the maps; remove the allowance when the last one does.
-#[allow(dead_code)]
 pub struct GridInputs<'a> {
     /// Heights in metres, `n` x `n`, rows along y.
     pub heights: &'a [f32],
@@ -152,9 +150,9 @@ pub struct GridInputs<'a> {
     pub seed: u32,
 }
 
-#[allow(dead_code)]
 impl<'a> GridInputs<'a> {
     /// `heights` alone: no maps, no sea, seed 0.
+    #[cfg(test)]
     pub fn new(heights: &'a [f32], n: usize, cell_m: f32) -> GridInputs<'a> {
         GridInputs { heights, n, cell_m, hardness: None, rain: None, mask: None, sediment: None, water_level_m: None, seed: 0 }
     }

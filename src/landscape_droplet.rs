@@ -17,8 +17,9 @@ use std::sync::atomic::Ordering;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Droplet {
-    /// How many droplets, in thousands.
-    pub droplets_k: u32,
+    /// How many droplets run, per cell of the grid (0.1: one droplet for every ten cells), so the same setting does the
+    /// same at any resolution.
+    pub density: f32,
     /// The most steps a droplet takes.
     pub lifetime: u32,
     /// How much a droplet keeps its direction against the slope, 0 to 1.
@@ -37,7 +38,7 @@ pub struct Droplet {
 
 impl Default for Droplet {
     fn default() -> Self {
-        Droplet { droplets_k: 200, lifetime: 60, inertia: 0.3, capacity: 4.0, erode: 0.3, deposit: 0.3, evaporation: 0.02, radius_m: 6.0 }
+        Droplet { density: 0.1, lifetime: 60, inertia: 0.3, capacity: 4.0, erode: 0.3, deposit: 0.3, evaporation: 0.02, radius_m: 6.0 }
     }
 }
 
@@ -208,7 +209,7 @@ fn simulate(inputs: &GridInputs, p: &Droplet, progress: &Progress) -> Result<(Er
     let brush = Brush::new(p.radius_m / inputs.cell_m.max(1e-3));
     let births = birth_table(inputs);
     let birth_total = births.as_ref().and_then(|t| t.last().copied()).unwrap_or(0.0);
-    let droplets = if births.is_some() && birth_total <= 0.0 { 0 } else { p.droplets_k as u64 * 1000 };
+    let droplets = if births.is_some() && birth_total <= 0.0 { 0 } else { (p.density.max(0.0) as f64 * (n * n) as f64).round() as u64 };
     let (inertia, evaporation) = (p.inertia.clamp(0.0, 1.0), p.evaporation.clamp(0.0, 1.0));
     let (erode, deposit) = (p.erode.clamp(0.0, 1.0), p.deposit.clamp(0.0, 1.0));
     let edge = (n - 1) as f32;
@@ -291,7 +292,7 @@ pub fn run(inputs: &GridInputs, p: &Droplet, progress: &Progress) -> Result<Eros
 /// The mode's settings panel.
 pub fn ui(ui: &mut eframe::egui::Ui, p: &mut Droplet) {
     let d = Droplet::default();
-    crate::param(ui, "droplet/droplets_k", "droplets", "How many droplets run, in thousands. More carves more and deeper gullies but takes proportionally longer.", &mut p.droplets_k, d.droplets_k, 0..=5000, 1.0, " k");
+    crate::param(ui, "droplet/density", "droplets per cell", "How many droplets run, per cell of the grid: 0.1 is one droplet for every ten cells. More carves more and deeper gullies but takes proportionally longer; a terrain of a few hundred metres is cut right through above about 1.", &mut p.density, d.density, 0.0..=4.0, 0.005, "");
     crate::param(ui, "droplet/lifetime", "lifetime", "The most steps (one cell each) a droplet takes before it settles. Longer lets gullies run further downhill.", &mut p.lifetime, d.lifetime, 1..=500, 1.0, "");
     crate::param(ui, "droplet/inertia", "inertia", "How much a droplet keeps its direction against the slope, 0 to 1. Low follows the steepest way down and cuts straight gullies; high makes it wander and smooths them.", &mut p.inertia, d.inertia, 0.0..=1.0, 0.005, "");
     crate::param(ui, "droplet/capacity", "capacity", "The sediment a droplet can carry per unit of speed, slope and water. Higher lets it carry, and so cut, more.", &mut p.capacity, d.capacity, 0.0..=50.0, 0.05, "");
@@ -324,8 +325,9 @@ mod tests {
             .collect()
     }
 
-    fn settings(droplets_k: u32) -> Droplet {
-        Droplet { droplets_k, ..Droplet::default() }
+    /// The default droplets, `thousands` thousand of them on an `n` x `n` grid.
+    fn settings(thousands: u32, n: usize) -> Droplet {
+        Droplet { density: thousands as f32 * 1000.0 / (n * n) as f32, ..Droplet::default() }
     }
 
     fn total(heights: &[f32]) -> f64 {
@@ -340,7 +342,7 @@ mod tests {
     fn flat_terrain_is_unchanged() {
         let n = 64;
         let heights = vec![12.0f32; n * n];
-        let out = run(&GridInputs::new(&heights, n, 1.0), &settings(5), &progress()).unwrap();
+        let out = run(&GridInputs::new(&heights, n, 1.0), &settings(5, n), &progress()).unwrap();
         assert_eq!(out.heights, heights);
     }
 
@@ -349,7 +351,7 @@ mod tests {
         let n = 128;
         let heights = ramp_with_bump(n);
         let inputs = GridInputs::new(&heights, n, 1.0);
-        let (out, lost) = simulate(&inputs, &settings(40), &progress()).unwrap();
+        let (out, lost) = simulate(&inputs, &settings(40, n), &progress()).unwrap();
         let centre = n / 2 * n + n / 2;
         assert!(out.heights[centre] < heights[centre] - 0.05, "the bump got lower");
         let carved = (0..n * n).filter(|k| out.heights[*k] < heights[*k] - 0.02).count();
@@ -367,7 +369,7 @@ mod tests {
         let mask = vec![0.0f32; n * n];
         let mut inputs = GridInputs::new(&heights, n, 1.0);
         inputs.mask = Some(&mask);
-        let out = run(&inputs, &settings(20), &progress()).unwrap();
+        let out = run(&inputs, &settings(20, n), &progress()).unwrap();
         assert_eq!(out.heights, heights);
         assert!(out.sediment.iter().all(|s| *s == 0.0));
     }
@@ -377,10 +379,10 @@ mod tests {
         let n = 96;
         let heights = ramp_with_bump(n);
         let hard = vec![1.0f32; n * n];
-        let soft = run(&GridInputs::new(&heights, n, 1.0), &settings(20), &progress()).unwrap();
+        let soft = run(&GridInputs::new(&heights, n, 1.0), &settings(20, n), &progress()).unwrap();
         let mut inputs = GridInputs::new(&heights, n, 1.0);
         inputs.hardness = Some(&hard);
-        let resisted = run(&inputs, &settings(20), &progress()).unwrap();
+        let resisted = run(&inputs, &settings(20, n), &progress()).unwrap();
         let (soft_change, hard_change) = (change(&heights, &soft.heights), change(&heights, &resisted.heights));
         assert!(hard_change < 0.4 * soft_change, "hard {hard_change} against soft {soft_change}");
     }
@@ -391,12 +393,12 @@ mod tests {
         let heights = ramp_with_bump(n);
         let mut inputs = GridInputs::new(&heights, n, 1.0);
         inputs.seed = 7;
-        let a = run(&inputs, &settings(10), &progress()).unwrap();
-        let b = run(&inputs, &settings(10), &progress()).unwrap();
+        let a = run(&inputs, &settings(10, n), &progress()).unwrap();
+        let b = run(&inputs, &settings(10, n), &progress()).unwrap();
         assert_eq!(a.heights, b.heights);
         assert_eq!(a.flow, b.flow);
         inputs.seed = 8;
-        assert_ne!(a.heights, run(&inputs, &settings(10), &progress()).unwrap().heights);
+        assert_ne!(a.heights, run(&inputs, &settings(10, n), &progress()).unwrap().heights);
     }
 
     #[test]
@@ -406,7 +408,7 @@ mod tests {
         let rain: Vec<f32> = (0..n * n).map(|k| if k % n < n / 2 { 1.0 } else { 0.0 }).collect();
         let mut inputs = GridInputs::new(&heights, n, 1.0);
         inputs.rain = Some(&rain);
-        let out = run(&inputs, &settings(10), &progress()).unwrap();
+        let out = run(&inputs, &settings(10, n), &progress()).unwrap();
         let left: f32 = (0..n * n).filter(|k| k % n < n / 2).map(|k| out.flow[k]).sum();
         let all: f32 = out.flow.iter().sum();
         assert!(left > 0.95 * all, "{left} of {all} in the rainy half");
@@ -420,14 +422,14 @@ mod tests {
         let bedrock_before: Vec<f32> = heights.iter().zip(&loose).map(|(h, s)| h - s).collect();
         let mut inputs = GridInputs::new(&heights, n, 1.0);
         inputs.sediment = Some(&loose);
-        let out = run(&inputs, &settings(2), &progress()).unwrap();
+        let out = run(&inputs, &settings(2, n), &progress()).unwrap();
         assert!(out.sediment.iter().all(|s| *s >= 0.0));
         assert!(out.sediment.iter().zip(&loose).any(|(after, before)| *after < before - 0.01), "the loose layer was eroded");
         for k in 0..n * n {
             let bedrock_after = out.heights[k] - out.sediment[k];
             assert!((bedrock_after - bedrock_before[k]).abs() < 0.02, "cell {k}: bedrock {bedrock_before_k} to {bedrock_after} while {} m of loose ground remained", out.sediment[k], bedrock_before_k = bedrock_before[k]);
         }
-        let bare = run(&GridInputs::new(&heights, n, 1.0), &settings(20), &progress()).unwrap();
+        let bare = run(&GridInputs::new(&heights, n, 1.0), &settings(20, n), &progress()).unwrap();
         assert!(change(&heights, &bare.heights) > 0.0);
     }
 
@@ -446,5 +448,42 @@ mod tests {
         let out = run(&GridInputs::new(&heights, n, 1.0), &Droplet::default(), &progress()).unwrap();
         println!("200k droplets x 60 steps at 1024 x 1024: {:?}", start.elapsed());
         assert_eq!(out.heights.len(), n * n);
+    }
+
+    /// A mountainous terrain of `n` x `n` samples, 400 m of relief over about 2 km (4 m cells at 512).
+    fn mountains(n: usize) -> Vec<f32> {
+        (0..n * n)
+            .map(|k| {
+                let (x, y) = ((k % n) as f32 / n as f32, (k / n) as f32 / n as f32);
+                let mut h = 0.0;
+                let (mut amplitude, mut frequency) = (1.0, 2.0);
+                for octave in 0..6 {
+                    h += amplitude * ((frequency * 6.28 * x + octave as f32).sin() * (frequency * 6.28 * y * 1.3 + 2.0 * octave as f32).cos());
+                    amplitude *= 0.5;
+                    frequency *= 2.1;
+                }
+                h * 120.0
+            })
+            .collect()
+    }
+
+    /// Prints how much the default droplets change a mountain terrain: `cargo test --release droplet_calibration --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn droplet_calibration() {
+        let n = 512;
+        let terrain = mountains(n);
+        let (lo, hi) = terrain.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        eprintln!("terrain {lo:.0} .. {hi:.0} m");
+        for (name, p) in [("default 0.1", Droplet::default()), ("0.4", Droplet { density: 0.4, ..Default::default() }), ("1.5", Droplet { density: 1.5, ..Default::default() })] {
+            let inputs = GridInputs::new(&terrain, n, 3.9);
+            let r = run(&inputs, &p, &Default::default()).unwrap();
+            let mut change: Vec<f32> = r.heights.iter().zip(&terrain).map(|(a, b)| a - b).collect();
+            let sum: f64 = change.iter().map(|c| *c as f64).sum();
+            change.sort_by(|a, b| a.total_cmp(b));
+            let at = |f: f32| change[((change.len() - 1) as f32 * f) as usize];
+            eprintln!("{name}: change p0 {:.1} p1 {:.2} p50 {:.3} p99 {:.2} p100 {:.1} m, mean {:.4} m", at(0.0), at(0.01), at(0.5), at(0.99), at(1.0), sum / change.len() as f64);
+        }
     }
 }
