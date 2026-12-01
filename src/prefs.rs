@@ -151,7 +151,7 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 
 /// The slot being recorded: an action and which of its two slots.
 fn recording_id() -> egui::Id {
-    egui::Id::new("keybind being recorded")
+    egui::Id::unique("keybind being recorded")
 }
 
 /// Every action with its two slots, under group headings.

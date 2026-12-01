@@ -56,7 +56,6 @@ impl Default for StampParams {
 /// A shape traced onto the terrain grid: heights in metres above the shape's lowest point, and 1 where the shape is.
 #[derive(Debug)]
 pub struct Baked {
-    pub side: usize,
     pub height_m: Vec<f32>,
     pub cover: Vec<f32>,
 }
@@ -133,7 +132,7 @@ pub fn bake_uncached(p: &StampParams, base: &Path, side: usize, world_m: f32) ->
     }
     let factor = p.height_factor;
     height_m.iter_mut().for_each(|h| *h *= factor);
-    Ok(Baked { side, height_m, cover })
+    Ok(Baked { height_m, cover })
 }
 
 /// The last few bakes, so the preview does not trace the shape again for every edit elsewhere in the graph.

@@ -1075,7 +1075,7 @@ impl crate::App {
         // Drawn on its own layer so it covers whatever the workspace shows, and open under the selected tab so the tab
         // and its contents read as one piece.
         let content = ui.available_rect_before_wrap().shrink(1.0);
-        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("workspace outline"));
+        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::unique("workspace outline"));
         let stroke = egui::Stroke::new(2.0, self.workspace.color());
         let (gap_left, gap_right) = selected_span.unwrap_or((content.left(), content.left()));
         ui.ctx().layer_painter(layer).add(egui::Shape::line(
@@ -1493,10 +1493,9 @@ impl crate::App {
             // The ray-marched field, to the left of the software view.
             let show_field = self.mesh_ws.field_view && !map_view && !self.mesh_ws.show_uv;
             let mut view_rect = view_rect;
-            let mut field_rect = None;
             if show_field {
                 let halves = view_rect.width() / 2.0;
-                field_rect = Some(egui::Rect::from_min_size(view_rect.min, egui::vec2(halves, view_rect.height())));
+                let field_rect = egui::Rect::from_min_size(view_rect.min, egui::vec2(halves, view_rect.height()));
                 view_rect.min.x += halves;
                 let side = (halves.min(view_rect.height()) as u32 / 8 * 8).clamp(128, 640);
                 if self.mesh_ws.ray.is_none() {
@@ -1560,7 +1559,7 @@ impl crate::App {
                     ws.ray_tex = Some(ctx.load_texture("field view", surface.image(*size, &shading, self.pv.color), egui::TextureOptions::LINEAR));
                     ws.ray_look = Some(shading);
                 }
-                let fr = field_rect.unwrap();
+                let fr = field_rect;
                 match (&ws.ray_tex, &ws.ray_error) {
                     (_, Some(e)) => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, format!("Field view: {e}"), egui::FontId::proportional(12.0), crate::tone::FAILURE),
                     (Some(tex), None) => {

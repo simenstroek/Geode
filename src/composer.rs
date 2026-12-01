@@ -2228,7 +2228,7 @@ impl Composer {
                     } else {
                         let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
                         let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
-                        egui::Popup::menu(&mode_button).id(ui.id().with(("composer mode menu", &row.path))).show(|ui| {
+                        egui::Popup::menu(&mode_button).id(ui.scope_id().with(("composer mode menu", &row.path))).show(|ui| {
                             for (id, label) in MODES {
                                 let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
                                 if ui.add(item).clicked() {
@@ -2242,7 +2242,7 @@ impl Composer {
                     }
                     if let Some(brush) = &row.brush {
                         let shape_button = crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), None, true).on_hover_text(format!("Shape: {brush}. Click to change it."));
-                        egui::Popup::menu(&shape_button).id(ui.id().with(("composer shape menu", &row.path))).show(|ui| {
+                        egui::Popup::menu(&shape_button).id(ui.scope_id().with(("composer shape menu", &row.path))).show(|ui| {
                             for (id, label) in BRUSHES {
                                 let item = egui::Button::image_and_text(crate::icons::image(crate::icons::brush_icon(id), 16.0, ui.visuals().text_color()), label).selected(brush == id);
                                 if ui.add(item).clicked() {

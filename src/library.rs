@@ -411,7 +411,7 @@ impl Drawer {
             && let Some(pointer) = ctx.input(|i| i.pointer.interact_pos())
         {
             let name = item.path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            egui::Area::new(egui::Id::new("library drag")).order(egui::Order::Tooltip).fixed_pos(pointer + egui::vec2(14.0, 10.0)).interactable(false).show(&ctx, |ui| {
+            egui::Area::new(egui::Id::unique("library drag")).order(egui::Order::Tooltip).fixed_pos(pointer + egui::vec2(14.0, 10.0)).interactable(false).show(&ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(name));
             });
         }

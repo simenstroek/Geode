@@ -17,8 +17,6 @@ pub struct Heights {
     /// Row major (x fastest), in units.
     pub h: Vec<f32>,
     pub z: (f32, f32),
-    /// The height of the water in the node's units, when the heightmap says there is some.
-    pub water: Option<f32>,
     /// Paint layer weightmaps (0 to 1, `n` x `n`) travelling with the heights: extra layers of the same texture, after
     /// the height tiles (see `texels`). Names as in the sidecar's `layers`.
     pub maps: Vec<(String, Vec<f32>)>,
@@ -83,8 +81,8 @@ pub fn load(path: &Path, unit_cm: f32) -> Result<Heights, String> {
     let k = 1.0 / unit_cm;
     let h: Vec<f32> = img.as_raw().iter().map(|v| ((*v as f32 - 32768.0) * step_cm + centre_cm) * k).collect();
     let z = h.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-    let water = json["water_level_m"].as_f64().map(|w| w as f32 * 100.0 * k);
-    Ok(Heights { n, cell: size_m * 100.0 * k / (n - 1) as f32, h, z, water, maps: Vec::new() })
+    // The sidecar's water_level_m is not used here: the Mesh graph has no water.
+    Ok(Heights { n, cell: size_m * 100.0 * k / (n - 1) as f32, h, z, maps: Vec::new() })
 }
 
 /// The paint layers the Landscape tab wrote beside a heightmap: (name, weightmap file), from the sidecar's `layers`.

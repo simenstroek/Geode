@@ -405,20 +405,6 @@ pub fn pressed(input: &egui::InputState, action: Action) -> bool {
     !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.pressed(input, action))
 }
 
-/// Like `pressed`, and takes the key press so nothing else sees it.
-pub fn consume(input: &mut egui::InputState, action: Action) -> bool {
-    if capturing() {
-        return false;
-    }
-    let slots = ACTIVE.read().map(|keymap| keymap.get(action)).unwrap_or_default();
-    let mut fired = false;
-    for binding in slots.into_iter().flatten() {
-        let modifiers = egui::Modifiers { command: binding.ctrl, shift: binding.shift, ..Default::default() };
-        fired |= input.consume_key(modifiers, binding.key);
-    }
-    fired
-}
-
 /// A raw key press bound to `action` (never while a shortcut is being recorded).
 pub fn is_bound(action: Action, key: egui::Key, modifiers: &egui::Modifiers) -> bool {
     !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| b.key == key && b.modifiers_match(modifiers)))

@@ -416,26 +416,8 @@ fn migrate_erosion(graph: &mut Graph, settings: &mut Settings) {
 }
 
 /// The evaluator for the terrain graph with its Erosion nodes run (or their cached results used) and replaced by the
-/// maps they made: what the preview, the exports and the headless export all evaluate. Returns how each Erosion node's
-/// result stood.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn terrain_evaluator(
-    device: &eframe::wgpu::Device,
-    queue: &eframe::wgpu::Queue,
-    graph: &Graph,
-    s: &Settings,
-    maps: &crate::terrain_maps::TerrainMaps,
-    maps_key: u64,
-    base: &Path,
-    cache: &crate::landscape_terrain::ErosionCache,
-    run: &std::collections::BTreeSet<crate::graph::NodeId>,
-    progress: &Progress,
-) -> Result<(Evaluator, std::collections::HashMap<crate::graph::NodeId, crate::landscape_terrain::State>), String> {
-    let (ev, prepared) = terrain_parts(device, queue, graph, s, maps, maps_key, base, cache, run, progress)?;
-    Ok((ev, prepared.states))
-}
-
-/// `terrain_evaluator`, with the prepared graph and maps too (the layers are sampled from them).
+/// maps they made: what the preview, the exports and the headless export all evaluate. Also returns the prepared graph
+/// and maps (the layers are sampled from them), with how each Erosion node's result stood.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn terrain_parts(
     device: &eframe::wgpu::Device,
