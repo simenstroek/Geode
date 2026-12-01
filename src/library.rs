@@ -199,7 +199,8 @@ pub struct LibraryItem {
 struct Entry {
     path: PathBuf,
     name: String,
-    thumbnail: Option<PathBuf>,
+    /// The picture beside the file and when it was written (read once per scan, not every frame).
+    thumbnail: Option<(PathBuf, Option<SystemTime>)>,
 }
 
 /// What the drawer asks the app to do.
@@ -217,8 +218,12 @@ pub struct Drawer {
     pub open: bool,
     tab: Option<Kind>,
     filter: String,
-    listings: HashMap<Kind, (Instant, Vec<Entry>)>,
+    listings: HashMap<Kind, (Instant, std::sync::Arc<Vec<Entry>>)>,
+    /// Rescans running on a worker thread: the old listing shows until the new one arrives.
+    scanning: HashMap<Kind, std::sync::mpsc::Receiver<Vec<Entry>>>,
     textures: HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
+    /// Pictures being decoded on a worker thread, and the date of the file being decoded.
+    decoding: HashMap<PathBuf, (Option<SystemTime>, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
 }
 
 fn scan(kind: Kind) -> Vec<Entry> {
@@ -232,7 +237,8 @@ fn scan(kind: Kind) -> Vec<Entry> {
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
-                let thumbnail = Some(thumbnail_path(&path)).filter(|t| t.is_file());
+                let picture = thumbnail_path(&path);
+                let thumbnail = std::fs::metadata(&picture).ok().filter(|m| m.is_file()).map(|m| (picture, m.modified().ok()));
                 let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 out.push(Entry { path, name, thumbnail });
             }
@@ -242,10 +248,10 @@ fn scan(kind: Kind) -> Vec<Entry> {
     out
 }
 
-fn load_texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+fn decode(path: &Path) -> Option<egui::ColorImage> {
     let image = image::open(path).ok()?.to_rgba8();
     let size = [image.width() as usize, image.height() as usize];
-    Some(ctx.load_texture(path.to_string_lossy(), egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR))
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()))
 }
 
 impl Drawer {
@@ -257,20 +263,64 @@ impl Drawer {
         self.tab = Some(kind);
     }
 
-    fn entries(&mut self, kind: Kind) -> Vec<Entry> {
-        let stale = self.listings.get(&kind).is_none_or(|(at, _)| at.elapsed() > RESCAN);
-        if stale {
-            self.listings.insert(kind, (Instant::now(), scan(kind)));
+    /// The files of `kind`. The first listing is read at once; later rescans run on a worker thread.
+    fn entries(&mut self, ctx: &egui::Context, kind: Kind) -> std::sync::Arc<Vec<Entry>> {
+        if let Some(rx) = self.scanning.get(&kind) {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.listings.insert(kind, (Instant::now(), std::sync::Arc::new(found)));
+                    self.scanning.remove(&kind);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => _ = self.scanning.remove(&kind),
+            }
+        }
+        match self.listings.get(&kind) {
+            None => {
+                self.listings.insert(kind, (Instant::now(), std::sync::Arc::new(scan(kind))));
+            }
+            Some((at, _)) if at.elapsed() > RESCAN && !self.scanning.contains_key(&kind) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(scan(kind));
+                    ctx.request_repaint();
+                });
+                self.scanning.insert(kind, rx);
+            }
+            Some(_) => {}
         }
         self.listings[&kind].1.clone()
     }
 
-    fn texture(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureId> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let current = self.textures.get(path).is_some_and(|(m, _)| *m == modified);
-        if !current {
-            self.textures.insert(path.to_path_buf(), (modified, load_texture(ctx, path)));
+    /// The picture at `path` as written at `modified`, decoded on a worker thread the first time it is asked for.
+    fn texture(&mut self, ctx: &egui::Context, path: &Path, modified: Option<SystemTime>) -> Option<egui::TextureId> {
+        if let Some((m, texture)) = self.textures.get(path)
+            && *m == modified
+        {
+            return texture.as_ref().map(|t| t.id());
         }
+        match self.decoding.get(path) {
+            Some((m, rx)) if *m == modified => match rx.try_recv() {
+                Ok(image) => {
+                    let texture = image.map(|image| ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR));
+                    self.decoding.remove(path);
+                    self.textures.insert(path.to_path_buf(), (modified, texture));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => _ = self.decoding.remove(path),
+            },
+            _ => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (file, ctx) = (path.to_path_buf(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(decode(&file));
+                    ctx.request_repaint();
+                });
+                self.decoding.insert(path.to_path_buf(), (modified, rx));
+            }
+        }
+        // An older picture keeps showing while its replacement decodes.
         self.textures.get(path).and_then(|(_, t)| t.as_ref()).map(|t| t.id())
     }
 
@@ -313,19 +363,24 @@ impl Drawer {
                 return;
             }
             let filter = self.filter.to_lowercase();
-            let entries: Vec<Entry> = self.entries(tab).into_iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter)).collect();
+            let listing = self.entries(&ctx, tab);
+            let entries: Vec<&Entry> = listing.iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter)).collect();
             if entries.is_empty() {
                 ui.weak(format!("Nothing in {} yet. Files saved into this folder show up here with a picture of the view they were saved from.", tab.folder()));
                 return;
             }
             egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for entry in &entries {
+                    for entry in entries {
                         let (rect, response) = ui.allocate_exact_size(egui::vec2(124.0, 124.0), egui::Sense::click_and_drag());
+                        // Cards scrolled out of sight only take their place.
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
                         let hovered = response.hovered();
                         ui.painter().rect_filled(rect, 4.0, if hovered { egui::Color32::from_gray(48) } else { egui::Color32::from_gray(36) });
                         let picture = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(116.0, 90.0));
-                        match entry.thumbnail.as_ref().and_then(|t| self.texture(&ctx, t)) {
+                        match entry.thumbnail.as_ref().and_then(|(t, modified)| self.texture(&ctx, t, *modified)) {
                             Some(texture) => {
                                 let size = ctx.tex_manager().read().meta(texture).map_or(egui::vec2(1.0, 1.0), |m| egui::vec2(m.size[0] as f32, m.size[1] as f32));
                                 let fit = (picture.width() / size.x).min(picture.height() / size.y);

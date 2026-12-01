@@ -1680,9 +1680,11 @@ impl eframe::App for App {
         // The tab strip, with the menus on its left and the app-wide buttons on its right: its File and Edit menus
         // belong to the tab shown.
         {
-            let _p = profile::scope("tabs, toolbar, library");
+            let p = profile::scope("tabs, toolbar");
             self.workspace_tabs(ui);
             self.toolbar(ui);
+            drop(p);
+            let _p = profile::scope("library drawer");
             self.library_drawer(ui);
         }
         match self.workspace {
