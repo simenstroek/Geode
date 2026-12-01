@@ -78,6 +78,8 @@ use graph::{Graph, Tiling};
 use prefs::Prefs;
 use props::*;
 use view::{MAX_PARAMS, Uniforms};
+/// How many pipelines of earlier graphs are kept for undo and redo.
+const RECENT_PIPELINES: usize = 6;
 
 /// Primitive names, in the order `unit_prim` in raymarch.wgsl switches on.
 const PRIMS: [&str; 7] = ["Sphere", "Box", "Round box", "Torus", "Cylinder", "Capsule", "Octahedron"];
@@ -262,6 +264,8 @@ struct App {
     status: String,
     /// WGSL of the installed preview pipeline, and the graph parameters laid out for it.
     built: Option<(String, Vec<f32>)>,
+    /// Pipelines of recent graphs, put aside when another one was installed.
+    recent_pipelines: view::Recent<view::Gpu>,
     /// A pipeline being built on a worker thread, for this WGSL.
     compiling: Option<(String, std::sync::mpsc::Receiver<view::Gpu>)>,
     /// Pipeline key whose build panicked (a shader the driver or wgpu rejected); not retried until it changes.
@@ -376,6 +380,7 @@ impl App {
         let mut template_arg: Option<String> = None;
         let mut profile_arg = false;
         let (mut bench_arg, mut bench_busy, mut bench_warmup): (Option<(f64, std::path::PathBuf)>, bool, f64) = (None, false, 5.0);
+        let mut bench_flip: Option<f64> = None;
         while let Some(a) = args.next() {
             if a == "--mesh" {
                 mesh_arg = args.next().map(std::path::PathBuf::from);
@@ -431,6 +436,8 @@ impl App {
             } else if a == "--bench" {
                 let seconds = args.next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(10.0);
                 bench_arg = args.next().map(|p| (seconds, std::path::PathBuf::from(p)));
+            } else if a == "--bench-flip" {
+                bench_flip = args.next().and_then(|n| n.parse::<f64>().ok());
             } else if a == "--bench-busy" {
                 bench_busy = true;
             } else if a == "--bench-warmup" {
@@ -519,6 +526,7 @@ impl App {
             path,
             status,
             built: None,
+            recent_pipelines: view::Recent::new(RECENT_PIPELINES),
             compiling: None,
             failed_build: None,
             yaw: 0.6,
@@ -588,7 +596,11 @@ impl App {
             app.profiler_open = true;
             profile::set_enabled(true);
         }
-        app.bench = bench_arg.map(|(seconds, out)| profile::Bench::new(seconds, out, bench_busy, bench_warmup));
+        app.bench = bench_arg.map(|(seconds, out)| {
+            let mut bench = profile::Bench::new(seconds, out, bench_busy, bench_warmup);
+            bench.flip = bench_flip.map(std::time::Duration::from_secs_f64);
+            bench
+        });
         if let Some(kind) = library_tab {
             app.drawer.set_tab(kind);
         }
@@ -1292,6 +1304,16 @@ impl App {
         }
     }
 
+    /// Makes `gpu` the pipeline the views draw with, keeping the one it replaces for a later return to that graph.
+    fn install_pipeline(&mut self, key: String, gpu: view::Gpu) {
+        let old = self.rs.renderer.write().callback_resources.insert(gpu);
+        if let (Some(mut old), Some((old_key, _))) = (old, self.built.take()) {
+            old.release_target();
+            self.recent_pipelines.put(old_key, old);
+        }
+        self.built = Some((key, Vec::new()));
+    }
+
     /// The button bar of the tab shown, under the tab strip.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         match self.workspace {
@@ -1456,6 +1478,12 @@ impl eframe::App for App {
             // A bench run leaves nothing to save.
             self.close_ok = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.bench.as_mut().is_some_and(|b| b.should_flip()) {
+            self.editor.preview = match self.editor.preview {
+                Some(_) => None,
+                None => self.graph.nodes.keys().next().copied(),
+            };
         }
         let _frame_scope = profile::scope("frame: ui total");
         profile::window(ui.ctx(), &mut self.profiler_open);
@@ -1803,8 +1831,8 @@ impl eframe::App for App {
         if let Some((wgsl, rx)) = &self.compiling {
             match rx.try_recv() {
                 Ok(gpu) => {
-                    self.rs.renderer.write().callback_resources.insert(gpu);
-                    self.built = Some((wgsl.clone(), Vec::new()));
+                    let key = wgsl.clone();
+                    self.install_pipeline(key, gpu);
                     self.compiling = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -1826,7 +1854,10 @@ impl eframe::App for App {
             let key = format!("{}{}{}", if mask_on { "//mask\n" } else { "" }, if extras.mask_view { "//maskview\n" } else { "" }, c.wgsl);
             let built = self.built.as_ref().is_some_and(|b| b.0 == key);
             let queued = self.compiling.as_ref().is_some_and(|p| p.0 == key);
-            if !built && !queued && self.failed_build.as_ref() != Some(&key) {
+            if !built && let Some(gpu) = self.recent_pipelines.take(&key) {
+                profile::mark("pipeline: reused");
+                self.install_pipeline(key.clone(), gpu);
+            } else if !built && !queued && self.failed_build.as_ref() != Some(&key) {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (device, queue, format, wgsl) = (self.rs.device.clone(), self.rs.queue.clone(), self.rs.target_format, c.wgsl.clone());
                 std::thread::spawn(move || _ = tx.send(view::build(&device, &queue, format, &wgsl, mask_on, extras)));

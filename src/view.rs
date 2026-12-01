@@ -188,6 +188,11 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// Frees the render target of a pipeline that is put aside (see `Recent`); it is made again when drawn.
+    pub fn release_target(&mut self) {
+        self.target = None;
+    }
+
     /// Uploads uniforms and params. Both views do it (same data), so draw order doesn't matter.
     pub fn upload(&self, queue: &wgpu::Queue, u: &Uniforms, params: &[f32]) {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(u));
@@ -651,5 +656,58 @@ pub fn build(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFo
         mesh_gen: 0,
         target: None,
         timer: Timer::new(device, queue),
+    }
+}
+
+/// The last few things built for a key, newest last: a graph undone back to an earlier state finds its pipeline here
+/// instead of compiling it again (a big graph's pipeline can take the driver many seconds).
+pub struct Recent<T> {
+    items: Vec<(String, T)>,
+    limit: usize,
+}
+
+impl<T> Recent<T> {
+    pub fn new(limit: usize) -> Self {
+        Recent { items: Vec::new(), limit }
+    }
+
+    /// Takes the item kept for `key` out of the cache.
+    pub fn take(&mut self, key: &str) -> Option<T> {
+        let i = self.items.iter().position(|(k, _)| k == key)?;
+        Some(self.items.remove(i).1)
+    }
+
+    /// Keeps `item` for `key`, dropping the oldest when full.
+    pub fn put(&mut self, key: String, item: T) {
+        self.items.retain(|(k, _)| *k != key);
+        self.items.push((key, item));
+        if self.items.len() > self.limit {
+            self.items.remove(0);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::Recent;
+
+    #[test]
+    fn recent_keeps_the_newest_and_hands_each_item_out_once() {
+        let mut r = Recent::new(2);
+        r.put("a".into(), 1);
+        r.put("b".into(), 2);
+        r.put("c".into(), 3);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r.take("a"), None, "the oldest was dropped");
+        assert_eq!(r.take("b"), Some(2));
+        assert_eq!(r.take("b"), None, "taken items leave the cache");
+        r.put("c".into(), 4);
+        assert_eq!(r.len(), 1, "a key is kept once");
+        assert_eq!(r.take("c"), Some(4));
     }
 }

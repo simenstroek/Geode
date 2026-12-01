@@ -170,13 +170,28 @@ pub struct Bench {
     /// Ignore the first moments of start-up.
     pub warmup_until: Instant,
     started: bool,
+    /// `--bench-flip SECONDS`: the app switches the node preview on and off this often, so a run shows whether
+    /// returning to a graph reuses its pipeline.
+    pub flip: Option<Duration>,
+    last_flip: Option<Instant>,
 }
 
 impl Bench {
     pub fn new(seconds: f64, out: std::path::PathBuf, busy: bool, warmup: f64) -> Bench {
         let now = Instant::now();
         let warmup_until = now + Duration::from_secs_f64(warmup);
-        Bench { until: warmup_until + Duration::from_secs_f64(seconds), out, busy, warmup_until, started: false }
+        Bench { until: warmup_until + Duration::from_secs_f64(seconds), out, busy, warmup_until, started: false, flip: None, last_flip: None }
+    }
+
+    /// True when it is time to flip (see `flip`).
+    pub fn should_flip(&mut self) -> bool {
+        let (Some(every), true) = (self.flip, self.started) else { return false };
+        let now = Instant::now();
+        if self.last_flip.is_none_or(|t| now - t >= every) {
+            self.last_flip = Some(now);
+            return true;
+        }
+        false
     }
 
     /// Called once per frame. Returns true when the app should close.
