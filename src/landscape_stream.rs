@@ -37,7 +37,7 @@ pub struct StreamPower {
 
 impl Default for StreamPower {
     fn default() -> Self {
-        StreamPower { iterations: 40, uplift_m: 1.0, erodibility: 0.05, area_exp: 0.5, slope_exp: 1.0, diffusion: 2.0, reroute_interval: 1 }
+        StreamPower { iterations: 40, uplift_m: 1.0, erodibility: 0.2, area_exp: 0.5, slope_exp: 1.0, diffusion: 2.0, reroute_interval: 1 }
     }
 }
 
@@ -164,7 +164,8 @@ pub fn run(inputs: &GridInputs, p: &StreamPower, progress: &Progress) -> Result<
             let receiver_height = heights[receiver as usize];
             let excess = heights[cell] - receiver_height;
             if excess > 0.0 {
-                heights[cell] = receiver_height + implicit_excess(excess, tree.incision[cell], tree.distances[cell], slope_exp);
+                let lowered = receiver_height + implicit_excess(excess, tree.incision[cell], tree.distances[cell], slope_exp);
+                heights[cell] = lowered.min(heights[cell]);
             }
         }
         diffuse(&mut heights, &mut scratch, n, inputs.cell_m, p.diffusion, &mask);
@@ -386,15 +387,15 @@ mod tests {
     #[test]
     #[ignore = "calibration"]
     fn calibration() {
-        for (n, cell_m, relief) in [(256usize, 4.0f32, 300.0f32), (256, 1.0, 100.0), (256, 8.0, 800.0)] {
+        for (n, cell_m, relief, k) in [(256usize, 4.0f32, 300.0f32, 0.1f32), (256, 4.0, 300.0, 0.2), (1024, 1.0, 150.0, 0.2), (1024, 4.0, 400.0, 0.2), (1024, 2.0, 250.0, 0.2)] {
             let h = noise_terrain(n, relief);
-            let r = model(&GridInputs::new(&h, n, cell_m), &StreamPower::default());
+            let r = model(&GridInputs::new(&h, n, cell_m), &StreamPower { erodibility: k, ..Default::default() });
             let mut diff: Vec<f32> = r.heights.iter().zip(&h).map(|(a, b)| a - b).collect();
             diff.sort_by(f32::total_cmp);
             let pick = |q: f32| diff[((diff.len() - 1) as f32 * q) as usize];
             let (lo, hi) = (h.iter().cloned().fold(f32::MAX, f32::min), h.iter().cloned().fold(f32::MIN, f32::max));
             let (lo2, hi2) = (r.heights.iter().cloned().fold(f32::MAX, f32::min), r.heights.iter().cloned().fold(f32::MIN, f32::max));
-            println!("n {n} cell {cell_m} relief {relief}: range {lo:.0}..{hi:.0} -> {lo2:.0}..{hi2:.0}; change p1 {:.1} p10 {:.1} p50 {:.1} p90 {:.1} p99 {:.1}", pick(0.01), pick(0.1), pick(0.5), pick(0.9), pick(0.99));
+            println!("n {n} cell {cell_m} relief {relief} K {k}: range {lo:.0}..{hi:.0} -> {lo2:.0}..{hi2:.0}; change p1 {:.1} p10 {:.1} p50 {:.1} p90 {:.1} p99 {:.1}", pick(0.01), pick(0.1), pick(0.5), pick(0.9), pick(0.99));
         }
     }
 
