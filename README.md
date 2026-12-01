@@ -97,7 +97,7 @@ Options include `--amount`, `--amount-var`, `--tile`, `--size`, `--seed`, `--see
 noiser.exe --headless --mesh-graph file.meshgraph
 ```
 
-Add `--batch-dir SRC` (or `--batch-file`) to run the graph once per mesh file: a Load Mesh node whose path is `{batch}` reads that file, and `{name}` in an output node's name becomes the file's name.
+Add `--batch-dir SRC` (or `--batch-file`) to run the graph once per mesh file: a Load Mesh node whose path is `{batch}` reads that file, and `{name}` in an output node's name becomes the file's name. `--timings` puts the elapsed time on each log line, to see which stage is slow.
 
 ### Other startup flags
 
