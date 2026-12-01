@@ -6,7 +6,7 @@ use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
 use crate::composer_render::{Camera, pick};
 use crate::keymap::{Action as Key, pressed};
 use crate::sdf_file::{Assembly, Layer, Node, SdfFile};
-use crate::sdf_model::{GpuScene, LayerField, M3, V3, euler_matrix, file_scene, into_frame, layer_fields};
+use crate::sdf_model::{GpuScene, LayerField, M3, V3, euler_matrix, file_scene_marked, into_frame, layer_fields};
 use eframe::{egui, egui_wgpu, wgpu};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -185,6 +185,10 @@ fn mat_mul(a: &M3, b: &M3) -> M3 {
     out
 }
 
+fn transpose(m: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]))
+}
+
 fn apply(xf: &Xf, p: V3) -> V3 {
     let scaled = [p[0] * xf.s, p[1] * xf.s, p[2] * xf.s];
     let rotated = rotate(&xf.r, scaled);
@@ -279,6 +283,18 @@ struct Drag {
     start_scale: [f64; 3],
     geometry: GizmoGeometry,
     view: Camera,
+    /// The other selected nodes, which follow the dragged one.
+    others: Vec<Follower>,
+}
+
+/// A selected node that moves with the one being dragged, as it was when the drag began.
+#[derive(Clone, Debug)]
+struct Follower {
+    path: Vec<usize>,
+    rotation: V3,
+    scale: V3,
+    /// Its position in the view's world.
+    world: V3,
 }
 
 /// `Drag::axis` for dragging a control point's dot and its ring (the gizmo's own handles are 0 to 6).
@@ -292,8 +308,8 @@ const POINT_RING_MIN: f32 = 14.0;
 /// What the pointer is over among a spline's point handles.
 #[derive(Clone, Debug, PartialEq)]
 enum PointHit {
-    /// The dot of the selected point.
-    Move,
+    /// The dot of a selected point.
+    Move(Vec<usize>),
     /// The ring of the selected point.
     Size,
     /// Another point of the spline.
@@ -349,6 +365,8 @@ enum Answer {
 
 enum Action {
     Select(Vec<usize>),
+    /// Add to the selection, or take out of it.
+    Toggle(Vec<usize>),
     ToggleHidden(Vec<usize>),
     ToggleCollapsed(Vec<usize>),
     /// Move a node next to, into, or (onto a shape) together with another; `None` means the end of the top level.
@@ -389,7 +407,9 @@ pub struct Composer {
     /// Draw the shapes in the colours stored in the file.
     show_colors: bool,
     fields: Option<Arc<Vec<LayerField>>>,
-    scene_cache: Option<((u64, Option<Vec<usize>>, usize), Arc<GpuScene>)>,
+    /// Further selected nodes, in the order they were added; `selection` is the first one and holds the gizmo.
+    also: Vec<Vec<usize>>,
+    scene_cache: Option<((u64, Vec<Vec<usize>>, usize), Arc<GpuScene>)>,
     scene_serial: u64,
     frame_pending: bool,
     drag: Option<Drag>,
@@ -439,6 +459,7 @@ impl Default for Composer {
             snap: false,
             show_colors: true,
             fields: None,
+            also: Vec::new(),
             scene_cache: None,
             scene_serial: 0,
             frame_pending: true,
@@ -488,7 +509,7 @@ impl Composer {
         self.file = file;
         self.path = path;
         self.layer = 0;
-        self.selection = None;
+        self.select_only(None);
         self.collapsed.clear();
         self.undo.clear();
         self.redo.clear();
@@ -533,8 +554,36 @@ impl Composer {
     /// Selects a node if it exists.
     pub fn select(&mut self, path: Vec<usize>) {
         if node_at(self.shapes(), &path).is_some() {
-            self.selection = Some(path);
+            self.select_only(Some(path));
         }
+    }
+
+    /// Makes `path` the whole selection (or selects nothing).
+    fn select_only(&mut self, path: Option<Vec<usize>>) {
+        self.selection = path;
+        self.also.clear();
+    }
+
+    /// Adds a node to the selection, or takes it out when it is in already (Ctrl-click).
+    fn toggle_selected(&mut self, path: Vec<usize>) {
+        if self.selection.is_none() {
+            self.selection = Some(path);
+        } else if self.selection.as_ref() == Some(&path) {
+            self.selection = if self.also.is_empty() { None } else { Some(self.also.remove(0)) };
+        } else if let Some(at) = self.also.iter().position(|p| *p == path) {
+            self.also.remove(at);
+        } else {
+            self.also.push(path);
+        }
+    }
+
+    /// Every selected node that exists, the first (the one with the gizmo) first.
+    fn selected_paths(&self) -> Vec<Vec<usize>> {
+        self.selection.iter().chain(&self.also).filter(|p| node_at(self.shapes(), p).is_some()).cloned().collect()
+    }
+
+    fn is_selected(&self, path: &[usize]) -> bool {
+        self.selection.as_deref() == Some(path) || self.also.iter().any(|p| p == path)
     }
 
     /// The file name and an asterisk for unsaved changes, for the window title.
@@ -817,7 +866,7 @@ impl Composer {
         self.version += 1;
         self.fields = None;
         if self.selection.as_ref().is_some_and(|path| node_at(self.shapes(), path).is_none()) {
-            self.selection = None;
+            self.select_only(None);
         }
     }
 
@@ -842,7 +891,7 @@ impl Composer {
         list.insert(index, node);
         let mut path = parent;
         path.push(index);
-        self.selection = Some(path);
+        self.select_only(Some(path));
         self.touch();
     }
 
@@ -878,7 +927,7 @@ impl Composer {
         list.insert(index, point);
         let mut new_path = spline_path;
         new_path.push(index);
-        self.selection = Some(new_path);
+        self.select_only(Some(new_path));
         self.touch();
     }
 
@@ -888,6 +937,30 @@ impl Composer {
     }
 
     fn delete_selected(&mut self) {
+        let mut paths = self.selected_paths();
+        if paths.len() > 1 {
+            // Later paths first, so removing one leaves the paths still to remove where they were.
+            paths.sort_by(|a, b| b.cmp(a));
+            let mut kept_points = false;
+            for path in paths {
+                if self.is_last_points(&path) {
+                    kept_points = true;
+                    continue;
+                }
+                let (index, parent) = (path[path.len() - 1], path[..path.len() - 1].to_vec());
+                if let Some(list) = self.shapes_mut().and_then(|shapes| siblings_mut(shapes, &parent))
+                    && index < list.len()
+                {
+                    list.remove(index);
+                }
+            }
+            if kept_points {
+                self.status = "A spline keeps at least two points: some points were not deleted.".into();
+            }
+            self.select_only(None);
+            self.touch();
+            return;
+        }
         let Some(path) = self.selection.clone() else { return };
         if self.is_last_points(&path) {
             self.status = "A spline needs at least two points: delete the spline instead.".into();
@@ -905,14 +978,14 @@ impl Composer {
         let mut next = parent;
         if index > 0 {
             next.push(index - 1);
-            self.selection = Some(next);
+            self.select_only(Some(next));
         } else if remaining > 0 {
             next.push(0);
-            self.selection = Some(next);
+            self.select_only(Some(next));
         } else if next.is_empty() {
-            self.selection = None;
+            self.select_only(None);
         } else {
-            self.selection = Some(next);
+            self.select_only(Some(next));
         }
         self.touch();
     }
@@ -926,7 +999,7 @@ impl Composer {
         list.insert(index + 1, copy);
         let mut new_path = parent;
         new_path.push(index + 1);
-        self.selection = Some(new_path);
+        self.select_only(Some(new_path));
         self.touch();
     }
 
@@ -942,7 +1015,7 @@ impl Composer {
         list.swap(index, target);
         let mut new_path = parent;
         new_path.push(target);
-        self.selection = Some(new_path);
+        self.select_only(Some(new_path));
         self.touch();
     }
 
@@ -964,7 +1037,7 @@ impl Composer {
         let mut new_path = parent;
         new_path.push(index);
         new_path.push(0);
-        self.selection = Some(new_path);
+        self.select_only(Some(new_path));
         self.touch();
     }
 
@@ -1043,7 +1116,7 @@ impl Composer {
                 }
             }
         };
-        self.selection = Some(new_path);
+        self.select_only(Some(new_path));
         self.touch();
     }
 
@@ -1053,7 +1126,7 @@ impl Composer {
         let name = format!("Layer {}", self.file.layers.len() + 1);
         self.file.layers.push(new_layer(&name, assembly));
         self.layer = self.file.layers.len() - 1;
-        self.selection = None;
+        self.select_only(None);
         self.touch();
     }
 
@@ -1071,7 +1144,7 @@ impl Composer {
             }
         }
         self.layer = self.layer.min(self.file.layers.len() - 1);
-        self.selection = None;
+        self.select_only(None);
         self.touch();
     }
 
@@ -1086,14 +1159,14 @@ impl Composer {
 
     /// The shape tree flattened for the GPU, rebuilt when the document or the selection changed.
     fn scene(&mut self) -> Arc<GpuScene> {
-        let key = (self.version, self.selection.clone(), self.layer);
+        let key = (self.version, self.selected_paths(), self.layer);
         if let Some((cached, scene)) = &self.scene_cache
             && *cached == key
         {
             return scene.clone();
         }
         let fields = self.fields();
-        let scene = Arc::new(file_scene(&fields, self.selection.as_deref().map(|path| (self.layer, path))));
+        let scene = Arc::new(file_scene_marked(&fields, self.layer, &key.1));
         self.scene_serial += 1;
         self.scene_cache = Some((key, scene.clone()));
         scene
@@ -1114,6 +1187,104 @@ impl Composer {
         frame
     }
 
+    /// Where a node sits in the view's world.
+    fn world_of(&self, path: &[usize]) -> Option<V3> {
+        let node = node_at(self.shapes(), path)?;
+        if is_point(node) {
+            return self.point_world(path).map(|(at, _)| at);
+        }
+        Some(apply(&self.parent_frame(path), node.position))
+    }
+
+    /// The position in its own parent's frame that puts a node at `world`.
+    fn position_for_world(&self, path: &[usize], world: V3) -> Option<V3> {
+        let node = node_at(self.shapes(), path)?;
+        let into = |xf: &Xf, w: V3| into_frame(&xf.r, [0, 1, 2].map(|k| w[k] - xf.t[k])).map(|v| v / if xf.s.abs() < 1e-12 { 1.0 } else { xf.s });
+        if is_point(node) {
+            let (outer, t, r, s) = self.point_frame(path)?;
+            let in_parent = into(&outer, world);
+            let in_spline = into_frame(&r, [0, 1, 2].map(|k| in_parent[k] - t[k]));
+            return Some([0, 1, 2].map(|k| in_spline[k] / if s[k].abs() < 1e-12 { 1.0 } else { s[k] }));
+        }
+        Some(into(&self.parent_frame(path), world))
+    }
+
+    /// The selected nodes other than the one with the gizmo, as they are now; a node inside another selected node is
+    /// left out, as it moves with that one.
+    fn followers(&self) -> Vec<Follower> {
+        let all = self.selected_paths();
+        all.iter()
+            .skip(1)
+            .filter(|path| !all.iter().any(|other| other.len() < path.len() && path.starts_with(other)))
+            .filter_map(|path| {
+                let node = node_at(self.shapes(), path)?;
+                Some(Follower { path: path.clone(), rotation: node.rotation, scale: node.scale, world: self.world_of(path)? })
+            })
+            .collect()
+    }
+
+    /// Moves, turns and scales the followers of a drag the way the dragged node moved, turned and scaled, about the
+    /// place it started from, so the selection keeps its shape.
+    fn follow(&mut self, drag: &Drag) {
+        if drag.others.is_empty() {
+            return;
+        }
+        let Some(path) = self.selection.clone() else { return };
+        let Some(node) = node_at(self.shapes(), &path).cloned() else { return };
+        let Some(now) = self.world_of(&path) else { return };
+        let g = &drag.geometry;
+        let point_ring = drag.axis == POINT_SIZE;
+        // The turn in the world, and the stretch along the dragged node's axes as they were when the drag began.
+        let (turn, factors, axes) = if is_point(&node) {
+            let f = node.scale[0].abs() / drag.start_scale[0].abs().max(1e-9);
+            (IDENTITY, [f; 3], IDENTITY)
+        } else {
+            let p = g.parent.r;
+            let r0 = drag.start_rotation;
+            let r1 = euler_matrix(node.rotation);
+            let turn = mat_mul(&mat_mul(&p, &mat_mul(&r1, &transpose(&r0))), &transpose(&p));
+            let factors = [0, 1, 2].map(|k| node.scale[k].abs() / drag.start_scale[k].abs().max(1e-9));
+            let axes = [0, 1, 2].map(|k| rotate(&p, column(&r0, k)));
+            (turn, factors, [[axes[0][0], axes[1][0], axes[2][0]], [axes[0][1], axes[1][1], axes[2][1]], [axes[0][2], axes[1][2], axes[2][2]]])
+        };
+        let uniform = (factors[0] * factors[1] * factors[2]).cbrt();
+        for follower in &drag.others {
+            let Some(target) = node_at(self.shapes(), &follower.path) else { continue };
+            let follower_is_point = is_point(target);
+            let frame = self.parent_frame(&follower.path).r;
+            let position = if point_ring {
+                None
+            } else {
+                let offset = [0, 1, 2].map(|k| follower.world[k] - g.origin[k]);
+                let mut stretched = [0.0; 3];
+                for k in 0..3 {
+                    let axis = column(&axes, k);
+                    let along = dot(offset, axis) * factors[k];
+                    for i in 0..3 {
+                        stretched[i] += along * axis[i];
+                    }
+                }
+                let turned = rotate(&turn, stretched);
+                self.position_for_world(&follower.path, [0, 1, 2].map(|k| now[k] + turned[k]))
+            };
+            let assembly = self.assembly_index();
+            let Some(target) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &follower.path)) else { continue };
+            if let Some(position) = position {
+                target.position = position;
+            }
+            if follower_is_point {
+                let size = (follower.scale[0].abs() * uniform).max(0.001);
+                target.scale = [size; 3];
+            } else if !point_ring {
+                let start = euler_matrix(follower.rotation);
+                let local_turn = mat_mul(&mat_mul(&transpose(&frame), &turn), &frame);
+                target.rotation = euler_from_matrix(&mat_mul(&local_turn, &start));
+                target.scale = [0, 1, 2].map(|k| (follower.scale[k].abs() * factors[k]).max(0.001) * follower.scale[k].signum());
+            }
+        }
+        self.touch();
+    }
+
     /// The frame a control point's position is in: its spline's parent frame, then the spline's position, rotation
     /// and scale per axis (as `sdf_model::spline_rows` reads them).
     fn point_frame(&self, point_path: &[usize]) -> Option<(Xf, V3, M3, V3)> {
@@ -1131,50 +1302,59 @@ impl Composer {
         Some((apply(&outer, in_parent), 0.5 * point.scale[0].abs() * s[0].abs() * outer.s.abs()))
     }
 
-    /// The control points that show handles (those of the selected spline, or of the spline whose point is selected):
+    /// The control points that show handles (those of each selected spline, and of each spline with a selected point):
     /// each point's path, its place in the view and its ring's radius in pixels.
     fn point_handles(&self, size: egui::Vec2) -> Vec<(Vec<usize>, egui::Pos2, f32)> {
-        let Some(path) = &self.selection else { return Vec::new() };
-        let Some(node) = node_at(self.shapes(), path) else { return Vec::new() };
-        let spline_path = if node.kind == "spline" {
-            path.clone()
-        } else if is_point(node) {
-            path[..path.len() - 1].to_vec()
-        } else {
-            return Vec::new();
-        };
-        let Some(spline) = node_at(self.shapes(), &spline_path) else { return Vec::new() };
+        let mut splines: Vec<Vec<usize>> = Vec::new();
+        for path in self.selected_paths() {
+            let Some(node) = node_at(self.shapes(), &path) else { continue };
+            let spline_path = if node.kind == "spline" {
+                path.clone()
+            } else if is_point(node) {
+                path[..path.len() - 1].to_vec()
+            } else {
+                continue;
+            };
+            if !splines.contains(&spline_path) {
+                splines.push(spline_path);
+            }
+        }
         let mut out = Vec::new();
+        for spline_path in splines {
+            self.spline_handles(&spline_path, size, &mut out);
+        }
+        out
+    }
+
+    fn spline_handles(&self, spline_path: &[usize], size: egui::Vec2, out: &mut Vec<(Vec<usize>, egui::Pos2, f32)>) {
+        let Some(spline) = node_at(self.shapes(), spline_path) else { return };
         for (index, point) in spline.children().iter().enumerate() {
             if !is_point(point) || point.hidden {
                 continue;
             }
-            let mut point_path = spline_path.clone();
+            let mut point_path = spline_path.to_vec();
             point_path.push(index);
             let Some((world, radius)) = self.point_world(&point_path) else { continue };
             let Some(at) = self.camera.project(world, [size.x, size.y]) else { continue };
             let ring = (radius / self.camera.units_per_pixel(world, size.y)) as f32;
             out.push((point_path, egui::pos2(at[0], at[1]), ring.max(POINT_RING_MIN)));
         }
-        out
     }
 
     /// What the pointer is over among the point handles (`pointer` is relative to the view).
     fn hit_point(&self, handles: &[(Vec<usize>, egui::Pos2, f32)], pointer: egui::Vec2) -> Option<PointHit> {
         let p = egui::pos2(pointer.x, pointer.y);
-        let selected = self.selection.as_ref();
+        let primary = self.selection.as_ref();
         for (path, at, ring) in handles {
-            if Some(path) == selected {
-                let d = (p - *at).length();
-                if d < POINT_DOT_REACH {
-                    return Some(PointHit::Move);
-                }
-                if (d - ring).abs() < POINT_RING_REACH {
-                    return Some(PointHit::Size);
-                }
+            let d = (p - *at).length();
+            if self.is_selected(path) && d < POINT_DOT_REACH {
+                return Some(PointHit::Move(path.clone()));
+            }
+            if Some(path) == primary && (d - ring).abs() < POINT_RING_REACH {
+                return Some(PointHit::Size);
             }
         }
-        handles.iter().filter(|(path, ..)| Some(path) != selected).find(|(_, at, _)| (p - *at).length() < POINT_DOT_REACH).map(|(path, ..)| PointHit::Select(path.clone()))
+        handles.iter().find(|(_, at, _)| (p - *at).length() < POINT_DOT_REACH).map(|(path, ..)| PointHit::Select(path.clone()))
     }
 
     fn draw_points(&self, painter: &egui::Painter, rect: egui::Rect, handles: &[(Vec<usize>, egui::Pos2, f32)], lit: Option<&PointHit>) {
@@ -1182,10 +1362,13 @@ impl Composer {
         let outline = egui::Stroke::new(1.0, egui::Color32::from_gray(20));
         for (path, at, ring) in handles {
             let at = *at + offset;
+            let dot_lit = lit == Some(&PointHit::Move(path.clone()));
             if self.selection.as_ref() == Some(path) {
                 let ring_lit = lit == Some(&PointHit::Size);
                 painter.circle_stroke(at, *ring, egui::Stroke::new(if ring_lit { 3.0 } else { 1.8 }, egui::Color32::WHITE));
-                painter.circle(at, if lit == Some(&PointHit::Move) { 7.0 } else { 5.5 }, egui::Color32::WHITE, outline);
+                painter.circle(at, if dot_lit { 7.0 } else { 5.5 }, egui::Color32::WHITE, outline);
+            } else if self.is_selected(path) {
+                painter.circle(at, if dot_lit { 6.5 } else { 5.0 }, egui::Color32::WHITE, outline);
             } else {
                 let hovered = lit == Some(&PointHit::Select(path.clone()));
                 painter.circle(at, 4.0, if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(190) }, outline);
@@ -1243,6 +1426,130 @@ impl Composer {
     }
 }
 
+// ---- editing several nodes at once ------------------------------------------------------------------------------------
+
+/// While the inspector shows several nodes: the settings they all have, those whose values differ between them, and
+/// those changed this frame. A setting is named by a key: "name", "color", "position.0" to "scale.2", or a
+/// parameter's key in the file.
+#[derive(Default)]
+struct SharedEdit {
+    active: bool,
+    common: HashSet<String>,
+    mixed: HashSet<String>,
+    touched: Vec<String>,
+}
+
+thread_local! {
+    static SHARED: std::cell::RefCell<SharedEdit> = std::cell::RefCell::new(SharedEdit::default());
+    /// The next row label shows a setting whose values differ.
+    static LABEL_MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the inspector shows a setting: always for one node, and for several only when they all have it.
+fn shows(key: &str) -> bool {
+    SHARED.with(|s| {
+        let s = s.borrow();
+        !s.active || s.common.contains(key)
+    })
+}
+
+fn is_mixed(key: &str) -> bool {
+    SHARED.with(|s| s.borrow().mixed.contains(key))
+}
+
+/// Records that a setting was changed, so it is copied to every selected node.
+fn touched(key: &str) {
+    SHARED.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.active && !s.touched.iter().any(|k| k == key) {
+            s.touched.push(key.to_string());
+        }
+    });
+}
+
+fn touched_vec3(key: &str) {
+    for k in 0..3 {
+        touched(&format!("{key}.{k}"));
+    }
+}
+
+/// Draws the next row label as a setting whose values differ when `mixed`.
+fn mark(mixed: bool) {
+    LABEL_MIXED.with(|c| c.set(mixed));
+}
+
+/// The settings a node has, by key (see `SharedEdit`).
+// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
+#[allow(dead_code)]
+fn setting_keys(node: &Node) -> Vec<String> {
+    let mut keys = vec!["name".to_string()];
+    for prefix in ["position", "rotation", "scale"] {
+        keys.extend((0..3).map(|k| format!("{prefix}.{k}")));
+    }
+    if matches!(node.kind.as_str(), "shape" | "spline") {
+        keys.push("color".into());
+    }
+    keys.extend(node.params.keys().cloned());
+    keys
+}
+
+// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
+#[allow(dead_code)]
+fn setting_value(node: &Node, key: &str) -> Option<Value> {
+    let component = |prefix: &str, v: &V3| key.strip_prefix(prefix).and_then(|k| k.parse::<usize>().ok()).and_then(|k| v.get(k).copied());
+    match key {
+        "name" => Some(Value::from(node.name.clone())),
+        "color" => Some(Value::from(node.color.to_vec())),
+        _ => {
+            if let Some(v) = component("position.", &node.position).or_else(|| component("rotation.", &node.rotation)) {
+                Some(Value::from(v))
+            } else if let Some(v) = component("scale.", &node.scale) {
+                Some(Value::from(v.abs()))
+            } else {
+                node.params.get(key).cloned()
+            }
+        }
+    }
+}
+
+/// Copies one setting from `from` into `to` (a scale keeps `to`'s flip).
+// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
+#[allow(dead_code)]
+fn copy_setting(from: &Node, to: &mut Node, key: &str) {
+    let component = |prefix: &str| key.strip_prefix(prefix).and_then(|k| k.parse::<usize>().ok()).filter(|k| *k < 3);
+    match key {
+        "name" => to.name = from.name.clone(),
+        "color" => to.color = from.color,
+        _ => {
+            if let Some(k) = component("position.") {
+                to.position[k] = from.position[k];
+            } else if let Some(k) = component("rotation.") {
+                to.rotation[k] = from.rotation[k];
+            } else if let Some(k) = component("scale.") {
+                to.scale[k] = from.scale[k].abs() * if to.scale[k] < 0.0 { -1.0 } else { 1.0 };
+            } else if let Some(value) = from.params.get(key)
+                && to.params.contains_key(key)
+            {
+                to.params.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+}
+
+/// The settings every node in `nodes` has, and those of them whose values differ.
+// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
+#[allow(dead_code)]
+fn shared_settings(nodes: &[&Node]) -> (HashSet<String>, HashSet<String>) {
+    let Some((first, rest)) = nodes.split_first() else { return Default::default() };
+    let mut common: HashSet<String> = setting_keys(first).into_iter().collect();
+    for node in rest {
+        let keys: HashSet<String> = setting_keys(node).into_iter().collect();
+        common.retain(|k| keys.contains(k));
+    }
+    let mixed = common.iter().filter(|key| rest.iter().any(|node| setting_value(node, key) != setting_value(first, key))).cloned().collect();
+    (common, mixed)
+}
+
 // ---- widgets --------------------------------------------------------------------------------------------------------
 
 /// Width of the label column, so every field starts at the same x whatever its label says.
@@ -1261,9 +1568,14 @@ fn row_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// `row_label` centred on a line `height` tall (icon buttons are taller than fields).
 fn row_label_sized(ui: &mut egui::Ui, text: &str, height: f32) -> egui::Response {
+    let mixed = LABEL_MIXED.with(|c| c.replace(false));
     ui.allocate_ui_with_layout(egui::vec2(LABEL_WIDTH, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(LABEL_WIDTH);
-        ui.add(egui::Label::new(text).truncate())
+        if mixed {
+            ui.add(egui::Label::new(egui::RichText::new(text).color(crate::tone::WARNING)).truncate()).on_hover_text("The selected nodes differ here: a change sets them all to the same value.")
+        } else {
+            ui.add(egui::Label::new(text).truncate())
+        }
     })
     .inner
 }
@@ -1339,25 +1651,62 @@ fn vec3_reset(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64, 
     })
 }
 
+/// `vec3_reset` for the components of a setting (`key.0` to `key.2`): a component whose values differ between the
+/// selected nodes is drawn in yellow. Returns which components were edited, and whether reset was clicked.
+fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], speed: f64, reset: Option<(bool, &str)>) -> ([bool; 3], bool) {
+    let mixed = [0, 1, 2].map(|k| is_mixed(&format!("{key}.{k}")));
+    mark(mixed.iter().any(|m| *m));
+    let height = ui.spacing().interact_size.y;
+    field_row(ui, label, reset, |ui, name, width| {
+        let each = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+        let mut changed = [false; 3];
+        for (k, component) in value.iter_mut().enumerate() {
+            changed[k] = ui
+                .scope(|ui| {
+                    if mixed[k] {
+                        ui.visuals_mut().override_text_color = Some(crate::tone::WARNING);
+                    }
+                    ui.add_sized([each, height], egui::DragValue::new(component).speed(speed)).labelled_by(name).changed()
+                })
+                .inner;
+        }
+        changed
+    })
+}
+
 fn param_number(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str, default: f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> bool {
+    if !shows(key) {
+        return false;
+    }
+    mark(is_mixed(key));
     let mut value = node.number(key).unwrap_or(default);
     if number(ui, label, &mut value, speed, range) {
         node.set(key, Value::from(value));
+        touched(key);
         return true;
     }
     false
 }
 
 fn param_flag(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str) -> bool {
+    if !shows(key) {
+        return false;
+    }
     let mut value = node.flag(key).unwrap_or(false);
-    if ui.checkbox(&mut value, label).changed() {
+    let text = if is_mixed(key) { egui::RichText::new(label).color(crate::tone::WARNING) } else { egui::RichText::new(label) };
+    if ui.checkbox(&mut value, text).changed() {
         node.set(key, Value::from(value));
+        touched(key);
         return true;
     }
     false
 }
 
 fn param_choice(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str, options: &[(&str, &str)]) -> bool {
+    if !shows(key) {
+        return false;
+    }
+    mark(is_mixed(key));
     let current = node.text(key).unwrap_or(options[0].0).to_string();
     let shown = options.iter().find(|(id, _)| *id == current).map_or(current.as_str(), |(_, name)| name);
     let mut chosen = current.clone();
@@ -1370,6 +1719,7 @@ fn param_choice(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str, opti
     });
     if chosen != current {
         node.set(key, Value::from(chosen));
+        touched(key);
         return true;
     }
     false
@@ -1420,20 +1770,26 @@ fn flip_row(ui: &mut egui::Ui, mirrored: bool) -> Option<usize> {
 /// signs are a flip (see `flip_node`), which editing and resetting the scale keep. `uniform` shows one scale field.
 fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale: &mut V3, uniform: bool) -> bool {
     let mut edited = false;
-    let (changed, reset) = vec3_reset(ui, "Position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")));
-    edited |= changed;
+    let (changed, reset) = vec3_keyed(ui, "Position", "position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")));
+    for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+        touched(&format!("position.{k}"));
+        edited = true;
+    }
     if reset {
         *position = [0.0; 3];
+        touched_vec3("position");
         edited = true;
     }
     let mut degrees = rotation.map(f64::to_degrees);
-    let (changed, reset) = vec3_reset(ui, "Rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")));
-    if changed {
-        *rotation = degrees.map(f64::to_radians);
+    let (changed, reset) = vec3_keyed(ui, "Rotation", "rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")));
+    for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+        rotation[k] = degrees[k].to_radians();
+        touched(&format!("rotation.{k}"));
         edited = true;
     }
     if reset {
         *rotation = [0.0; 3];
+        touched_vec3("rotation");
         edited = true;
     }
     let flips = signs(*scale);
@@ -1442,18 +1798,21 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     let tip = if is_mirrored(*scale) { "Reset scale to 1, 1, 1 (the flip stays)" } else { "Reset scale to 1, 1, 1" };
     let (changed, reset) = if uniform {
         let mut single = size[0];
-        let result = number_reset(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)));
+        mark((0..3).any(|k| is_mixed(&format!("scale.{k}"))));
+        let (changed, reset) = number_reset(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)));
         size = [single; 3];
-        result
+        ([changed; 3], reset)
     } else {
-        vec3_reset(ui, "Scale", &mut size, 0.01, Some((!unit, tip)))
+        vec3_keyed(ui, "Scale", "scale", &mut size, 0.01, Some((!unit, tip)))
     };
-    if changed {
-        *scale = [0, 1, 2].map(|k| size[k].abs().max(0.001) * flips[k]);
+    for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+        scale[k] = size[k].abs().max(0.001) * flips[k];
+        touched(&format!("scale.{k}"));
         edited = true;
     }
     if reset {
         *scale = flips;
+        touched_vec3("scale");
         edited = true;
     }
     edited
@@ -1507,7 +1866,7 @@ impl Composer {
         };
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else {
-            self.selection = None;
+            self.select_only(None);
             return;
         };
         let mut edited = false;
@@ -1701,7 +2060,7 @@ impl Composer {
             egui::ComboBox::from_id_salt("composer layer").selected_text(names.get(self.layer).cloned().unwrap_or_default()).show_ui(ui, |ui| {
                 for (i, name) in names.iter().enumerate() {
                     if ui.selectable_value(&mut self.layer, i, name).clicked() {
-                        self.selection = None;
+                        self.select_only(None);
                         self.fields = None;
                         self.version += 1;
                         self.frame_pending = true;
@@ -1833,7 +2192,7 @@ impl Composer {
                             }
                         });
                     }
-                    let selected = self.selection.as_ref() == Some(&row.path);
+                    let selected = self.is_selected(&row.path);
                     let text = format!("{}{}", row.label, if row.supported { "" } else { " (not supported)" });
                     let mut label = egui::RichText::new(text);
                     if row.hidden || !row.supported {
@@ -1841,7 +2200,9 @@ impl Composer {
                     }
                     let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
                     if response.clicked() {
-                        actions.push(Action::Select(row.path.clone()));
+                        // Ctrl or Shift adds the row to the selection (or takes it out).
+                        let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                        actions.push(if adding { Action::Toggle(row.path.clone()) } else { Action::Select(row.path.clone()) });
                     }
                     if response.drag_started() {
                         response.dnd_set_drag_payload(row.path.clone());
@@ -1874,7 +2235,8 @@ impl Composer {
         for action in actions {
             match action {
                 Action::Drop { from, onto, zone } => self.move_node(&from, onto.as_deref(), zone),
-                Action::Select(path) => self.selection = Some(path),
+                Action::Select(path) => self.select_only(Some(path)),
+                Action::Toggle(path) => self.toggle_selected(path),
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
                     if let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) {
@@ -2013,27 +2375,37 @@ impl Composer {
         let press = ui.input(|i| i.pointer.press_origin());
         let grabbed_point = match press {
             Some(at) if response.drag_started_by(egui::PointerButton::Primary) => match self.hit_point(&handles, at - rect.min) {
-                Some(PointHit::Move) => Some((POINT_MOVE, at)),
-                Some(PointHit::Size) => Some((POINT_SIZE, at)),
+                Some(PointHit::Move(path)) => Some((POINT_MOVE, at, path)),
+                Some(PointHit::Size) => self.selection.clone().map(|path| (POINT_SIZE, at, path)),
                 _ => None,
             },
             _ => None,
         };
-        if let Some((axis, start)) = grabbed_point
-            && let Some(path) = self.selection.clone()
-            && let Some((origin, _)) = self.point_world(&path)
-            && let Some(node) = node_at(self.shapes(), &path)
-        {
-            self.drag = Some(Drag {
-                axis,
-                tool: self.tool,
-                start_pointer: start - rect.min.to_vec2(),
-                start_position: node.position,
-                start_rotation: IDENTITY,
-                start_scale: node.scale,
-                geometry: GizmoGeometry { origin, axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
-                view: self.camera,
-            });
+        if let Some((axis, start, path)) = grabbed_point {
+            // The point grabbed leads; the rest of the selection follows it.
+            if self.selection.as_ref() != Some(&path)
+                && let Some(primary) = self.selection.replace(path.clone())
+            {
+                self.also.retain(|p| *p != path);
+                self.also.insert(0, primary);
+            }
+            if let Some((origin, _)) = self.point_world(&path)
+                && let Some(node) = node_at(self.shapes(), &path)
+            {
+                let (position, scale) = (node.position, node.scale);
+                let others = self.followers();
+                self.drag = Some(Drag {
+                    axis,
+                    tool: self.tool,
+                    start_pointer: start - rect.min.to_vec2(),
+                    start_position: position,
+                    start_rotation: IDENTITY,
+                    start_scale: scale,
+                    geometry: GizmoGeometry { origin, axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
+                    view: self.camera,
+                    others,
+                });
+            }
         }
         let grabbed = match (geometry, press) {
             (Some(g), Some(at)) if response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
@@ -2048,15 +2420,18 @@ impl Composer {
             && let Some(path) = &self.selection
             && let Some(node) = node_at(self.shapes(), path)
         {
+            let (position, rotation, scale) = (node.position, euler_matrix(node.rotation), node.scale);
+            let others = self.followers();
             self.drag = Some(Drag {
                 axis,
                 tool: self.tool,
                 start_pointer: start - rect.min.to_vec2(),
-                start_position: node.position,
-                start_rotation: euler_matrix(node.rotation),
-                start_scale: node.scale,
+                start_position: position,
+                start_rotation: rotation,
+                start_scale: scale,
                 geometry: g,
                 view: self.camera,
+                others,
             });
         }
         if let Some(drag) = self.drag.clone() {
@@ -2088,10 +2463,12 @@ impl Composer {
         if response.double_clicked() {
             self.frame_pending = true;
         }
+        // Ctrl-click adds to the selection or takes out of it (Shift-drag pans, so Shift is not used here).
+        let adding = ui.input(|i| i.modifiers.command);
         if response.clicked_by(egui::PointerButton::Primary)
             && let Some(PointHit::Select(path)) = &hovered_point
         {
-            self.selection = Some(path.clone());
+            if adding { self.toggle_selected(path.clone()) } else { self.select_only(Some(path.clone())) }
         } else if response.clicked_by(egui::PointerButton::Primary)
             && hovered_axis.is_none()
             && hovered_point.is_none()
@@ -2101,11 +2478,14 @@ impl Composer {
             let ndc = [2.0 * local.x as f64 / size.x as f64 - 1.0, 1.0 - 2.0 * local.y as f64 / size.y as f64];
             let fields = self.fields();
             match pick(&fields, &self.camera, ndc, size.x as f64 / size.y as f64) {
+                // A selection spans one layer: a node of another layer starts a new one.
+                Some((layer, path)) if adding && layer == self.layer => self.toggle_selected(path),
                 Some((layer, path)) => {
                     self.layer = layer.min(self.file.layers.len().saturating_sub(1));
-                    self.selection = Some(path);
+                    self.select_only(Some(path));
                 }
-                None => self.selection = None,
+                None if adding => {}
+                None => self.select_only(None),
             }
         }
 
@@ -2150,7 +2530,7 @@ impl Composer {
         }
         if !capturing {
             let lit = match active {
-                Some(POINT_MOVE) => Some(PointHit::Move),
+                Some(POINT_MOVE) => self.selection.clone().map(PointHit::Move),
                 Some(POINT_SIZE) => Some(PointHit::Size),
                 _ => hovered_point.clone(),
             };
@@ -2298,8 +2678,13 @@ impl Composer {
     fn apply_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
         if drag.axis == POINT_MOVE || drag.axis == POINT_SIZE {
             self.apply_point_drag(drag, pointer, size);
-            return;
+        } else {
+            self.apply_gizmo_drag(drag, pointer, size);
         }
+        self.follow(drag);
+    }
+
+    fn apply_gizmo_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
         let g = &drag.geometry;
         let view = [size.x, size.y];
         let origin = self.camera.project(g.origin, view).map(|p| egui::pos2(p[0], p[1]));
@@ -2780,7 +3165,7 @@ mod tests {
             start_rotation: IDENTITY,
             start_scale: [1.0; 3],
             geometry: g,
-            view: c.camera,
+            view: c.camera, others: Vec::new(),
         };
         // Dragging by half the handle's length on screen moves half of its world length.
         let pointer = egui::pos2(start[0], start[1]) + handle * 0.5;
@@ -2807,7 +3192,7 @@ mod tests {
             start_rotation: IDENTITY,
             start_scale: [1.0; 3],
             geometry: g,
-            view: c.camera,
+            view: c.camera, others: Vec::new(),
         };
         // A quarter turn around the centre of the gizmo on screen.
         c.apply_drag(&drag, center + egui::vec2(0.0, 100.0), size);

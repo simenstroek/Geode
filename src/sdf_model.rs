@@ -989,7 +989,8 @@ fn row_vec4(row: V3, offset: f64) -> [f32; 4] {
 
 struct Flattener<'a> {
     scene: GpuScene,
-    selected: Option<&'a [usize]>,
+    /// The marked tree paths (a spline is also marked through one of its points).
+    selected: &'a [Vec<usize>],
     added: Vec<(V3, f64)>,
     everything: Vec<(V3, f64)>,
 }
@@ -999,7 +1000,7 @@ impl Flattener<'_> {
         let mut emitted_any = false;
         for (index, item) in items.iter().enumerate() {
             path.push(index);
-            let selected_here = inside_selected || self.selected.is_some_and(|s| s == path.as_slice());
+            let selected_here = inside_selected || self.selected.iter().any(|s| s == path.as_slice());
             let before = self.scene.ops.len();
             let placement = match item {
                 Item::Skipped => None,
@@ -1009,7 +1010,7 @@ impl Flattener<'_> {
                 }
                 Item::Spline(spline) => {
                     // Selecting one of its control points marks the spline too.
-                    let marked = selected_here || self.selected.is_some_and(|s| s.starts_with(path.as_slice()));
+                    let marked = selected_here || self.selected.iter().any(|s| s.starts_with(path.as_slice()));
                     self.emit_spline(spline, down, up, marked);
                     Some(&spline.placement)
                 }
@@ -1177,13 +1178,21 @@ fn down_apply(down: &Down, p: V3) -> V3 {
 /// Every visible layer of a file as one scene, each with its placement and the layers combined by union. The shapes
 /// under `selected` (a layer index and a tree path) are marked.
 pub fn file_scene(fields: &[LayerField], selected: Option<(usize, &[usize])>) -> GpuScene {
-    let mut flattener = Flattener { scene: GpuScene::default(), selected: None, added: Vec::new(), everything: Vec::new() };
+    match selected {
+        Some((layer, path)) => file_scene_marked(fields, layer, &[path.to_vec()]),
+        None => file_scene_marked(fields, usize::MAX, &[]),
+    }
+}
+
+/// `file_scene` with every node at `paths` (tree paths in layer `layer`) marked.
+pub fn file_scene_marked(fields: &[LayerField], layer: usize, paths: &[Vec<usize>]) -> GpuScene {
+    let mut flattener = Flattener { scene: GpuScene::default(), selected: &[], added: Vec::new(), everything: Vec::new() };
     let mut any = false;
     for (index, field) in fields.iter().enumerate() {
         if field.hidden {
             continue;
         }
-        flattener.selected = selected.filter(|(layer, _)| *layer == index).map(|(_, path)| path);
+        flattener.selected = if index == layer { paths } else { &[] };
         // Entering the layer: `p_local = (Rᵀ (p − position)) ⊘ scale`, and back out: `p = position + R · (scale ⊙ p_local)`.
         let rt = transpose(&field.rotation);
         let mut m = [[0.0; 3]; 3];
@@ -1242,7 +1251,8 @@ impl LayerField {
     /// applied: the scene is in the assembly's frame.
     pub fn gpu_scene(&self, selected: Option<&[usize]>) -> GpuScene {
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let mut flattener = Flattener { scene: GpuScene::default(), selected, added: Vec::new(), everything: Vec::new() };
+        let marked: Vec<Vec<usize>> = selected.map(|p| p.to_vec()).into_iter().collect();
+        let mut flattener = Flattener { scene: GpuScene::default(), selected: &marked, added: Vec::new(), everything: Vec::new() };
         flattener.emit(&self.items, Down { m: identity, c: [0.0; 3] }, Up { t: [0.0; 3], r: identity, s: 1.0 }, &mut Vec::new(), false);
         let spheres = if flattener.added.is_empty() { &flattener.everything } else { &flattener.added };
         let mut bounds: Option<(V3, V3)> = None;
