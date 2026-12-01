@@ -345,6 +345,10 @@ pub struct Composer {
     last_view: egui::Rect,
     /// The picture is rendered at this fraction of the viewport's pixels (1, 0.5 or 0.25).
     render_scale: f32,
+    /// Halve the viewport's resolution while a drag changes it (Preferences > Performance).
+    pub fast_drag: bool,
+    /// What the viewport drew last frame (see `view::drag_scale`).
+    last_look: u64,
     /// The most steps a ray of the viewport may take.
     max_steps: u32,
     /// The viewport's material and lighting (the app's, shared with the other tabs), as of this frame.
@@ -388,6 +392,8 @@ impl Default for Composer {
             export_job: None,
             last_view: egui::Rect::NOTHING,
             render_scale: 1.0,
+            fast_drag: true,
+            last_look: 0,
             max_steps: DEFAULT_STEPS,
             shading: crate::Shading::default(),
             reference: None,
@@ -1759,7 +1765,14 @@ impl Composer {
             let aspect = size.x / size.y.max(1.0);
             let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_steps(self.max_steps).with_shading(self.shading);
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
-            let scale = ctx.pixels_per_point() * self.render_scale;
+            let look = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                bytemuck::bytes_of(&uniforms).hash(&mut h);
+                self.scene_serial.hash(&mut h);
+                h.finish()
+            };
+            let scale = ctx.pixels_per_point() * crate::view::drag_scale(&ctx, self.render_scale, self.fast_drag, look, &mut self.last_look);
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
             painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference }));
         } else {

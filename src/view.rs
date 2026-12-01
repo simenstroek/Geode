@@ -659,6 +659,28 @@ pub fn build(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFo
     }
 }
 
+/// What the 3D view draws from, as one number: a change between frames means the picture changes.
+pub fn look_hash(u: &Uniforms, params: &[f32]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytemuck::bytes_of(u).hash(&mut h);
+    bytemuck::cast_slice::<f32, u8>(params).hash(&mut h);
+    h.finish()
+}
+
+/// The resolution factor to draw with: half of `scale` while the pointer is held and the picture changed since the
+/// last frame. Asks for a frame shortly after, so the view sharpens when the movement stops.
+pub fn drag_scale(ctx: &eframe::egui::Context, scale: f32, enabled: bool, look: u64, last_look: &mut u64) -> f32 {
+    let changed = std::mem::replace(last_look, look) != look;
+    let held = ctx.input(|i| i.pointer.any_down());
+    if enabled && held && changed && !crate::library::capturing() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        scale * 0.5
+    } else {
+        scale
+    }
+}
+
 /// The last few things built for a key, newest last: a graph undone back to an earlier state finds its pipeline here
 /// instead of compiling it again (a big graph's pipeline can take the driver many seconds).
 pub struct Recent<T> {
@@ -709,5 +731,33 @@ mod recent_tests {
         r.put("c".into(), 4);
         assert_eq!(r.len(), 1, "a key is kept once");
         assert_eq!(r.take("c"), Some(4));
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::drag_scale;
+    use eframe::egui;
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, look: u64, last: &mut u64, enabled: bool) -> f32 {
+        let mut scale = 0.0;
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| scale = drag_scale(ui.ctx(), 1.0, enabled, look, last));
+        output.textures_delta.clear();
+        scale
+    }
+
+    #[test]
+    fn the_view_draws_at_half_resolution_only_while_a_drag_changes_it() {
+        let ctx = egui::Context::default();
+        let pos = egui::pos2(10.0, 10.0);
+        let press = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }];
+        let release = vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }];
+        let mut last = 0;
+        assert_eq!(frame(&ctx, Vec::new(), 1, &mut last, true), 1.0, "a change without a held button");
+        assert_eq!(frame(&ctx, press, 2, &mut last, true), 0.5, "held and changing");
+        assert_eq!(frame(&ctx, Vec::new(), 2, &mut last, true), 1.0, "held but still: sharp again");
+        assert_eq!(frame(&ctx, Vec::new(), 3, &mut last, false), 1.0, "turned off in the preferences");
+        assert_eq!(frame(&ctx, release, 4, &mut last, true), 1.0, "let go");
     }
 }

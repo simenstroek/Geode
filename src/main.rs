@@ -264,6 +264,8 @@ struct App {
     status: String,
     /// WGSL of the installed preview pipeline, and the graph parameters laid out for it.
     built: Option<(String, Vec<f32>)>,
+    /// What the 3D view drew last frame (see `view::drag_scale`).
+    last_look: u64,
     /// Pipelines of recent graphs, put aside when another one was installed.
     recent_pipelines: view::Recent<view::Gpu>,
     /// A pipeline being built on a worker thread, for this WGSL.
@@ -527,6 +529,7 @@ impl App {
             status,
             built: None,
             recent_pipelines: view::Recent::new(RECENT_PIPELINES),
+            last_look: 0,
             compiling: None,
             failed_build: None,
             yaw: 0.6,
@@ -1723,6 +1726,7 @@ impl eframe::App for App {
             }
             meshworkspace::Workspace::Composer => {
                 let _p = profile::scope("composer: tab");
+                self.composer.fast_drag = self.prefs.fast_drag;
                 self.composer.show(ui, self.rs.target_format, &mut self.pv);
                 return;
             }
@@ -1905,7 +1909,7 @@ impl eframe::App for App {
                     // Draw with whichever pipeline is installed, using its own parameter layout.
                     // Empty params: installed for a graph that has since changed again; wait for its successor.
                     if let Some((_, params)) = self.built.as_ref().filter(|b| !b.1.is_empty()) {
-                        let scale = self.pv.render_scale;
+                        let scale = view::drag_scale(ui.ctx(), self.pv.render_scale, self.prefs.fast_drag, view::look_hash(&uniforms, params), &mut self.last_look);
                         let cb3d = view::View3d { uniforms, params: params.clone(), size: [(px.x * scale) as u32, (px.y * scale) as u32] };
                         painter.add(egui_wgpu::Callback::new_paint_callback(r3d, cb3d));
                         let cbs = view::SliceView { uniforms, params: params.clone() };

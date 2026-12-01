@@ -87,6 +87,8 @@ pub struct Prefs {
     pub export_samples: u32,
     /// Labels over the middle of graph wires: the range of a field, a mesh's triangles, an image's size.
     pub wire_labels: bool,
+    /// The 3D views draw at half their resolution while something is being dragged and the view changes.
+    pub fast_drag: bool,
 }
 
 impl Default for Prefs {
@@ -96,6 +98,7 @@ impl Default for Prefs {
             backups: true,
             snap_nodes: false,
             wire_labels: false,
+            fast_drag: true,
             seen_about: false,
             library_root: String::new(),
             thumbnails: true,
@@ -288,6 +291,8 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                 ui.end_row();
             });
             ui.weak("The Composer ray marches the whole composition every frame: Half or Quarter resolution helps most when it gets sluggish. The viewport's own quality button changes it on the spot.");
+            heading(ui, "While dragging");
+            ui.checkbox(&mut prefs.fast_drag, "Halve the 3D views' resolution while dragging").on_hover_text("While you orbit the view, drag a slider or move a shape, the Noise graph preview and the Composer viewport draw at half their resolution, and sharpen again when you stop.");
             heading(ui, "SDF files");
             egui::Grid::new("prefs sdf").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let label = ui.label("Mesh resolution");
