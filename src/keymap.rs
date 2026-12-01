@@ -364,7 +364,24 @@ impl Keymap {
 }
 
 static ACTIVE: LazyLock<RwLock<Keymap>> = LazyLock::new(|| RwLock::new(Keymap::default()));
+#[cfg(not(test))]
 static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+// Each test runs on its own thread: a preferences test recording a key must not mute another test's shortcuts.
+#[cfg(test)]
+thread_local! {
+    static CAPTURING: AtomicBool = const { AtomicBool::new(false) };
+}
+
+#[cfg(not(test))]
+fn capturing() -> bool {
+    CAPTURING.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn capturing() -> bool {
+    CAPTURING.with(|c| c.load(Ordering::Relaxed))
+}
 
 /// Makes `keymap` the one the editors read.
 pub fn activate(keymap: &Keymap) {
@@ -378,16 +395,19 @@ pub fn activate(keymap: &Keymap) {
 
 /// While a binding is being recorded in the preferences, no shortcut fires.
 pub fn set_capturing(capturing: bool) {
+    #[cfg(not(test))]
     CAPTURING.store(capturing, Ordering::Relaxed);
+    #[cfg(test)]
+    CAPTURING.with(|c| c.store(capturing, Ordering::Relaxed));
 }
 
 pub fn pressed(input: &egui::InputState, action: Action) -> bool {
-    !CAPTURING.load(Ordering::Relaxed) && ACTIVE.read().is_ok_and(|keymap| keymap.pressed(input, action))
+    !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.pressed(input, action))
 }
 
 /// Like `pressed`, and takes the key press so nothing else sees it.
 pub fn consume(input: &mut egui::InputState, action: Action) -> bool {
-    if CAPTURING.load(Ordering::Relaxed) {
+    if capturing() {
         return false;
     }
     let slots = ACTIVE.read().map(|keymap| keymap.get(action)).unwrap_or_default();
@@ -401,12 +421,12 @@ pub fn consume(input: &mut egui::InputState, action: Action) -> bool {
 
 /// A raw key press bound to `action` (never while a shortcut is being recorded).
 pub fn is_bound(action: Action, key: egui::Key, modifiers: &egui::Modifiers) -> bool {
-    !CAPTURING.load(Ordering::Relaxed) && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| b.key == key && b.modifiers_match(modifiers)))
+    !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| b.key == key && b.modifiers_match(modifiers)))
 }
 
 /// Whether the action's key is being held (with exactly its modifiers).
 pub fn held(input: &egui::InputState, action: Action) -> bool {
-    !CAPTURING.load(Ordering::Relaxed) && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| input.key_down(b.key) && b.modifiers_match(&input.modifiers)))
+    !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| input.key_down(b.key) && b.modifiers_match(&input.modifiers)))
 }
 
 /// The action's key went down this frame, not as a key repeat.
@@ -420,7 +440,7 @@ pub fn released(input: &egui::InputState, action: Action) -> bool {
 }
 
 fn key_event(input: &egui::InputState, action: Action, down: bool) -> bool {
-    if CAPTURING.load(Ordering::Relaxed) {
+    if capturing() {
         return false;
     }
     let slots = ACTIVE.read().map(|keymap| keymap.get(action)).unwrap_or_default();

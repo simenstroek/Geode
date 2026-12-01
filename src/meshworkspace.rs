@@ -1011,8 +1011,7 @@ impl crate::App {
         }
     }
 
-    /// The whole Mesh graph tab (the menu bar above it is the app's).
-    /// The tab strip under the menu bar, and a outline in the selected tab's colour around everything below it.
+    /// The tab strip with the menus on its left and the app-wide buttons on its right, and an outline in the selected tab's colour around everything below it.
     pub(crate) fn workspace_tabs(&mut self, ui: &mut egui::Ui) {
         const TAB_CORNER: u8 = 7;
         let mut selected_span = None;
@@ -1020,6 +1019,8 @@ impl crate::App {
         egui::Panel::top("workspace tabs").frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.horizontal(|ui| {
+                self.menus(ui);
+                ui.add_space(8.0);
                 for workspace in Workspace::ALL {
                     let is_selected = self.workspace == workspace;
                     let color = workspace.color();
@@ -1044,6 +1045,7 @@ impl crate::App {
                         self.workspace = workspace;
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.global_buttons(ui));
             });
         });
         // Drawn on its own layer so it covers whatever the workspace shows, and open under the selected tab so the tab
@@ -1120,11 +1122,14 @@ impl crate::App {
         let (can_undo, can_redo) = (self.mesh_ws.history.can_undo(), self.mesh_ws.history.can_redo());
         let mut file = None;
         let mut undo = None;
-        let pv = &mut self.pv;
+        let (pv, mesh_ws) = (&mut self.pv, &mut self.mesh_ws);
         crate::toolbar::bar(ui, "mesh toolbar", |ui| {
             file = crate::toolbar::file_buttons(ui, "mesh graph");
             ui.separator();
             undo = crate::toolbar::undo_buttons(ui, can_undo, can_redo);
+            ui.separator();
+            crate::tone::label(ui, &mesh_ws.status);
+            mesh_ws.activity(ui);
         }, |ui| crate::props::look_button(ui, pv));
         match file {
             Some(crate::toolbar::FileAction::New) => self.new_mesh_graph(),

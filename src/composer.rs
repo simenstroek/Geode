@@ -2057,10 +2057,12 @@ impl Composer {
             self.reference_menu(&reference_button);
             let quality_button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this viewport: lower them when a big composition gets slow");
             self.quality_menu(&quality_button);
+            ui.separator();
+            self.status_ui(ui);
         }, |ui| crate::props::look_button(ui, pv));
     }
 
-    /// The file name and the last thing the composer did, for the menu bar.
+    /// The file name and the last thing the composer did, at the end of its button bar.
     pub fn status_ui(&self, ui: &mut egui::Ui) {
         let title = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().into_owned());
         ui.weak(format!("{title}{}", if self.modified { " *" } else { "" }));

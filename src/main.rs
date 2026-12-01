@@ -1109,7 +1109,156 @@ impl App {
     }
 
     /// The library drawer (a key, `Tab` by default), and what dropping one of its cards does in the open tab.
-    /// The button bar of the tab shown, under the menu bar.
+    /// The File, Edit and Help menus, left of the tabs (File and Edit act on the tab shown).
+    pub(crate) fn menus(&mut self, ui: &mut egui::Ui) {
+        // egui's menu bar stretches to the full width, so it gets the width its menus took last frame.
+        let width_id = egui::Id::unique("menu bar width");
+        let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(120.0);
+        let size = egui::vec2(width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| egui::MenuBar::new().ui(ui, |ui| {
+            let left = ui.cursor().left();
+            if self.workspace == meshworkspace::Workspace::Composer {
+                self.composer.menus(ui, &mut self.prefs_open);
+            } else if self.workspace == meshworkspace::Workspace::Mesh {
+                self.mesh_menus(ui);
+            } else if self.workspace == meshworkspace::Workspace::Landscape {
+                self.landscape_menus(ui);
+            } else {
+            ui.menu_button("File", |ui| {
+                if icons::menu_item(ui, "new", "New", "Ctrl+N").clicked() {
+                    self.request(Pending::New);
+                }
+                icons::submenu(ui, "template", "New from template", |ui| {
+                    for name in Graph::TEMPLATES {
+                        if ui.button(name).clicked() {
+                            self.request(Pending::Template(name));
+                            ui.close();
+                        }
+                    }
+                });
+                if icons::menu_item(ui, "open", "Open…", "Ctrl+O").clicked() {
+                    self.open();
+                }
+                ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                    icons::submenu(ui, "recent", "Open recent", |ui| {
+                        let mut pick = None;
+                        for p in &self.recent {
+                            let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                            if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
+                                pick = Some(p.clone());
+                                ui.close();
+                            }
+                        }
+                        if let Some(p) = pick {
+                            self.request(Pending::Path(p));
+                        }
+                    });
+                });
+                if icons::menu_item(ui, "save", "Save", "Ctrl+S").clicked() {
+                    self.save(false);
+                }
+                if icons::menu_item(ui, "save_as", "Save As…", "Ctrl+Shift+S").clicked() {
+                    self.save(true);
+                }
+                ui.separator();
+                if icons::menu_item(ui, "import_mesh", "Import mesh (OBJ)…", "").clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Mesh (OBJ, PLY, STL, glTF, FBX, SDF)", &["obj", "ply", "stl", "gltf", "glb", "fbx", "sdf"]).pick_file() {
+                        self.start_mesh_load(p);
+                    }
+                if icons::menu_item_enabled(ui, "export", "Export displaced mesh…", "", self.mesh.is_some()).clicked() {
+                    self.mesh_export_open = true;
+                }
+                if icons::menu_item(ui, "batch", "Batch displace meshes…", "").clicked() {
+                    self.batch_open = true;
+                }
+                ui.separator();
+                if icons::menu_item(ui, "export", "Export…", "").clicked() {
+                    self.export_open = true;
+                }
+                if icons::menu_item_enabled(ui, "function", "Export Math Function (.noiser)…", "", self.export_job.is_none()).clicked() {
+                    self.export_function();
+                }
+                if icons::menu_item(ui, "code", "Export shader code (HLSL, GLSL, WGSL)…", "").clicked() {
+                    let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("noise".into(), |n| n.to_string_lossy().into_owned());
+                    if let Some(path) = rfd::FileDialog::new().add_filter("HLSL", &["hlsl"]).add_filter("GLSL", &["glsl"]).add_filter("WGSL", &["wgsl"]).set_file_name(format!("{name}.hlsl")).save_file() {
+                        self.status = match path.extension().and_then(|e| e.to_str()).and_then(shaderexport::Lang::from_extension) {
+                            Some(lang) => match shaderexport::export(&self.graph, self.pv.seed, lang).and_then(|code| std::fs::write(&path, code).map_err(|e| e.to_string())) {
+                                Ok(()) => format!("Exported {}", path.display()),
+                                Err(e) => format!("Shader export failed: {e}"),
+                            },
+                            None => "Pick a .hlsl, .glsl or .wgsl file name".into(),
+                        };
+                    }
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if icons::menu_item_enabled(ui, "undo", "Undo", "Ctrl+Z", self.history.can_undo()).clicked() {
+                    self.undo(false);
+                }
+                if icons::menu_item_enabled(ui, "redo", "Redo", "Ctrl+Y", self.history.can_redo()).clicked() {
+                    self.undo(true);
+                }
+                ui.separator();
+                if icons::menu_item(ui, "arrange", "Arrange nodes", "").on_hover_text("Lay the graph out in columns, inputs on the left").clicked() {
+                    editor::arrange(&mut self.graph);
+                    self.editor.frame_next = true;
+                }
+                if icons::menu_item(ui, "tune", "Exposed parameters…", "").clicked() {
+                    self.exposed_open = true;
+                    ui.close();
+                }
+                if icons::menu_item(ui, "settings", "Preferences…", "").clicked() {
+                    self.prefs_open = true;
+                    ui.close();
+                }
+            });
+            }
+            ui.menu_button("Help", |ui| {
+                if icons::menu_item(ui, "keyboard", "Keyboard shortcuts", "").clicked() {
+                    self.shortcuts_open = true;
+                    ui.close();
+                }
+                if icons::menu_item(ui, "info", "About Noiser", "").clicked() {
+                    self.about_open = true;
+                    ui.close();
+                }
+            });
+            let used = ui.cursor().left() - left;
+            ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+        }));
+    }
+
+    /// The app-wide buttons right of the tabs, drawn right to left.
+    pub(crate) fn global_buttons(&mut self, ui: &mut egui::Ui) {
+        match update::newer(ui.ctx()) {
+            Some(true) => {
+                let icon = egui::Image::new(egui::include_image!("../assets/icons/install-desktop.svg")).tint(egui::Color32::from_rgb(245, 145, 40)).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Noiser is out: click to open its release page").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                }
+            }
+            Some(false) => {
+                let icon = egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(egui::Color32::from_gray(120)).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                ui.add(icon).on_hover_text(format!("Noiser {} is the latest release", env!("CARGO_PKG_VERSION")));
+            }
+            None => {}
+        }
+        if icons::button(ui, "settings", "Preferences", None, true).on_hover_text("Preferences").clicked() {
+            self.prefs_open = true;
+        }
+        if icons::button(ui, "wire_values", "Wire values", Some(self.prefs.wire_labels), true)
+            .on_hover_text("Wire values: over each wire, the range of the field it carries (sampled, so approximate), a mesh's triangles or an image's size")
+            .clicked()
+        {
+            self.prefs.wire_labels = !self.prefs.wire_labels;
+        }
+        let key = keymap::text(keymap::Action::Library);
+        if icons::button(ui, "library", "Library", Some(self.drawer.open), true).on_hover_text(format!("Library: saved SDFs, noise graphs and mesh graphs ({key})")).clicked() {
+            self.drawer.open = !self.drawer.open;
+        }
+    }
+
+    /// The button bar of the tab shown, under the tab strip.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         match self.workspace {
             meshworkspace::Workspace::Composer => self.composer.toolbar(ui, &mut self.pv),
@@ -1119,11 +1268,13 @@ impl App {
                 let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
                 let mut file = None;
                 let mut undo = None;
-                let pv = &mut self.pv;
+                let (pv, status) = (&mut self.pv, &self.status);
                 toolbar::bar(ui, "noise toolbar", |ui| {
                     file = toolbar::file_buttons(ui, "noise graph");
                     ui.separator();
                     undo = toolbar::undo_buttons(ui, can_undo, can_redo);
+                    ui.separator();
+                    tone::label(ui, status);
                 }, |ui| props::look_button(ui, pv));
                 match file {
                     Some(toolbar::FileAction::New) => self.request(Pending::New),
@@ -1482,157 +1633,9 @@ impl eframe::App for App {
         }
         let tiling = self.graph.tiling();
 
-        // The workspace tabs first, then the menu bar under them: its File and Edit menus belong to the tab shown.
+        // The tab strip, with the menus on its left and the app-wide buttons on its right: its File and Edit menus
+        // belong to the tab shown.
         self.workspace_tabs(ui);
-        egui::Panel::top("menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                if self.workspace == meshworkspace::Workspace::Composer {
-                    self.composer.menus(ui, &mut self.prefs_open);
-                } else if self.workspace == meshworkspace::Workspace::Mesh {
-                    self.mesh_menus(ui);
-                } else if self.workspace == meshworkspace::Workspace::Landscape {
-                    self.landscape_menus(ui);
-                } else {
-                ui.menu_button("File", |ui| {
-                    if icons::menu_item(ui, "new", "New", "Ctrl+N").clicked() {
-                        self.request(Pending::New);
-                    }
-                    icons::submenu(ui, "template", "New from template", |ui| {
-                        for name in Graph::TEMPLATES {
-                            if ui.button(name).clicked() {
-                                self.request(Pending::Template(name));
-                                ui.close();
-                            }
-                        }
-                    });
-                    if icons::menu_item(ui, "open", "Open…", "Ctrl+O").clicked() {
-                        self.open();
-                    }
-                    ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
-                        icons::submenu(ui, "recent", "Open recent", |ui| {
-                            let mut pick = None;
-                            for p in &self.recent {
-                                let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-                                if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
-                                    pick = Some(p.clone());
-                                    ui.close();
-                                }
-                            }
-                            if let Some(p) = pick {
-                                self.request(Pending::Path(p));
-                            }
-                        });
-                    });
-                    if icons::menu_item(ui, "save", "Save", "Ctrl+S").clicked() {
-                        self.save(false);
-                    }
-                    if icons::menu_item(ui, "save_as", "Save As…", "Ctrl+Shift+S").clicked() {
-                        self.save(true);
-                    }
-                    ui.separator();
-                    if icons::menu_item(ui, "import_mesh", "Import mesh (OBJ)…", "").clicked()
-                        && let Some(p) = rfd::FileDialog::new().add_filter("Mesh (OBJ, PLY, STL, glTF, FBX, SDF)", &["obj", "ply", "stl", "gltf", "glb", "fbx", "sdf"]).pick_file() {
-                            self.start_mesh_load(p);
-                        }
-                    if icons::menu_item_enabled(ui, "export", "Export displaced mesh…", "", self.mesh.is_some()).clicked() {
-                        self.mesh_export_open = true;
-                    }
-                    if icons::menu_item(ui, "batch", "Batch displace meshes…", "").clicked() {
-                        self.batch_open = true;
-                    }
-                    ui.separator();
-                    if icons::menu_item(ui, "export", "Export…", "").clicked() {
-                        self.export_open = true;
-                    }
-                    if icons::menu_item_enabled(ui, "function", "Export Math Function (.noiser)…", "", self.export_job.is_none()).clicked() {
-                        self.export_function();
-                    }
-                    if icons::menu_item(ui, "code", "Export shader code (HLSL, GLSL, WGSL)…", "").clicked() {
-                        let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("noise".into(), |n| n.to_string_lossy().into_owned());
-                        if let Some(path) = rfd::FileDialog::new().add_filter("HLSL", &["hlsl"]).add_filter("GLSL", &["glsl"]).add_filter("WGSL", &["wgsl"]).set_file_name(format!("{name}.hlsl")).save_file() {
-                            self.status = match path.extension().and_then(|e| e.to_str()).and_then(shaderexport::Lang::from_extension) {
-                                Some(lang) => match shaderexport::export(&self.graph, self.pv.seed, lang).and_then(|code| std::fs::write(&path, code).map_err(|e| e.to_string())) {
-                                    Ok(()) => format!("Exported {}", path.display()),
-                                    Err(e) => format!("Shader export failed: {e}"),
-                                },
-                                None => "Pick a .hlsl, .glsl or .wgsl file name".into(),
-                            };
-                        }
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    if icons::menu_item_enabled(ui, "undo", "Undo", "Ctrl+Z", self.history.can_undo()).clicked() {
-                        self.undo(false);
-                    }
-                    if icons::menu_item_enabled(ui, "redo", "Redo", "Ctrl+Y", self.history.can_redo()).clicked() {
-                        self.undo(true);
-                    }
-                    ui.separator();
-                    if icons::menu_item(ui, "arrange", "Arrange nodes", "").on_hover_text("Lay the graph out in columns, inputs on the left").clicked() {
-                        editor::arrange(&mut self.graph);
-                        self.editor.frame_next = true;
-                    }
-                    if icons::menu_item(ui, "tune", "Exposed parameters…", "").clicked() {
-                        self.exposed_open = true;
-                        ui.close();
-                    }
-                    if icons::menu_item(ui, "settings", "Preferences…", "").clicked() {
-                        self.prefs_open = true;
-                        ui.close();
-                    }
-                });
-                }
-                ui.menu_button("Help", |ui| {
-                    if icons::menu_item(ui, "keyboard", "Keyboard shortcuts", "").clicked() {
-                        self.shortcuts_open = true;
-                        ui.close();
-                    }
-                    if icons::menu_item(ui, "info", "About Noiser", "").clicked() {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                });
-                ui.separator();
-                // Each tab says only what it did itself (Landscape shows its own in its side panel).
-                match self.workspace {
-                    meshworkspace::Workspace::Noise => _ = tone::label(ui, &self.status),
-                    meshworkspace::Workspace::Composer => self.composer.status_ui(ui),
-                    meshworkspace::Workspace::Mesh => {
-                        tone::label(ui, &self.mesh_ws.status);
-                        self.mesh_ws.activity(ui);
-                    }
-                    _ => {}
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    match update::newer(ui.ctx()) {
-                        Some(true) => {
-                            let icon = egui::Image::new(egui::include_image!("../assets/icons/install-desktop.svg")).tint(egui::Color32::from_rgb(245, 145, 40)).fit_to_exact_size(egui::vec2(18.0, 18.0));
-                            if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Noiser is out: click to open its release page").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
-                            }
-                        }
-                        Some(false) => {
-                            let icon = egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(egui::Color32::from_gray(120)).fit_to_exact_size(egui::vec2(18.0, 18.0));
-                            ui.add(icon).on_hover_text(format!("Noiser {} is the latest release", env!("CARGO_PKG_VERSION")));
-                        }
-                        None => {}
-                    }
-                    if icons::button(ui, "settings", "Preferences", None, true).on_hover_text("Preferences").clicked() {
-                        self.prefs_open = true;
-                    }
-                    if icons::button(ui, "wire_values", "Wire values", Some(self.prefs.wire_labels), true)
-                        .on_hover_text("Wire values: over each wire, the range of the field it carries (sampled, so approximate), a mesh's triangles or an image's size")
-                        .clicked()
-                    {
-                        self.prefs.wire_labels = !self.prefs.wire_labels;
-                    }
-                    let key = keymap::text(keymap::Action::Library);
-                    if icons::button(ui, "library", "Library", Some(self.drawer.open), true).on_hover_text(format!("Library: saved SDFs, noise graphs and mesh graphs ({key})")).clicked() {
-                        self.drawer.open = !self.drawer.open;
-                    }
-                });
-            });
-        });
         self.toolbar(ui);
         self.library_drawer(ui);
         match self.workspace {
