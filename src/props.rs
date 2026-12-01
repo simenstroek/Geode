@@ -68,8 +68,6 @@ pub(crate) fn amount_row(ui: &mut egui::Ui, pins: &mut Vec<String>, amount: &mut
 pub(crate) enum SideTab {
     #[default]
     View3d,
-    Material,
-    Lighting,
     Slice,
     Mesh,
 }
@@ -78,14 +76,12 @@ impl SideTab {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             SideTab::View3d => "view_3d",
-            SideTab::Material => "material",
-            SideTab::Lighting => "lighting",
             SideTab::Slice => "slice",
             SideTab::Mesh => "mesh",
         }
     }
 
-    pub(crate) const ALL: [(SideTab, &'static str); 5] = [(SideTab::View3d, "3D view"), (SideTab::Material, "Material"), (SideTab::Lighting, "Lighting"), (SideTab::Slice, "Slice"), (SideTab::Mesh, "Mesh")];
+    pub(crate) const ALL: [(SideTab, &'static str); 3] = [(SideTab::View3d, "3D view"), (SideTab::Slice, "Slice"), (SideTab::Mesh, "Mesh")];
 }
 
 /// The viewport settings of one tab (the Mesh tab is drawn by `App::mesh_props`).
@@ -127,8 +123,6 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
         row(ui, &mut pv.max_steps, d.max_steps, |ui, v| _ = ui.add(egui::Slider::new(v, 32..=600).logarithmic(true).text("max march steps")));
         }
         }
-        SideTab::Material => material_props(ui, pv),
-        SideTab::Lighting => lighting_props(ui, pv),
         SideTab::Slice => {
     row(ui, &mut pv.slice_axis, d.slice_axis, |ui, v| {
         ui.label("axis");
@@ -148,21 +142,20 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
 }
 
 /// The viewport material (every tab's 3D view uses it).
-pub(crate) fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
+fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
     let d = Preview::default();
-    ui.weak("Viewport only, the same in every tab: never exported.");
     row(ui, &mut pv.color, d.color, |ui, v| _ = ui.color_edit_button_rgb(v));
     row(ui, &mut pv.specular, d.specular, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("specular")));
     row(ui, &mut pv.roughness, d.roughness, |ui, v| _ = ui.add(egui::Slider::new(v, 0.05..=1.0).text("roughness")));
     row(ui, &mut pv.shadows, d.shadows, |ui, v| _ = ui.checkbox(v, "soft shadows"));
 }
 
-/// A "Lighting" toolbar button whose menu holds the Material and Lighting settings (for the tabs without a side panel
-/// for them).
+/// The toolbar button whose menu holds the viewport's material and lighting, which every tab's 3D view shares.
 pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview) {
-    let button = crate::icons::button(ui, "lighting", "Lighting", None, true).on_hover_text("Viewport material and lighting, the same as in the Noise graph tab");
-    egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    let button = crate::icons::button(ui, "lighting", "Material and lighting", None, true).on_hover_text("Material and lighting of the 3D view");
+    crate::toolbar::sticky_menu(&button, |ui| {
         ui.set_min_width(300.0);
+        ui.weak("Viewport only, never exported. Every tab's 3D view uses these.");
         ui.strong("Material");
         material_props(ui, pv);
         ui.separator();
@@ -172,8 +165,7 @@ pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview) {
 }
 
 /// The viewport lighting (every tab's 3D view uses it).
-pub(crate) fn lighting_props(ui: &mut egui::Ui, pv: &mut Preview) {
-    ui.weak("Viewport only, the same in every tab: never exported.");
+fn lighting_props(ui: &mut egui::Ui, pv: &mut Preview) {
     ui.horizontal(|ui| {
         for (name, preset) in Lighting::PRESETS {
             if ui.button(name).clicked() {

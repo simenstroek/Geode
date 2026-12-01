@@ -943,6 +943,29 @@ impl crate::App {
         });
     }
 
+    /// The Landscape tab's button bar.
+    pub(crate) fn landscape_toolbar(&mut self, ui: &mut egui::Ui) {
+        let ls = &mut self.landscape;
+        let (can_undo, can_redo) = (ls.can_undo(), ls.can_redo());
+        crate::toolbar::bar(ui, "landscape toolbar", |ui| {
+            match crate::toolbar::file_buttons(ui, "landscape project") {
+                Some(crate::toolbar::FileAction::New) => ls.new_document(),
+                Some(crate::toolbar::FileAction::Open) => ls.open(),
+                Some(crate::toolbar::FileAction::Save) => ls.save_project(false),
+                Some(crate::toolbar::FileAction::SaveAs) => ls.save_project(true),
+                None => {}
+            }
+            ui.separator();
+            if let Some(redo) = crate::toolbar::undo_buttons(ui, can_undo, can_redo) {
+                ls.undo(redo);
+            }
+            ui.separator();
+            if crate::icons::button(ui, "graph", "Save graph", None, true).on_hover_text("Save the graph alone as a noise graph file").clicked() {
+                ls.save_graph();
+            }
+        }, |_| {});
+    }
+
     pub(crate) fn landscape_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // New, open and save act on the landscape here.
@@ -1070,21 +1093,6 @@ impl crate::App {
         let format = self.rs.target_format;
         let ls = &mut self.landscape;
         egui::Panel::right("landscape props").default_size(320.0).show(ui, |ui| egui::ScrollArea::vertical().id_salt("landscape props scroll").auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if crate::icons::button(ui, "open", "Open", None, true).on_hover_text("Open a landscape project (graph, settings and masks) or a noise graph as the terrain").clicked() {
-                    ls.open();
-                }
-                if crate::icons::button(ui, "save", "Save", None, true).on_hover_text("Save the project (Ctrl+S): the graph, the settings and the painted masks, in one file").clicked() {
-                    ls.save_project(false);
-                }
-                if crate::icons::button(ui, "graph", "Save graph", None, true).on_hover_text("Save the graph alone as a noise graph file").clicked() {
-                    ls.save_graph();
-                }
-                if crate::icons::button(ui, "new", "New", None, true).on_hover_text("A new landscape (Ctrl+N): the starting graph and no masks").clicked() {
-                    ls.new_document();
-                }
-            });
-            ui.separator();
             let running = matches!(ls.job, Some(Job::Export(..)));
             section(ui, "terrain", "height", "Terrain", TERRAIN, true, |ui| {
             let d = Settings::default();

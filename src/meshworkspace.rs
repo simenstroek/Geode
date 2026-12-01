@@ -1115,6 +1115,29 @@ impl crate::App {
         });
     }
 
+    /// The Mesh graph tab's button bar.
+    pub(crate) fn mesh_toolbar(&mut self, ui: &mut egui::Ui) {
+        let (can_undo, can_redo) = (self.mesh_ws.history.can_undo(), self.mesh_ws.history.can_redo());
+        let mut file = None;
+        let mut undo = None;
+        let pv = &mut self.pv;
+        crate::toolbar::bar(ui, "mesh toolbar", |ui| {
+            file = crate::toolbar::file_buttons(ui, "mesh graph");
+            ui.separator();
+            undo = crate::toolbar::undo_buttons(ui, can_undo, can_redo);
+        }, |ui| crate::props::look_button(ui, pv));
+        match file {
+            Some(crate::toolbar::FileAction::New) => self.new_mesh_graph(),
+            Some(crate::toolbar::FileAction::Open) => self.open_mesh_graph(),
+            Some(crate::toolbar::FileAction::Save) => self.save_mesh_graph(false),
+            Some(crate::toolbar::FileAction::SaveAs) => self.save_mesh_graph(true),
+            None => {}
+        }
+        if let Some(redo) = undo {
+            self.mesh_ws.undo(redo);
+        }
+    }
+
     pub(crate) fn mesh_workspace_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // The worker's progress and result.
@@ -1230,20 +1253,6 @@ impl crate::App {
             self.new_mesh_graph();
         }
         egui::Panel::right("mesh props").default_size(340.0).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if crate::icons::button(ui, "new", "New", None, true).on_hover_text("New mesh graph (Ctrl+N)").clicked() {
-                    self.new_mesh_graph();
-                }
-                if crate::icons::button(ui, "open", "Open…", None, true).on_hover_text("Open a mesh graph… (Ctrl+O)").clicked() {
-                    self.open_mesh_graph();
-                }
-                if crate::icons::button(ui, "save", "Save", None, true).on_hover_text("Save (Ctrl+S). Saves the mesh graph and refreshes the embedded copy of every noise graph it uses from its file.").clicked() {
-                    self.save_mesh_graph(false);
-                }
-                if crate::icons::button(ui, "save_as", "Save as…", None, true).on_hover_text("Save as…").clicked() {
-                    self.save_mesh_graph(true);
-                }
-            });
             ui.weak(match (&self.mesh_ws.path, self.mesh_ws.dirty()) {
                 (Some(p), true) => format!("{} (unsaved changes)", p.display()),
                 (Some(p), false) => p.display().to_string(),
@@ -1265,7 +1274,7 @@ impl crate::App {
                         let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
                         self.mesh_ws.start(g, d, q, files.into_iter().map(Some).collect());
                     }
-                if crate::icons::tinted_button(ui, "play", &format!("Run × {}", self.mesh_ws.batch_runs), None, !running, Some(egui::Color32::from_rgb(110, 200, 120))).on_hover_text("Runs the graph this many times with no input meshes: the seed changes from run to run (see the seed mode), so one procedural graph makes many different shapes. Put {seed} or {index} in the output names, or each run overwrites the last.").clicked() {
+                if crate::icons::tinted_button(ui, "batch", &format!("Run × {}", self.mesh_ws.batch_runs), None, !running, Some(egui::Color32::from_rgb(110, 200, 120))).on_hover_text("Runs the graph this many times with no input meshes: the seed changes from run to run (see the seed mode), so one procedural graph makes many different shapes. Put {seed} or {index} in the output names, or each run overwrites the last.").clicked() {
                     let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
                     let n = self.mesh_ws.batch_runs.max(1) as usize;
                     self.mesh_ws.start(g, d, q, vec![None; n]);
@@ -1276,7 +1285,6 @@ impl crate::App {
                 if crate::icons::tinted_button(ui, "stop", "Cancel", None, running, Some(egui::Color32::from_rgb(230, 110, 100))).on_hover_text("Stops the run before its next node (a node that is already working finishes first).").clicked() {
                     crate::meshgraph::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                crate::props::look_button(ui, &mut self.pv);
             });
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.mesh_ws.seed).prefix("seed "));

@@ -48,6 +48,7 @@ mod shaderexport;
 mod surface;
 mod noiser_file;
 mod props;
+mod toolbar;
 mod update;
 mod composer;
 mod library;
@@ -1108,6 +1109,36 @@ impl App {
     }
 
     /// The library drawer (a key, `Tab` by default), and what dropping one of its cards does in the open tab.
+    /// The button bar of the tab shown, under the menu bar.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        match self.workspace {
+            meshworkspace::Workspace::Composer => self.composer.toolbar(ui, &mut self.pv),
+            meshworkspace::Workspace::Mesh => self.mesh_toolbar(ui),
+            meshworkspace::Workspace::Landscape => self.landscape_toolbar(ui),
+            meshworkspace::Workspace::Noise => {
+                let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
+                let mut file = None;
+                let mut undo = None;
+                let pv = &mut self.pv;
+                toolbar::bar(ui, "noise toolbar", |ui| {
+                    file = toolbar::file_buttons(ui, "noise graph");
+                    ui.separator();
+                    undo = toolbar::undo_buttons(ui, can_undo, can_redo);
+                }, |ui| props::look_button(ui, pv));
+                match file {
+                    Some(toolbar::FileAction::New) => self.request(Pending::New),
+                    Some(toolbar::FileAction::Open) => self.open(),
+                    Some(toolbar::FileAction::Save) => self.save(false),
+                    Some(toolbar::FileAction::SaveAs) => self.save(true),
+                    None => {}
+                }
+                if let Some(redo) = undo {
+                    self.undo(redo);
+                }
+            }
+        }
+    }
+
     fn library_drawer(&mut self, ui: &mut egui::Ui) {
         use meshworkspace::Workspace;
         let ctx = ui.ctx().clone();
@@ -1562,9 +1593,10 @@ impl eframe::App for App {
                     }
                 });
                 ui.separator();
-                // Each tab says only what it did itself (Composer and Landscape show theirs in their own bars).
+                // Each tab says only what it did itself (Landscape shows its own in its side panel).
                 match self.workspace {
                     meshworkspace::Workspace::Noise => _ = tone::label(ui, &self.status),
+                    meshworkspace::Workspace::Composer => self.composer.status_ui(ui),
                     meshworkspace::Workspace::Mesh => {
                         tone::label(ui, &self.mesh_ws.status);
                         self.mesh_ws.activity(ui);
@@ -1601,6 +1633,7 @@ impl eframe::App for App {
                 });
             });
         });
+        self.toolbar(ui);
         self.library_drawer(ui);
         match self.workspace {
             meshworkspace::Workspace::Mesh => {

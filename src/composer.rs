@@ -2009,6 +2009,66 @@ impl Composer {
 
     // ---- the whole tab ----
 
+    /// The tab's button bar (drawn by the app above the library drawer, like every tab's).
+    pub fn toolbar(&mut self, ui: &mut egui::Ui, pv: &mut crate::Preview) {
+        crate::toolbar::bar(ui, "composer toolbar", |ui| {
+            match crate::toolbar::file_buttons(ui, "composition") {
+                Some(crate::toolbar::FileAction::New) => self.request(Pending::New),
+                Some(crate::toolbar::FileAction::Open) => self.request(Pending::Open),
+                Some(crate::toolbar::FileAction::Save) => self.save(false),
+                Some(crate::toolbar::FileAction::SaveAs) => self.save(true),
+                None => {}
+            }
+            ui.separator();
+            match crate::toolbar::undo_buttons(ui, !self.undo.is_empty(), !self.redo.is_empty()) {
+                Some(false) => self.undo(),
+                Some(true) => self.redo(),
+                None => {}
+            }
+            ui.separator();
+            if crate::icons::button(ui, "export", "Export mesh…", None, self.export_job.is_none()).on_hover_text("Write the visible layers as an OBJ or PLY mesh").clicked() {
+                self.export_mesh();
+            }
+            ui.add(egui::DragValue::new(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
+            ui.separator();
+            for (tool, name, icon, hint) in [(Tool::Move, "Move", "move", "W"), (Tool::Rotate, "Rotate", "rotate", "E"), (Tool::Scale, "Scale", "scale", "R")] {
+                if crate::icons::button(ui, icon, name, Some(self.tool == tool), true).on_hover_text(format!("{name} ({hint})")).clicked() {
+                    self.tool = tool;
+                }
+            }
+            ui.separator();
+            if crate::icons::button(ui, "local", "Local", Some(self.space == Space::Local), true).on_hover_text("Gizmo follows the shape's own axes").clicked() {
+                self.space = Space::Local;
+            }
+            if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
+                self.space = Space::Global;
+            }
+            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
+                self.snap = !self.snap;
+            }
+            if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
+                self.show_colors = !self.show_colors;
+            }
+            ui.separator();
+            if crate::icons::button(ui, "frame", "Frame", None, true).on_hover_text("Fit the view to the scene (F)").clicked() {
+                self.frame_pending = true;
+            }
+            let reference_button = crate::icons::button(ui, "reference", "Reference model", Some(self.reference.is_some()), true).on_hover_text("A mesh to model on top of, such as a character from ZBrush: shown in the viewport, never saved or exported");
+            self.reference_menu(&reference_button);
+            let quality_button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this viewport: lower them when a big composition gets slow");
+            self.quality_menu(&quality_button);
+        }, |ui| crate::props::look_button(ui, pv));
+    }
+
+    /// The file name and the last thing the composer did, for the menu bar.
+    pub fn status_ui(&self, ui: &mut egui::Ui) {
+        let title = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().into_owned());
+        ui.weak(format!("{title}{}", if self.modified { " *" } else { "" }));
+        if !self.status.is_empty() {
+            crate::tone::label(ui, &self.status);
+        }
+    }
+
     /// The tab; `pv` holds the viewport material and lighting every tab shares.
     pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
@@ -2114,67 +2174,6 @@ impl Composer {
         if self.export_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
-        egui::Panel::top("composer toolbar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if crate::icons::button(ui, "new", "New", None, true).on_hover_text("New (Ctrl+N)").clicked() {
-                    self.request(Pending::New);
-                }
-                if crate::icons::button(ui, "open", "Open…", None, true).on_hover_text("Open… (Ctrl+O)").clicked() {
-                    self.request(Pending::Open);
-                }
-                if crate::icons::button(ui, "save", "Save", None, true).on_hover_text("Save (Ctrl+S)").clicked() {
-                    self.save(false);
-                }
-                if crate::icons::button(ui, "save_as", "Save as…", None, true).on_hover_text("Save as… (Ctrl+Shift+S)").clicked() {
-                    self.save(true);
-                }
-                ui.separator();
-                if crate::icons::button(ui, "export", "Export mesh…", None, self.export_job.is_none()).on_hover_text("Write the visible layers as an OBJ or PLY mesh").clicked() {
-                    self.export_mesh();
-                }
-                ui.add(egui::DragValue::new(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
-                ui.separator();
-                if crate::icons::button(ui, "undo", "Undo", None, !self.undo.is_empty()).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                    self.undo();
-                }
-                if crate::icons::button(ui, "redo", "Redo", None, !self.redo.is_empty()).on_hover_text("Redo (Ctrl+Y)").clicked() {
-                    self.redo();
-                }
-                ui.separator();
-                for (tool, name, icon, hint) in [(Tool::Move, "Move", "move", "W"), (Tool::Rotate, "Rotate", "rotate", "E"), (Tool::Scale, "Scale", "scale", "R")] {
-                    if crate::icons::button(ui, icon, name, Some(self.tool == tool), true).on_hover_text(format!("{name} ({hint})")).clicked() {
-                        self.tool = tool;
-                    }
-                }
-                ui.separator();
-                if crate::icons::button(ui, "local", "Local", Some(self.space == Space::Local), true).on_hover_text("Gizmo follows the shape's own axes").clicked() {
-                    self.space = Space::Local;
-                }
-                if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
-                    self.space = Space::Global;
-                }
-                if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
-                    self.snap = !self.snap;
-                }
-                if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
-                    self.show_colors = !self.show_colors;
-                }
-                ui.separator();
-                if crate::icons::button(ui, "frame", "Frame", None, true).on_hover_text("Fit the view to the scene (F)").clicked() {
-                    self.frame_pending = true;
-                }
-                let reference_button = crate::icons::button(ui, "reference", "Reference model", Some(self.reference.is_some()), true).on_hover_text("A mesh to model on top of, such as a character from ZBrush: shown in the viewport, never saved or exported");
-                self.reference_menu(&reference_button);
-                let quality_button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this viewport: lower them when a big composition gets slow");
-                self.quality_menu(&quality_button);
-                crate::props::look_button(ui, pv);
-                let title = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled".to_string(), |n| n.to_string_lossy().into_owned());
-                ui.weak(format!("{title}{}", if self.modified { " *" } else { "" }));
-                if !self.status.is_empty() {
-                    crate::tone::label(ui, &self.status);
-                }
-            });
-        });
         egui::Panel::left("composer hierarchy").default_size(280.0).show(ui, |ui| self.hierarchy(ui));
         egui::Panel::right("composer inspector").default_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector(ui));
@@ -2654,7 +2653,11 @@ mod ui_tests {
 
     fn harness() -> Harness<'static, Composer> {
         Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, composer: &mut Composer| composer.show(ui, wgpu::TextureFormat::Rgba8Unorm, &mut crate::Preview::default()),
+            |ui, composer: &mut Composer| {
+                let mut pv = crate::Preview::default();
+                composer.toolbar(ui, &mut pv);
+                composer.show(ui, wgpu::TextureFormat::Rgba8Unorm, &mut pv);
+            },
             Composer::default(),
         )
     }
