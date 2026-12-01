@@ -147,7 +147,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     for m in crate::graph::Mesher::ALL {
                         ui.selectable_value(v, m, m.label());
                     }
-                }).response.on_hover_text("Adaptive: curvature-following, well-shaped triangles. Surface nets: a regular grid (what the Composer exports), fast. Marching tetrahedra: a regular grid that is always closed. The grid ones need the surface to be thicker than a cell.");
+                }).response.on_hover_text("Adaptive: curvature-following, well-shaped triangles. Surface nets: a regular grid (what the Composer exports), fast. Marching tetrahedra: a regular grid that is always closed. Dual contouring: a regular grid that keeps corners and creases sharp (hard-surface shapes). The grid ones need the surface to be thicker than a cell.");
             });
             crate::row(ui, triangles, 5000, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(200..=2_000_000).speed(100.0).suffix(if *auto_detail { " triangles (sphere)" } else { " triangles" })));
             crate::row(ui, auto_detail, false, |ui, v| _ = ui.checkbox(v, "scale by shape complexity").on_hover_text("Measures how much the shape bends on a coarse version of it (fine surface noise left out) and scales the triangle count: a sphere gets the count above, a plainer shape fewer, a lumpy or complex one up to four times more. Each mesh of a batch gets its own count."));

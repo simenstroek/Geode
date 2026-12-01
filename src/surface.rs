@@ -32,7 +32,37 @@ pub fn surface_nets(nx: usize, ny: usize, nz: usize, layer: impl FnMut(usize) ->
 /// `surface_nets`, keeping only the quads of the grid edges whose start lies in `own` = (i0, i1, j0, j1), half open.
 /// Neighbouring windows of one lattice share no edge and cover every one, and a cell's vertex depends on its eight
 /// corners alone, so their meshes meet with identical vertices (terrain chunks).
-pub fn surface_nets_in(nx: usize, ny: usize, nz: usize, mut layer: impl FnMut(usize) -> Vec<f32>, own: Option<(usize, usize, usize, usize)>) -> RawMesh {
+pub fn surface_nets_in(nx: usize, ny: usize, nz: usize, layer: impl FnMut(usize) -> Vec<f32>, own: Option<(usize, usize, usize, usize)>) -> RawMesh {
+    nets(nx, ny, nz, layer, own, None)
+}
+
+/// Where the surface crosses one grid edge, for dual contouring: the edge's ends in index space and the field there.
+#[derive(Clone, Copy, Debug)]
+pub struct Crossing {
+    /// The vertex of the cell this edge belongs to.
+    pub vertex: u32,
+    pub a: V3,
+    pub b: V3,
+    pub fa: f32,
+    pub fb: f32,
+}
+
+/// What `surface_nets_hermite` gives besides the mesh: each vertex's cell (its lowest corner, index space) and the
+/// crossings of its cell's edges.
+#[derive(Clone, Debug, Default)]
+pub struct Hermite {
+    pub cells: Vec<V3>,
+    pub crossings: Vec<Crossing>,
+}
+
+/// `surface_nets`, also returning the cells and edge crossings that `dual_contour` places the vertices from.
+pub fn surface_nets_hermite(nx: usize, ny: usize, nz: usize, layer: impl FnMut(usize) -> Vec<f32>) -> (RawMesh, Hermite) {
+    let mut hermite = Hermite::default();
+    let mesh = nets(nx, ny, nz, layer, None, Some(&mut hermite));
+    (mesh, hermite)
+}
+
+fn nets(nx: usize, ny: usize, nz: usize, mut layer: impl FnMut(usize) -> Vec<f32>, own: Option<(usize, usize, usize, usize)>, mut hermite: Option<&mut Hermite>) -> RawMesh {
     let mut mesh = RawMesh::default();
     if nx < 2 || ny < 2 || nz < 2 {
         return mesh;
@@ -61,6 +91,7 @@ pub fn surface_nets_in(nx: usize, ny: usize, nz: usize, mut layer: impl FnMut(us
                     continue;
                 }
                 let (mut sum, mut n) = ([0.0f32; 3], 0.0);
+                let base = [i as f32, j as f32, k as f32];
                 for (a, b) in EDGES {
                     if (v[a] < 0.0) != (v[b] < 0.0) {
                         let t = v[a] / (v[a] - v[b]);
@@ -69,7 +100,14 @@ pub fn surface_nets_in(nx: usize, ny: usize, nz: usize, mut layer: impl FnMut(us
                             sum[d] += pa[d] + (pb[d] - pa[d]) * t;
                         }
                         n += 1.0;
+                        if let Some(h) = hermite.as_deref_mut() {
+                            let at = |p: V3| [base[0] + p[0], base[1] + p[1], base[2] + p[2]];
+                            h.crossings.push(Crossing { vertex: mesh.positions.len() as u32, a: at(pa), b: at(pb), fa: v[a], fb: v[b] });
+                        }
                     }
+                }
+                if let Some(h) = hermite.as_deref_mut() {
+                    h.cells.push(base);
                 }
                 let gradient = [
                     (v[1] - v[0]) + (v[3] - v[2]) + (v[5] - v[4]) + (v[7] - v[6]),
@@ -140,6 +178,161 @@ pub fn surface_nets_in(nx: usize, ny: usize, nz: usize, mut layer: impl FnMut(us
         (mesh.positions, mesh.normals) = (positions, normals);
     }
     mesh
+}
+
+/// Dual contouring: moves each surface nets vertex to the point that best fits the tangent planes at its cell's edge
+/// crossings (`points` and unit `normals`, one per crossing of `hermite`, index space), so corners and creases of the
+/// field come out sharp instead of rounded. Directions the planes do not pin down (a flat face, along a crease) keep
+/// the average of the crossings; a vertex stays inside its cell. Each quad is then split along the diagonal that
+/// folds it least, and the vertex normals become the average of their crossings' normals.
+pub fn dual_contour(mesh: &mut RawMesh, hermite: &Hermite, points: &[V3], normals: &[V3]) {
+    let count = mesh.positions.len();
+    let nets = mesh.positions.clone();
+    // Per vertex: A = sum n n^T (upper triangle), b = sum n (n . p), the crossings' sum and count, the normals' sum.
+    let mut ata = vec![[0.0f64; 6]; count];
+    let mut atb = vec![[0.0f64; 3]; count];
+    let mut mass = vec![([0.0f64; 3], 0.0f64); count];
+    let mut normal_sum = vec![[0.0f32; 3]; count];
+    for ((c, p), n) in hermite.crossings.iter().zip(points).zip(normals) {
+        let v = c.vertex as usize;
+        let (p64, n64) = (p.map(f64::from), n.map(f64::from));
+        let d = n64[0] * p64[0] + n64[1] * p64[1] + n64[2] * p64[2];
+        let m = &mut ata[v];
+        m[0] += n64[0] * n64[0];
+        m[1] += n64[0] * n64[1];
+        m[2] += n64[0] * n64[2];
+        m[3] += n64[1] * n64[1];
+        m[4] += n64[1] * n64[2];
+        m[5] += n64[2] * n64[2];
+        for a in 0..3 {
+            atb[v][a] += n64[a] * d;
+            mass[v].0[a] += p64[a];
+            normal_sum[v][a] += n[a];
+        }
+        mass[v].1 += 1.0;
+    }
+    for v in 0..count {
+        if mass[v].1 == 0.0 {
+            continue;
+        }
+        let c = mass[v].0.map(|s| s / mass[v].1);
+        let m = ata[v];
+        let a = [[m[0], m[1], m[2]], [m[1], m[3], m[4]], [m[2], m[4], m[5]]];
+        // Solve A (x - c) = b - A c in the least-squares sense, dropping the directions A barely constrains.
+        let ac: [f64; 3] = std::array::from_fn(|r| a[r][0] * c[0] + a[r][1] * c[1] + a[r][2] * c[2]);
+        let rhs: [f64; 3] = std::array::from_fn(|r| atb[v][r] - ac[r]);
+        let (values, vectors) = symmetric_eigen(a);
+        let largest = values.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let mut x = c;
+        for e in 0..3 {
+            if values[e].abs() <= 0.05 * largest || largest == 0.0 {
+                continue;
+            }
+            let u = [vectors[0][e], vectors[1][e], vectors[2][e]];
+            let along = (u[0] * rhs[0] + u[1] * rhs[1] + u[2] * rhs[2]) / values[e];
+            for r in 0..3 {
+                x[r] += along * u[r];
+            }
+        }
+        let cell = hermite.cells[v];
+        mesh.positions[v] = std::array::from_fn(|r| (x[r] as f32).clamp(cell[r], cell[r] + 1.0));
+        let n = unit(normal_sum[v]);
+        if n != [0.0; 3] {
+            mesh.normals[v] = n;
+        }
+    }
+    // On a field that is not smooth (noise) the planes can pull a vertex across its neighbours: a triangle that
+    // turns away from its corners' normals puts its corners back where surface nets had them.
+    for _ in 0..DC_FOLD_ROUNDS {
+        let mut back: Vec<u32> = Vec::new();
+        for t in &mesh.triangles {
+            let (a, b, c) = (mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]);
+            let face = cross3(sub3(b, a), sub3(c, a));
+            let n = t.iter().fold([0.0f32; 3], |s, &v| {
+                let m = mesh.normals[v as usize];
+                [s[0] + m[0], s[1] + m[1], s[2] + m[2]]
+            });
+            if face[0] * n[0] + face[1] * n[1] + face[2] * n[2] < 0.0 {
+                back.extend(t.iter().filter(|&&v| mesh.positions[v as usize] != nets[v as usize]));
+            }
+        }
+        if back.is_empty() {
+            break;
+        }
+        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+            eprintln!("dual contouring: {} vertices put back", back.len());
+        }
+        for v in back {
+            mesh.positions[v as usize] = nets[v as usize];
+        }
+    }
+    // Surface nets writes each quad as two triangles in a row: [q0, q1, q2], [q0, q2, q3].
+    let pos = |v: u32| mesh.positions[v as usize];
+    let face = |t: [u32; 3]| {
+        let (a, b, c) = (pos(t[0]), pos(t[1]), pos(t[2]));
+        unit(cross3(sub3(b, a), sub3(c, a)))
+    };
+    let agreement = |t: [u32; 3], u: [u32; 3]| {
+        let (n, m) = (face(t), face(u));
+        n[0] * m[0] + n[1] * m[1] + n[2] * m[2]
+    };
+    let mut triangles = mesh.triangles.clone();
+    for pair in triangles.chunks_exact_mut(2) {
+        let (q0, q1, q2, q3) = (pair[0][0], pair[0][1], pair[0][2], pair[1][2]);
+        let other = [[q0, q1, q3], [q1, q2, q3]];
+        if agreement(other[0], other[1]) > agreement(pair[0], pair[1]) + 1e-6 {
+            pair.copy_from_slice(&other);
+        }
+    }
+    mesh.triangles = triangles;
+}
+
+/// Rounds of putting back the vertices of triangles that dual contouring turned over.
+const DC_FOLD_ROUNDS: usize = 4;
+
+fn sub3(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross3(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Eigenvalues and eigenvectors (the columns) of a symmetric 3 × 3 matrix, by Jacobi rotations.
+fn symmetric_eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..32 {
+        let off = a[0][1].abs() + a[0][2].abs() + a[1][2].abs();
+        if off < 1e-12 {
+            break;
+        }
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q].abs() < 1e-15 {
+                continue;
+            }
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let t = if theta == 0.0 { 1.0 } else { t };
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for k in 0..3 {
+                let (akp, akq) = (a[k][p], a[k][q]);
+                a[k][p] = c * akp - s * akq;
+                a[k][q] = s * akp + c * akq;
+            }
+            for k in 0..3 {
+                let (apk, aqk) = (a[p][k], a[q][k]);
+                a[p][k] = c * apk - s * aqk;
+                a[q][k] = s * apk + c * aqk;
+            }
+            for row in &mut v {
+                let (vp, vq) = (row[p], row[q]);
+                row[p] = c * vp - s * vq;
+                row[q] = s * vp + c * vq;
+            }
+        }
+    }
+    ([a[0][0], a[1][1], a[2][2]], v)
 }
 
 /// The same input as `surface_nets`, but by marching tetrahedra: every cube is cut into six tetrahedra around
@@ -433,6 +626,59 @@ impl RawMesh {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// A box off the grid's lattice: surface nets rounds its corners off, dual contouring puts a vertex on each.
+    #[test]
+    fn dual_contouring_puts_vertices_on_a_boxs_corners() {
+        let half = [3.3f32, 2.7, 3.1];
+        let centre = [6.1f32, 5.8, 6.4];
+        let field = |p: V3| {
+            let q: V3 = std::array::from_fn(|a| (p[a] - centre[a]).abs() - half[a]);
+            let outside = q.map(|x| x.max(0.0));
+            (outside[0] * outside[0] + outside[1] * outside[1] + outside[2] * outside[2]).sqrt() + q[0].max(q[1]).max(q[2]).min(0.0)
+        };
+        let n = 13;
+        let layer = |k: usize| (0..n * n).map(|ij| field([(ij % n) as f32, (ij / n) as f32, k as f32])).collect::<Vec<_>>();
+        let (mut mesh, hermite) = surface_nets_hermite(n, n, n, layer);
+        let nets = mesh.clone();
+        // Exact crossings by bisection and normals by central differences, as the GPU path does.
+        let mut points = Vec::new();
+        let mut normals = Vec::new();
+        for c in &hermite.crossings {
+            let (mut a, mut b) = (c.a, c.b);
+            for _ in 0..40 {
+                let m: V3 = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+                if (field(m) < 0.0) == (c.fa < 0.0) {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            let p: V3 = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+            let e = 1e-3;
+            let g: V3 = std::array::from_fn(|i| {
+                let (mut lo, mut hi) = (p, p);
+                lo[i] -= e;
+                hi[i] += e;
+                field(hi) - field(lo)
+            });
+            points.push(p);
+            normals.push(unit(g));
+        }
+        dual_contour(&mut mesh, &hermite, &points, &normals);
+        let nearest = |m: &RawMesh, q: V3| m.positions.iter().map(|p| (0..3).map(|a| (p[a] - q[a]).powi(2)).sum::<f32>().sqrt()).fold(f32::MAX, f32::min);
+        let mut worst = (0.0f32, 0.0f32);
+        for corner in 0..8 {
+            let q: V3 = std::array::from_fn(|a| centre[a] + if corner >> a & 1 == 1 { half[a] } else { -half[a] });
+            worst = (worst.0.max(nearest(&nets, q)), worst.1.max(nearest(&mesh, q)));
+        }
+        assert!(worst.1 < 0.01, "dual contouring: a corner is {} from the nearest vertex", worst.1);
+        assert!(worst.0 > 0.2, "surface nets was expected to round the corners off ({})", worst.0);
+        // Every vertex lies on the box (all faces flat), and no triangle is folded back.
+        let off = mesh.positions.iter().map(|&p| field(p).abs()).fold(0.0f32, f32::max);
+        assert!(off < 1e-3, "a vertex is {off} off the surface");
+        assert_eq!(mesh.triangles.len(), nets.triangles.len());
+    }
 
     /// A sphere's signed distance sampled on a grid of `n`³ samples over [-1.25, 1.25]³, extracted.
     fn sphere(n: usize, radius: f32, centre: V3, extent: f32) -> (RawMesh, f32) {

@@ -606,7 +606,7 @@ fn a_positive_noise_graph_amplitude_pushes_the_surface_outward() {
     let (plain, up, down) = (radius(0.0, Mesher::Adaptive, "plain"), radius(1.0, Mesher::Adaptive, "up"), radius(-1.0, Mesher::Adaptive, "down"));
     assert!(up > plain + 0.1 && down < plain - 0.1, "plain {plain}, positive {up}, negative {down}");
     // The other meshers follow the same field.
-    for mesher in [Mesher::SurfaceNets, Mesher::MarchingTets] {
+    for mesher in [Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring] {
         let r = radius(1.0, mesher, "grid");
         assert!((r - up).abs() < 0.08, "{mesher:?}: {r} against {up}");
     }
@@ -691,7 +691,7 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
         assert!(n > 0, "{log:?}");
         n
     };
-    for (mesher, name) in [(Mesher::Adaptive, "a"), (Mesher::SurfaceNets, "n"), (Mesher::MarchingTets, "t")] {
+    for (mesher, name) in [(Mesher::Adaptive, "a"), (Mesher::SurfaceNets, "n"), (Mesher::MarchingTets, "t"), (Mesher::DualContouring, "d")] {
         let n = count(mesher, false, name, None);
         assert!((1500..2700).contains(&n), "{mesher:?} gave {n} triangles for 2000");
     }

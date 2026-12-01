@@ -309,16 +309,20 @@ pub enum Mesher {
     SurfaceNets,
     /// Marching tetrahedra on a regular grid: always a closed manifold surface, with more uneven triangles.
     MarchingTets,
+    /// Dual contouring on a regular grid: surface nets with each vertex placed on the field's tangent planes, so
+    /// corners and creases stay sharp. Like surface nets, a few edges can be shared by four triangles.
+    DualContouring,
 }
 
 impl Mesher {
-    pub const ALL: [Mesher; 3] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets];
+    pub const ALL: [Mesher; 4] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring];
 
     pub fn label(self) -> &'static str {
         match self {
             Mesher::Adaptive => "Adaptive (curvature follows)",
             Mesher::SurfaceNets => "Surface nets (regular grid)",
             Mesher::MarchingTets => "Marching tetrahedra (always closed)",
+            Mesher::DualContouring => "Dual contouring (sharp edges)",
         }
     }
 }

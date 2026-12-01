@@ -3,7 +3,7 @@
 //! a triangle mesh (surface.rs). It is the same field the 3D preview shows.
 
 use crate::codegen::{self, EVAL_BINDINGS, NOISE_LIB};
-use crate::graph::Graph;
+use crate::graph::{Graph, Mesher};
 use crate::mesh::{Normalization, V3};
 use crate::meshmask::PackedMask;
 use crate::surface::{RawMesh, marching_tets, surface_nets};
@@ -897,6 +897,9 @@ impl MeshEvaluator {
 /// sphere at the probe's resolution, where the facets of the grid mesh count as bends).
 const PROBE_SPHERE: f32 = 1.7;
 
+/// False position steps that move dual contouring's edge crossings from the grid's linear guess onto the field.
+const DC_CROSSING_STEPS: usize = 3;
+
 impl Job<'_> {
     pub fn grid(&self) -> Grid {
         Grid::plan(self.lo, self.hi, self.d, self.reach, self.settings.res)
@@ -904,11 +907,12 @@ impl Job<'_> {
 
     /// The displaced surface in the preview's space (before the shape size and normalization are undone).
     pub fn extract(&self, progress: &Progress) -> RawMesh {
-        self.extract_with(progress, false)
+        self.extract_with(progress, Mesher::SurfaceNets)
     }
 
-    /// `extract`, by marching tetrahedra when `manifold` (a closed manifold surface, with poor triangles).
-    fn extract_with(&self, progress: &Progress, manifold: bool) -> RawMesh {
+    /// `extract` by a grid mesher: surface nets, marching tetrahedra (a closed manifold surface, with poor
+    /// triangles) or dual contouring (surface nets with its vertices on the field's corners and creases).
+    fn extract_with(&self, progress: &Progress, mesher: Mesher) -> RawMesh {
         let grid = self.grid();
         let [nx, ny, nz] = grid.dims;
         let band = self.reach + 3.0 * grid.h;
@@ -922,11 +926,60 @@ impl Job<'_> {
             let at = (k - slab.0) * nx * ny;
             slab.1[at..at + nx * ny].to_vec()
         };
-        let mut mesh = if manifold { marching_tets(nx, ny, nz, &mut layer) } else { surface_nets(nx, ny, nz, &mut layer) };
+        let mut mesh = match mesher {
+            Mesher::MarchingTets => marching_tets(nx, ny, nz, &mut layer),
+            Mesher::DualContouring => {
+                let (mut mesh, hermite) = crate::surface::surface_nets_hermite(nx, ny, nz, &mut layer);
+                let (points, normals) = self.hermite_data(&grid, &hermite);
+                crate::surface::dual_contour(&mut mesh, &hermite, &points, &normals);
+                mesh
+            }
+            Mesher::SurfaceNets | Mesher::Adaptive => surface_nets(nx, ny, nz, &mut layer),
+        };
         for p in &mut mesh.positions {
             *p = [grid.min[0] + p[0] * grid.h, grid.min[1] + p[1] * grid.h, grid.min[2] + p[2] * grid.h];
         }
         mesh
+    }
+
+    /// The exact crossing of each of `hermite`'s edges (a few false position steps on the exact field, starting from
+    /// the grid's linear guess) and the field's normal there, both in index space.
+    fn hermite_data(&self, grid: &Grid, hermite: &crate::surface::Hermite) -> (Vec<V3>, Vec<V3>) {
+        let world = |p: V3| -> V3 { std::array::from_fn(|a| grid.min[a] + p[a] * grid.h) };
+        let mut ends: Vec<(V3, f32, V3, f32)> = hermite.crossings.iter().map(|c| (c.a, c.fa, c.b, c.fb)).collect();
+        let guess = |&(a, fa, b, fb): &(V3, f32, V3, f32)| -> V3 {
+            let t = if fa == fb { 0.5 } else { (fa / (fa - fb)).clamp(0.0, 1.0) };
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        let eps = 0.05 * grid.h;
+        for _ in 0..DC_CROSSING_STEPS {
+            let at: Vec<V3> = ends.iter().map(guess).collect();
+            let sampled = self.ev.points(self.d, &at.iter().map(|&p| world(p)).collect::<Vec<_>>(), eps);
+            for ((end, p), s) in ends.iter_mut().zip(&at).zip(&sampled) {
+                // Keep the bracket: the guess replaces the end with its sign.
+                if (s[0] < 0.0) == (end.1 < 0.0) {
+                    (end.0, end.1) = (*p, s[0]);
+                } else {
+                    (end.2, end.3) = (*p, s[0]);
+                }
+            }
+        }
+        let points: Vec<V3> = ends.iter().map(guess).collect();
+        let sampled = self.ev.points(self.d, &points.iter().map(|&p| world(p)).collect::<Vec<_>>(), eps);
+        let normals = sampled
+            .iter()
+            .zip(&ends)
+            .map(|(s, &(a, fa, b, _))| {
+                let unit = |v: V3| {
+                    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                    if l > 1e-20 && l.is_finite() { Some(v.map(|x| x / l)) } else { None }
+                };
+                // Where the gradient vanishes, the edge itself, pointing from inside to outside.
+                let along: V3 = if fa < 0.0 { std::array::from_fn(|i| b[i] - a[i]) } else { std::array::from_fn(|i| a[i] - b[i]) };
+                unit([s[1], s[2], s[3]]).or(unit(along)).unwrap_or([0.0; 3])
+            })
+            .collect();
+        (points, normals)
     }
 
     /// This job with another extraction resolution.
@@ -943,7 +996,7 @@ impl Job<'_> {
     pub fn remeshed_with(&self, target: usize, adaptivity: f32, progress: &Progress) -> RawMesh {
         let start_res = ((target as f32 / 8.0).sqrt() * 1.5).clamp(64.0, 192.0) as u32;
         let coarse = self.with_res(start_res);
-        let mut mesh = coarse.extract_with(progress, true);
+        let mut mesh = coarse.extract_with(progress, Mesher::MarchingTets);
         mesh.remove_small_parts(self.settings.cull);
         if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
             eprintln!("start mesh:
@@ -981,7 +1034,7 @@ impl Job<'_> {
     pub fn complexity_probe(&self, progress: &Progress) -> (f32, f32) {
         // Surface nets (smooth, quad-based) at a low resolution, then smoothed: a marching-tetrahedra surface is jagged
         // and its jaggedness would count as bends.
-        let mut probe = self.with_res(40).extract_with(progress, false);
+        let mut probe = self.with_res(40).extract_with(progress, Mesher::SurfaceNets);
         probe.remove_small_parts(self.settings.cull.max(0.02));
         probe.positions = crate::uvgen::smoothed(&probe, 6);
         let (raw, area) = probe.complexity();
@@ -991,14 +1044,13 @@ impl Job<'_> {
     }
 
     /// The surface as about `target` triangles by the chosen mesher, in the preview's space.
-    pub fn meshed(&self, mesher: crate::graph::Mesher, target: usize, adaptivity: f32, progress: &Progress) -> RawMesh {
-        use crate::graph::Mesher;
+    pub fn meshed(&self, mesher: Mesher, target: usize, adaptivity: f32, progress: &Progress) -> RawMesh {
         match mesher {
             Mesher::Adaptive => self.remeshed_with(target, adaptivity, progress),
-            Mesher::SurfaceNets | Mesher::MarchingTets => {
+            Mesher::SurfaceNets | Mesher::MarchingTets | Mesher::DualContouring => {
                 // The triangle count of a grid mesh is about 2 A / h^2: size the grid from the surface area of a coarse one.
                 let coarse = self.with_res(48);
-                let mut probe = coarse.extract_with(progress, true);
+                let mut probe = coarse.extract_with(progress, Mesher::MarchingTets);
                 probe.remove_small_parts(self.settings.cull.max(0.02));
                 let area = probe.surface_area().max(1e-9);
                 let grid = coarse.grid();
@@ -1009,7 +1061,7 @@ impl Job<'_> {
                 // from the count the first gave (a count goes with the square of the resolution).
                 let mut mesh = RawMesh::default();
                 for _ in 0..3 {
-                    mesh = self.with_res(res as u32).extract_with(progress, mesher == Mesher::MarchingTets);
+                    mesh = self.with_res(res as u32).extract_with(progress, mesher);
                     mesh.remove_small_parts(self.settings.cull);
                     let got = mesh.triangles.len().max(1) as f32;
                     if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
