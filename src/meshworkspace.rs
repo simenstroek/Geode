@@ -1395,6 +1395,7 @@ impl crate::App {
                     self.mesh_ws.editor.wire_labels.extend(worker.labels.iter().map(|(wire, text)| (*wire, text.clone())));
                 }
             }
+            let _p = crate::profile::scope("mesh: node editor");
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
             // The eye colours the field view, so switching one on shows it.
             if self.mesh_ws.editor.preview.is_some() && self.mesh_ws.editor.preview != before {

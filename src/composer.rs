@@ -2176,12 +2176,19 @@ impl Composer {
         if self.export_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
-        egui::Panel::left("composer hierarchy").default_size(280.0).show(ui, |ui| self.hierarchy(ui));
+        egui::Panel::left("composer hierarchy").default_size(280.0).show(ui, |ui| {
+            let _p = crate::profile::scope("composer: hierarchy");
+            self.hierarchy(ui)
+        });
         egui::Panel::right("composer inspector").default_size(300.0).show(ui, |ui| {
+            let _p = crate::profile::scope("composer: inspector");
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector(ui));
         });
         self.shading = pv.shading();
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui, format));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let _p = crate::profile::scope("composer: viewport");
+            self.viewport(ui, format)
+        });
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         self.commit_if_settled(pointer_down);
     }

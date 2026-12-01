@@ -1331,7 +1331,9 @@ impl crate::App {
             None => Default::default(),
         };
         let tiling = ls.graph.tiling();
+        let editor_scope = crate::profile::scope("landscape: node editor");
         ls.editor.show(ui, &mut ls.graph, &tiling);
+        drop(editor_scope);
         ls.graph.prune_edges();
         // One undo step per settled edit (a whole drag is one step).
         let settled = !ui.input(|i| i.pointer.any_down());

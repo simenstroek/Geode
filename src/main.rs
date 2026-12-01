@@ -47,6 +47,7 @@ mod meshsdf;
 mod shaderexport;
 mod surface;
 mod noiser_file;
+mod profile;
 mod props;
 mod toolbar;
 mod update;
@@ -308,6 +309,8 @@ struct App {
     /// Most recently opened or saved graph files, newest first (kept across runs).
     recent: Vec<std::path::PathBuf>,
     shortcuts_open: bool,
+    profiler_open: bool,
+    bench: Option<profile::Bench>,
     prefs: Prefs,
     /// The values on the wires of the noise, landscape and mesh graphs (sampled while labels are shown).
     wire_values: [Option<wire_values::WireValues>; 3],
@@ -369,6 +372,8 @@ impl App {
         let mut reference_arg: Option<std::path::PathBuf> = None;
         let (mut shape_arg, mut cloud_arg, mut amount_arg): (Option<String>, bool, Option<f32>) = (None, false, None);
         let mut template_arg: Option<String> = None;
+        let mut profile_arg = false;
+        let (mut bench_arg, mut bench_busy, mut bench_warmup): (Option<(f64, std::path::PathBuf)>, bool, f64) = (None, false, 5.0);
         while let Some(a) = args.next() {
             if a == "--mesh" {
                 mesh_arg = args.next().map(std::path::PathBuf::from);
@@ -419,6 +424,15 @@ impl App {
                 landscape_tab = true;
             } else if a == "--wire-labels" {
                 wire_labels = true;
+            } else if a == "--profile" {
+                profile_arg = true;
+            } else if a == "--bench" {
+                let seconds = args.next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(10.0);
+                bench_arg = args.next().map(|p| (seconds, std::path::PathBuf::from(p)));
+            } else if a == "--bench-busy" {
+                bench_busy = true;
+            } else if a == "--bench-warmup" {
+                bench_warmup = args.next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(bench_warmup);
             } else if a == "--landscape-map" {
                 (landscape_tab, landscape_map) = (true, true);
             } else if a == "--window" {
@@ -534,6 +548,8 @@ impl App {
             mesh_mask: meshmask::MaskSettings::default(),
             history: history::History::new(&saved_for_history),
             shortcuts_open: false,
+            profiler_open: false,
+            bench: None,
             prefs: prefs.clone(),
             applied_prefs: None,
             wire_values: Default::default(),
@@ -565,6 +581,11 @@ impl App {
         }
         let graph_from_arg = mesh_graph_arg.is_some();
         app.drawer.open = show_library;
+        if profile_arg {
+            app.profiler_open = true;
+            profile::set_enabled(true);
+        }
+        app.bench = bench_arg.map(|(seconds, out)| profile::Bench::new(seconds, out, bench_busy, bench_warmup));
         if let Some(kind) = library_tab {
             app.drawer.set_tab(kind);
         }
@@ -1103,6 +1124,7 @@ impl App {
         if waiting.is_empty() {
             library::set_capturing(false);
         } else {
+            profile::mark("wake: thumbnail");
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.thumbnails = waiting;
@@ -1218,6 +1240,11 @@ impl App {
             }
             ui.visuals_mut().override_text_color = menu_text;
             ui.menu_button("Help", |ui| {
+                if icons::menu_item(ui, "tune", "Profiler", "").on_hover_text("Where each frame's time goes: for finding what makes Noiser slow").clicked() {
+                    self.profiler_open = true;
+                    profile::set_enabled(true);
+                    ui.close();
+                }
                 if icons::menu_item(ui, "keyboard", "Keyboard shortcuts", "").clicked() {
                     self.shortcuts_open = true;
                     ui.close();
@@ -1419,6 +1446,16 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let cpu_start = std::time::Instant::now();
+        profile::begin_frame();
+        if let Some(bench) = &mut self.bench
+            && bench.tick(ui.ctx())
+        {
+            // A bench run leaves nothing to save.
+            self.close_ok = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let _frame_scope = profile::scope("frame: ui total");
+        profile::window(ui.ctx(), &mut self.profiler_open);
         keymap::activate(&self.prefs.keymap);
         if !self.prefs_open {
             keymap::set_capturing(false);
@@ -1639,19 +1676,25 @@ impl eframe::App for App {
 
         // The tab strip, with the menus on its left and the app-wide buttons on its right: its File and Edit menus
         // belong to the tab shown.
-        self.workspace_tabs(ui);
-        self.toolbar(ui);
-        self.library_drawer(ui);
+        {
+            let _p = profile::scope("tabs, toolbar, library");
+            self.workspace_tabs(ui);
+            self.toolbar(ui);
+            self.library_drawer(ui);
+        }
         match self.workspace {
             meshworkspace::Workspace::Mesh => {
+                let _p = profile::scope("mesh: tab");
                 self.mesh_workspace_ui(ui);
                 return;
             }
             meshworkspace::Workspace::Composer => {
+                let _p = profile::scope("composer: tab");
                 self.composer.show(ui, self.rs.target_format, &mut self.pv);
                 return;
             }
             meshworkspace::Workspace::Landscape => {
+                let _p = profile::scope("landscape: tab");
                 self.landscape_ui(ui);
                 return;
             }
@@ -1707,15 +1750,22 @@ impl eframe::App for App {
         });
         self.graph.prune_edges(); // a Math node switched away from smooth min/max loses its third input
         let graph = &self.graph;
+        let wire_scope = profile::scope("noise: wire values");
         self.editor.wire_labels = wire_values::refresh(&mut self.wire_values[0], self.prefs.wire_labels, &self.rs, ui.ctx(), graph, false, || Some((graph.clone(), Default::default())))
             .map(|wv| wv.labels.clone())
             .unwrap_or_default();
+        drop(wire_scope);
         egui::Panel::bottom("graph").resizable(true).default_size(330.0).show(ui, |ui| {
+            let _p = profile::scope("noise: node editor");
             self.editor.show(ui, &mut self.graph, &tiling);
         });
         // One undo step per finished gesture: wait until the pointer is released.
         let settled = !ui.input(|i| i.pointer.any_down());
-        self.history.commit(&self.graph, settled);
+        {
+            let _p = profile::scope("noise: history commit");
+            self.history.commit(&self.graph, settled);
+        }
+        let shown_scope = profile::scope("noise: preview graph, tiling, caches");
         // The views show the Density output, or the previewed node wired into it.
         let shown = match self.editor.preview {
             Some(id) => std::borrow::Cow::Owned(self.graph.previewing(id)),
@@ -1726,12 +1776,16 @@ impl eframe::App for App {
         let tiling_now = self.graph.tiling();
         self.caches.update(&self.rs.device, &self.rs.queue, &self.graph, &tiling_now, self.pv.seed);
         if self.caches.pending {
+            profile::mark("wake: node caches baking");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
+        drop(shown_scope);
+        let codegen_scope = profile::scope("noise: codegen");
         let compiled = match codegen::compile_with(&shown, &self.caches.slots) {
             Ok(c) if c.params.len() > MAX_PARAMS => Err(format!("graph uses {} parameters (max {MAX_PARAMS})", c.params.len())),
             r => r,
         };
+        drop(codegen_scope);
         // Pipelines compile on a worker thread (the driver can take seconds); until a new one is
         // ready the previous pipeline keeps drawing with the parameters that belong to it.
         if let Some((wgsl, rx)) = &self.compiling {
@@ -1741,7 +1795,10 @@ impl eframe::App for App {
                     self.built = Some((wgsl.clone(), Vec::new()));
                     self.compiling = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    profile::mark("wake: pipeline compiling");
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.failed_build = Some(wgsl.clone());
                     self.status = "The shader could not be built (details in crash.log in Noiser's data folder); change the graph to try again".into();
@@ -1752,6 +1809,7 @@ impl eframe::App for App {
         // The mesh displacement mask is only compiled when it is in use; the pipeline key says so.
         let mask_on = self.pv.prim == meshapp::MESH_PRIM && self.mesh.is_some() && !self.mesh_mask.terms.is_empty();
         let extras = view::Extras { mask_view: mask_on && self.pv.show_mask && !self.pv.cloud };
+        let key_scope = profile::scope("noise: pipeline key");
         if let Ok(c) = &compiled {
             let key = format!("{}{}{}", if mask_on { "//mask\n" } else { "" }, if extras.mask_view { "//maskview\n" } else { "" }, c.wgsl);
             let built = self.built.as_ref().is_some_and(|b| b.0 == key);
@@ -1767,6 +1825,7 @@ impl eframe::App for App {
                 b.1 = c.params.clone();
             }
         }
+        drop(key_scope);
         // (Re)bind cache textures when they changed or a freshly built pipeline doesn't have them yet.
         if let Some(gpu) = self.rs.renderer.write().callback_resources.get_mut::<view::Gpu>() {
             if gpu.cache_gen != self.caches.generation {

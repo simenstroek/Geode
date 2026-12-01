@@ -99,6 +99,7 @@ impl WireValues {
             }
         }
         if self.waiting {
+            crate::profile::mark("wake: wire values sampling");
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

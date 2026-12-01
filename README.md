@@ -133,7 +133,7 @@ A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a
 | SDF Composer | Drag orbits, Shift-drag or right-drag pans, scroll zooms; W / E / R pick move, rotate, scale; F frames everything, C the selection; Ctrl+D duplicates, Ctrl+G groups |
 | Library | Tab opens the drawer; drag a card into the view; double-click opens it |
 
-Help > Keyboard shortcuts lists the rest. Edit > Preferences holds the interface scale, keybinds, performance defaults, file paths and style. Setting a library folder under Preferences > File paths makes Open/Save dialogs and bake/export output start in matching subfolders. Rolling backups are kept, and a panic is written to `crash.log` in `%APPDATA%\Noiser\data`; please attach it to bug reports.
+Help > Keyboard shortcuts lists the rest. Edit > Preferences holds the interface scale, keybinds, performance defaults, file paths and style. Setting a library folder under Preferences > File paths makes Open/Save dialogs and bake/export output start in matching subfolders. Help > Profiler shows where each frame's time goes on the UI thread (`--profile` opens it at start; `--bench SECONDS FILE` writes the same table to a file after a run and closes, with `--bench-busy` to redraw continuously and `--bench-warmup SECONDS` to skip start-up). Rolling backups are kept, and a panic is written to `crash.log` in `%APPDATA%\Noiser\data`; please attach it to bug reports.
 
 ## Building from source
 
