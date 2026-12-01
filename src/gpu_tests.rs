@@ -1902,9 +1902,10 @@ fn the_unit_of_the_mesh_scales_the_noise_graphs_frequency_and_amplitude() {
         k.sort_by(|a, b| a.total_cmp(b));
         k
     };
-    assert_eq!(constants(100.0), vec![0.5, 2.0], "metres: unchanged");
+    // A mesh graph subtracts the density (`lowered_mesh`), so the amplitude comes out negative.
+    assert_eq!(constants(100.0), vec![-0.5, 2.0], "metres: unchanged");
     let cm = constants(1.0);
-    assert!((cm[0] - 0.02).abs() < 1e-6 && (cm[1] - 50.0).abs() < 1e-4, "{cm:?}");
+    assert!((cm[0] + 50.0).abs() < 1e-4 && (cm[1] - 0.02).abs() < 1e-6, "{cm:?}");
 }
 
 /// A level of detail: the UVs of an unwrapped Remesh carried onto a coarser Remesh of the same field.
