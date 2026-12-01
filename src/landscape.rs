@@ -1078,21 +1078,20 @@ impl crate::App {
             let running = matches!(ls.job, Some(Job::Export(..)));
             section(ui, "terrain", "height", "Terrain", TERRAIN, true, |ui| {
             let d = Settings::default();
-            crate::row(ui, &mut ls.settings.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).prefix("seed ")));
-            crate::row(ui, &mut ls.settings.world_m, d.world_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(10.0..=100000.0).speed(10.0).prefix("size ").suffix(" m")).on_hover_text("Side of the square terrain."));
-            crate::row(ui, &mut ls.settings.height_m, d.height_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=20000.0).speed(1.0).prefix("height ").suffix(" m")));
-            crate::row(ui, &mut ls.settings.water_m, d.water_m, |ui, v| {
-                ui.horizontal(|ui| {
-                    let mut on = v.is_some();
-                    if ui.checkbox(&mut on, "water at").on_hover_text("A river, lake or sea: the ground below this height is water. It is drawn blue here and in the map, and the Unreal import script lays a water surface at this height.").changed() {
-                        *v = on.then_some(ls_default_water());
-                    }
-                    if let Some(w) = v {
-                        ui.add(egui::DragValue::new(w).speed(0.1).suffix(" m"));
-                    }
-                });
+            crate::param(ui, "terrain/seed", "seed", "Random seed of the noise graph's terrain.", &mut ls.settings.seed, d.seed, 0..=u32::MAX, 1.0, "");
+            crate::param(ui, "terrain/world_m", "size", "Side of the square terrain, in metres.", &mut ls.settings.world_m, d.world_m, 10.0..=100000.0, 10.0, " m");
+            crate::param(ui, "terrain/height_m", "height", "Height range of the terrain, in metres.", &mut ls.settings.height_m, d.height_m, 1.0..=20000.0, 1.0, " m");
+            let water_tip = "A river, lake or sea: the ground below this height is water. It is drawn blue here and in the map, the Coast node cuts its shore there, and the Unreal import script lays a water surface at this height. Untick for no water.";
+            crate::param_row(ui, "terrain/water_m", "water at", water_tip, &mut ls.settings.water_m, d.water_m, |ui, v| {
+                let mut on = v.is_some();
+                if ui.checkbox(&mut on, "").on_hover_text(water_tip).changed() {
+                    *v = on.then_some(ls_default_water());
+                }
+                if let Some(w) = v {
+                    crate::fill(ui, egui::DragValue::new(w).speed(0.1).suffix(" m")).on_hover_text(water_tip);
+                }
             });
-            crate::row(ui, &mut ls.settings.fit, d.fit, |ui, v| _ = ui.checkbox(v, "fit the height range").on_hover_text("On: the lowest point is 0 and the highest is the height. Off: the graph's output times the height, around 0."));
+            crate::param_bool(ui, "terrain/fit", "fit height range", "On: the lowest point is 0 and the highest is the height. Off: the graph's output times the height, around 0.", &mut ls.settings.fit, d.fit);
             if fit_misleads(&ls.graph, ls.settings.fit) {
                 ui.colored_label(crate::tone::WARNING, "Fit rescales the heights after Erosion, Stamp, Select and Layer nodes, so their heights and thresholds (in height units) are not the final metres. Turn it off for predictable results.");
             }
@@ -1193,12 +1192,12 @@ impl crate::App {
                     }
                 });
                 let world = ls.settings.world_m;
+                let brush_default = crate::landscape_masks::Brush::default();
                 let mut radius_m = ls.brush.radius * world;
-                if ui.add(egui::DragValue::new(&mut radius_m).range(1.0..=world * 0.5).speed(1.0).prefix("radius ").suffix(" m")).changed() {
-                    ls.brush.radius = radius_m / world.max(1.0);
-                }
-                ui.add(egui::DragValue::new(&mut ls.brush.strength).range(0.01..=1.0).speed(0.01).prefix("strength "));
-                ui.add(egui::DragValue::new(&mut ls.brush.hardness).range(0.0..=1.0).speed(0.01).prefix("hardness "));
+                crate::param(ui, "brush/radius", "radius", "Size of the brush, in metres (scroll over the map changes it too).", &mut radius_m, brush_default.radius * world, 1.0..=world * 0.5, 1.0, " m");
+                ls.brush.radius = radius_m / world.max(1.0);
+                crate::param(ui, "brush/strength", "strength", "How much one stroke changes the mask, 0.01 to 1.", &mut ls.brush.strength, brush_default.strength, 0.01..=1.0, 0.01, "");
+                crate::param(ui, "brush/hardness", "hardness", "How sharp the brush's edge is: 0 fades out from the centre, 1 is a hard edge.", &mut ls.brush.hardness, brush_default.hardness, 0.0..=1.0, 0.01, "");
             });
             section(ui, "grid", "erosion", "Working grid", WATER_COLOR, true, |ui| {
                 let max = crate::landscape_erosion::max_resolution(&device);

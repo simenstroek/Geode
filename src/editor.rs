@@ -618,7 +618,9 @@ impl Editor {
         let top_left = self.to_screen(origin, pos);
         let top = body_top(kind);
         let n_out = kind.output_count().max(1);
-        let h = (top + ROW_H * n_in.max(n_out) as f32 + 6.0) * z;
+        // An Erosion node with pins below the first shows its status (the badge) in a row of its own under the inputs.
+        let badge_row = if matches!(kind, NodeKind::Erosion(_)) && n_in > 1 { 1 } else { 0 };
+        let h = (top + ROW_H * (n_in + badge_row).max(n_out) as f32 + 6.0) * z;
         let rect = Rect::from_min_size(top_left, Vec2::new(node_w(kind) * z, h));
         let inputs = rows.iter().map(|&i| Pos2::new(rect.left(), rect.top() + (top + ROW_H * (i as f32 + 0.5)) * z)).collect();
         let outputs: Vec<Pos2> = if kind.output_count() > 1 {
@@ -827,7 +829,8 @@ impl Editor {
             }
             if let Some(badge) = self.badges.get(&id) {
                 // On the input side, beside the first output: the rows under the single "Height" input are empty.
-                let at = Pos2::new(l.rect.left() + 8.0 * z, l.rect.top() + (HEADER_H + ROW_H * 1.5) * z);
+                let badge_row = if l.inputs.len() > 1 { l.inputs.len() as f32 } else { 1.0 };
+                let at = Pos2::new(l.rect.left() + 8.0 * z, l.rect.top() + (HEADER_H + ROW_H * (badge_row + 0.5)) * z);
                 painter.text(at, egui::Align2::LEFT_CENTER, badge, small.clone(), Color32::from_rgb(150, 200, 235));
             }
 
