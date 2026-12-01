@@ -350,7 +350,7 @@ pub fn embed(prefix: &str, scene: &GpuScene, z_up: bool) -> String {
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
     use eframe::egui;
     ui.weak("A composition from the SDF Composer as a field: its signed distance, negative inside. It is evaluated live in the graph, so its detail is not limited by a grid.");
-    ui.horizontal(|ui| {
+    crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut p.file).hint_text("a .sdf file").desired_width(150.0).id_salt("load sdf path"));
         if ui.button("Browse…").clicked() {
             let mut dialog = rfd::FileDialog::new().add_filter("SDF Modeler file", &["sdf"]);
@@ -364,14 +364,16 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
         if ui.button("Reload").on_hover_text("Read the file again (it is also read again when it changes)").clicked() {
             reload(&p.file);
         }
-    });
-    if p.file.is_empty() {
+    }));
+    if crate::multiedit::is_mixed("file") {
+        ui.weak("The selected nodes load different files.");
+    } else if p.file.is_empty() {
         ui.weak("No file chosen: the node outputs a large positive distance.");
     } else {
         if let Ok(all) = &*load(&p.file)
             && (all.layers.len() > 1 || !p.layer.is_empty())
         {
-            ui.horizontal(|ui| {
+            crate::setting_ui(ui, "layer", |ui| ui.horizontal(|ui| {
                 ui.label("layer");
                 let shown = if p.layer.is_empty() { "All layers".to_string() } else { p.layer.clone() };
                 egui::ComboBox::from_id_salt("load sdf layer").selected_text(shown).show_ui(ui, |ui| {
@@ -380,7 +382,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
                         ui.selectable_value(&mut p.layer, name.clone(), name);
                     }
                 });
-            })
+            }))
             .response
             .on_hover_text("Only this layer, where it sits in the whole shape: its distance (and colour) make a mask of that layer. Fitting still uses the whole file. A layer cut by another counts without the cut.");
         }
@@ -393,35 +395,35 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
             }
         }
     }
-    ui.checkbox(&mut p.z_up, "Z is up (terrain graphs)").on_hover_text("The Composer's up is +Y. Terrain, and the Landscape tab, have +Z up: tick this to stand the shape upright there.");
-    ui.checkbox(&mut p.fit, "Fit to the tile").on_hover_text("Scale the shape so its longest side is the size below and put its centre at the offset. Off: the shape keeps the units and the origin of its file.");
+    crate::setting_ui(ui, "z_up", |ui| ui.checkbox(&mut p.z_up, "Z is up (terrain graphs)").on_hover_text("The Composer's up is +Y. Terrain, and the Landscape tab, have +Z up: tick this to stand the shape upright there."));
+    crate::setting_ui(ui, "fit", |ui| ui.checkbox(&mut p.fit, "Fit to the tile").on_hover_text("Scale the shape so its longest side is the size below and put its centre at the offset. Off: the shape keeps the units and the origin of its file."));
     if p.fit {
-        ui.horizontal(|ui| {
+        crate::setting_ui(ui, "size", |ui| ui.horizontal(|ui| {
             ui.label("size");
             // Terrain graphs work in metres or centimetres: no ceiling, and the step follows the size.
             let step = (p.size * 0.01).max(0.005);
             ui.add(egui::DragValue::new(&mut p.size).update_while_editing(false).range(1e-4f32..=1e8f32).custom_parser(|s| crate::props::at_least(s, 1e-4)).speed(step));
             ui.weak(crate::meshgraph_ui::metres(p.size));
-        });
-        ui.horizontal(|ui| {
+        }));
+        crate::setting_ui(ui, "offset", |ui| ui.horizontal(|ui| {
             ui.label("offset");
             let step = (p.size * 0.01).max(0.005);
             for v in &mut p.offset {
                 ui.add(egui::DragValue::new(v).update_while_editing(false).speed(step));
             }
-        });
+        }));
     }
     if p.fit {
-        ui.checkbox(&mut p.snap, "Stand on the terrain").on_hover_text("With a terrain in the graph (a Load Mesh node with a heightmap): the shape's lowest point sits on the ground under it, so only x and y of the offset matter. Without one it does nothing.");
+        crate::setting_ui(ui, "snap", |ui| ui.checkbox(&mut p.snap, "Stand on the terrain").on_hover_text("With a terrain in the graph (a Load Mesh node with a heightmap): the shape's lowest point sits on the ground under it, so only x and y of the offset matter. Without one it does nothing."));
         if p.snap {
-            ui.checkbox(&mut p.snap_high, "on the highest ground").on_hover_text("Stand on the highest ground under the shape instead of the lowest: a tower whose legs straddle a river stands on its banks, not in its bed.");
-            ui.horizontal(|ui| {
+            crate::setting_ui(ui, "snap_high", |ui| ui.checkbox(&mut p.snap_high, "on the highest ground").on_hover_text("Stand on the highest ground under the shape instead of the lowest: a tower whose legs straddle a river stands on its banks, not in its bed."));
+            crate::setting_ui(ui, "sink", |ui| ui.horizontal(|ui| {
                 ui.label("sink");
                 ui.add(egui::DragValue::new(&mut p.sink).update_while_editing(false).range(-0.5f32..=0.5f32).speed(0.005).suffix(" x size")).on_hover_text("How far into the ground the shape is pushed, as a fraction of its size.");
-            });
+            }));
         }
     }
-    ui.checkbox(&mut p.stamp, "Height from above (stamp)").on_hover_text("Output the height of the shape's top surface at each x, y instead of its distance. This is how a shape goes into the Landscape tab's height graph: combine it with the terrain by a Maximum node (where the shape is not, the output is -1000, so the terrain wins). Heights are in the graph's own units: with the default fit the shape fills 0.1 to 0.9 of the tile, up from 0.");
+    crate::setting_ui(ui, "stamp", |ui| ui.checkbox(&mut p.stamp, "Height from above (stamp)").on_hover_text("Output the height of the shape's top surface at each x, y instead of its distance. This is how a shape goes into the Landscape tab's height graph: combine it with the terrain by a Maximum node (where the shape is not, the output is -1000, so the terrain wins). Heights are in the graph's own units: with the default fit the shape fills 0.1 to 0.9 of the tile, up from 0."));
 }
 
 #[cfg(test)]

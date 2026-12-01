@@ -827,6 +827,12 @@ impl MeshWorkspace {
                 == rfd::MessageDialogResult::Yes
     }
 
+    /// How many centimetres one unit of the field is: the first Load Mesh node's unit (100 without one), so the node
+    /// settings can show lengths in metres.
+    fn unit_cm(&self) -> f32 {
+        self.graph.nodes.values().filter(|n| !n.muted).find_map(|n| if let NodeKind::LoadMesh(p) = &n.kind { Some(p.unit_cm) } else { None }).filter(|u| u.is_finite() && *u > 0.0).unwrap_or(100.0)
+    }
+
     /// The folder relative paths in the graph belong to: the graph file's, or the working folder.
     pub fn base(&self) -> PathBuf {
         if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
@@ -1355,16 +1361,19 @@ impl crate::App {
                         if ui.add(egui::TextEdit::singleline(&mut label).hint_text("Label (shown on the node)").desired_width(f32::INFINITY)).changed() {
                             node.label = Some(label).filter(|l| !l.is_empty());
                         }
-                        // Lengths show in metres next to the numbers: the field's unit is the first Load Mesh node's.
-                        let unit = self.mesh_ws.graph.nodes.values().filter(|n| !n.muted).find_map(|n| if let NodeKind::LoadMesh(p) = &n.kind { Some(p.unit_cm) } else { None }).filter(|u| u.is_finite() && *u > 0.0).unwrap_or(100.0);
-                        crate::meshgraph_ui::set_unit_cm(Some(unit));
+                        crate::meshgraph_ui::set_unit_cm(Some(self.mesh_ws.unit_cm()));
                         let node = self.mesh_ws.graph.nodes.get_mut(id).unwrap();
                         crate::node_props(ui, &mut node.kind, &mut node.pins, &names);
                         crate::meshgraph_ui::set_unit_cm(None);
                         crate::props::mesh_cache_props(ui, &mut self.mesh_ws.graph, *id);
                     }
                     [] => _ = ui.weak("Select a node to edit it. Double-click a Noise Graph node to open that graph in the Noise graph tab."),
-                    _ => _ = ui.weak(format!("{} nodes selected", sel.len())),
+                    _ => {
+                        let names = self.mesh_ws.graph.declared_names();
+                        crate::meshgraph_ui::set_unit_cm(Some(self.mesh_ws.unit_cm()));
+                        crate::props::multi_node_props(ui, &mut self.mesh_ws.graph, &sel, &names, true);
+                        crate::meshgraph_ui::set_unit_cm(None);
+                    }
                 }
             });
         });

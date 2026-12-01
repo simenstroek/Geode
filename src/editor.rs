@@ -328,45 +328,61 @@ fn palette() -> Vec<(&'static str, NodeKind)> {
     let mesh_mode = MESH_MODE.load(std::sync::atomic::Ordering::Relaxed);
     let mut all = noise_palette();
     if LANDSCAPE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-        all.extend([
-            ("Map", NodeKind::Mask { name: String::new() }),
-            ("Heightmap", NodeKind::Heightmap(Default::default())),
-            ("Stamp", NodeKind::Stamp(Default::default())),
-            ("Slope", NodeKind::Slope { scale: 1.0 }),
-            ("Select", NodeKind::Select { lo: 0.0, hi: 1.0, soft: 0.1 }),
-            ("Terrace", NodeKind::Terrace { steps: 8.0, sharpness: 4.0 }),
-            ("Craters", NodeKind::Craters(Default::default())),
-            ("Erosion", NodeKind::Erosion(Default::default())),
-            // An Erosion underneath (same caching, Run and outputs), shown as its own node.
-            ("Learned Detail", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Detail, ..Default::default() })),
-            ("Blur", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() })),
-            ("Learned Terrain", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Generate, ..Default::default() })),
-            ("Layer", NodeKind::Layer(Default::default())),
-            ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
-        ]);
+        all.extend(landscape_palette());
     }
     if mesh_mode {
         all.retain(|(_, k)| !matches!(k, NodeKind::OutDensity | NodeKind::OutNormal));
-        all.extend([
-            ("Load Mesh", NodeKind::LoadMesh(Default::default())),
-            ("Load Landscape", NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { landscape: true, unit_cm: 1.0, ..Default::default() })),
-            ("Scatter on Terrain", NodeKind::Scatter(Default::default())),
-            ("Scatter on Surface", NodeKind::ScatterSurface(Default::default())),
-            ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.02 }),
-            ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
-            ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
-            ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
-            ("Auto UVs", NodeKind::AutoUv(Default::default())),
-            ("Transfer UVs", NodeKind::TransferUv),
-            ("Bake", NodeKind::Bake(Default::default())),
-            ("Mesh Output", NodeKind::OutMesh(Default::default())),
-            ("Image Output", NodeKind::OutImage(Default::default())),
-            ("Split channels", NodeKind::ImageSplit),
-            ("Combine channels", NodeKind::ImageCombine),
-            ("Image levels", NodeKind::ImageLevels { scale: 1.0, offset: 0.0, invert: false }),
-        ]);
+        all.extend(mesh_palette());
     }
     all
+}
+
+/// The nodes the Landscape graph's add menu offers besides the noise graph's.
+fn landscape_palette() -> Vec<(&'static str, NodeKind)> {
+    vec![
+        ("Map", NodeKind::Mask { name: String::new() }),
+        ("Heightmap", NodeKind::Heightmap(Default::default())),
+        ("Stamp", NodeKind::Stamp(Default::default())),
+        ("Slope", NodeKind::Slope { scale: 1.0 }),
+        ("Select", NodeKind::Select { lo: 0.0, hi: 1.0, soft: 0.1 }),
+        ("Terrace", NodeKind::Terrace { steps: 8.0, sharpness: 4.0 }),
+        ("Craters", NodeKind::Craters(Default::default())),
+        ("Erosion", NodeKind::Erosion(Default::default())),
+        // An Erosion underneath (same caching, Run and outputs), shown as its own node.
+        ("Learned Detail", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Detail, ..Default::default() })),
+        ("Blur", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() })),
+        ("Learned Terrain", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Generate, ..Default::default() })),
+        ("Layer", NodeKind::Layer(Default::default())),
+        ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
+    ]
+}
+
+/// The nodes the Mesh graph's add menu offers besides the noise graph's.
+fn mesh_palette() -> Vec<(&'static str, NodeKind)> {
+    vec![
+        ("Load Mesh", NodeKind::LoadMesh(Default::default())),
+        ("Load Landscape", NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { landscape: true, unit_cm: 1.0, ..Default::default() })),
+        ("Scatter on Terrain", NodeKind::Scatter(Default::default())),
+        ("Scatter on Surface", NodeKind::ScatterSurface(Default::default())),
+        ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.02 }),
+        ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
+        ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
+        ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
+        ("Auto UVs", NodeKind::AutoUv(Default::default())),
+        ("Transfer UVs", NodeKind::TransferUv),
+        ("Bake", NodeKind::Bake(Default::default())),
+        ("Mesh Output", NodeKind::OutMesh(Default::default())),
+        ("Image Output", NodeKind::OutImage(Default::default())),
+        ("Split channels", NodeKind::ImageSplit),
+        ("Combine channels", NodeKind::ImageCombine),
+        ("Image levels", NodeKind::ImageLevels { scale: 1.0, offset: 0.0, invert: false }),
+    ]
+}
+
+/// Every node any add menu offers (tests).
+#[cfg(test)]
+pub(crate) fn every_kind() -> Vec<NodeKind> {
+    noise_palette().into_iter().chain(landscape_palette()).chain(mesh_palette()).map(|(_, kind)| kind).collect()
 }
 
 fn noise_palette() -> Vec<(&'static str, NodeKind)> {

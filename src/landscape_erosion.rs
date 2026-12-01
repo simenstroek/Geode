@@ -242,7 +242,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     }
     let d = Erosion::default();
     let before = e.clone();
-    ui.horizontal(|ui| {
+    crate::setting_ui(ui, "preset", |ui| ui.horizontal(|ui| {
         let shown = if !e.preset.is_empty() { e.preset.clone() } else if e.same_as(&d) { "default".to_string() } else { "custom".to_string() };
         let mut pick = None;
         egui::ComboBox::from_id_salt("erosion preset").selected_text(shown).width(130.0).show_ui(ui, |ui| {
@@ -264,6 +264,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
             let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
             if let Ok(loaded) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| e.with_preset(&text, &name)) {
                 *e = loaded;
+                crate::multiedit::click("");
             }
         }
         if crate::icons::button(ui, "save", "Save erosion preset", None, true).on_hover_text("Save these settings as a preset (in the library's Erosion Presets folder unless you pick another)").clicked() {
@@ -279,33 +280,34 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         }
         if crate::icons::button(ui, "reset", "Reset erosion", None, !e.same_as(&d)).on_hover_text("Put every erosion setting back to its default").clicked() {
             *e = e.reset();
+            crate::multiedit::click("");
         }
-    });
-    crate::row(ui, &mut e.kind, d.kind, |ui, v| {
+    }));
+    crate::setting(ui, "kind", &mut e.kind, d.kind, |ui, v| {
         egui::ComboBox::from_id_salt("erosion kind").selected_text(match v { ErosionKind::Water => "Water", ErosionKind::Wind => "Wind", ErosionKind::Detail => "Learned Detail", ErosionKind::Blur => "Blur", ErosionKind::Generate => "Learned Terrain" }).show_ui(ui, |ui| {
             ui.selectable_value(v, ErosionKind::Water, "Water: rain, rivers and slides");
             ui.selectable_value(v, ErosionKind::Wind, "Wind: dunes and wear");
         });
     });
-    ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.");
+    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
     if e.kind == ErosionKind::Wind {
-        crate::row(ui, &mut e.wind_deg, d.wind_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(1.0).prefix("blows towards ").suffix("°")).on_hover_text("Counter-clockwise from east (the +x side of the terrain): 90 blows towards north."));
-        crate::row(ui, &mut e.wind_iterations, d.wind_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(5.0).prefix("iterations ")));
-        crate::row(ui, &mut e.wind_lift, d.wind_lift, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("lift ").suffix(" m")).on_hover_text("How much ground the wind picks up per iteration where it reaches it."));
-        crate::row(ui, &mut e.wind_hop_m, d.wind_hop_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=500.0).speed(0.5).prefix("hop ").suffix(" m")).on_hover_text("How far the material travels per iteration: longer hops make longer dunes."));
-        crate::row(ui, &mut e.wind_shadow_deg, d.wind_shadow_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=60.0).speed(0.2).prefix("shadow ").suffix("°")).on_hover_text("The angle of the sheltered zone behind higher ground, where material settles."));
-        crate::row(ui, &mut e.wind_deposit, d.wind_deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("settling ")).on_hover_text("The share of airborne material that settles per hop on open ground."));
-        crate::row(ui, &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("slide iterations ")).on_hover_text("Steps that let slopes steeper than the angle of repose slip."));
-        crate::row(ui, &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
+        crate::setting(ui, "wind_deg", &mut e.wind_deg, d.wind_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(1.0).prefix("blows towards ").suffix("°")).on_hover_text("Counter-clockwise from east (the +x side of the terrain): 90 blows towards north."));
+        crate::setting(ui, "wind_iterations", &mut e.wind_iterations, d.wind_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(5.0).prefix("iterations ")));
+        crate::setting(ui, "wind_lift", &mut e.wind_lift, d.wind_lift, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("lift ").suffix(" m")).on_hover_text("How much ground the wind picks up per iteration where it reaches it."));
+        crate::setting(ui, "wind_hop_m", &mut e.wind_hop_m, d.wind_hop_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=500.0).speed(0.5).prefix("hop ").suffix(" m")).on_hover_text("How far the material travels per iteration: longer hops make longer dunes."));
+        crate::setting(ui, "wind_shadow_deg", &mut e.wind_shadow_deg, d.wind_shadow_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=60.0).speed(0.2).prefix("shadow ").suffix("°")).on_hover_text("The angle of the sheltered zone behind higher ground, where material settles."));
+        crate::setting(ui, "wind_deposit", &mut e.wind_deposit, d.wind_deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("settling ")).on_hover_text("The share of airborne material that settles per hop on open ground."));
+        crate::setting(ui, "thermal_iterations", &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("slide iterations ")).on_hover_text("Steps that let slopes steeper than the angle of repose slip."));
+        crate::setting(ui, "talus_deg", &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
     } else {
-    crate::row(ui, &mut e.iterations, d.iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(10.0).prefix("iterations ")));
-    crate::row(ui, &mut e.rain, d.rain, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("rain ").suffix(" m/s")));
-    crate::row(ui, &mut e.capacity, d.capacity, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("capacity ")).on_hover_text("How much sediment fast water on a slope can carry: more means deeper channels."));
-    crate::row(ui, &mut e.dissolve, d.dissolve, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("dissolve ")).on_hover_text("How quickly water picks sediment up."));
-    crate::row(ui, &mut e.deposit, d.deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("deposit ")).on_hover_text("How quickly water drops sediment."));
-    crate::row(ui, &mut e.evaporation, d.evaporation, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("evaporation ")));
-    crate::row(ui, &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("thermal iterations ")));
-    crate::row(ui, &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
+    crate::setting(ui, "iterations", &mut e.iterations, d.iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=20000).speed(10.0).prefix("iterations ")));
+    crate::setting(ui, "rain", &mut e.rain, d.rain, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("rain ").suffix(" m/s")));
+    crate::setting(ui, "capacity", &mut e.capacity, d.capacity, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("capacity ")).on_hover_text("How much sediment fast water on a slope can carry: more means deeper channels."));
+    crate::setting(ui, "dissolve", &mut e.dissolve, d.dissolve, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("dissolve ")).on_hover_text("How quickly water picks sediment up."));
+    crate::setting(ui, "deposit", &mut e.deposit, d.deposit, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("deposit ")).on_hover_text("How quickly water drops sediment."));
+    crate::setting(ui, "evaporation", &mut e.evaporation, d.evaporation, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.001).prefix("evaporation ")));
+    crate::setting(ui, "thermal_iterations", &mut e.thermal_iterations, d.thermal_iterations, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0..=5000).speed(1.0).prefix("thermal iterations ")));
+    crate::setting(ui, "talus_deg", &mut e.talus_deg, d.talus_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1.0..=89.0).speed(0.5).prefix("repose ").suffix(" deg")));
     }
     // Changed by hand: no longer the preset it was.
     if !e.same_as(&before) && e.preset == before.preset {
@@ -551,8 +553,8 @@ pub struct ErosionResult {
 fn blur_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     use eframe::egui;
     let d = Erosion::default();
-    ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.");
-    crate::row(ui, &mut e.blur_m, d.blur_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.2).prefix("radius ").suffix(" m")).on_hover_text("The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this."));
+    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
+    crate::setting(ui, "blur_m", &mut e.blur_m, d.blur_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.2).prefix("radius ").suffix(" m")).on_hover_text("The Gaussian's radius (standard deviation) in metres: hard edges and steps soften over about twice this."));
 }
 
 /// Learned Terrain (Landforms) settings per terrain type, (strength, guidance): the ones whose result matched held-out
@@ -602,6 +604,7 @@ fn suggest_button(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         && let Some((s, _)) = suggestion
     {
         *e = s;
+        crate::multiedit::click("");
     }
 }
 
@@ -609,8 +612,8 @@ fn suggest_button(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
 fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     use eframe::egui;
     let d = Erosion::default();
-    ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.");
-    crate::row(ui, &mut e.detail_type, d.detail_type.clone(), |ui, v| {
+    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
+    crate::setting(ui, "detail_type", &mut e.detail_type, d.detail_type.clone(), |ui, v| {
         egui::ComboBox::from_id_salt("terrain type").selected_text(v.clone()).show_ui(ui, |ui| {
             for t in crate::landscape_detail::TYPES {
                 ui.selectable_value(v, t.to_string(), t);
@@ -618,9 +621,9 @@ fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         }).response.on_hover_text("The kind of real terrain to make (shrunk 2:1, game scale).");
     });
     suggest_button(ui, e);
-    crate::row(ui, &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
-    crate::row(ui, &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
-    crate::row(ui, &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
+    crate::setting(ui, "gen_strength", &mut e.gen_strength, d.gen_strength, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("strength ")).on_hover_text("How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief."));
+    crate::setting(ui, "gen_steps", &mut e.gen_steps, d.gen_steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps at strength 1 (fewer below it): more is slower."));
+    crate::setting(ui, "gen_guidance", &mut e.gen_guidance, d.gen_guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long."));
     ui.label("Made at about 4 m cells and resampled to the grid. Add Learned Detail after it for the fine detail.");
 }
 
@@ -628,8 +631,8 @@ fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
 fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     use eframe::egui;
     let d = Erosion::default();
-    ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run.");
-    crate::row(ui, &mut e.detail_type, d.detail_type.clone(), |ui, v| {
+    crate::setting_ui(ui, "auto", |ui| ui.checkbox(&mut e.auto, "run by itself").on_hover_text("Run again when what feeds this node changes. Off: the last result stays (marked out of date) until you press Run."));
+    crate::setting(ui, "detail_type", &mut e.detail_type, d.detail_type.clone(), |ui, v| {
         egui::ComboBox::from_id_salt("detail type").selected_text(v.clone()).show_ui(ui, |ui| {
             for t in crate::landscape_detail::TYPES {
                 ui.selectable_value(v, t.to_string(), t);
@@ -643,19 +646,19 @@ fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     for (i, (name, tip)) in names.iter().enumerate() {
         let (s, ds) = (&mut e.detail_stages[i], d.detail_stages[i]);
         ui.separator();
-        ui.checkbox(&mut s.on, *name).on_hover_text(*tip);
+        crate::setting_ui(ui, &format!("detail_stages/{i}/on"), |ui| ui.checkbox(&mut s.on, *name).on_hover_text(*tip));
         ui.add_enabled_ui(s.on, |ui| {
             ui.push_id(i, |ui| {
-                crate::row(ui, &mut s.steps, ds.steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps: more is slower."));
-                crate::row(ui, &mut s.guidance, ds.guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long."));
-                crate::row(ui, &mut s.amount, ds.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=3.0).speed(0.01).prefix("amount ")).on_hover_text("How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened."));
+                crate::setting(ui, &format!("detail_stages/{i}/steps"), &mut s.steps, ds.steps, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=64).speed(0.2).prefix("steps ")).on_hover_text("Sampling steps: more is slower."));
+                crate::setting(ui, &format!("detail_stages/{i}/guidance"), &mut s.guidance, ds.guidance, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=8.0).speed(0.01).prefix("guidance ")).on_hover_text("How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long."));
+                crate::setting(ui, &format!("detail_stages/{i}/amount"), &mut s.amount, ds.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=3.0).speed(0.01).prefix("amount ")).on_hover_text("How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened."));
                 let tip = match i {
                     0 => Some("How closely the input's shape is followed: 1 keeps it exactly; lower lets the model reshape it into landforms of the chosen type. Around 0.9 to 0.7 (default 0.8) the shapes stay and gain crags, gullies and channels; at 0.75 and below, hills up to about a kilometre across are replaced. Below 1 the result no longer matches the input exactly."),
                     1 => Some("How closely the shape this stage reads is followed: 1 keeps it exactly; lower lets the model reshape slopes and crags up to a few hundred metres across. 0.95 to 0.6 adds a pebbly texture; around 0.5 to 0.3 it reshapes into rough ground (on steep input: crags on rocky, faceted slopes elsewhere); towards 0 smoother. 1 is usually best. Below 1 the result no longer matches the input exactly."),
                     _ => None,
                 };
                 if let Some(tip) = tip {
-                    crate::row(ui, &mut s.adherence, ds.adherence, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("adherence ")).on_hover_text(tip));
+                    crate::setting(ui, &format!("detail_stages/{i}/adherence"), &mut s.adherence, ds.adherence, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).prefix("adherence ")).on_hover_text(tip));
                 }
             });
         });

@@ -6,13 +6,51 @@ use eframe::egui;
 
 /// Small icon button that puts `value` back to `default`; disabled while it already is.
 pub(crate) fn reset<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T) {
+    reset_button(ui, value, default, false);
+}
+
+/// `reset`, also enabled while `mixed` (the selected nodes differ in the value, so resetting changes some of them).
+fn reset_button<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T, mixed: bool) {
     let icon = egui::Image::new(egui::include_image!("../assets/icons/restart-alt.svg"))
         .fit_to_exact_size(egui::vec2(14.0, 14.0))
         .tint(ui.visuals().text_color());
-    let btn = ui.add_enabled(*value != default, egui::Button::image(icon).frame(false));
+    let btn = ui.add_enabled(mixed || *value != default, egui::Button::image(icon).frame(false));
     if btn.on_hover_text("Reset to default").clicked() {
         *value = default;
     }
+}
+
+/// Draws the controls of the node setting `key` (its path in the node's settings, see `multiedit`). While several nodes
+/// are edited together and differ in it, the controls are drawn in the warning tone, and a click on them gives every node
+/// the value shown.
+pub(crate) fn setting_ui<R>(ui: &mut egui::Ui, key: &str, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    crate::multiedit::seen(key);
+    if !crate::multiedit::active() {
+        return add_contents(ui);
+    }
+    // A scope for every setting, mixed or not, so the widgets keep their ids when the setting stops being mixed mid-drag.
+    let mixed = crate::multiedit::is_mixed(key);
+    let inner = ui.scope(|ui| {
+        if mixed {
+            ui.visuals_mut().override_text_color = Some(crate::tone::WARNING);
+        }
+        add_contents(ui)
+    });
+    if mixed && ui.input(|i| i.pointer.primary_released()) && ui.rect_contains_pointer(inner.response.rect) {
+        crate::multiedit::click(key);
+    }
+    inner.inner
+}
+
+/// `row` for the node setting `key` (see `setting_ui`).
+pub(crate) fn setting<T: PartialEq>(ui: &mut egui::Ui, key: &str, value: &mut T, default: T, widget: impl FnOnce(&mut egui::Ui, &mut T)) {
+    let mixed = crate::multiedit::is_mixed(key);
+    setting_ui(ui, key, |ui| {
+        ui.horizontal(|ui| {
+            reset_button(ui, value, default, mixed);
+            widget(ui, value);
+        });
+    });
 }
 
 /// A number field's parser: a typed value below `min` (a 0 where only more than 0 makes sense) is refused, so the field
@@ -32,20 +70,41 @@ pub(crate) fn row<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T, wi
 /// A small button that shows a numeric parameter as an input pin on the node (greying its field out); true while exposed.
 pub(crate) fn pin_toggle(ui: &mut egui::Ui, pins: &mut Vec<String>, name: &str) -> bool {
     let on = pins.iter().any(|n| n == name);
-    let tip = if on { "Exposed as an input pin: the field is the value while nothing is connected. Click to hide the pin." } else { "Show as an input pin" };
-    let icon = egui::Image::new(egui::include_image!("../assets/icons/input.svg")).fit_to_exact_size(egui::vec2(14.0, 14.0)).tint(ui.visuals().text_color());
+    // Some of the selected nodes show the pin and others do not: the button is in the warning tone.
+    let mixed = crate::multiedit::pin_is_mixed(name);
+    let tip = match (mixed, on) {
+        (true, _) => "Some of the selected nodes show this input pin and others do not. Click to show or hide it on all of them.",
+        (false, true) => "Exposed as an input pin: the field is the value while nothing is connected. Click to hide the pin.",
+        (false, false) => "Show as an input pin",
+    };
+    let tint = if mixed { crate::tone::WARNING } else { ui.visuals().text_color() };
+    let icon = egui::Image::new(egui::include_image!("../assets/icons/input.svg")).fit_to_exact_size(egui::vec2(14.0, 14.0)).tint(tint);
     if ui.add(egui::Button::image(icon).selected(on)).on_hover_text(tip).clicked() {
         if on { pins.retain(|n| n != name) } else { pins.push(name.to_string()) }
     }
     pins.iter().any(|n| n == name)
 }
 
-/// `row` for a numeric parameter that can also be an input pin.
+/// The setting a pin's field holds: the pin's name, except for the per-axis counts, which are elements of `counts`.
+fn pin_setting(name: &str) -> &str {
+    match name {
+        "count_x" => "counts/0",
+        "count_y" => "counts/1",
+        "count_z" => "counts/2",
+        name => name,
+    }
+}
+
+/// `row` for a numeric parameter that can also be an input pin; `name` is the pin's name.
 pub(crate) fn prow<T: PartialEq>(ui: &mut egui::Ui, pins: &mut Vec<String>, name: &str, value: &mut T, default: T, widget: impl FnOnce(&mut egui::Ui, &mut T)) {
-    ui.horizontal(|ui| {
-        reset(ui, value, default);
-        let on = pin_toggle(ui, pins, name);
-        ui.add_enabled_ui(!on, |ui| widget(ui, value));
+    let key = pin_setting(name);
+    let mixed = crate::multiedit::is_mixed(key);
+    setting_ui(ui, key, |ui| {
+        ui.horizontal(|ui| {
+            reset_button(ui, value, default, mixed);
+            let on = pin_toggle(ui, pins, name);
+            ui.add_enabled_ui(!on, |ui| widget(ui, value));
+        });
     });
 }
 
@@ -280,6 +339,50 @@ pub(crate) fn mesh_cache_props(ui: &mut egui::Ui, graph: &mut Graph, id: graph::
     }
 }
 
+/// The settings of several selected nodes (`ids`, two or more). Nodes of one kind share one panel: a setting changed there
+/// is set on all of them, and the settings they differ in are drawn in the warning tone. Nodes of several kinds share only
+/// the label (`label`: the panel has a label field).
+pub(crate) fn multi_node_props(ui: &mut egui::Ui, graph: &mut Graph, ids: &[graph::NodeId], names: &[String], label: bool) {
+    let ids: Vec<graph::NodeId> = ids.iter().copied().filter(|id| graph.nodes.contains_key(id)).collect();
+    let Some(&first) = ids.first() else { return };
+    let kinds: std::collections::BTreeSet<String> = ids.iter().map(|id| crate::editor::title(&graph.nodes[id].kind)).collect();
+    let one_kind = ids.iter().all(|id| crate::multiedit::same_kind(&graph.nodes[id].kind, &graph.nodes[&first].kind));
+    if one_kind {
+        ui.heading(format!("{} × {}", crate::editor::title(&graph.nodes[&first].kind), ids.len()));
+    } else {
+        ui.heading(format!("{} nodes of {} kinds", ids.len(), kinds.len()));
+    }
+    if label {
+        multi_label(ui, graph, &ids);
+    }
+    if !one_kind {
+        ui.weak("Select nodes of one kind to edit their settings together.");
+        return;
+    }
+    let scope = crate::multiedit::Scope::new(crate::multiedit::mixed(graph, &ids));
+    let node = graph.nodes.get_mut(&first).unwrap();
+    let (before, pins_before) = (node.kind.clone(), node.pins.clone());
+    node_props(ui, &mut node.kind, &mut node.pins, names);
+    let clicked = scope.clicked();
+    drop(scope);
+    crate::multiedit::spread(graph, first, &ids[1..], &before, &pins_before, &clicked);
+}
+
+/// The label field of several nodes: empty with a hint in the warning tone while their labels differ; typing sets all.
+fn multi_label(ui: &mut egui::Ui, graph: &mut Graph, ids: &[graph::NodeId]) {
+    let labels: std::collections::BTreeSet<Option<String>> = ids.iter().map(|id| graph.nodes[id].label.clone()).collect();
+    let mixed = labels.len() > 1;
+    let mut text = if mixed { String::new() } else { labels.into_iter().next().flatten().unwrap_or_default() };
+    let hint = if mixed { egui::RichText::new("Labels differ: typing sets them all").color(crate::tone::WARNING) } else { egui::RichText::new("Label (shown on the node)") };
+    if ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(f32::INFINITY)).changed() {
+        for id in ids {
+            if let Some(node) = graph.nodes.get_mut(id) {
+                node.label = Some(text.clone()).filter(|l| !l.is_empty());
+            }
+        }
+    }
+}
+
 /// Properties of one node.
 pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<String>, names: &[String]) {
     match kind {
@@ -298,13 +401,13 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             });
             let drag = |ui: &mut egui::Ui, x: &mut f32| _ = ui.add(egui::DragValue::new(x).update_while_editing(false).speed(0.01));
             match kind {
-                NodeKind::Float(v) => row(ui, v, 1.0, drag),
-                NodeKind::Vec3(v) => row(ui, v, [1.0; 3], |ui, v| v.iter_mut().for_each(|x| drag(ui, x))),
+                NodeKind::Float(v) => setting(ui, "", v, 1.0, drag),
+                NodeKind::Vec3(v) => setting(ui, "", v, [1.0; 3], |ui, v| v.iter_mut().for_each(|x| drag(ui, x))),
                 _ => {}
             }
         }
         NodeKind::Math { op, .. } => {
-            row(ui, op, MathOp::Add, |ui, op| {
+            setting(ui, "op", op, MathOp::Add, |ui, op| {
                 egui::ComboBox::from_label("operation").selected_text(op.label()).show_ui(ui, |ui| {
                     for o in MathOp::ALL {
                         ui.selectable_value(op, o, o.label());
@@ -318,7 +421,7 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::Separate => _ = ui.weak("Splits a vector into X, Y and Z floats: drag from the pin of the component you want. An unconnected vector is 0."),
         NodeKind::Combine { .. } => _ = ui.weak("A vector from three floats. Unconnected inputs use the values on the node."),
         NodeKind::Random { seed, .. } => {
-            row(ui, seed, None, |ui, seed| {
+            setting(ui, "seed", seed, None, |ui, seed| {
                 let mut locked = seed.is_some();
                 ui.checkbox(&mut locked, "seed override");
                 if locked {
@@ -330,39 +433,43 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             ui.weak("A random number between min and max, the same at every point. It follows the global seed (and differs per node); a seed override pins it.");
         }
         NodeKind::Mix { clamp, .. } => {
-            row(ui, clamp, true, |ui, c| _ = ui.checkbox(c, "limit the factor to 0..1"));
+            setting(ui, "clamp", clamp, true, |ui, c| _ = ui.checkbox(c, "limit the factor to 0..1"));
             ui.weak("A + (B - A) x Factor. The input values sit on the node.");
         }
         NodeKind::Remap { clamp, .. } => {
-            row(ui, clamp, false, |ui, c| _ = ui.checkbox(c, "clamp to the output range"));
+            setting(ui, "clamp", clamp, false, |ui, c| _ = ui.checkbox(c, "clamp to the output range"));
             ui.weak("The input values sit on the node.");
         }
         NodeKind::Curve { points, mode } => {
-            ui.horizontal(|ui| {
-                ui.label("Interpolation");
-                for m in graph::CurveMode::ALL {
-                    ui.selectable_value(mode, m, m.label());
+            setting_ui(ui, "mode", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Interpolation");
+                    for m in graph::CurveMode::ALL {
+                        ui.selectable_value(mode, m, m.label());
+                    }
+                })
+            });
+            setting_ui(ui, "points", |ui| {
+                curve_plot(ui, points, *mode);
+                let mut remove = None;
+                for (i, q) in points.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut q[0]).update_while_editing(false).speed(0.01).prefix("x "));
+                        ui.add(egui::DragValue::new(&mut q[1]).update_while_editing(false).speed(0.01).prefix("y "));
+                        if ui.small_button("x").on_hover_text("Remove point").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove.filter(|_| points.len() > 1) {
+                    points.remove(i);
+                }
+                if points.len() < graph::MAX_CURVE_POINTS && ui.button("Add point").clicked() {
+                    let x = points.iter().map(|q| q[0]).fold(f32::MIN, f32::max) + 0.25;
+                    let y = points.last().map_or(0.0, |q| q[1]);
+                    points.push([x, y]);
                 }
             });
-            curve_plot(ui, points, *mode);
-            let mut remove = None;
-            for (i, q) in points.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut q[0]).update_while_editing(false).speed(0.01).prefix("x "));
-                    ui.add(egui::DragValue::new(&mut q[1]).update_while_editing(false).speed(0.01).prefix("y "));
-                    if ui.small_button("x").on_hover_text("Remove point").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove.filter(|_| points.len() > 1) {
-                points.remove(i);
-            }
-            if points.len() < graph::MAX_CURVE_POINTS && ui.button("Add point").clicked() {
-                let x = points.iter().map(|q| q[0]).fold(f32::MIN, f32::max) + 0.25;
-                let y = points.last().map_or(0.0, |q| q[1]);
-                points.push([x, y]);
-            }
             ui.weak("Drag the points in the plot, double-click to add one, right-click a point to remove it. Before the first point and after the last, the output holds the end value.");
         }
         NodeKind::Pattern(p) => {
@@ -370,28 +477,28 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             amount_row(ui, pins, &mut p.amount);
         }
         NodeKind::Grid { counts, corners, cubic, amount } => {
-            row(ui, counts, [8.0; 3], |ui, v| {
+            setting(ui, "counts", counts, [8.0; 3], |ui, v| {
                 for ((c, label), name) in v.iter_mut().zip(["X ", "Y ", "Z "]).zip(["count_x", "count_y", "count_z"]) {
                     pin_drag(ui, pins, name, c, label.to_string());
                 }
             });
-            row(ui, corners, false, |ui, v| {
+            setting(ui, "corners", corners, false, |ui, v| {
                 ui.selectable_value(v, false, "Cell centres");
                 ui.selectable_value(v, true, "Cell corners");
             });
-            row(ui, cubic, false, |ui, v| {
+            setting(ui, "cubic", cubic, false, |ui, v| {
                 ui.selectable_value(v, false, "Round");
                 ui.selectable_value(v, true, "Cubic").on_hover_text("Sharp-cornered boxes: the largest offset along any axis, abs(0.5 - fract(position * cells))");
             });
             ui.weak("Cells per tile on each axis; whole numbers tile. Outputs the distance to the nearest cell centre (or corner): -1 there, +1 as far from it as the grid gets. Cubic measures it as the largest offset along any axis, so the cells are boxes rather than spheres.");
             amount_row(ui, pins, amount);
         }
-        NodeKind::Normal { flip } => row(ui, flip, false, |ui, f| _ = ui.checkbox(f, "flip")),
+        NodeKind::Normal { flip } => setting(ui, "flip", flip, false, |ui, f| _ = ui.checkbox(f, "flip")),
         NodeKind::Mask { name } => {
             // The terrain maps, grouped by where they come from (painted masks today; imports, stamps, erosion and
             // layers as they arrive).
             let names = crate::landscape::mask_names();
-            egui::ComboBox::from_label("map").selected_text(if name.is_empty() { "(none)" } else { name.as_str() }).show_ui(ui, |ui| {
+            setting_ui(ui, "name", |ui| egui::ComboBox::from_label("map").selected_text(if name.is_empty() { "(none)" } else { name.as_str() }).show_ui(ui, |ui| {
                 let mut group = None;
                 for (n, source) in &names {
                     if group != Some(*source) {
@@ -406,37 +513,37 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                 if names.is_empty() {
                     ui.weak("No maps yet: paint a mask in the Landscape tab");
                 }
-            });
+            }));
             ui.weak("A terrain map from the Landscape tab (a painted mask, for now), 0 to 1. Its input is the position (x and y across the terrain); without one it is the world position.");
         }
         NodeKind::Select { lo, hi, soft } => {
-            row(ui, lo, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("from ")));
-            row(ui, hi, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("to ")));
-            row(ui, soft, 0.1, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).range(0.0f32..=1.0e6f32).prefix("soft edge ")));
+            setting(ui, "lo", lo, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("from ")));
+            setting(ui, "hi", hi, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("to ")));
+            setting(ui, "soft", soft, 0.1, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).range(0.0f32..=1.0e6f32).prefix("soft edge ")));
             ui.weak("1 where the input is from..to, falling smoothly to 0 over the soft edge beyond either end. Heights are in the height setting's units (1 = the full height), slopes in degrees, maps 0 to 1.");
         }
         NodeKind::Terrace { steps, sharpness } => {
-            row(ui, steps, 8.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.5f32..=500.0f32).custom_parser(|s| crate::props::at_least(s, 0.5)).speed(0.1).prefix("steps ")).on_hover_text("Terraces per unit of the input: for a height, per full height setting."));
-            row(ui, sharpness, 4.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=50.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("sharpness ")).on_hover_text("1 gives gentle steps; 10 is nearly a staircase."));
+            setting(ui, "steps", steps, 8.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.5f32..=500.0f32).custom_parser(|s| crate::props::at_least(s, 0.5)).speed(0.1).prefix("steps ")).on_hover_text("Terraces per unit of the input: for a height, per full height setting."));
+            setting(ui, "sharpness", sharpness, 4.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=50.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("sharpness ")).on_hover_text("1 gives gentle steps; 10 is nearly a staircase."));
             ui.weak("Flat terraces with risers between them. Add some noise to the height first for wobbly strata, or mix the result with the original height for terraces on the slopes only.");
         }
         NodeKind::Craters(c) => {
             let d = graph::CraterParams::default();
-            row(ui, &mut c.cells, d.cells, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=200.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("cells ")).on_hover_text("Cells across the terrain; each holds at most one crater."));
-            row(ui, &mut c.depth, d.depth, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=10.0f32).speed(0.001).prefix("depth ")).on_hover_text("In the graph's units: 1 is the full height setting."));
-            row(ui, &mut c.rim, d.rim, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=2.0f32).speed(0.01).prefix("rim ")).on_hover_text("The rim's height as a fraction of the depth."));
-            row(ui, &mut c.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")));
-            row(ui, &mut c.size, d.size, |ui, v| {
+            setting(ui, "cells", &mut c.cells, d.cells, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=200.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("cells ")).on_hover_text("Cells across the terrain; each holds at most one crater."));
+            setting(ui, "depth", &mut c.depth, d.depth, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=10.0f32).speed(0.001).prefix("depth ")).on_hover_text("In the graph's units: 1 is the full height setting."));
+            setting(ui, "rim", &mut c.rim, d.rim, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=2.0f32).speed(0.01).prefix("rim ")).on_hover_text("The rim's height as a fraction of the depth."));
+            setting(ui, "density", &mut c.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")));
+            setting(ui, "size", &mut c.size, d.size, |ui, v| {
                 ui.add(egui::DragValue::new(&mut v[0]).update_while_editing(false).range(0.05f32..=2.0f32).custom_parser(|s| crate::props::at_least(s, 0.05)).speed(0.01).prefix("size "));
                 ui.add(egui::DragValue::new(&mut v[1]).update_while_editing(false).range(0.05f32..=2.0f32).custom_parser(|s| crate::props::at_least(s, 0.05)).speed(0.01));
             });
-            row(ui, &mut c.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")));
+            setting(ui, "seed", &mut c.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")));
             ui.weak("Add the output to a height. The position decides where: wire a Position node (x and y across the terrain).");
         }
         NodeKind::Layer(l) => crate::landscape_layers::node_ui(ui, l),
         NodeKind::TerrainLayer { name } => {
             ui.weak("The terrain's paint layer (a weightmap the Landscape tab wrote beside the heightmap), 0 to 1 at the position. Add the layer to the maps of the terrain's Load Mesh node. Wire it to a Bake node's extra inputs to write the layer's weights per chunk.");
-            row(ui, name, String::new(), |ui, v| {
+            setting(ui, "name", name, String::new(), |ui, v| {
                 ui.label("layer");
                 ui.add(egui::TextEdit::singleline(v).hint_text("rock").desired_width(110.0));
             });
@@ -447,13 +554,13 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::Noise(n) => {
             let d = graph::NoiseParams::default();
             // Changing the type keeps the other settings; it has no reset since it defines the node.
-            egui::ComboBox::from_label("type").selected_text(n.kind.name()).show_ui(ui, |ui| {
+            setting_ui(ui, "kind", |ui| egui::ComboBox::from_label("type").selected_text(n.kind.name()).show_ui(ui, |ui| {
                 for k in graph::NoiseKind::ALL {
                     ui.selectable_value(&mut n.kind, k, k.name());
                 }
-            });
+            }));
             if n.kind == graph::NoiseKind::Worley {
-                row(ui, &mut n.feature, d.feature, |ui, v| {
+                setting(ui, "feature", &mut n.feature, d.feature, |ui, v| {
                     use graph::WorleyFeature::*;
                     for (f, name) in [(F1, "F1"), (F2, "F2"), (F2MinusF1, "F2 − F1"), (CellValue, "Cell value"), (Edges, "Cell edges")] {
                         ui.selectable_value(v, f, name);
@@ -461,24 +568,24 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                 });
                 prow(ui, pins, "jitter", &mut n.jitter, d.jitter, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("jitter")).on_hover_text("0 puts every point in the middle of its cell (a perfect lattice), 1 anywhere in it"));
                 if n.feature != graph::WorleyFeature::Edges {
-                    row(ui, &mut n.metric, d.metric, |ui, v| {
+                    setting(ui, "metric", &mut n.metric, d.metric, |ui, v| {
                         use graph::WorleyMetric::*;
                         ui.selectable_value(v, Euclidean, "Euclidean");
                         ui.selectable_value(v, Manhattan, "Manhattan").on_hover_text("Diamond-shaped cells");
                         ui.selectable_value(v, Chebyshev, "Chebyshev").on_hover_text("Square cells");
                     });
                 }
-                row(ui, &mut n.fractal, d.fractal, |ui, v| _ = ui.checkbox(v, "fractal (octaves)"));
+                setting(ui, "fractal", &mut n.fractal, d.fractal, |ui, v| _ = ui.checkbox(v, "fractal (octaves)"));
             }
             prow(ui, pins, "scale", &mut n.scale, d.scale, |ui, v| _ = ui.add(egui::Slider::new(v, 0.5..=32.0).text("frequency (cells/tile)")));
-            row(ui, &mut n.normalize, d.normalize, |ui, v| _ = ui.checkbox(v, "normalize 0-1"));
+            setting(ui, "normalize", &mut n.normalize, d.normalize, |ui, v| _ = ui.checkbox(v, "normalize 0-1"));
             if n.uses_octaves() {
                 prow(ui, pins, "octaves", &mut n.octaves, d.octaves, |ui, v| _ = ui.add(egui::Slider::new(v, 1..=8).text("octaves")));
                 prow(ui, pins, "lacunarity", &mut n.lacunarity, d.lacunarity, |ui, v| _ = ui.add(egui::Slider::new(v, 1.0..=4.0).text("lacunarity")));
                 prow(ui, pins, "roughness", &mut n.roughness, d.roughness, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("roughness")));
             }
             prow(ui, pins, "distortion", &mut n.distortion, d.distortion, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=2.0).text("distortion")));
-            row(ui, &mut n.seed, d.seed, |ui, seed| {
+            setting(ui, "seed", &mut n.seed, d.seed, |ui, seed| {
                 let mut locked = seed.is_some();
                 ui.checkbox(&mut locked, "seed override");
                 if locked {
@@ -492,16 +599,16 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::Position { .. } => _ = ui.label("World position, each axis multiplied by the X, Y and Z values (1 by default). Feeds noise inputs by default."),
         NodeKind::Radial(r) => {
             let d = graph::RadialParams::default();
-            row(ui, &mut r.mode, d.mode, |ui, v| {
+            setting(ui, "mode", &mut r.mode, d.mode, |ui, v| {
                 ui.selectable_value(v, graph::RadialMode::Cylindrical, "Cylindrical").on_hover_text("(distance from the axis, angle around it, height along it)");
                 ui.selectable_value(v, graph::RadialMode::Spherical, "Spherical").on_hover_text("(distance from the centre, angle around the axis, angle from the axis)");
             });
-            row(ui, &mut r.center, d.center, |ui, v| {
+            setting(ui, "center", &mut r.center, d.center, |ui, v| {
                 for (c, label) in v.iter_mut().zip(["Centre X ", "Y ", "Z "]) {
                     ui.add(egui::DragValue::new(c).update_while_editing(false).speed(0.01).prefix(label));
                 }
             });
-            row(ui, &mut r.axis, d.axis, |ui, v| {
+            setting(ui, "axis", &mut r.axis, d.axis, |ui, v| {
                 for (c, label) in v.iter_mut().zip(["Axis X ", "Y ", "Z "]) {
                     ui.add(egui::DragValue::new(c).update_while_editing(false).speed(0.01).prefix(label));
                 }
@@ -510,16 +617,16 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         }
         NodeKind::Reroute => _ = ui.weak("A waypoint on a wire: it passes its input through unchanged."),
         NodeKind::NamedReroute { name } => {
-            ui.add(egui::TextEdit::singleline(name).hint_text("name"));
+            setting_ui(ui, "name", |ui| ui.add(egui::TextEdit::singleline(name).hint_text("name")));
             ui.weak("Passes its input on and gives it a name: add a Use named reroute node anywhere and pick this name, no wire needed.");
         }
         NodeKind::NamedRerouteUse { name } => {
             ui.weak("Reads the named reroute with this name, without a wire.");
-            egui::ComboBox::from_label("name").selected_text(name.clone()).show_ui(ui, |ui| {
+            setting_ui(ui, "name", |ui| egui::ComboBox::from_label("name").selected_text(name.clone()).show_ui(ui, |ui| {
                 for n in names {
                     ui.selectable_value(name, n.clone(), n);
                 }
-            });
+            }));
             if names.is_empty() {
                 ui.colored_label(crate::tone::WARNING, "No named reroute exists yet: add one and name it.");
             }
@@ -530,40 +637,42 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         NodeKind::ScatterSurface(p) => crate::scatter_surface::props(ui, p),
         NodeKind::SurfaceMeasure { unit, radius } => {
             ui.weak("Curvature, occlusion and thickness of the input field's surface, measured at its nearest point (so they do not change along the normal). Wire them through Remap or Curve into a mask, and multiply your noise by it. Measure the Load Mesh field, not the displaced one, or the mask moves with the noise.");
-            let mut auto = *unit <= 0.0;
-            if ui.checkbox(&mut auto, "Unit: the size of the first loaded mesh").on_hover_text("Curvature and thickness are measured in units of the mesh's radius, as the Noise graph tab's mesh masks are, so the same ranges work at any scale").changed() {
-                *unit = if auto { 0.0 } else { 1.0 };
-            }
-            if !auto {
-                ui.horizontal(|ui| {
-                    ui.label("Unit");
-                    ui.add(egui::DragValue::new(unit).update_while_editing(false).speed(0.01).range(1e-4f32..=1e7f32).custom_parser(|s| crate::props::at_least(s, 1e-4)));
-                });
-            }
-            ui.horizontal(|ui| {
+            setting_ui(ui, "unit", |ui| {
+                let mut auto = *unit <= 0.0;
+                if ui.checkbox(&mut auto, "Unit: the size of the first loaded mesh").on_hover_text("Curvature and thickness are measured in units of the mesh's radius, as the Noise graph tab's mesh masks are, so the same ranges work at any scale").changed() {
+                    *unit = if auto { 0.0 } else { 1.0 };
+                }
+                if !auto {
+                    ui.horizontal(|ui| {
+                        ui.label("Unit");
+                        ui.add(egui::DragValue::new(unit).update_while_editing(false).speed(0.01).range(1e-4f32..=1e7f32).custom_parser(|s| crate::props::at_least(s, 1e-4)));
+                    });
+                }
+            });
+            setting_ui(ui, "radius", |ui| ui.horizontal(|ui| {
                 ui.label("Curvature radius");
                 ui.add(egui::DragValue::new(radius).update_while_editing(false).speed(0.001).range(0.0f32..=1.0f32));
-            })
+            }))
             .response
             .on_hover_text("How far around each point curvature is measured, in units. Sharp edges read about 1 / radius, so remap curvature from 0 to about that; a larger radius widens and softens the edges. 0: as fine as the field allows.");
         }
         NodeKind::MeshAttr { .. } => {}
         NodeKind::ColorSelect { color, threshold, softness } => {
             ui.weak("1 where the colour wired in is within the threshold of this colour, 0 elsewhere: a mask from a Load SDF's (or a Load Mesh's) Colour output.");
-            ui.horizontal(|ui| {
+            setting_ui(ui, "color", |ui| ui.horizontal(|ui| {
                 ui.label("colour");
                 ui.color_edit_button_rgb(color);
-            });
-            ui.horizontal(|ui| {
+            }));
+            setting_ui(ui, "threshold", |ui| ui.horizontal(|ui| {
                 ui.label("threshold");
                 ui.add(egui::DragValue::new(threshold).update_while_editing(false).speed(0.005).range(0.0f32..=1.8f32));
-            })
+            }))
             .response
             .on_hover_text("How far the colour may be from this one and still count, as a distance in RGB (each channel 0 to 1; black to white is 1.73).");
-            ui.horizontal(|ui| {
+            setting_ui(ui, "softness", |ui| ui.horizontal(|ui| {
                 ui.label("softness");
                 ui.add(egui::DragValue::new(softness).update_while_editing(false).speed(0.005).range(0.0f32..=1.8f32));
-            })
+            }))
             .response
             .on_hover_text("How far past the threshold the mask fades to 0. 0: a hard edge.");
         }
@@ -631,7 +740,7 @@ pub(crate) fn pattern_counts(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut 
     let d = graph::PatternParams::for_kind(p.kind);
     let used = p.used_axes();
     let names = ["X", "Y", "Z"];
-    row(ui, &mut p.counts, d.counts, |ui, c| {
+    setting(ui, "counts", &mut p.counts, d.counts, |ui, c| {
         for a in used {
             pin_drag(ui, pins, ["count_x", "count_y", "count_z"][a], &mut c[a], format!("{} ({}) ", labels[a], names[a]));
         }
@@ -640,9 +749,9 @@ pub(crate) fn pattern_counts(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut 
 
 pub(crate) fn pattern_2d(ui: &mut egui::Ui, p: &mut graph::PatternParams) {
     let d = graph::PatternParams::for_kind(p.kind);
-    row(ui, &mut p.mode2d, d.mode2d, |ui, v| _ = ui.checkbox(v, "2D (extruded)"));
+    setting(ui, "mode2d", &mut p.mode2d, d.mode2d, |ui, v| _ = ui.checkbox(v, "2D (extruded)"));
     if p.mode2d {
-        row(ui, &mut p.axis, d.axis, |ui, v| {
+        setting(ui, "axis", &mut p.axis, d.axis, |ui, v| {
             ui.label("extrude along");
             for (a, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
                 ui.selectable_value(v, a, name);
@@ -655,17 +764,13 @@ pub(crate) fn pattern_2d(ui: &mut egui::Ui, p: &mut graph::PatternParams) {
 pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut graph::PatternParams) {
     use graph::{PatternKind, PatternOutput::*};
     let before = p.kind;
-    egui::ComboBox::from_label("pattern").selected_text(p.kind.name()).show_ui(ui, |ui| {
+    setting_ui(ui, "kind", |ui| egui::ComboBox::from_label("pattern").selected_text(p.kind.name()).show_ui(ui, |ui| {
         for k in PatternKind::ALL {
             ui.selectable_value(&mut p.kind, k, k.name());
         }
-    });
+    }));
     if p.kind != before {
-        // A new kind starts from its own defaults, keeping only the seed override.
-        let (seed, amount) = (p.seed, p.amount);
-        *p = graph::PatternParams::for_kind(p.kind);
-        p.seed = seed;
-        p.amount = amount;
+        p.switch_kind(p.kind);
     }
     let d = graph::PatternParams::for_kind(p.kind);
     match p.kind {
@@ -673,7 +778,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
             pattern_2d(ui, p);
             let (row_axis, stack_axis, layer_axis) = p.axes();
             let names = ["X", "Y", "Z"];
-            row(ui, &mut p.counts, d.counts, |ui, c| {
+            setting(ui, "counts", &mut p.counts, d.counts, |ui, c| {
                 let mut count = |ui: &mut egui::Ui, axis: usize, what: &str| {
                     pin_drag(ui, pins, ["count_x", "count_y", "count_z"][axis], &mut c[axis], format!("{what} ({}) ", names[axis]));
                 };
@@ -687,7 +792,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
                 ui.add(egui::Slider::new(v, 1..=4).text("row offset steps"))
                     .on_hover_text("1 stacks the bricks in a grid, 2 is a running bond (each row shifted half a brick), 3 shifts by thirds.\nThe number of rows must be a multiple of this to tile.");
             });
-            row(ui, &mut p.output, d.output, |ui, v| {
+            setting(ui, "output", &mut p.output, d.output, |ui, v| {
                 ui.selectable_value(v, Distance, "Distance");
                 ui.selectable_value(v, Shape, "Shape");
                 ui.selectable_value(v, CellValue, "Cell value");
@@ -707,18 +812,18 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
         }
         PatternKind::Dimples => {
             pattern_counts(ui, pins, p, ["cells", "cells", "cells"]);
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Cubic");
                 ui.selectable_value(v, 1, "Body-centred");
                 ui.selectable_value(v, 2, "Face-centred");
             });
-            row(ui, &mut p.output, d.output, |ui, v| {
+            setting(ui, "output", &mut p.output, d.output, |ui, v| {
                 ui.selectable_value(v, Distance, "Distance");
                 ui.selectable_value(v, Shape, "Dimples");
             });
             if p.output == Shape {
                 prow(ui, pins, "radius", &mut p.radius, d.radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.1..=1.2).text("radius")).on_hover_text("1 makes neighbouring dimples touch"));
-                row(ui, &mut p.profile, d.profile, |ui, v| {
+                setting(ui, "profile", &mut p.profile, d.profile, |ui, v| {
                     ui.selectable_value(v, 0, "Sphere cap");
                     ui.selectable_value(v, 1, "Cone");
                     ui.selectable_value(v, 2, "Smooth bowl");
@@ -737,13 +842,13 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
         }
         PatternKind::Stripes => {
             prow(ui, pins, "count_x", &mut p.counts[0], d.counts[0], |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=64.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("stripes per tile ")));
-            row(ui, &mut p.dir, d.dir, |ui, v| {
+            setting(ui, "dir", &mut p.dir, d.dir, |ui, v| {
                 for (c, name) in v.iter_mut().zip(["X ", "Y ", "Z "]) {
                     ui.add(egui::DragValue::new(c).update_while_editing(false).range(-8.0f32..=8.0f32).speed(0.1).prefix(name));
                 }
             });
             ui.weak("Direction the stripes run along; whole numbers tile, (1, 1, 0) is a diagonal.");
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Sine");
                 ui.selectable_value(v, 1, "Triangle");
                 ui.selectable_value(v, 2, "Sawtooth");
@@ -756,7 +861,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
         }
         PatternKind::Fractal => {
             pattern_counts(ui, pins, p, ["cells", "cells", "cells"]);
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Menger sponge");
                 ui.selectable_value(v, 1, "Sierpinski tetrahedron");
             });
@@ -764,7 +869,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
             ui.weak("-1 in the solid, +1 in the empty space, from a distance estimate. Changing the iterations does not recompile the shader.");
         }
         PatternKind::Truchet => {
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Arcs");
                 ui.selectable_value(v, 1, "Diagonals");
                 ui.selectable_value(v, 2, "Pipes (3D)");
@@ -780,7 +885,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
         }
         PatternKind::Honeycomb => {
             let before = p.variant;
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Hexagons (2D)");
                 ui.selectable_value(v, 1, "Body-centred cells");
                 ui.selectable_value(v, 2, "Face-centred cells");
@@ -790,7 +895,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
                 p.mode2d = p.variant == 0 || p.variant == 3; // hexagons and triangles are flat; the lattice cells are 3D
             }
             if p.variant == 0 || p.variant == 3 {
-                row(ui, &mut p.axis, d.axis, |ui, v| {
+                setting(ui, "axis", &mut p.axis, d.axis, |ui, v| {
                     ui.label("extrude along");
                     for (a, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
                         ui.selectable_value(v, a, name);
@@ -804,7 +909,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
             if p.variant == 3 {
                 ui.weak("Triangles are equilateral when the second count is 1.155 × the first and even: 6 × 7 is close, 12 × 14, 26 × 30.");
             }
-            row(ui, &mut p.output, d.output, |ui, v| {
+            setting(ui, "output", &mut p.output, d.output, |ui, v| {
                 ui.selectable_value(v, Distance, "Distance");
                 ui.selectable_value(v, Shape, "Walls");
                 ui.selectable_value(v, CellValue, "Cell value");
@@ -824,12 +929,12 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
         }
         PatternKind::Gyroid => {
             pattern_counts(ui, pins, p, ["periods", "periods", "periods"]);
-            row(ui, &mut p.variant, d.variant, |ui, v| {
+            setting(ui, "variant", &mut p.variant, d.variant, |ui, v| {
                 ui.selectable_value(v, 0, "Gyroid");
                 ui.selectable_value(v, 1, "Schwarz P");
                 ui.selectable_value(v, 2, "Diamond");
             });
-            row(ui, &mut p.output, d.output, |ui, v| {
+            setting(ui, "output", &mut p.output, d.output, |ui, v| {
                 ui.selectable_value(v, Distance, "Field");
                 ui.selectable_value(v, Shape, "Shell");
             });
@@ -844,7 +949,7 @@ pub(crate) fn pattern_props(ui: &mut egui::Ui, pins: &mut Vec<String>, p: &mut g
 }
 
 pub(crate) fn pattern_seed(ui: &mut egui::Ui, p: &mut graph::PatternParams, d: &graph::PatternParams) {
-    row(ui, &mut p.seed, d.seed, |ui, seed| {
+    setting(ui, "seed", &mut p.seed, d.seed, |ui, seed| {
         let mut locked = seed.is_some();
         ui.checkbox(&mut locked, "seed override");
         if locked {

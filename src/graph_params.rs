@@ -497,6 +497,14 @@ impl Default for PatternParams {
 }
 
 impl PatternParams {
+    /// Makes this node another kind: that kind's defaults, keeping the seed override and the amount.
+    pub fn switch_kind(&mut self, kind: PatternKind) {
+        let (seed, amount) = (self.seed, self.amount);
+        *self = PatternParams::for_kind(kind);
+        self.seed = seed;
+        self.amount = amount;
+    }
+
     /// A new node of this kind, with settings that make a sensible first look.
     pub fn for_kind(kind: PatternKind) -> PatternParams {
         // 8 bricks per row and 16 rows: bricks twice as wide as tall, as in a wall.

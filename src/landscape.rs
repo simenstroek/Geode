@@ -1239,7 +1239,13 @@ impl crate::App {
             // The selected node's settings, as in the noise graph tab.
             let names = ls.graph.declared_names();
             let base_for_ui = ls.base_dir();
-            if let [id] = ls.editor.selected.iter().copied().collect::<Vec<_>>().as_slice()
+            let selected: Vec<_> = ls.editor.selected.iter().copied().collect();
+            if selected.len() > 1 {
+                HEIGHT_FOR_UI.with(|h| h.set(ls.settings.height_m));
+                crate::meshgraph_ui::set_base(base_for_ui.clone());
+                crate::props::multi_node_props(ui, &mut ls.graph, &selected, &names, false);
+            }
+            if let [id] = selected.as_slice()
                 && let Some(node) = ls.graph.nodes.get_mut(id) {
                 ui.heading(crate::editor::title(&node.kind));
                 if let NodeKind::Erosion(e) = &node.kind {
