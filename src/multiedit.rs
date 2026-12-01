@@ -69,7 +69,8 @@ pub(crate) fn pin_is_mixed(name: &str) -> bool {
     MIXED.with(|m| m.borrow().as_ref().is_some_and(|m| m.pins.contains(name)))
 }
 
-/// Records a click on the mixed setting `key`.
+/// Records a click on the mixed setting `key`, or an action that set it whole ("" for all the settings, such as loading a
+/// preset), so every node gets the first node's value even where it did not change.
 pub(crate) fn click(key: &str) {
     if active() {
         CLICKED.with(|c| c.borrow_mut().insert(key.to_string()));
@@ -134,6 +135,16 @@ pub(crate) fn differences(a: &Value, b: &Value, path: &str, out: &mut BTreeSet<S
     }
 }
 
+/// True when nodes `a` and `b` are one kind and share a settings panel: the same variant, and for Erosion nodes (Water,
+/// Wind, Blur, Learned Detail and Learned Terrain) and Load Mesh nodes (a mesh or a landscape) the same sort.
+pub(crate) fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
+    match (a, b) {
+        (NodeKind::Erosion(x), NodeKind::Erosion(y)) => x.kind == y.kind,
+        (NodeKind::LoadMesh(x), NodeKind::LoadMesh(y)) => x.landscape == y.landscape,
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
 /// What the nodes `ids` of `graph` differ in: settings (only between nodes of one kind) and input pins.
 pub(crate) fn mixed(graph: &Graph, ids: &[NodeId]) -> Mixed {
     let nodes: Vec<_> = ids.iter().filter_map(|id| graph.nodes.get(id)).collect();
@@ -142,7 +153,7 @@ pub(crate) fn mixed(graph: &Graph, ids: &[NodeId]) -> Mixed {
     let (tag, settings) = payload(&first.kind);
     for node in &nodes[1..] {
         let (other_tag, other) = payload(&node.kind);
-        if other_tag == tag {
+        if other_tag == tag && same_kind(&first.kind, &node.kind) {
             differences(&settings, &other, "", &mut out.settings);
         }
     }
@@ -171,7 +182,13 @@ fn copy_path(from: &Value, to: &mut Value, path: &str) {
             Value::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
             _ => None,
         };
-        let Some(next) = next else { return };
+        let Some(next) = next else {
+            // A setting the first node leaves out (its default): the others leave it out too.
+            if let (Value::Object(map), true) = (to, fits) {
+                map.remove(segment);
+            }
+            return;
+        };
         if !fits {
             *to = from.clone();
             return;
@@ -233,7 +250,7 @@ pub(crate) fn spread(graph: &mut Graph, first: NodeId, others: &[NodeId], before
     }
     for id in others {
         let Some(node) = graph.nodes.get_mut(id) else { continue };
-        if std::mem::discriminant(&node.kind) != std::mem::discriminant(before) {
+        if !same_kind(&node.kind, before) {
             continue;
         }
         if tag_after != tag_before {
@@ -376,6 +393,31 @@ mod tests {
         let mut want = PatternParams::for_kind(PatternKind::Honeycomb);
         want.seed = Some(9);
         assert_eq!(*p, want);
+    }
+
+    #[test]
+    fn a_reset_gives_every_node_all_the_first_nodes_settings() {
+        use crate::landscape_erosion::Erosion;
+        let mut g = Graph::default();
+        let a = g.add(NodeKind::Erosion(Erosion { rain: 0.5, ..Default::default() }), [0.0; 2]);
+        let b = g.add(NodeKind::Erosion(Erosion { rain: 0.7, iterations: Erosion::default().iterations + 9, ..Default::default() }), [0.0; 2]);
+        let before = g.nodes[&a].kind.clone();
+        g.nodes.get_mut(&a).unwrap().kind = NodeKind::Erosion(Erosion::default());
+        spread(&mut g, a, &[b], &before, &[], &set(&[""]));
+        assert_eq!(g.nodes[&b].kind, g.nodes[&a].kind, "the iterations the first node already had reach the other too");
+        // A Blur node is another sort of Erosion: not written.
+        let blur = g.add(NodeKind::Erosion(Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() }), [0.0; 2]);
+        let kept = g.nodes[&blur].kind.clone();
+        spread(&mut g, a, &[blur], &before, &[], &set(&[""]));
+        assert_eq!(g.nodes[&blur].kind, kept);
+    }
+
+    #[test]
+    fn a_setting_the_first_node_leaves_out_is_left_out_on_the_others() {
+        let from: Value = serde_json::json!({ "a": 1 });
+        let mut to: Value = serde_json::json!({ "a": 2, "b": 3 });
+        copy_path(&from, &mut to, "b");
+        assert_eq!(to, serde_json::json!({ "a": 2 }));
     }
 
     /// The panels' copies go through JSON: every node the add menus make must read back as itself.

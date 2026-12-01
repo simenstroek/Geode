@@ -365,7 +365,9 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut LoadSdfParams) {
             reload(&p.file);
         }
     }));
-    if p.file.is_empty() {
+    if crate::multiedit::is_mixed("file") {
+        ui.weak("The selected nodes load different files.");
+    } else if p.file.is_empty() {
         ui.weak("No file chosen: the node outputs a large positive distance.");
     } else {
         if let Ok(all) = &*load(&p.file)

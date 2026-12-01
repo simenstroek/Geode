@@ -143,7 +143,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut HeightmapParams) {
     let d = HeightmapParams::default();
     crate::setting(ui, "scale", &mut p.scale, d.scale, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("heights × ")));
     crate::setting(ui, "offset", &mut p.offset, d.offset, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.005).prefix("offset ")).on_hover_text("Added after the scale, in the graph's units (1 = the full height setting)."));
-    if !p.file.trim().is_empty() {
+    if !p.file.trim().is_empty() && !crate::multiedit::is_mixed("file") {
         let (height_m, base) = (crate::landscape::HEIGHT_FOR_UI.with(|h| h.get()), crate::meshgraph_ui::base());
         match load(p, &base, height_m) {
             Ok(l) => _ = ui.weak(format!("{} x {} ({})", l.side, l.side, l.kind)),

@@ -71,7 +71,9 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             let d = crate::meshgraph::LoadMeshParams::default();
             crate::setting(ui, "chunks", &mut p.chunks, d.chunks, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=32).prefix("chunks ").suffix(" per side")).on_hover_text("The terrain is cut into this many chunks along each side; a run writes one file per chunk and map, named ending _row_column."));
             let layers = crate::landscape_field::sidecar_layers(&crate::meshgraph::resolve_in(&base(), &p.path));
-            if layers.is_empty() {
+            if crate::multiedit::is_mixed("path") {
+                ui.weak("The selected nodes load different terrains: select one to choose its paint layers.");
+            } else if layers.is_empty() {
                 ui.weak(if p.landscape { "No paint layers yet: they show here after the first run, when the project has Layer nodes." } else { "No paint layers beside this heightmap (the Landscape tab writes them when its graph has Layer nodes)." });
             } else {
                 ui.label("paint layers to load:");
@@ -130,6 +132,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             });
             let full = crate::meshgraph::resolve_in(&base(), &p.file);
             match crate::meshgraph::noise_graph_source(p, &base()) {
+                _ if crate::multiedit::active() => _ = ui.weak("The embedded copies are each node's own: select one node to refresh its copy."),
                 Ok(_) if !p.detached && !p.file.is_empty() && std::fs::metadata(&full).is_ok() => {
                     if ui.button("Refresh embedded copy").on_hover_text("Saving the mesh graph does this too.").clicked()
                         && let Ok(text) = std::fs::read_to_string(&full) {

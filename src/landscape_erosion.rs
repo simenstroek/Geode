@@ -264,6 +264,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
             let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
             if let Ok(loaded) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| e.with_preset(&text, &name)) {
                 *e = loaded;
+                crate::multiedit::click("");
             }
         }
         if crate::icons::button(ui, "save", "Save erosion preset", None, true).on_hover_text("Save these settings as a preset (in the library's Erosion Presets folder unless you pick another)").clicked() {
@@ -279,6 +280,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         }
         if crate::icons::button(ui, "reset", "Reset erosion", None, !e.same_as(&d)).on_hover_text("Put every erosion setting back to its default").clicked() {
             *e = e.reset();
+            crate::multiedit::click("");
         }
     }));
     crate::setting(ui, "kind", &mut e.kind, d.kind, |ui, v| {
@@ -602,6 +604,7 @@ fn suggest_button(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
         && let Some((s, _)) = suggestion
     {
         *e = s;
+        crate::multiedit::click("");
     }
 }
 

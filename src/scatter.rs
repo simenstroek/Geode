@@ -256,6 +256,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut ScatterParams) {
         }
     }));
     match crate::sdf_node::load(&p.file).as_ref() {
+        _ if crate::multiedit::is_mixed("file") => _ = ui.weak("The selected nodes plant different files."),
         Err(e) if !p.file.is_empty() => _ = ui.colored_label(crate::tone::FAILURE, e),
         Err(_) => _ = ui.colored_label(crate::tone::WARNING, "No file chosen: the node passes its input through."),
         Ok(_) => {}

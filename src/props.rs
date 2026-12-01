@@ -346,7 +346,7 @@ pub(crate) fn multi_node_props(ui: &mut egui::Ui, graph: &mut Graph, ids: &[grap
     let ids: Vec<graph::NodeId> = ids.iter().copied().filter(|id| graph.nodes.contains_key(id)).collect();
     let Some(&first) = ids.first() else { return };
     let kinds: std::collections::BTreeSet<String> = ids.iter().map(|id| crate::editor::title(&graph.nodes[id].kind)).collect();
-    let one_kind = ids.iter().all(|id| std::mem::discriminant(&graph.nodes[id].kind) == std::mem::discriminant(&graph.nodes[&first].kind));
+    let one_kind = ids.iter().all(|id| crate::multiedit::same_kind(&graph.nodes[id].kind, &graph.nodes[&first].kind));
     if one_kind {
         ui.heading(format!("{} × {}", crate::editor::title(&graph.nodes[&first].kind), ids.len()));
     } else {
