@@ -175,6 +175,45 @@ fn brush_distance(kind: u32, hs: vec3f, b: vec4f, p: vec3f) -> f32 {
     }
 }
 
+// ---- splines ----
+// A spline segment's record (kind 5): its bound sphere in record 3, its Bezier control rows (x, y, z, radius) in
+// records 7 to 10. `sdf_model::segment_distance` is the same function on the CPU.
+
+const SPLINE_COARSE: u32 = 16u;
+const SPLINE_REFINE: u32 = 12u;
+
+fn spline_sphere(base: u32, t: f32, p: vec3f) -> f32 {
+    let u = 1.0 - t;
+    let w = vec4f(u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    let c = shapes[base + 7u] * w.x + shapes[base + 8u] * w.y + shapes[base + 9u] * w.z + shapes[base + 10u] * w.w;
+    return length(p - c.xyz) - max(c.w, 0.01);
+}
+
+fn spline_segment(base: u32, p: vec3f) -> f32 {
+    let bound = shapes[base + 3u];
+    let to_bound = length(p - bound.xyz) - bound.w;
+    if (to_bound > bound.w) { return to_bound; }
+    var best = 1e30;
+    var best_t = 0.0;
+    for (var i = 0u; i <= SPLINE_COARSE; i++) {
+        let t = f32(i) / f32(SPLINE_COARSE);
+        let d = spline_sphere(base, t, p);
+        if (d < best) {
+            best = d;
+            best_t = t;
+        }
+    }
+    let step = 1.0 / f32(SPLINE_COARSE);
+    var lo = max(best_t - step, 0.0);
+    var hi = min(best_t + step, 1.0);
+    for (var i = 0u; i < SPLINE_REFINE; i++) {
+        let a = lo + 0.381966 * (hi - lo);
+        let b = lo + 0.618034 * (hi - lo);
+        if (spline_sphere(base, a, p) < spline_sphere(base, b, p)) { hi = b; } else { lo = a; }
+    }
+    return min(best, spline_sphere(base, 0.5 * (lo + hi), p));
+}
+
 // ---- shapes ----
 
 fn affine(base: u32, p: vec3f) -> vec3f {
@@ -192,8 +231,9 @@ fn shape_distance(index: u32, point: vec3f) -> f32 {
     if ((mirror & 1u) != 0u) { p.x = smooth_abs(p.x, head.z); }
     if ((mirror & 2u) != 0u) { p.y = smooth_abs(p.y, head.z); }
     if ((mirror & 4u) != 0u) { p.z = smooth_abs(p.z, head.z); }
-    let local = affine(base + 3u, p);
     let kind = u32(head.x);
+    if (kind == 5u) { return spline_segment(base, p); }
+    let local = affine(base + 3u, p);
     let hs = shapes[base + 7u].xyz;
     let b = shapes[base + 8u];
     let repeat = u32(head.w);

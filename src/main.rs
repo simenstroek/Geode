@@ -377,6 +377,7 @@ impl App {
         let mut show_mask = false;
         let mut lighting_arg: Option<String> = None;
         let mut select_arg: Option<u32> = None;
+        let mut composer_select_arg: Option<Vec<usize>> = None;
         let mut reference_arg: Option<std::path::PathBuf> = None;
         let (mut shape_arg, mut cloud_arg, mut amount_arg): (Option<String>, bool, Option<f32>) = (None, false, None);
         let mut template_arg: Option<String> = None;
@@ -392,6 +393,9 @@ impl App {
                 reference_arg = args.next().map(std::path::PathBuf::from);
             } else if a == "--select" {
                 select_arg = args.next().and_then(|n| n.parse::<u32>().ok());
+            } else if a == "--composer-select" {
+                // A tree path in the SDF Composer's layer, as "0,1" (for screenshots).
+                composer_select_arg = args.next().map(|p| p.split(',').filter_map(|i| i.trim().parse::<usize>().ok()).collect());
             } else if a == "--shape" {
                 shape_arg = args.next();
             } else if a == "--cloud" {
@@ -584,6 +588,9 @@ impl App {
         if let Some(p) = sdf_arg {
             app.composer.open_path(p);
             app.workspace = meshworkspace::Workspace::Composer;
+            if let Some(path) = composer_select_arg {
+                app.composer.select(path);
+            }
         } else if let Some(json) = cc.storage.and_then(|s| s.get_string(COMPOSER_KEY)).filter(|j| !j.is_empty()) {
             // The composition as it was left, an unsaved one included.
             let path = cc.storage.and_then(|s| s.get_string(COMPOSER_PATH_KEY)).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);

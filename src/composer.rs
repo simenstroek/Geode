@@ -102,6 +102,40 @@ fn new_group() -> Node {
     Node { name: "Group".into(), hidden: false, kind: "group".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(vec![]) }
 }
 
+const BEHAVIOURS: [(&str, &str); 2] = [("precise", "Precise"), ("smooth", "Smooth")];
+
+/// A spline's control point: a ball of `size` (SDF Modeler's scale) at `position` in the spline's frame.
+fn new_control_point(position: V3, size: f64) -> Node {
+    let mut params = Map::new();
+    params.insert("smooth".into(), false.into());
+    params.insert("tint".into(), false.into());
+    Node { name: String::new(), hidden: false, kind: "control_point".into(), position, rotation: [0.0; 3], scale: [size; 3], color: [0.8; 3], params, children: None }
+}
+
+fn new_spline() -> Node {
+    let mut params = Map::new();
+    let mut put = |key: &str, value: Value| {
+        params.insert(key.to_string(), value);
+    };
+    put("mode", "add".into());
+    put("chamfer", false.into());
+    put("blend", 0.02.into());
+    put("blend_strength", 0.0.into());
+    for key in ["mirror_x", "mirror_y", "mirror_z"] {
+        put(key, false.into());
+    }
+    put("mirror_blend", 0.into());
+    put("brush", "sphere".into());
+    put("curvature", 1.into());
+    put("spline_behavior", "precise".into());
+    let points = vec![new_control_point([-0.6, -0.1, 0.0], 0.3), new_control_point([0.0, 0.2, 0.0], 0.3), new_control_point([0.6, -0.1, 0.0], 0.3)];
+    Node { name: "Spline".into(), hidden: false, kind: "spline".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(points) }
+}
+
+fn is_point(node: &Node) -> bool {
+    node.kind == "control_point"
+}
+
 fn node_at<'a>(nodes: &'a [Node], path: &[usize]) -> Option<&'a Node> {
     let (first, rest) = path.split_first()?;
     let node = nodes.get(*first)?;
@@ -247,6 +281,25 @@ struct Drag {
     view: Camera,
 }
 
+/// `Drag::axis` for dragging a control point's dot and its ring (the gizmo's own handles are 0 to 6).
+const POINT_MOVE: usize = 10;
+const POINT_SIZE: usize = 11;
+/// Pixels: how near the pointer must be to a point's dot or ring, and the smallest ring drawn.
+const POINT_DOT_REACH: f32 = 9.0;
+const POINT_RING_REACH: f32 = 6.0;
+const POINT_RING_MIN: f32 = 14.0;
+
+/// What the pointer is over among a spline's point handles.
+#[derive(Clone, Debug, PartialEq)]
+enum PointHit {
+    /// The dot of the selected point.
+    Move,
+    /// The ring of the selected point.
+    Size,
+    /// Another point of the spline.
+    Select(Vec<usize>),
+}
+
 /// Where the two-axis move squares sit along their axes, as fractions of the gizmo length.
 const PLANE_NEAR: f64 = 0.3;
 const PLANE_FAR: f64 = 0.6;
@@ -310,7 +363,10 @@ struct Row {
     mode: String,
     brush: Option<String>,
     hidden: bool,
+    /// Has children shown under it (a group or a spline).
     is_group: bool,
+    is_point: bool,
+    is_spline: bool,
     supported: bool,
 }
 
@@ -489,8 +545,13 @@ impl Composer {
 
     /// Frames the selected node: its place in the view and a distance that shows it whole.
     fn frame_selection(&mut self, rect: egui::Rect) {
-        let Some(g) = self.gizmo_geometry(rect) else { return };
         let Some(path) = self.selection.clone() else { return };
+        if let Some((at, radius)) = self.point_world(&path) {
+            let reach = (radius * 3.0).max(0.05);
+            self.camera = self.camera.framing(at.map(|v| v - reach), at.map(|v| v + reach));
+            return;
+        }
+        let Some(g) = self.gizmo_geometry(rect) else { return };
         let Some(node) = node_at(self.shapes(), &path) else { return };
         let size = if node.kind == "group" { 1.0 } else { node.scale[0].abs().max(node.scale[1].abs()).max(node.scale[2].abs()) };
         let reach = (size * 0.75 * g.parent.s).max(0.05);
@@ -767,6 +828,8 @@ impl Composer {
         let target = match &selection {
             Some(path) => match node_at(self.shapes(), path) {
                 Some(selected) if selected.kind == "group" => Some((path.clone(), None)),
+                // A new shape goes after the spline, not among its points.
+                Some(selected) if is_point(selected) && path.len() >= 2 => Some((path[..path.len() - 2].to_vec(), Some(path[path.len() - 2] + 1))),
                 Some(_) => Some((path[..path.len() - 1].to_vec(), Some(path[path.len() - 1] + 1))),
                 None => None,
             },
@@ -783,8 +846,53 @@ impl Composer {
         self.touch();
     }
 
+    /// Adds a control point to the selected spline: after the selected point (halfway to the next one, or past the
+    /// last one), or at the end of the selected spline.
+    fn add_point(&mut self) {
+        let Some(path) = self.selection.clone() else { return };
+        let Some(selected) = node_at(self.shapes(), &path) else { return };
+        let (spline_path, after) = if is_point(selected) {
+            (path[..path.len() - 1].to_vec(), Some(path[path.len() - 1]))
+        } else if selected.kind == "spline" {
+            (path.clone(), None)
+        } else {
+            return;
+        };
+        let Some(spline) = node_at(self.shapes(), &spline_path) else { return };
+        let points = spline.children();
+        if points.is_empty() {
+            return;
+        }
+        let at = after.unwrap_or(points.len() - 1);
+        let point = if at + 1 < points.len() {
+            let (a, b) = (&points[at], &points[at + 1]);
+            new_control_point([0, 1, 2].map(|k| 0.5 * (a.position[k] + b.position[k])), 0.5 * (a.scale[0].abs() + b.scale[0].abs()))
+        } else {
+            let last = &points[at];
+            let step = if at > 0 { [0, 1, 2].map(|k| last.position[k] - points[at - 1].position[k]) } else { [0.5, 0.0, 0.0] };
+            new_control_point([0, 1, 2].map(|k| last.position[k] + step[k]), last.scale[0].abs())
+        };
+        let Some(shapes) = self.shapes_mut() else { return };
+        let Some(list) = node_at_mut(shapes, &spline_path).and_then(|s| s.children.as_mut()) else { return };
+        let index = (at + 1).min(list.len());
+        list.insert(index, point);
+        let mut new_path = spline_path;
+        new_path.push(index);
+        self.selection = Some(new_path);
+        self.touch();
+    }
+
+    /// A spline keeps at least two points: deleting one of the last two is refused.
+    fn is_last_points(&self, path: &[usize]) -> bool {
+        node_at(self.shapes(), path).is_some_and(is_point) && node_at(self.shapes(), &path[..path.len() - 1]).is_some_and(|s| s.children().len() <= 2)
+    }
+
     fn delete_selected(&mut self) {
         let Some(path) = self.selection.clone() else { return };
+        if self.is_last_points(&path) {
+            self.status = "A spline needs at least two points: delete the spline instead.".into();
+            return;
+        }
         let (index, parent) = (path[path.len() - 1], path[..path.len() - 1].to_vec());
         let Some(shapes) = self.shapes_mut() else { return };
         let Some(list) = siblings_mut(shapes, &parent) else { return };
@@ -840,6 +948,9 @@ impl Composer {
 
     fn group_selected(&mut self) {
         let Some(path) = self.selection.clone() else { return };
+        if node_at(self.shapes(), &path).is_some_and(is_point) {
+            return;
+        }
         let (index, parent) = (path[path.len() - 1], path[..path.len() - 1].to_vec());
         let Some(shapes) = self.shapes_mut() else { return };
         let Some(list) = siblings_mut(shapes, &parent) else { return };
@@ -865,6 +976,14 @@ impl Composer {
         }
         let Some(node) = node_at(self.shapes(), from).cloned() else { return };
         let (from_index, from_parent) = (from[from.len() - 1], from[..from.len() - 1].to_vec());
+        // Points only change places within their own spline, and nothing else moves in among them.
+        let onto_point = onto.is_some_and(|o| node_at(self.shapes(), o).is_some_and(is_point));
+        if is_point(&node) || onto_point {
+            let same_spline = onto.is_some_and(|o| o.len() == from.len() && o[..o.len() - 1] == from_parent[..]);
+            if !(is_point(&node) && onto_point && same_spline && zone != DropZone::Inside) {
+                return;
+            }
+        }
         // Where the target sits once the dragged node is out of the tree.
         let onto: Option<Vec<usize>> = onto.map(|target| {
             let mut target = target.to_vec();
@@ -995,9 +1114,119 @@ impl Composer {
         frame
     }
 
+    /// The frame a control point's position is in: its spline's parent frame, then the spline's position, rotation
+    /// and scale per axis (as `sdf_model::spline_rows` reads them).
+    fn point_frame(&self, point_path: &[usize]) -> Option<(Xf, V3, M3, V3)> {
+        let spline_path = point_path.get(..point_path.len().checked_sub(1)?)?;
+        let spline = node_at(self.shapes(), spline_path)?;
+        (spline.kind == "spline").then(|| (self.parent_frame(spline_path), spline.position, euler_matrix(spline.rotation), spline.scale))
+    }
+
+    /// Where a control point sits in the view's world, and its radius there.
+    fn point_world(&self, point_path: &[usize]) -> Option<(V3, f64)> {
+        let (outer, t, r, s) = self.point_frame(point_path)?;
+        let point = node_at(self.shapes(), point_path)?;
+        let turned = rotate(&r, [0, 1, 2].map(|k| point.position[k] * s[k]));
+        let in_parent = [0, 1, 2].map(|k| t[k] + turned[k]);
+        Some((apply(&outer, in_parent), 0.5 * point.scale[0].abs() * s[0].abs() * outer.s.abs()))
+    }
+
+    /// The control points that show handles (those of the selected spline, or of the spline whose point is selected):
+    /// each point's path, its place in the view and its ring's radius in pixels.
+    fn point_handles(&self, size: egui::Vec2) -> Vec<(Vec<usize>, egui::Pos2, f32)> {
+        let Some(path) = &self.selection else { return Vec::new() };
+        let Some(node) = node_at(self.shapes(), path) else { return Vec::new() };
+        let spline_path = if node.kind == "spline" {
+            path.clone()
+        } else if is_point(node) {
+            path[..path.len() - 1].to_vec()
+        } else {
+            return Vec::new();
+        };
+        let Some(spline) = node_at(self.shapes(), &spline_path) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (index, point) in spline.children().iter().enumerate() {
+            if !is_point(point) || point.hidden {
+                continue;
+            }
+            let mut point_path = spline_path.clone();
+            point_path.push(index);
+            let Some((world, radius)) = self.point_world(&point_path) else { continue };
+            let Some(at) = self.camera.project(world, [size.x, size.y]) else { continue };
+            let ring = (radius / self.camera.units_per_pixel(world, size.y)) as f32;
+            out.push((point_path, egui::pos2(at[0], at[1]), ring.max(POINT_RING_MIN)));
+        }
+        out
+    }
+
+    /// What the pointer is over among the point handles (`pointer` is relative to the view).
+    fn hit_point(&self, handles: &[(Vec<usize>, egui::Pos2, f32)], pointer: egui::Vec2) -> Option<PointHit> {
+        let p = egui::pos2(pointer.x, pointer.y);
+        let selected = self.selection.as_ref();
+        for (path, at, ring) in handles {
+            if Some(path) == selected {
+                let d = (p - *at).length();
+                if d < POINT_DOT_REACH {
+                    return Some(PointHit::Move);
+                }
+                if (d - ring).abs() < POINT_RING_REACH {
+                    return Some(PointHit::Size);
+                }
+            }
+        }
+        handles.iter().filter(|(path, ..)| Some(path) != selected).find(|(_, at, _)| (p - *at).length() < POINT_DOT_REACH).map(|(path, ..)| PointHit::Select(path.clone()))
+    }
+
+    fn draw_points(&self, painter: &egui::Painter, rect: egui::Rect, handles: &[(Vec<usize>, egui::Pos2, f32)], lit: Option<&PointHit>) {
+        let offset = rect.min.to_vec2();
+        let outline = egui::Stroke::new(1.0, egui::Color32::from_gray(20));
+        for (path, at, ring) in handles {
+            let at = *at + offset;
+            if self.selection.as_ref() == Some(path) {
+                let ring_lit = lit == Some(&PointHit::Size);
+                painter.circle_stroke(at, *ring, egui::Stroke::new(if ring_lit { 3.0 } else { 1.8 }, egui::Color32::WHITE));
+                painter.circle(at, if lit == Some(&PointHit::Move) { 7.0 } else { 5.5 }, egui::Color32::WHITE, outline);
+            } else {
+                let hovered = lit == Some(&PointHit::Select(path.clone()));
+                painter.circle(at, 4.0, if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(190) }, outline);
+            }
+        }
+    }
+
+    /// Moves a control point in the view's plane, or sizes it by its ring.
+    fn apply_point_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
+        let Some(path) = self.selection.clone() else { return };
+        let Some((outer, _, r, s)) = self.point_frame(&path) else { return };
+        let per_pixel = drag.view.units_per_pixel(drag.geometry.origin, size.y);
+        let snap = self.snap;
+        let snapped = |value: f64, step: f64| if snap { (value / step).round() * step } else { value };
+        let center = drag.view.project(drag.geometry.origin, [size.x, size.y]).map(|c| egui::pos2(c[0], c[1]));
+        let assembly = self.assembly_index();
+        let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
+        if drag.axis == POINT_MOVE {
+            let (_, right, up) = drag.view.basis();
+            let d = pointer - drag.start_pointer;
+            let world: V3 = [0, 1, 2].map(|k| (right[k] * d.x as f64 - up[k] * d.y as f64) * per_pixel);
+            let in_parent = into_frame(&outer.r, world).map(|v| v / outer.s.abs().max(1e-9));
+            let in_spline = into_frame(&r, in_parent);
+            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + in_spline[k] / if s[k].abs() < 1e-9 { 1.0 } else { s[k] }, 0.05));
+        } else {
+            let Some(center) = center else { return };
+            let grabbed = (drag.start_pointer - center).length().max(1.0) as f64;
+            let factor = (pointer - center).length() as f64 / grabbed;
+            let size = snapped((drag.start_scale[0].abs() * factor).max(0.001), 0.05).max(0.001);
+            node.scale = [size; 3];
+        }
+        self.touch();
+    }
+
     fn gizmo_geometry(&self, rect: egui::Rect) -> Option<GizmoGeometry> {
         let path = self.selection.as_ref()?;
         let node = node_at(self.shapes(), path)?;
+        // A control point has its own handles (see `point_handles`).
+        if is_point(node) {
+            return None;
+        }
         let parent = self.parent_frame(path);
         let origin = apply(&parent, node.position);
         let local = euler_matrix(node.rotation);
@@ -1230,6 +1459,22 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     edited
 }
 
+/// The mirror toggles and, when one is on, the mirror blend.
+fn symmetry_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
+    let mut edited = false;
+    labelled_block(ui, "Symmetry", FIELD_LINE, |ui| {
+        ui.horizontal(|ui| {
+            for (key, label) in [("mirror_x", "X"), ("mirror_y", "Y"), ("mirror_z", "Z")] {
+                edited |= param_flag(ui, node, key, label);
+            }
+        });
+    });
+    if node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false) {
+        edited |= param_number(ui, node, "mirror_blend", "Mirror blend", 0.0, 0.005, Some(0.0..=10.0));
+    }
+    edited
+}
+
 /// A row of icon toggles for a choice; returns the new id when one is picked.
 fn icon_choice(ui: &mut egui::Ui, current: &str, options: &[(&str, &str)], icon_of: fn(&str) -> &'static str, color_of: Option<fn(&str) -> egui::Color32>) -> Option<String> {
     let mut picked = None;
@@ -1266,9 +1511,35 @@ impl Composer {
             return;
         };
         let mut edited = false;
+        let mut add_point = false;
         let is_shape = node.kind == "shape";
-        ui.heading(if is_shape { "Shape" } else if node.kind == "group" { "Group" } else { "Unsupported node" });
-        if !is_shape && node.kind != "group" {
+        let is_spline = node.kind == "spline";
+        if is_point(node) {
+            ui.heading("Point");
+            ui.weak("A control point of its spline. In the view, drag its dot to move it and its ring to size it.");
+            let at_origin = node.position == [0.0; 3];
+            let (changed, reset) = vec3_reset(ui, "Position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")));
+            edited |= changed;
+            if reset {
+                node.position = [0.0; 3];
+                edited = true;
+            }
+            let mut size = node.scale[0].abs();
+            if number(ui, "Size", &mut size, 0.005, Some(0.001..=1000.0)) {
+                node.scale = [size.max(0.001); 3];
+                edited = true;
+            }
+            add_point = ui.button("Add point after this one").clicked();
+            if edited {
+                self.touch();
+            }
+            if add_point {
+                self.add_point();
+            }
+            return;
+        }
+        ui.heading(if is_shape { "Shape" } else if is_spline { "Spline" } else if node.kind == "group" { "Group" } else { "Unsupported node" });
+        if !is_shape && !is_spline && node.kind != "group" {
             ui.weak(format!("A {} is kept in the file but not shown or edited yet.", node.kind));
             return;
         }
@@ -1280,12 +1551,23 @@ impl Composer {
             }
         }
         ui.separator();
-        edited |= transform_rows(ui, &mut node.position, &mut node.rotation, &mut node.scale, !is_shape);
+        edited |= transform_rows(ui, &mut node.position, &mut node.rotation, &mut node.scale, !is_shape && !is_spline);
         if let Some(axis) = flip_row(ui, is_mirrored(node.scale)) {
             flip_node(node, axis);
             edited = true;
         }
-        if is_shape {
+        if is_spline {
+            ui.separator();
+            ui.label("Curve");
+            edited |= param_choice(ui, node, "spline_behavior", "Behaviour", &BEHAVIOURS);
+            if node.text("spline_behavior") == Some("smooth") {
+                ui.weak("Smooth: the curve passes through the end points only and is pulled toward the others.");
+            } else {
+                edited |= param_number(ui, node, "curvature", "Curvature", 1.0, 0.005, Some(0.0..=1.0));
+            }
+            add_point = ui.button("Add point").on_hover_text("Add a control point at the end of the spline").clicked();
+        }
+        if is_shape || is_spline {
             let mut color = node.color.map(|c| c as f32);
             field_row(ui, "Color", None, |ui, name, _| {
                 if ui.color_edit_button_rgb(&mut color).labelled_by(name).changed() {
@@ -1305,6 +1587,10 @@ impl Composer {
             edited |= param_number(ui, node, "blend_strength", "Radius", 0.0, 0.002, Some(0.0..=10.0));
         }
         edited |= labelled_block(ui, "Blend edge", FIELD_LINE, |ui| param_flag(ui, node, "chamfer", "Chamfer"));
+        if is_spline {
+            ui.separator();
+            edited |= symmetry_rows(ui, node);
+        }
         if is_shape {
             let brush = node.text("brush").unwrap_or("sphere").to_string();
             ui.separator();
@@ -1341,19 +1627,13 @@ impl Composer {
                 }
             }
             ui.separator();
-            labelled_block(ui, "Symmetry", FIELD_LINE, |ui| {
-                ui.horizontal(|ui| {
-                    for (key, label) in [("mirror_x", "X"), ("mirror_y", "Y"), ("mirror_z", "Z")] {
-                        edited |= param_flag(ui, node, key, label);
-                    }
-                });
-            });
-            if node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false) {
-                edited |= param_number(ui, node, "mirror_blend", "Mirror blend", 0.0, 0.005, Some(0.0..=10.0));
-            }
+            edited |= symmetry_rows(ui, node);
         }
         if edited {
             self.touch();
+        }
+        if add_point {
+            self.add_point();
         }
     }
 
@@ -1364,10 +1644,15 @@ impl Composer {
             for (index, node) in nodes.iter().enumerate() {
                 path.push(index);
                 let is_group = node.kind == "group";
-                let supported = matches!(node.kind.as_str(), "shape" | "group");
+                let expandable = is_group || node.kind == "spline";
+                let supported = matches!(node.kind.as_str(), "shape" | "group" | "spline" | "control_point");
                 let brush = node.text("brush").unwrap_or("");
                 let brush_name = BRUSHES.iter().find(|(id, _)| *id == brush).map(|(_, name)| name.to_string());
-                let label = if !supported {
+                let label = if node.kind == "spline" {
+                    if node.name.is_empty() { "Spline".to_string() } else { node.name.clone() }
+                } else if is_point(node) {
+                    if node.name.is_empty() { "Point".to_string() } else { node.name.clone() }
+                } else if !supported {
                     let mut kind = node.kind.replace('_', " ");
                     if let Some(first) = kind.get_mut(0..1) {
                         first.make_ascii_uppercase();
@@ -1385,8 +1670,19 @@ impl Composer {
                         (None, name) => name.to_string(),
                     }
                 };
-                out.push(Row { path: path.clone(), depth: path.len() - 1, label, mode: node.text("mode").unwrap_or("add").to_string(), brush: if is_group { None } else { node.text("brush").map(str::to_string) }, hidden: node.hidden, is_group, supported });
-                if is_group && !collapsed.contains(path.as_slice()) {
+                out.push(Row {
+                    path: path.clone(),
+                    depth: path.len() - 1,
+                    label,
+                    mode: node.text("mode").unwrap_or("add").to_string(),
+                    brush: if node.kind == "shape" { node.text("brush").map(str::to_string) } else { None },
+                    hidden: node.hidden,
+                    is_group: expandable,
+                    is_point: is_point(node),
+                    is_spline: node.kind == "spline",
+                    supported,
+                });
+                if expandable && !collapsed.contains(path.as_slice()) {
                     walk(node.children(), collapsed, path, out);
                 }
                 path.pop();
@@ -1398,9 +1694,9 @@ impl Composer {
     }
 
     fn hierarchy(&mut self, ui: &mut egui::Ui) {
-        let with_splines: Vec<bool> = self.fields().iter().map(|f| f.has_unsupported).collect();
+        let with_unsupported: Vec<bool> = self.fields().iter().map(|f| f.has_unsupported).collect();
         ui.horizontal(|ui| {
-            let names: Vec<String> = self.file.layers.iter().enumerate().map(|(i, l)| if with_splines.get(i).copied().unwrap_or(false) { format!("{} (splines left out)", l.name) } else { l.name.clone() }).collect();
+            let names: Vec<String> = self.file.layers.iter().enumerate().map(|(i, l)| if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", l.name) } else { l.name.clone() }).collect();
             let heading = ui.label("Layer");
             egui::ComboBox::from_id_salt("composer layer").selected_text(names.get(self.layer).cloned().unwrap_or_default()).show_ui(ui, |ui| {
                 for (i, name) in names.iter().enumerate() {
@@ -1430,8 +1726,8 @@ impl Composer {
                 self.delete_layer();
             }
         });
-        if with_splines.get(self.layer).copied().unwrap_or(false) {
-            ui.colored_label(crate::tone::WARNING, "This layer uses splines, which are not supported yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
+        if with_unsupported.get(self.layer).copied().unwrap_or(false) {
+            ui.colored_label(crate::tone::WARNING, "This layer has nodes Noiser cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
         let mut renamed = false;
         if let Some(layer) = self.file.layers.get_mut(self.layer) {
@@ -1450,8 +1746,15 @@ impl Composer {
                     self.add_node(new_shape(brush));
                 }
             }
+            if crate::icons::button(ui, "shape_spline", "Add spline", None, true).on_hover_text("Add a spline: a tube through control points").clicked() {
+                self.add_node(new_spline());
+            }
             if crate::icons::button(ui, "group_row", "Add group", None, true).on_hover_text("Add an empty group").clicked() {
                 self.add_node(new_group());
+            }
+            let in_spline = self.selection.as_ref().and_then(|p| node_at(self.shapes(), p)).is_some_and(|n| n.kind == "spline" || is_point(n));
+            if crate::icons::button(ui, "add_point", "Add point", None, in_spline).on_hover_text("Add a control point to the selected spline").clicked() {
+                self.add_point();
             }
             ui.separator();
             let has = self.selection.is_some();
@@ -1483,7 +1786,13 @@ impl Composer {
                     ui.add_space(row.depth as f32 * 14.0);
                     if row.is_group {
                         let open = !self.collapsed.contains(&row.path);
-                        if crate::icons::button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, None, true).on_hover_text(if open { "Collapse the group" } else { "Expand the group" }).clicked() {
+                        let tip = match (row.is_spline, open) {
+                            (true, true) => "Hide its points",
+                            (true, false) => "Show its points",
+                            (false, true) => "Collapse the group",
+                            (false, false) => "Expand the group",
+                        };
+                        if crate::icons::button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, None, true).on_hover_text(tip).clicked() {
                             actions.push(Action::ToggleCollapsed(row.path.clone()));
                         }
                     } else {
@@ -1495,16 +1804,24 @@ impl Composer {
                     if toggle.on_hover_text("Show or hide").changed() {
                         actions.push(Action::ToggleHidden(row.path.clone()));
                     }
-                    let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
-                    let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
-                    egui::Popup::menu(&mode_button).id(ui.id().with(("composer mode menu", &row.path))).show(|ui| {
-                        for (id, label) in MODES {
-                            let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
-                            if ui.add(item).clicked() {
-                                actions.push(Action::SetText { path: row.path.clone(), key: "mode", value: id.to_string() });
+                    if row.is_point {
+                        // A point has no operation of its own: its spline has.
+                        ui.add(crate::icons::image("spline_point", 16.0, ui.visuals().weak_text_color()));
+                    } else {
+                        let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
+                        let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
+                        egui::Popup::menu(&mode_button).id(ui.id().with(("composer mode menu", &row.path))).show(|ui| {
+                            for (id, label) in MODES {
+                                let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
+                                if ui.add(item).clicked() {
+                                    actions.push(Action::SetText { path: row.path.clone(), key: "mode", value: id.to_string() });
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
+                    if row.is_spline {
+                        ui.add(crate::icons::image("shape_spline", 16.0, ui.visuals().text_color())).on_hover_text("Spline");
+                    }
                     if let Some(brush) = &row.brush {
                         let shape_button = crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), None, true).on_hover_text(format!("Shape: {brush}. Click to change it."));
                         egui::Popup::menu(&shape_button).id(ui.id().with(("composer shape menu", &row.path))).show(|ui| {
@@ -1685,9 +2002,39 @@ impl Composer {
             (Some(g), Some(p), None) => self.hit_handle(&g, p - rect.min, size),
             _ => None,
         };
+        // A spline's control points: the selected one's dot moves it and its ring sizes it; the others select.
+        let handles = self.point_handles(size);
+        let hovered_point = match (pointer, &self.drag) {
+            (Some(p), None) => self.hit_point(&handles, p - rect.min),
+            _ => None,
+        };
         // A drag starts a few pixels after the button went down: the handle is the one under the press, and the
         // drag is measured from there.
         let press = ui.input(|i| i.pointer.press_origin());
+        let grabbed_point = match press {
+            Some(at) if response.drag_started_by(egui::PointerButton::Primary) => match self.hit_point(&handles, at - rect.min) {
+                Some(PointHit::Move) => Some((POINT_MOVE, at)),
+                Some(PointHit::Size) => Some((POINT_SIZE, at)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((axis, start)) = grabbed_point
+            && let Some(path) = self.selection.clone()
+            && let Some((origin, _)) = self.point_world(&path)
+            && let Some(node) = node_at(self.shapes(), &path)
+        {
+            self.drag = Some(Drag {
+                axis,
+                tool: self.tool,
+                start_pointer: start - rect.min.to_vec2(),
+                start_position: node.position,
+                start_rotation: IDENTITY,
+                start_scale: node.scale,
+                geometry: GizmoGeometry { origin, axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
+                view: self.camera,
+            });
+        }
         let grabbed = match (geometry, press) {
             (Some(g), Some(at)) if response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
             _ => None,
@@ -1742,7 +2089,12 @@ impl Composer {
             self.frame_pending = true;
         }
         if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(PointHit::Select(path)) = &hovered_point
+        {
+            self.selection = Some(path.clone());
+        } else if response.clicked_by(egui::PointerButton::Primary)
             && hovered_axis.is_none()
+            && hovered_point.is_none()
             && let Some(p) = response.interact_pointer_pos()
         {
             let local = p - rect.min;
@@ -1796,7 +2148,15 @@ impl Composer {
         if let Some(g) = geometry.filter(|_| !capturing) {
             self.draw_gizmo(&painter, rect, &g, hovered_axis.or(active));
         }
-        if hovered_axis.is_some() {
+        if !capturing {
+            let lit = match active {
+                Some(POINT_MOVE) => Some(PointHit::Move),
+                Some(POINT_SIZE) => Some(PointHit::Size),
+                _ => hovered_point.clone(),
+            };
+            self.draw_points(&painter, rect, &handles, lit.as_ref());
+        }
+        if hovered_axis.is_some() || hovered_point.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
     }
@@ -1936,6 +2296,10 @@ impl Composer {
     }
 
     fn apply_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
+        if drag.axis == POINT_MOVE || drag.axis == POINT_SIZE {
+            self.apply_point_drag(drag, pointer, size);
+            return;
+        }
         let g = &drag.geometry;
         let view = [size.x, size.y];
         let origin = self.camera.project(g.origin, view).map(|p| egui::pos2(p[0], p[1]));
@@ -3087,15 +3451,99 @@ mod ui_tests {
     }
 
     #[test]
-    fn a_layer_with_splines_says_so() {
+    fn a_layer_with_unknown_nodes_says_so() {
         let mut h = harness();
         h.run();
-        let mut spline = new_shape("sphere");
-        spline.kind = "spline".into();
-        h.state_mut().add_node(spline);
+        let mut odd = new_shape("sphere");
+        odd.kind = "sculpt".into();
+        h.state_mut().add_node(odd);
         h.state_mut().add_node(new_shape("sphere"));
         h.run();
-        h.get_by_label_contains("uses splines");
+        h.get_by_label_contains("cannot draw yet");
+    }
+
+    #[test]
+    fn a_new_spline_is_drawn_and_lists_its_points() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add spline");
+        let spline = &h.state().shapes()[0];
+        assert_eq!(spline.kind, "spline");
+        assert_eq!(spline.children().len(), 3);
+        assert_eq!(h.get_all_by_label("Point").count(), 3, "the outliner lists the points");
+        let field = layer_fields(&h.state().file).remove(0);
+        assert!(!field.has_unsupported);
+        assert!(field.distance([0.0, 0.2, 0.0]).unwrap() < -0.1, "the middle point is inside the tube");
+        assert!(field.distance([0.0, 2.0, 0.0]).unwrap() > 1.0);
+        // The add-point button adds after the end and selects the new point.
+        click(&mut h, "Add point");
+        assert_eq!(h.state().shapes()[0].children().len(), 4);
+        assert_eq!(h.state().selection, Some(vec![0, 3]));
+        h.get_by_label("Add point after this one");
+    }
+
+    #[test]
+    fn points_stay_in_their_spline() {
+        let mut c = Composer::default();
+        c.add_node(new_spline());
+        c.add_node(new_shape("cube"));
+        assert_eq!(c.shapes().len(), 2);
+        // A shape added while a point is selected goes after the spline.
+        c.selection = Some(vec![0, 1]);
+        c.add_node(new_shape("sphere"));
+        assert_eq!(c.selection, Some(vec![1]));
+        assert_eq!(c.shapes()[0].children().len(), 3);
+        // A point cannot leave its spline, be grouped or be dropped onto by a shape.
+        c.move_node(&[0, 1], Some(&[2]), DropZone::After);
+        c.move_node(&[2], Some(&[0, 1]), DropZone::Before);
+        c.selection = Some(vec![0, 1]);
+        c.group_selected();
+        assert_eq!(c.shapes().len(), 3);
+        assert_eq!(c.shapes()[0].children().len(), 3);
+        // Points can change places within it.
+        let first = c.shapes()[0].children()[0].position;
+        c.move_node(&[0, 0], Some(&[0, 2]), DropZone::After);
+        assert_eq!(c.shapes()[0].children()[2].position, first);
+        // Deleting stops at two points.
+        c.selection = Some(vec![0, 0]);
+        c.delete_selected();
+        c.selection = Some(vec![0, 0]);
+        c.delete_selected();
+        assert_eq!(c.shapes()[0].children().len(), 2);
+    }
+
+    #[test]
+    fn a_points_dot_moves_it_and_its_ring_sizes_it() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add spline");
+        h.state_mut().selection = Some(vec![0, 1]);
+        h.run();
+        assert!(h.state().gizmo_geometry(h.state().last_view).is_none(), "a point has no move gizmo");
+        let rect = h.state().last_view;
+        let handles = h.state().point_handles(rect.size());
+        assert_eq!(handles.len(), 3, "every point of the spline shows a handle");
+        let (_, at, ring) = handles.iter().find(|(path, ..)| *path == vec![0, 1]).unwrap().clone();
+        let before = h.state().shapes()[0].children()[1].clone();
+        drag(&mut h, rect.min + at.to_vec2(), rect.min + at.to_vec2() + egui::vec2(60.0, 0.0));
+        let moved = h.state().shapes()[0].children()[1].clone();
+        assert!(moved.position[0] > before.position[0] + 0.05, "{:?} -> {:?}", before.position, moved.position);
+        assert_eq!(moved.scale, before.scale);
+        // Grab the ring on its right side and pull it out to twice the radius.
+        let rect = h.state().last_view;
+        let (_, at, ring2) = h.state().point_handles(rect.size()).into_iter().find(|(path, ..)| *path == vec![0, 1]).unwrap();
+        assert!((ring2 - ring).abs() < 1.0);
+        drag(&mut h, rect.min + at.to_vec2() + egui::vec2(ring2, 0.0), rect.min + at.to_vec2() + egui::vec2(2.0 * ring2, 0.0));
+        let sized = h.state().shapes()[0].children()[1].scale;
+        assert!(sized[0] > 1.6 * before.scale[0] && sized[0] == sized[1] && sized[1] == sized[2], "{sized:?}");
+        // Clicking another point's dot selects it.
+        let rect = h.state().last_view;
+        let (_, other, _) = h.state().point_handles(rect.size()).into_iter().find(|(path, ..)| *path == vec![0, 2]).unwrap();
+        h.hover_at(rect.min + other.to_vec2());
+        h.run();
+        press(&mut h, rect.min + other.to_vec2(), true);
+        press(&mut h, rect.min + other.to_vec2(), false);
+        assert_eq!(h.state().selection, Some(vec![0, 2]));
     }
 
     #[test]

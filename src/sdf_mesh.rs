@@ -41,7 +41,7 @@ pub fn raw_mesh_from_file(file: &SdfFile, resolution: usize) -> Result<RawMesh, 
         }
     }
     let Some((mut lo, mut hi)) = bounds else {
-        return Err("this .sdf file has nothing to draw: no visible shapes (splines are not supported)".into());
+        return Err("this .sdf file has nothing to draw: no visible shapes".into());
     };
     let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6);
     let pad = longest * 0.03;

@@ -2,7 +2,8 @@
 //! point to a signed distance. The rules were measured against meshes exported from SDF Modeler; they are written up in
 //! `docs/sdf-modeler-notes.md`, and `tools/sdf_calibration` holds the scripts that check them.
 //!
-//! Splines and control points are not supported: a layer that has them reports `has_unsupported` and leaves them out.
+//! A spline is a chain of cubic Bezier segments swept by a sphere whose radius is blended along the curve like the
+//! position (see `spline_segments`). Nodes of kinds this module does not know report `has_unsupported`.
 
 #![allow(dead_code)] // until the SDF Composer and the Load SDF node use it
 
@@ -527,6 +528,163 @@ impl Shape {
     }
 }
 
+// ---- splines ----------------------------------------------------------------------------------------------------
+
+/// One Bezier segment of a spline: four control rows (x, y, z, radius) in the spline's parent frame.
+pub type Segment = [[f64; 4]; 4];
+
+/// Samples along a segment before the closest one is refined (the GPU's `SPLINE_COARSE`).
+const SPLINE_COARSE: usize = 16;
+/// Golden-section steps that refine the closest sample (the GPU's `SPLINE_REFINE`).
+const SPLINE_REFINE: usize = 12;
+/// A segment's smallest radius, as in SDF Modeler.
+const SPLINE_MIN_RADIUS: f64 = 0.01;
+
+/// A spline's control points as rows (x, y, z, radius) in its parent's frame: a point's position is in the spline's
+/// frame (scaled per axis by the spline's scale), and its radius is half its X scale times the spline's X scale.
+/// A point's rotation and its Y and Z scale change nothing, as in SDF Modeler.
+pub fn spline_rows(spline: &Node) -> Vec<[f64; 4]> {
+    let r = euler_matrix(spline.rotation);
+    spline
+        .children()
+        .iter()
+        .filter(|c| c.kind == "control_point" && !c.hidden)
+        .map(|c| {
+            let q: V3 = std::array::from_fn(|a| c.position[a] * spline.scale[a]);
+            let p: V3 = std::array::from_fn(|a| spline.position[a] + r[a][0] * q[0] + r[a][1] * q[1] + r[a][2] * q[2]);
+            [p[0], p[1], p[2], 0.5 * c.scale[0].abs() * spline.scale[0].abs()]
+        })
+        .collect()
+}
+
+/// The Bezier segments of a spline node, from its control points. Measured against SDF Modeler's exports
+/// (`tools/sdf_calibration/sdftree.py`, `bezier_segments`):
+/// - "smooth": a clamped uniform cubic B-spline (the end points repeated three times); it passes through the ends only.
+/// - "precise": through every point. An inner point's tangent is the Catmull-Rom one, `(next − previous) / 2`, for the
+///   radius too. An end point's handle blends the one-sided tangent and the natural end (halfway to the next handle,
+///   so the curve does not bend there; position only) by the curvature, and every handle is scaled by the curvature:
+///   curvature 0 gives straight pieces.
+pub fn spline_segments(spline: &Node) -> Vec<Segment> {
+    let rows = spline_rows(spline);
+    let curvature = spline.number("curvature").unwrap_or(1.0).clamp(0.0, 1.0);
+    bezier_segments(&rows, spline.text("spline_behavior") == Some("smooth"), curvature)
+}
+
+fn bezier_segments(p: &[[f64; 4]], smooth: bool, c: f64) -> Vec<Segment> {
+    let n = p.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let lerp = |a: [f64; 4], b: [f64; 4], t: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) };
+    if smooth && n > 2 {
+        let mut q = vec![p[0], p[0]];
+        q.extend_from_slice(p);
+        q.extend([p[n - 1], p[n - 1]]);
+        let mut segments = Vec::new();
+        for w in q.windows(4) {
+            let [a, b, cc, d] = [w[0], w[1], w[2], w[3]];
+            let start: [f64; 4] = std::array::from_fn(|i| (a[i] + 4.0 * b[i] + cc[i]) / 6.0);
+            let end: [f64; 4] = std::array::from_fn(|i| (b[i] + 4.0 * cc[i] + d[i]) / 6.0);
+            if (0..4).all(|i| (start[i] - end[i]).abs() < 1e-12) {
+                continue;
+            }
+            segments.push([start, lerp(b, cc, 1.0 / 3.0), lerp(b, cc, 2.0 / 3.0), end]);
+        }
+        return segments;
+    }
+    let mut tangent = vec![[0.0; 4]; n];
+    for i in 0..n {
+        let (before, after) = (p[i.saturating_sub(1)], p[(i + 1).min(n - 1)]);
+        let half = if i == 0 || i == n - 1 { 1.0 } else { 0.5 };
+        tangent[i] = std::array::from_fn(|k| half * (after[k] - before[k]));
+    }
+    let mut out: Vec<[f64; 4]> = tangent.iter().map(|t| t.map(|v| v / 3.0)).collect();
+    let mut inward = out.clone();
+    if n > 2 {
+        for k in 0..3 {
+            let natural_start = 0.5 * ((p[1][k] - tangent[1][k] / 3.0) - p[0][k]);
+            let natural_end = 0.5 * (p[n - 1][k] - (p[n - 2][k] + tangent[n - 2][k] / 3.0));
+            out[0][k] = (1.0 - c) * out[0][k] + c * natural_start;
+            inward[n - 1][k] = (1.0 - c) * inward[n - 1][k] + c * natural_end;
+        }
+    }
+    (0..n - 1)
+        .map(|i| {
+            let (a, b) = (p[i], p[i + 1]);
+            [a, std::array::from_fn(|k| a[k] + c * out[i][k]), std::array::from_fn(|k| b[k] - c * inward[i + 1][k]), b]
+        })
+        .collect()
+}
+
+fn bezier_row(s: &Segment, t: f64) -> [f64; 4] {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    std::array::from_fn(|k| w[0] * s[0][k] + w[1] * s[1][k] + w[2] * s[2][k] + w[3] * s[3][k])
+}
+
+/// The sphere around a segment (its control rows' hull holds the curve and the radius): (centre, reach).
+pub fn segment_bound(s: &Segment) -> (V3, f64) {
+    let centre: V3 = std::array::from_fn(|k| (s[0][k] + s[1][k] + s[2][k] + s[3][k]) / 4.0);
+    let spread = s.iter().map(|r| ((r[0] - centre[0]).powi(2) + (r[1] - centre[1]).powi(2) + (r[2] - centre[2]).powi(2)).sqrt()).fold(0.0, f64::max);
+    let radius = s.iter().map(|r| r[3].max(SPLINE_MIN_RADIUS)).fold(0.0, f64::max);
+    (centre, spread + radius)
+}
+
+/// The distance to the spheres swept along a segment: the closest of `SPLINE_COARSE` samples, refined by golden
+/// sections. Far from the segment (beyond its reach again) it gives the bound sphere's distance instead, a lower bound.
+/// `composer_sdf_lib.wgsl` (`spline_segment`) does exactly the same.
+pub fn segment_distance(s: &Segment, p: V3) -> f64 {
+    let (centre, reach) = segment_bound(s);
+    let to_bound = ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2) + (p[2] - centre[2]).powi(2)).sqrt() - reach;
+    if to_bound > reach {
+        return to_bound;
+    }
+    let sphere = |t: f64| {
+        let c = bezier_row(s, t);
+        ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt() - c[3].max(SPLINE_MIN_RADIUS)
+    };
+    let (mut best, mut best_t) = (f64::MAX, 0.0);
+    for i in 0..=SPLINE_COARSE {
+        let t = i as f64 / SPLINE_COARSE as f64;
+        let d = sphere(t);
+        if d < best {
+            (best, best_t) = (d, t);
+        }
+    }
+    let step = 1.0 / SPLINE_COARSE as f64;
+    let (mut lo, mut hi) = ((best_t - step).max(0.0), (best_t + step).min(1.0));
+    for _ in 0..SPLINE_REFINE {
+        let (a, b) = (lo + 0.381966 * (hi - lo), lo + 0.618034 * (hi - lo));
+        if sphere(a) < sphere(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    best.min(sphere(0.5 * (lo + hi)))
+}
+
+#[derive(Clone, Debug)]
+struct Spline {
+    placement: Placement,
+    segments: Vec<Segment>,
+    mirror: [bool; 3],
+    mirror_blend: f64,
+    color: [f32; 3],
+}
+
+impl Spline {
+    fn distance(&self, p: V3) -> f64 {
+        let mut p = p;
+        for axis in 0..3 {
+            if self.mirror[axis] {
+                p[axis] = smooth_abs(p[axis], self.mirror_blend);
+            }
+        }
+        self.segments.iter().map(|s| segment_distance(s, p)).fold(f64::MAX, f64::min)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Group {
     placement: Placement,
@@ -540,6 +698,7 @@ struct Group {
 enum Item {
     Shape(Shape),
     Group(Group),
+    Spline(Spline),
     /// A hidden or unsupported node: it keeps its place so indices match the file's tree.
     Skipped,
 }
@@ -551,6 +710,7 @@ impl Item {
         match self {
             Item::Shape(shape) => &shape.placement,
             Item::Group(group) => &group.placement,
+            Item::Spline(spline) => &spline.placement,
             Item::Skipped => &SKIPPED_PLACEMENT,
         }
     }
@@ -559,6 +719,7 @@ impl Item {
         match self {
             Item::Skipped => None,
             Item::Shape(shape) => Some(shape.distance(p)),
+            Item::Spline(spline) => Some(spline.distance(p)),
             Item::Group(group) => {
                 let local = into_frame(&group.rotation, sub(p, group.position));
                 let local = [local[0] / group.scale, local[1] / group.scale, local[2] / group.scale];
@@ -618,6 +779,24 @@ fn compile_nodes(nodes: &[Node], has_unsupported: &mut bool) -> Vec<Item> {
                 scale: if node.scale[0] == 0.0 { 1.0 } else { node.scale[0].abs() },
                 children: compile_nodes(node.children(), has_unsupported),
             })),
+            "spline" => {
+                let segments = spline_segments(node);
+                if segments.is_empty() {
+                    items.push(Item::Skipped);
+                    continue;
+                }
+                items.push(Item::Spline(Spline {
+                    placement: Placement::from_node(node),
+                    segments,
+                    mirror: [
+                        node.flag("mirror_x").unwrap_or(false),
+                        node.flag("mirror_y").unwrap_or(false),
+                        node.flag("mirror_z").unwrap_or(false),
+                    ],
+                    mirror_blend: node.number("mirror_blend").unwrap_or(0.0),
+                    color: node.color.map(|c| c.clamp(0.0, 1.0) as f32),
+                }));
+            }
             _ => {
                 *has_unsupported = true;
                 items.push(Item::Skipped);
@@ -658,7 +837,8 @@ impl LayerField {
         let mut scale = 1.0;
         for (depth, &index) in path.iter().enumerate() {
             let item = items.get(index)?;
-            if depth + 1 == path.len() {
+            // A control point stands for its spline.
+            if depth + 1 == path.len() || matches!(item, Item::Spline(_)) {
                 return item.distance(p).map(|d| d * scale);
             }
             let Item::Group(group) = item else { return None };
@@ -676,7 +856,7 @@ impl LayerField {
             for (index, item) in items.iter().enumerate() {
                 prefix.push(index);
                 match item {
-                    Item::Shape(_) => out.push(prefix.clone()),
+                    Item::Shape(_) | Item::Spline(_) => out.push(prefix.clone()),
                     Item::Group(group) => walk(&group.children, prefix, out),
                     Item::Skipped => {}
                 }
@@ -758,6 +938,9 @@ pub fn layer_fields(file: &SdfFile) -> Vec<LayerField> {
 /// Vec4s per shape in `GpuScene::shapes`.
 pub const GPU_SHAPE_STRIDE: usize = 12;
 
+/// The record kind of a spline segment (`brush_distance` kinds are 0 to 4).
+const SPLINE_GPU_KIND: f32 = 5.0;
+
 /// A shape tree flattened for the GPU: one record per shape and a postfix list of operations. The interpreter in
 /// `composer_view.wgsl` reads exactly this layout.
 #[derive(Clone, Debug, Default)]
@@ -824,6 +1007,12 @@ impl Flattener<'_> {
                     self.emit_shape(shape, down, up, selected_here);
                     Some(&shape.placement)
                 }
+                Item::Spline(spline) => {
+                    // Selecting one of its control points marks the spline too.
+                    let marked = selected_here || self.selected.is_some_and(|s| s.starts_with(path.as_slice()));
+                    self.emit_spline(spline, down, up, marked);
+                    Some(&spline.placement)
+                }
                 Item::Group(group) => {
                     let inverse = transpose(&group.rotation);
                     let mut m = [[0.0; 3]; 3];
@@ -866,6 +1055,59 @@ impl Flattener<'_> {
             path.pop();
         }
         emitted_any
+    }
+
+    /// One record per Bezier segment (kind 5: the bound sphere in record 3, the control rows in records 7 to 10), the
+    /// segments joined by plain unions.
+    fn emit_spline(&mut self, spline: &Spline, down: Down, up: Up, selected: bool) {
+        let mirror_bits = (spline.mirror[0] as u32) | ((spline.mirror[1] as u32) << 1) | ((spline.mirror[2] as u32) << 2);
+        for (k, segment) in spline.segments.iter().enumerate() {
+            let index = self.scene.shape_count;
+            self.scene.shape_count += 1;
+            let (centre, reach) = segment_bound(segment);
+            let row = |r: [f64; 4]| r.map(|v| v as f32);
+            let records = [
+                row_vec4(down.m[0], down.c[0]),
+                row_vec4(down.m[1], down.c[1]),
+                row_vec4(down.m[2], down.c[2]),
+                [centre[0] as f32, centre[1] as f32, centre[2] as f32, reach as f32],
+                [0.0; 4],
+                [0.0; 4],
+                [SPLINE_GPU_KIND, mirror_bits as f32, spline.mirror_blend as f32, 0.0],
+                row(segment[0]),
+                row(segment[1]),
+                row(segment[2]),
+                row(segment[3]),
+                [if selected { 1.0 } else { 0.0 }, spline.color[0], spline.color[1], spline.color[2]],
+            ];
+            self.scene.shapes.extend(records);
+            self.scene.ops.push([0.0, index as f32, 0.0, 0.0]);
+            if k > 0 {
+                self.scene.ops.push([1.0, Mode::Add.code(), 0.0, 0.0]);
+            }
+            let reach = reach * up.s.abs() * 1.05;
+            let mut locals = vec![centre];
+            for axis in 0..3 {
+                if spline.mirror[axis] {
+                    let flipped: Vec<V3> = locals
+                        .iter()
+                        .map(|l| {
+                            let mut m = *l;
+                            m[axis] = -m[axis];
+                            m
+                        })
+                        .collect();
+                    locals.extend(flipped);
+                }
+            }
+            for local in locals {
+                let at = apply_up(&up, local);
+                self.everything.push((at, reach));
+                if spline.placement.mode == Mode::Add {
+                    self.added.push((at, reach));
+                }
+            }
+        }
     }
 
     fn emit_shape(&mut self, shape: &Shape, down: Down, up: Up, selected: bool) {
@@ -1095,11 +1337,72 @@ mod tests {
     }
 
     #[test]
-    fn splines_are_reported_and_left_out() {
-        let spline = node("sphere", "").replace(r#""type":"shape""#, r#""type":"spline""#);
-        let layer = field(&[spline, node("sphere", "")]);
+    fn unknown_node_kinds_are_reported_and_left_out() {
+        let odd = node("sphere", "").replace(r#""type":"shape""#, r#""type":"sculpt""#);
+        let layer = field(&[odd, node("sphere", "")]);
         assert!(layer.has_unsupported);
         assert!(layer.distance([0.0, 0.0, 0.0]).unwrap() < 0.0);
+    }
+
+    /// A spline node in a moved, turned and unevenly scaled frame, with points (x, y, z, size).
+    fn spline_node(points: &[[f64; 4]], behaviour: &str, curvature: f64) -> String {
+        let children: Vec<String> = points
+            .iter()
+            .map(|[x, y, z, s]| format!(r#"{{"name":"","hidden":false,"type":"control_point","position":[{x},{y},{z}],"rotation":[0,0,0.4],"scale":[{s},{s},{s}],"smooth":false,"color":[1,1,1],"tint":false}}"#))
+            .collect();
+        format!(
+            r#"{{"name":"","hidden":false,"type":"spline","position":[0.3,-0.2,0.1],"rotation":[0.2,-0.4,0.7],"scale":[1.2,0.9,1.1],
+            "color":[1,1,1],"mode":"add","chamfer":false,"blend":0.02,"blend_strength":0.04,"mirror_x":false,"mirror_y":false,
+            "mirror_z":false,"mirror_blend":0,"brush":"sphere","curvature":{curvature},"spline_behavior":"{behaviour}",
+            "children":[{}]}}"#,
+            children.join(",")
+        )
+    }
+
+    /// The distances of `tools/sdf_calibration/sdftree.py` (densely sampled), which match SDF Modeler's exports.
+    #[test]
+    fn splines_match_the_calibrated_reference() {
+        let bent = [[-1.2, -0.4, 0.0, 0.30], [-0.4, 0.6, 0.3, 0.60], [0.5, 0.2, -0.3, 0.20], [1.2, 0.9, 0.2, 0.45]];
+        let five = [[-1.4, 0.0, 0.0, 0.30], [-0.7, 0.9, 0.2, 0.50], [0.0, -0.2, -0.2, 0.25], [0.7, 0.8, 0.3, 0.55], [1.4, 0.1, 0.0, 0.35]];
+        let probes = [[0.0, 0.0, 0.0], [-0.8, 0.3, 0.2], [0.9, 0.5, 0.0], [0.1, 0.9, 0.4], [-1.3, -0.5, 0.1], [0.3, -0.4, -0.2]];
+        let cases: [(&str, String, [f64; 6]); 4] = [
+            ("precise c1", spline_node(&bent, "precise", 1.0), [-0.03616, 0.27051, 0.10334, 0.50034, 0.40046, 0.42864]),
+            ("precise c0.5", spline_node(&bent, "precise", 0.5), [-0.04372, 0.27792, 0.12435, 0.45854, 0.45967, 0.41862]),
+            ("precise c0", spline_node(&bent, "precise", 0.0), [-0.04876, 0.28333, 0.14713, 0.41984, 0.51189, 0.40698]),
+            ("smooth", spline_node(&five, "smooth", 1.0), [-0.03755, 0.45526, 0.43316, 0.33770, 0.29808, 0.19087]),
+        ];
+        for (name, json, expected) in cases {
+            let layer = field(&[json]);
+            assert!(!layer.has_unsupported, "{name}");
+            for (p, want) in probes.iter().zip(expected) {
+                let got = layer.distance(*p).unwrap();
+                assert!((got - want).abs() < 3e-4, "{name} at {p:?}: {got} against {want}");
+            }
+        }
+    }
+
+    /// Far from a segment its distance is a lower bound that never exceeds the true one.
+    #[test]
+    fn a_far_spline_gives_a_lower_bound() {
+        let segment: Segment = [[0.0, 0.0, 0.0, 0.2], [1.0, 1.0, 0.0, 0.2], [2.0, -1.0, 0.0, 0.2], [3.0, 0.0, 0.0, 0.2]];
+        for p in [[20.0, 3.0, -4.0], [-9.0, 0.0, 0.0], [1.5, 30.0, 2.0]] {
+            let exact = (0..=20000).map(|i| bezier_row(&segment, i as f64 / 20000.0)).map(|c| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt() - c[3]).fold(f64::MAX, f64::min);
+            let got = segment_distance(&segment, p);
+            assert!(got <= exact + 1e-9 && got > 0.5 * exact, "{p:?}: {got} against {exact}");
+        }
+    }
+
+    /// A spline counts toward the bounds, so meshing and framing find it.
+    #[test]
+    fn a_spline_lies_inside_its_bounds() {
+        let layer = field(&[spline_node(&[[-1.2, -0.4, 0.0, 0.30], [-0.4, 0.6, 0.3, 0.60], [0.5, 0.2, -0.3, 0.20]], "precise", 1.0)]);
+        let (lo, hi) = layer.world_bounds().unwrap();
+        for i in 0..2000 {
+            let p: V3 = std::array::from_fn(|a| lo[a] - 1.0 + (hi[a] - lo[a] + 2.0) * (((i * (a + 3) * 7919) % 1000) as f64 / 1000.0));
+            if layer.distance(p).unwrap() < 0.0 {
+                assert!((0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]), "{p:?} is inside the spline but outside {lo:?}..{hi:?}");
+            }
+        }
     }
 
     // ---- comparison with meshes exported from SDF Modeler -----------------------------------------------------
@@ -1144,7 +1447,7 @@ mod tests {
         values[((values.len() - 1) as f64 * fraction) as usize]
     }
 
-    /// Every layer of SDF Modeler's sample files (those without splines) agrees with its own export: the exported
+    /// Every layer of SDF Modeler's sample files (splines included) agrees with its own export: the exported
     /// vertices lie on the zero set of the field. The exports are marching-cubes meshes, hence the tolerance.
     #[test]
     fn layers_match_the_meshes_sdf_modeler_exports() {

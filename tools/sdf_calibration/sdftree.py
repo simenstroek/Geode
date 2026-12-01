@@ -1,4 +1,4 @@
-"""Reference evaluator for SDF Modeler 0.6 assemblies (no splines), calibrated against exported meshes."""
+"""Reference evaluator for SDF Modeler 0.6 assemblies (splines included), calibrated against exported meshes."""
 import numpy as np
 from sdfcal import rot_xyz, sd_uberprim, sd_cylinder, sd_ngon, sd_triprism
 
@@ -211,6 +211,83 @@ def shape_distance(p, node):
     return PRIMS[brush](q, node)
 
 
+# ---- splines ------------------------------------------------------------------------------------------------------
+# The shader (sdf.glsl, sdf_spline_segment) sweeps spheres along cubic Bezier segments: position and radius both use the
+# Bezier weights of four values per segment. How the program builds those from the control points was fitted to its
+# exports (docs/sdf-modeler-notes.md, "Spline"); src/sdf_model.rs `bezier_segments` is the same rule.
+
+SPLINE_SAMPLES = int(os.environ.get('NS', '200'))  # samples per segment
+
+
+def spline_points(node):
+    """Control points as rows (x, y, z, radius) in the spline's parent frame."""
+    s = np.array(node['scale'])
+    R = rot_xyz(np.array(node['rotation']))
+    rows = []
+    for c in node['children']:
+        if c.get('type') != 'control_point' or c.get('hidden'):
+            continue
+        q = R @ (np.array(c['position']) * s) + np.array(node['position'])
+        rows.append([*q, 0.5 * c['scale'][0] * s[0]])
+    return np.array(rows)
+
+
+def bezier_segments(P, behavior, curvature):
+    """(segments, 4, 4) Bezier control rows from the control points."""
+    n = len(P)
+    if n < 2:
+        return np.zeros((0, 4, 4))
+    if behavior == 'smooth' and n > 2:
+        # clamped uniform cubic B-spline (ends repeated three times)
+        Q = np.concatenate([P[:1], P[:1], P, P[-1:], P[-1:]])
+        segs = []
+        for i in range(len(Q) - 3):
+            a, b, c, d = Q[i:i + 4]
+            s0 = (a + 4 * b + c) / 6
+            s3 = (b + 4 * c + d) / 6
+            if np.allclose(s0, s3):
+                continue
+            segs.append([s0, (2 * b + c) / 3, (b + 2 * c) / 3, s3])
+        return np.array(segs)
+    # precise: through the points. Inner points take Catmull-Rom tangents (x, y, z and radius alike); an end point's
+    # handle blends, by the curvature, the one-sided tangent and the natural end (halfway to the next handle, so the
+    # curve has no curvature there; position only), and every handle offset is scaled by the curvature.
+    c = curvature
+    T = np.zeros_like(P)
+    T[1:-1] = 0.5 * (P[2:] - P[:-2])
+    T[0] = P[1] - P[0]
+    T[-1] = P[-1] - P[-2]
+    out = T / 3
+    inn = T / 3
+    if n > 2:
+        natural_start = 0.5 * ((P[1] - T[1] / 3) - P[0])
+        natural_end = 0.5 * (P[-1] - (P[-2] + T[-2] / 3))
+        out[0, :3] = (1 - c) * out[0, :3] + c * natural_start[:3]
+        inn[-1, :3] = (1 - c) * inn[-1, :3] + c * natural_end[:3]
+    segs = []
+    for i in range(n - 1):
+        a, b = P[i], P[i + 1]
+        segs.append([a, a + c * out[i], b - c * inn[i + 1], b])
+    return np.array(segs)
+
+
+def spline_distance(p, node):
+    P = spline_points(node)
+    segs = bezier_segments(P, node.get('spline_behavior', 'precise'), node.get('curvature', 1.0))
+    t = np.linspace(0, 1, SPLINE_SAMPLES)
+    u = 1 - t
+    W = np.stack([u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t], 1)   # (S, 4)
+    d = np.full(len(p), 1e20)
+    for seg in segs:
+        C = W @ seg                                     # (S, 4): x, y, z, r
+        r = np.maximum(C[:, 3], 0.01)
+        for lo in range(0, len(p), 4000):
+            q = p[lo:lo + 4000]
+            dist = np.linalg.norm(q[:, None, :] - C[None, :, :3], axis=2) - r[None, :]
+            d[lo:lo + 4000] = np.minimum(d[lo:lo + 4000], dist.min(1))
+    return d
+
+
 def eval_nodes(p, nodes, ctx):
     """Combine a list of sibling nodes front to back; returns the accumulated distance (or None)."""
     acc = None
@@ -234,6 +311,15 @@ def eval_nodes(p, nodes, ctx):
                 continue
             d = d * abs(s)
             k = node['blend']; r = node['blend_strength']
+        elif node['type'] == 'spline':
+            q = p
+            for axis, key in enumerate(('mirror_x', 'mirror_y', 'mirror_z')):
+                if node.get(key):
+                    q = q.copy()
+                    q[:, axis] = smooth_abs(q[:, axis], node['mirror_blend'])
+            d = spline_distance(q, node)
+            k = node['blend']
+            r = node['blend_strength']
         else:
             continue
         if acc is None:

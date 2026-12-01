@@ -172,7 +172,7 @@ fn read(path: &str, layer: &str) -> Result<SdfData, String> {
         file_scene(&picked, None)
     };
     if scene.shape_count == 0 {
-        return Err(if layer.is_empty() { "this .sdf file has nothing to draw: no visible shapes (splines are not supported)".into() } else { format!("layer {layer} has nothing to draw") });
+        return Err(if layer.is_empty() { "this .sdf file has nothing to draw: no visible shapes".into() } else { format!("layer {layer} has nothing to draw") });
     }
     if scene.shape_count > MAX_SHAPES || scene.ops.len() > MAX_OPS {
         return Err(format!("this composition is too large for a graph ({} shapes, {} operations; the limits are {MAX_SHAPES} and {MAX_OPS})", scene.shape_count, scene.ops.len()));

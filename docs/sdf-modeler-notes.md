@@ -20,12 +20,14 @@ comparison when the samples are present.
 ## Result
 
 Of the 48 layers in the nine 0.6 sample files that are not empty, 44 match with a 95th percentile below 0.01 (most below
-0.001). The other four are `horse` Body, Mane and Tail and `mouse` Mouse, which contain splines (not supported). Files
+0.001). The other four, `horse` Body, Mane and Tail and `mouse` Mouse, contain splines; with the spline rules below
+they match too (p95 0.008, 0.003, 0.004 and 0.003). Files
 from before 0.6 (`head`, `modern_monkey`, `troll`) use another layout and are not read.
 
 ## Rules
 
-- **File.** `assemblies[].shapes[]` is a tree of `shape` and `group` nodes (and `spline` / `control_point`, not covered).
+- **File.** `assemblies[].shapes[]` is a tree of `shape`, `group` and `spline` nodes; a spline's children are its
+  `control_point`s.
   A layer places one assembly. Exported PLY files: `name.ply` is layer 1, `name - k.ply` is layer k + 1.
 - **Coordinates.** PLY `(x, y, z)` = file `(x, -z, y)`. Layer transform: `local = Rᵀ(p − position) / scale`, where `R`
   is the Euler rotation (x, y, z radians; matrix `Rz · Ry · Rx`). Shapes and groups use the same convention.
@@ -55,12 +57,32 @@ from before 0.6 (`head`, `modern_monkey`, `troll`) use another layout and are no
   polygon `sd_ngon(p, (half.x − rx, half.y − sw), points, 1 − star, max(rx − sw, 0), 0) − sw`. Solid only (all samples
   have `thickness` 1); `cone` is ignored.
 
+- **Spline.** A chain of cubic Bezier segments swept by a sphere: SDF Modeler's shader (`shaders/sdf.glsl`,
+  `sdf_spline_segment`) blends position and radius with the same Bezier weights and takes the closest of the spheres
+  (radius at least 0.01). The segments join by plain union; the spline then combines like a shape (`mode`, `blend`,
+  `blend_strength`, `chamfer`, mirrors). Control points are rows `(x, y, z, r)`: `position` in the spline's frame
+  (`spline.position + R · (position ⊙ spline.scale)`), `r = scale.x / 2 · spline.scale.x`. A point's rotation, its Y
+  and Z scale and its `smooth` flag change nothing measurable. How the program builds the segments:
+  - `smooth`: a clamped uniform cubic B-spline (end points repeated three times), radius included; `curvature` is
+    ignored. Through the end points only.
+  - `precise`: through every point. An inner point's tangent is Catmull-Rom, `(next − previous) / 2` (radius
+    included). An end point's position handle is `(1 − c) · one-sided + c · natural`, where one-sided is
+    `(neighbour − point) / 3` and natural is halfway to the neighbour's inner handle (no bending at the end); its
+    radius handle is the one-sided one. Every handle offset is then multiplied by `curvature` `c`, so 0 gives straight
+    pieces.
+  - Calibrated on `horse`, `mouse`, `headphones` and `mech` and on isolated test splines (curvature 1, 0.5 and 0,
+    smooth, 3 to 5 points): p95 below 0.01, except an isolated five-point smooth spline (median 0.00015 but p95
+    0.017: some stretch of it, likely an end, is slightly off; open). Per-point colours (`color`, `tint`, blended
+    along the curve) are kept in the file but not drawn: a spline shows its own colour.
+  - Scripts: `fit_calibration.py` (isolated splines, set `SDF_SAMPLES` to their folder), `by_node.py` (error per
+    top-level node, `CLEAN=1` leaves out what modifiers touch).
+
 ## Open
 
 - Every cone face sits about `0.003 · cone` further out than predicted (under 0.3% of the shape).
 - Hollow cubes with a small `round` (gallery #8, #9) want a smaller edge radius than `min(round · min(half), wall)`
   (error about 0.02 on a 1 m shape).
 - Not exercised by any sample: group scale other than 1, a large `mirror_blend`, hollow or starred polygons and
-  prisms, flips. Splines and the free-form polygon tool are not supported.
+  prisms, flips. The free-form polygon tool is not supported.
 - The exported meshes are only as accurate as their grid: large shapes at low `resolution` (a 12 m ground box at
   resolution 6) cannot resolve small radii, so judge small shapes.

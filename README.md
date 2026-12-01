@@ -27,7 +27,7 @@ A node graph that produces a density field. Noises (Perlin, Simplex, Worley, blu
 
 ### SDF Composer
 
-Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) in a tree of groups: add, subtract, intersect and blend, with rounding, bevel, thickness, taper, repeats and mirrors per shape. A ray-marched GPU viewport with a move/rotate/scale gizmo. It reads and writes SDF Modeler's `.sdf` files (0.6.x, without splines), exports the result as an OBJ or PLY mesh, and can show a reference mesh to model on top of. See [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md).
+Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) and splines (a tube through control points, each with its own thickness) in a tree of groups: add, subtract, intersect and blend, with rounding, bevel, thickness, taper, repeats and mirrors per shape. A ray-marched GPU viewport with a move/rotate/scale gizmo; a selected spline shows its points, whose dot moves a point and whose ring sizes it. It reads and writes SDF Modeler's `.sdf` files (0.6.x, splines included), exports the result as an OBJ or PLY mesh, and can show a reference mesh to model on top of. See [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md).
 
 ### Mesh graph
 
@@ -153,7 +153,7 @@ cargo test          # unit tests, plus GPU tests that skip when there is no adap
 - [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md): how SDF Modeler's `.sdf` files map to distance fields.
 - [`docs/pattern-nodes-plan.md`](docs/pattern-nodes-plan.md): the plan for more pattern nodes.
 
-Ideas: splines in the SDF Composer, colours in the Load SDF node and exported meshes, a Load Landscape node and adaptive terrain meshing, an Unreal import script, more pattern nodes, Linux and macOS builds.
+Ideas: colours in the Load SDF node and exported meshes, a Load Landscape node and adaptive terrain meshing, an Unreal import script, more pattern nodes, Linux and macOS builds.
 
 ## For scripts and agents
 
