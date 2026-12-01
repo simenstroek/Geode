@@ -1016,7 +1016,7 @@ impl crate::App {
         const TAB_CORNER: u8 = 7;
         let mut selected_span = None;
         let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 0 });
-        egui::Panel::top("workspace tabs").frame(frame).show(ui, |ui| {
+        egui::Panel::top("workspace tabs").frame(frame).show_separator_line(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.horizontal(|ui| {
                 self.menus(ui);
@@ -1035,7 +1035,25 @@ impl crate::App {
                         (ui.visuals().faint_bg_color, egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
                     };
                     let corners = egui::CornerRadius { nw: TAB_CORNER, ne: TAB_CORNER, sw: 0, se: 0 };
-                    ui.painter().rect(rect, corners, fill, stroke, egui::StrokeKind::Inside);
+                    if is_selected {
+                        // No bottom edge: the tab opens into the outlined contents below it.
+                        ui.painter().rect_filled(rect, corners, fill);
+                        let edge = rect.shrink(stroke.width * 0.5);
+                        let r = TAB_CORNER as f32;
+                        let mut points = vec![edge.left_bottom()];
+                        points.extend((0..=8).map(|i| {
+                            let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                            egui::pos2(edge.left() + r + r * a.cos(), edge.top() + r + r * a.sin())
+                        }));
+                        points.extend((0..=8).map(|i| {
+                            let a = std::f32::consts::PI * (1.5 + i as f32 / 16.0);
+                            egui::pos2(edge.right() - r + r * a.cos(), edge.top() + r + r * a.sin())
+                        }));
+                        points.push(edge.right_bottom());
+                        ui.painter().add(egui::Shape::line(points, stroke));
+                    } else {
+                        ui.painter().rect(rect, corners, fill, stroke, egui::StrokeKind::Inside);
+                    }
                     egui_extras::install_image_loaders(ui.ctx());
                     crate::icons::image(workspace.icon(), 16.0, if is_selected { color } else { color.gamma_multiply(0.8) }).paint_at(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0, rect.center().y), egui::vec2(16.0, 16.0)));
                     ui.painter().galley(egui::pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5), galley, text_color);

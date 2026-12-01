@@ -1117,6 +1117,9 @@ impl App {
         let size = egui::vec2(width, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| egui::MenuBar::new().ui(ui, |ui| {
             let left = ui.cursor().left();
+            // File and Edit act on the tab shown, so they take its colour; Help is the app's.
+            let menu_text = ui.visuals().override_text_color;
+            ui.visuals_mut().override_text_color = Some(self.workspace.color());
             if self.workspace == meshworkspace::Workspace::Composer {
                 self.composer.menus(ui, &mut self.prefs_open);
             } else if self.workspace == meshworkspace::Workspace::Mesh {
@@ -1213,6 +1216,7 @@ impl App {
                 }
             });
             }
+            ui.visuals_mut().override_text_color = menu_text;
             ui.menu_button("Help", |ui| {
                 if icons::menu_item(ui, "keyboard", "Keyboard shortcuts", "").clicked() {
                     self.shortcuts_open = true;
