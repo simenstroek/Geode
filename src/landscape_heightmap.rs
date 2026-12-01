@@ -137,12 +137,11 @@ pub fn files_stamp(graph: &crate::graph::Graph, base: &Path) -> u64 {
 
 /// A Heightmap node's settings.
 pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut HeightmapParams) {
-    use eframe::egui;
     ui.weak("An image as terrain. A PNG exported by the Landscape tab (with its .json beside it) comes back in metres; another PNG (8 or 16 bit grey) is 0 to 1 of the height setting; an EXR is taken as it is. Read when the terrain is made, shrunk to 2049 a side at most, and stretched over the whole terrain. Wire a position in to move or tile it.");
     crate::setting_ui(ui, "file", |ui| crate::meshgraph_ui::path_row(ui, "heightmap path", &mut p.file, "heightmap .png or .exr", Some(("Heightmap", &["png", "exr"]))));
     let d = HeightmapParams::default();
-    crate::setting(ui, "scale", &mut p.scale, d.scale, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.01).prefix("heights × ")));
-    crate::setting(ui, "offset", &mut p.offset, d.offset, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.005).prefix("offset ")).on_hover_text("Added after the scale, in the graph's units (1 = the full height setting)."));
+    crate::param(ui, "scale", "heights ×", "Multiplies the image's heights: 2 makes everything twice as tall (in the graph's units).", &mut p.scale, d.scale, f32::NEG_INFINITY..=f32::INFINITY, 0.01, "");
+    crate::param(ui, "offset", "offset", "Added after the scale, in the graph's units (1 = the full height setting).", &mut p.offset, d.offset, f32::NEG_INFINITY..=f32::INFINITY, 0.005, "");
     if !p.file.trim().is_empty() && !crate::multiedit::is_mixed("file") {
         let (height_m, base) = (crate::landscape::HEIGHT_FOR_UI.with(|h| h.get()), crate::meshgraph_ui::base());
         match load(p, &base, height_m) {

@@ -184,20 +184,18 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut StampParams) {
     ui.weak("An .sdf shape pressed into the terrain, seen from above: its height over its lowest point, at this place, size and turn. Wire the terrain's height in. Caves and overhangs belong in the Mesh graph.");
     crate::setting_ui(ui, "file", |ui| crate::meshgraph_ui::path_row(ui, "stamp path", &mut p.file, "shape .sdf", Some(("SDF shape", &["sdf"]))));
     let d = StampParams::default();
-    crate::setting(ui, "mode", &mut p.mode, d.mode, |ui, v| {
-        egui::ComboBox::from_id_salt("stamp mode").selected_text(v.label()).show_ui(ui, |ui| {
-            for m in StampMode::ALL {
-                ui.selectable_value(v, m, m.label());
-            }
-        });
+    let modes: Vec<(StampMode, &str)> = StampMode::ALL.iter().map(|m| (*m, m.label())).collect();
+    crate::param_choice(ui, "mode", "mode", "How the shape joins the terrain: added on top, cut out of it, or the higher of the two.", &mut p.mode, d.mode, &modes);
+    crate::param(ui, "size_m", "size", "The widest side of the shape's box, in metres.", &mut p.size_m, d.size_m, 0.1..=100_000.0, 1.0, " m");
+    crate::param(ui, "height_factor", "height ×", "1 keeps the shape's proportions; more makes it taller.", &mut p.height_factor, d.height_factor, 0.0..=100.0, 0.01, "");
+    crate::param_row(ui, "center", "position", "Where the shape's centre lies on the terrain, as a fraction of its width (x) and depth (y): 0.5, 0.5 is the middle.", &mut p.center, d.center, |ui, v| {
+        let each = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+        let height = ui.spacing().interact_size.y;
+        for (value, axis) in v.iter_mut().zip(["x ", "y "]) {
+            ui.add_sized([each, height], egui::DragValue::new(value).range(-0.5..=1.5).speed(0.002).prefix(axis));
+        }
     });
-    crate::setting(ui, "size_m", &mut p.size_m, d.size_m, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.1..=100_000.0).speed(1.0).prefix("size ").suffix(" m")).on_hover_text("The widest side of the shape's box."));
-    crate::setting(ui, "height_factor", &mut p.height_factor, d.height_factor, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01).prefix("height × ")).on_hover_text("1 keeps the shape's proportions; more makes it taller."));
-    crate::setting(ui, "center", &mut p.center, d.center, |ui, v| {
-        ui.add(egui::DragValue::new(&mut v[0]).range(-0.5..=1.5).speed(0.002).prefix("x "));
-        ui.add(egui::DragValue::new(&mut v[1]).range(-0.5..=1.5).speed(0.002).prefix("y "));
-    });
-    crate::setting(ui, "rotation_deg", &mut p.rotation_deg, d.rotation_deg, |ui, v| _ = ui.add(egui::DragValue::new(v).speed(0.5).suffix("°").prefix("turn ")));
+    crate::param(ui, "rotation_deg", "turn", "Turns the shape about its centre, in degrees.", &mut p.rotation_deg, d.rotation_deg, f32::NEG_INFINITY..=f32::INFINITY, 0.5, "°");
 }
 
 #[cfg(test)]

@@ -78,6 +78,11 @@ pub(crate) fn param_row<T: PartialEq>(ui: &mut egui::Ui, key: &str, label: &str,
     });
 }
 
+/// Adds `widget` over the rest of the row (for the widget of a `param_row`).
+pub(crate) fn fill(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
+    ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], widget)
+}
+
 /// A number setting: a drag field over `range`, `speed` per pixel and `suffix` (a unit) after the value.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn param<T: PartialEq + egui::emath::Numeric>(ui: &mut egui::Ui, key: &str, label: &str, tip: &str, value: &mut T, default: T, range: std::ops::RangeInclusive<T>, speed: f64, suffix: &str) {
@@ -570,27 +575,30 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             ui.weak("A terrain map from the Landscape tab (a painted mask, for now), 0 to 1. Its input is the position (x and y across the terrain); without one it is the world position.");
         }
         NodeKind::Select { lo, hi, soft } => {
-            setting(ui, "lo", lo, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("from ")));
-            setting(ui, "hi", hi, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("to ")));
-            setting(ui, "soft", soft, 0.1, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).range(0.0f32..=1.0e6f32).prefix("soft edge ")));
+            param_row(ui, "lo", "from", "Where the selection starts: the output is 1 from here up to the \"to\" value. Heights are in the height setting's units (1 = the full height), slopes in degrees, maps 0 to 1.", lo, 0.0, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).speed(0.01)));
+            param_row(ui, "hi", "to", "Where the selection ends: the output is 1 up to here from the \"from\" value.", hi, 1.0, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).speed(0.01)));
+            param_row(ui, "soft", "soft edge", "How far beyond either end the output takes to fall from 1 to 0, in the input's units: 0 is a hard edge.", soft, 0.1, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).speed(0.005).range(0.0f32..=1.0e6f32)));
             ui.weak("1 where the input is from..to, falling smoothly to 0 over the soft edge beyond either end. Heights are in the height setting's units (1 = the full height), slopes in degrees, maps 0 to 1.");
         }
         NodeKind::Terrace { steps, sharpness } => {
-            setting(ui, "steps", steps, 8.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.5f32..=500.0f32).custom_parser(|s| crate::props::at_least(s, 0.5)).speed(0.1).prefix("steps ")).on_hover_text("Terraces per unit of the input: for a height, per full height setting."));
-            setting(ui, "sharpness", sharpness, 4.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=50.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("sharpness ")).on_hover_text("1 gives gentle steps; 10 is nearly a staircase."));
+            param_row(ui, "steps", "steps", "Terraces per unit of the input: for a height, per full height setting.", steps, 8.0, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).range(0.5f32..=500.0f32).custom_parser(|s| crate::props::at_least(s, 0.5)).speed(0.1)));
+            param_row(ui, "sharpness", "sharpness", "How sharp the risers between the terraces are: 1 gives gentle steps; 10 is nearly a staircase.", sharpness, 4.0, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=50.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1)));
             ui.weak("Flat terraces with risers between them. Add some noise to the height first for wobbly strata, or mix the result with the original height for terraces on the slopes only.");
         }
         NodeKind::Craters(c) => {
             let d = graph::CraterParams::default();
-            setting(ui, "cells", &mut c.cells, d.cells, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=200.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1).prefix("cells ")).on_hover_text("Cells across the terrain; each holds at most one crater."));
-            setting(ui, "depth", &mut c.depth, d.depth, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=10.0f32).speed(0.001).prefix("depth ")).on_hover_text("In the graph's units: 1 is the full height setting."));
-            setting(ui, "rim", &mut c.rim, d.rim, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0f32..=2.0f32).speed(0.01).prefix("rim ")).on_hover_text("The rim's height as a fraction of the depth."));
-            setting(ui, "density", &mut c.density, d.density, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("density")));
-            setting(ui, "size", &mut c.size, d.size, |ui, v| {
-                ui.add(egui::DragValue::new(&mut v[0]).update_while_editing(false).range(0.05f32..=2.0f32).custom_parser(|s| crate::props::at_least(s, 0.05)).speed(0.01).prefix("size "));
-                ui.add(egui::DragValue::new(&mut v[1]).update_while_editing(false).range(0.05f32..=2.0f32).custom_parser(|s| crate::props::at_least(s, 0.05)).speed(0.01));
+            param_row(ui, "cells", "cells", "Cells across the terrain; each holds at most one crater.", &mut c.cells, d.cells, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false).range(1.0f32..=200.0f32).custom_parser(|s| crate::props::at_least(s, 1.0)).speed(0.1)));
+            param(ui, "depth", "depth", "How deep a crater's floor is below its surroundings, in the graph's units: 1 is the full height setting.", &mut c.depth, d.depth, 0.0..=10.0, 0.001, "");
+            param(ui, "rim", "rim", "The rim's height as a fraction of the depth.", &mut c.rim, d.rim, 0.0..=2.0, 0.01, "");
+            param(ui, "density", "density", "The chance a cell holds a crater, 0 to 1.", &mut c.density, d.density, 0.0..=1.0, 0.005, "");
+            param_row(ui, "size", "size", "The smallest and the largest crater radius, as fractions of half a cell.", &mut c.size, d.size, |ui, v| {
+                let each = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                let height = ui.spacing().interact_size.y;
+                for value in v.iter_mut() {
+                    ui.add_sized([each, height], egui::DragValue::new(value).update_while_editing(false).range(0.05f32..=2.0f32).custom_parser(|s| crate::props::at_least(s, 0.05)).speed(0.01));
+                }
             });
-            setting(ui, "seed", &mut c.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")));
+            param_row(ui, "seed", "seed", "Which craters: another seed puts them elsewhere.", &mut c.seed, d.seed, |ui, v| _ = fill(ui, egui::DragValue::new(v).update_while_editing(false)));
             ui.weak("Add the output to a height. The position decides where: wire a Position node (x and y across the terrain).");
         }
         NodeKind::Layer(l) => crate::landscape_layers::node_ui(ui, l),

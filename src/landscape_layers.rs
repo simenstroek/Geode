@@ -157,14 +157,8 @@ pub fn write_weightmaps(heightmap: &Path, n: usize, layers: &[Layer]) -> Result<
 pub fn node_ui(ui: &mut eframe::egui::Ui, l: &mut LayerParams) {
     use eframe::egui;
     let d = LayerParams::default();
-    crate::setting(ui, "name", &mut l.name, d.name, |ui, v| {
-        ui.label("name");
-        ui.add(egui::TextEdit::singleline(v).desired_width(120.0));
-    });
-    crate::setting(ui, "color", &mut l.color, d.color, |ui, v| {
-        ui.label("colour");
-        ui.color_edit_button_rgb(v);
-    });
+    crate::param_row(ui, "name", "name", "The layer's name: the exported weightmap is named after it.", &mut l.name, d.name, |ui, v| _ = crate::props::fill(ui, egui::TextEdit::singleline(v)));
+    crate::param_row(ui, "color", "colour", "The colour the 3D view paints the layer in.", &mut l.color, d.color, |ui, v| _ = ui.color_edit_button_rgb(v));
     ui.weak("A paint layer: the input is its weight (0 to 1). The exports write one 8-bit weightmap per layer, named after it, normalised so the layers sum to 1 in every cell; the 3D view paints the terrain in the layers' colours. Make a weight with Select (from a height, slope or map).");
 }
 
