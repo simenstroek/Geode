@@ -34,7 +34,7 @@ pub const EVAL_BINDINGS: &str = "struct U { seed: u32 }
 @group(0) @binding(1) var<storage, read> P: array<f32>;
 @group(0) @binding(3) var<storage, read> BN: array<f32>;";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Compiled {
     pub wgsl: String,
     pub params: Vec<f32>,

@@ -310,6 +310,8 @@ struct App {
     recent: Vec<std::path::PathBuf>,
     shortcuts_open: bool,
     profiler_open: bool,
+    /// The last graph the views compiled, with the cache slots it used and the result: unchanged graphs skip codegen.
+    codegen_memo: Option<(Graph, std::collections::BTreeMap<graph::NodeId, u32>, Result<codegen::Compiled, String>)>,
     bench: Option<profile::Bench>,
     prefs: Prefs,
     /// The values on the wires of the noise, landscape and mesh graphs (sampled while labels are shown).
@@ -549,6 +551,7 @@ impl App {
             history: history::History::new(&saved_for_history),
             shortcuts_open: false,
             profiler_open: false,
+            codegen_memo: None,
             bench: None,
             prefs: prefs.clone(),
             applied_prefs: None,
@@ -1781,9 +1784,16 @@ impl eframe::App for App {
         }
         drop(shown_scope);
         let codegen_scope = profile::scope("noise: codegen");
-        let compiled = match codegen::compile_with(&shown, &self.caches.slots) {
-            Ok(c) if c.params.len() > MAX_PARAMS => Err(format!("graph uses {} parameters (max {MAX_PARAMS})", c.params.len())),
-            r => r,
+        let compiled = match &self.codegen_memo {
+            Some((g, slots, result)) if *g == *shown && *slots == self.caches.slots => result.clone(),
+            _ => {
+                let result = match codegen::compile_with(&shown, &self.caches.slots) {
+                    Ok(c) if c.params.len() > MAX_PARAMS => Err(format!("graph uses {} parameters (max {MAX_PARAMS})", c.params.len())),
+                    r => r,
+                };
+                self.codegen_memo = Some((shown.clone().into_owned(), self.caches.slots.clone(), result.clone()));
+                result
+            }
         };
         drop(codegen_scope);
         // Pipelines compile on a worker thread (the driver can take seconds); until a new one is

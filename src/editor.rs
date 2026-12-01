@@ -605,11 +605,15 @@ impl Editor {
         LANDSCAPE_MODE.store(self.landscape_mode, std::sync::atomic::Ordering::Relaxed);
         // Most edits land after the nodes were drawn this frame, and egui only redraws on input,
         // so redraw once more whenever the graph, selection, preview or menu changed.
+        let check = crate::profile::scope("editor: change check");
         let before = (graph.clone(), self.selected.clone(), self.preview, self.pin_menu.is_some());
+        drop(check);
         self.show_inner(ui, graph, tiling);
+        let check = crate::profile::scope("editor: change check");
         if before != (graph.clone(), self.selected.clone(), self.preview, self.pin_menu.is_some()) {
             ui.ctx().request_repaint();
         }
+        drop(check);
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui, graph: &mut Graph, tiling: &BTreeMap<NodeId, Tiling>) {
