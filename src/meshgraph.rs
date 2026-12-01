@@ -1483,3 +1483,33 @@ mod cache_tests {
         assert!(worst < 0.01, "the cached view is close to the real field: off by up to {worst}");
     }
 }
+
+#[cfg(test)]
+mod wire_range_timing {
+    use super::*;
+
+    /// Times the wire labels of the Rough vase example (run by hand with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn time_the_vase_wire_ranges() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/Mesh Graphs/Rough vase.meshgraph");
+        let mut g = Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for node in g.nodes.values_mut() {
+            if let NodeKind::LoadSdf(p) = &mut node.kind {
+                p.file = path.parent().unwrap().join(&p.file).to_string_lossy().into_owned();
+            }
+            // NOISER_OP picks another operator, so the driver has not seen the shader before (cold compile timing).
+            if let (NodeKind::Math { op, .. }, Ok(name)) = (&mut node.kind, std::env::var("NOISER_OP")) {
+                *op = crate::graph::MathOp::ALL.into_iter().find(|o| format!("{o:?}") == name).unwrap_or(*op);
+            }
+        }
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        for pass in 0..2 {
+            let start = std::time::Instant::now();
+            let labels = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: path.parent().unwrap().to_path_buf(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.wire_ranges(&g).unwrap();
+            eprintln!("pass {pass}: {} labels in {:.2} s: {labels:?}", labels.len(), start.elapsed().as_secs_f64());
+        }
+    }
+}

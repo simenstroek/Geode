@@ -215,12 +215,16 @@ pub struct MeshEvaluator {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
+    /// The shader and layout the `points` and `march` pipelines are made from. Those two are built the first time
+    /// they are used: most evaluators only ever ask for distances, and each pipeline is a full compile of the field.
+    module: wgpu::ShaderModule,
+    points_layout: wgpu::PipelineLayout,
     // Used by the remesher and the baker (see docs/game-mesh-plan.md); only tests call `points` so far.
     #[allow(dead_code)]
-    points_pipeline: wgpu::ComputePipeline,
+    points_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     #[allow(dead_code)]
     points_bgl: wgpu::BindGroupLayout,
-    march_pipeline: wgpu::ComputePipeline,
+    march_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     uniforms: wgpu::Buffer,
     params: wgpu::Buffer,
     blue: wgpu::Buffer,
@@ -489,22 +493,6 @@ impl MeshEvaluator {
             ],
         });
         let points_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&points_bgl)], immediate_size: 0 });
-        let points_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("mesh points"),
-            layout: Some(&points_layout),
-            module: &module,
-            entry_point: Some("points"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let march_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("field march"),
-            layout: Some(&points_layout),
-            module: &module,
-            entry_point: Some("march"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("mesh export"),
@@ -523,9 +511,11 @@ impl MeshEvaluator {
             queue: queue.clone(),
             pipeline,
             bgl,
-            points_pipeline,
+            module,
+            points_layout,
+            points_pipeline: Default::default(),
             points_bgl,
-            march_pipeline,
+            march_pipeline: Default::default(),
             uniforms: init(bytemuck::bytes_of(&[seed, 0, 0, 0]), wgpu::BufferUsages::UNIFORM),
             params: init(bytemuck::cast_slice(params), wgpu::BufferUsages::STORAGE),
             blue: init(bytemuck::cast_slice(&crate::bluenoise::tables()), wgpu::BufferUsages::STORAGE),
@@ -658,6 +648,20 @@ impl MeshEvaluator {
     }
 
     /// The displaced field's distance alone at each point (see `points`).
+    /// The pipeline for `entry`, compiled on first use.
+    fn lazy_pipeline<'a>(&self, cell: &'a std::sync::OnceLock<wgpu::ComputePipeline>, entry: &str) -> &'a wgpu::ComputePipeline {
+        cell.get_or_init(|| {
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&self.points_layout),
+                module: &self.module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+    }
+
     pub fn distances(&self, d: Displace, points: &[V3]) -> Vec<f32> {
         self.sample_points(d, points, 1.0, false).iter().map(|s| s[0]).collect()
     }
@@ -721,7 +725,7 @@ impl MeshEvaluator {
         let mut enc = dev.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.march_pipeline);
+            pass.set_pipeline(self.lazy_pipeline(&self.march_pipeline, "march"));
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
@@ -787,7 +791,7 @@ impl MeshEvaluator {
             let mut enc = dev.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.points_pipeline);
+                pass.set_pipeline(self.lazy_pipeline(&self.points_pipeline, "points"));
                 pass.set_bind_group(0, &bind, &[]);
                 pass.dispatch_workgroups((chunk.len() as u32).div_ceil(64), 1, 1);
             }
