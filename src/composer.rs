@@ -1479,8 +1479,7 @@ fn mark(mixed: bool) {
 }
 
 /// The settings a node has, by key (see `SharedEdit`).
-// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
-#[allow(dead_code)]
+
 fn setting_keys(node: &Node) -> Vec<String> {
     let mut keys = vec!["name".to_string()];
     for prefix in ["position", "rotation", "scale"] {
@@ -1493,8 +1492,7 @@ fn setting_keys(node: &Node) -> Vec<String> {
     keys
 }
 
-// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
-#[allow(dead_code)]
+
 fn setting_value(node: &Node, key: &str) -> Option<Value> {
     let component = |prefix: &str, v: &V3| key.strip_prefix(prefix).and_then(|k| k.parse::<usize>().ok()).and_then(|k| v.get(k).copied());
     match key {
@@ -1513,8 +1511,7 @@ fn setting_value(node: &Node, key: &str) -> Option<Value> {
 }
 
 /// Copies one setting from `from` into `to` (a scale keeps `to`'s flip).
-// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
-#[allow(dead_code)]
+
 fn copy_setting(from: &Node, to: &mut Node, key: &str) {
     let component = |prefix: &str| key.strip_prefix(prefix).and_then(|k| k.parse::<usize>().ok()).filter(|k| *k < 3);
     match key {
@@ -1537,8 +1534,7 @@ fn copy_setting(from: &Node, to: &mut Node, key: &str) {
 }
 
 /// The settings every node in `nodes` has, and those of them whose values differ.
-// Used by the multi-node inspector still to be wired up (docs/multi-select.md).
-#[allow(dead_code)]
+
 fn shared_settings(nodes: &[&Node]) -> (HashSet<String>, HashSet<String>) {
     let Some((first, rest)) = nodes.split_first() else { return Default::default() };
     let mut common: HashSet<String> = setting_keys(first).into_iter().collect();
@@ -1864,129 +1860,192 @@ impl Composer {
             }
             return;
         };
+        // With several nodes selected the first one's panel is drawn, limited to what they all have (see `SharedEdit`),
+        // and whatever is changed on it is then copied to the others.
+        let paths = self.selected_paths();
+        let multi = paths.len() > 1;
+        let others: Vec<Node> = paths.iter().skip(1).filter_map(|p| node_at(self.shapes(), p).cloned()).collect();
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else {
             self.select_only(None);
             return;
         };
+        let count = others.len() + 1;
+        let all_are = |kind: &str| node.kind == kind && others.iter().all(|o| o.kind == kind);
+        let (is_shape, is_spline, is_group, all_points) = (all_are("shape"), all_are("spline"), all_are("group"), all_are("control_point"));
+        if multi {
+            let points = others.iter().filter(|o| is_point(o)).count() + usize::from(is_point(node));
+            if points > 0 && !all_points {
+                ui.heading(format!("{count} selected"));
+                ui.weak("Points are selected together with other nodes. Select only points, or only shapes, groups and splines, to edit them together.");
+                return;
+            }
+            let mut nodes: Vec<&Node> = vec![&*node];
+            nodes.extend(others.iter());
+            let (common, mixed) = shared_settings(&nodes);
+            SHARED.with(|s| *s.borrow_mut() = SharedEdit { active: true, common, mixed, touched: Vec::new() });
+        }
         let mut edited = false;
         let mut add_point = false;
-        let is_shape = node.kind == "shape";
-        let is_spline = node.kind == "spline";
-        if is_point(node) {
-            ui.heading("Point");
+        let mut flipped = None;
+        if all_points {
+            ui.heading(if multi { format!("{count} points") } else { "Point".to_string() });
             ui.weak("A control point of its spline. In the view, drag its dot to move it and its ring to size it.");
             let at_origin = node.position == [0.0; 3];
-            let (changed, reset) = vec3_reset(ui, "Position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")));
-            edited |= changed;
+            let (changed, reset) = vec3_keyed(ui, "Position", "position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")));
+            for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+                touched(&format!("position.{k}"));
+                edited = true;
+            }
             if reset {
                 node.position = [0.0; 3];
+                touched_vec3("position");
                 edited = true;
             }
             let mut size = node.scale[0].abs();
+            mark(is_mixed("scale.0"));
             if number(ui, "Size", &mut size, 0.005, Some(0.001..=1000.0)) {
                 node.scale = [size.max(0.001); 3];
+                touched_vec3("scale");
                 edited = true;
             }
             add_point = ui.button("Add point after this one").clicked();
-            if edited {
-                self.touch();
+        } else {
+            let heading = match (multi, is_shape, is_spline, is_group) {
+                (true, true, ..) => format!("{count} shapes"),
+                (true, _, true, _) => format!("{count} splines"),
+                (true, _, _, true) => format!("{count} groups"),
+                (true, ..) => format!("{count} nodes"),
+                (false, true, ..) => "Shape".to_string(),
+                (false, _, true, _) => "Spline".to_string(),
+                (false, _, _, true) => "Group".to_string(),
+                _ => "Unsupported node".to_string(),
+            };
+            ui.heading(heading);
+            if !multi && !is_shape && !is_spline && !is_group {
+                ui.weak(format!("A {} is kept in the file but not shown or edited yet.", node.kind));
+                return;
             }
-            if add_point {
-                self.add_point();
+            if multi {
+                ui.weak("Only what the selected nodes all have is shown. Yellow: their values differ; a change sets them all.");
             }
-            return;
-        }
-        ui.heading(if is_shape { "Shape" } else if is_spline { "Spline" } else if node.kind == "group" { "Group" } else { "Unsupported node" });
-        if !is_shape && !is_spline && node.kind != "group" {
-            ui.weak(format!("A {} is kept in the file but not shown or edited yet.", node.kind));
-            return;
-        }
-        edited |= text_row(ui, "Name", &mut node.name);
-        if is_shape {
-            if let Some(brush) = labelled_block(ui, "Form", ICON_LINE, |ui| icon_choice(ui, node.text("brush").unwrap_or("sphere"), &BRUSHES, crate::icons::brush_icon, None)) {
-                node.set("brush", Value::from(brush));
+            mark(is_mixed("name"));
+            if text_row(ui, "Name", &mut node.name) {
+                touched("name");
                 edited = true;
             }
-        }
-        ui.separator();
-        edited |= transform_rows(ui, &mut node.position, &mut node.rotation, &mut node.scale, !is_shape && !is_spline);
-        if let Some(axis) = flip_row(ui, is_mirrored(node.scale)) {
-            flip_node(node, axis);
-            edited = true;
-        }
-        if is_spline {
-            ui.separator();
-            ui.label("Curve");
-            edited |= param_choice(ui, node, "spline_behavior", "Behaviour", &BEHAVIOURS);
-            if node.text("spline_behavior") == Some("smooth") {
-                ui.weak("Smooth: the curve passes through the end points only and is pulled toward the others.");
-            } else {
-                edited |= param_number(ui, node, "curvature", "Curvature", 1.0, 0.005, Some(0.0..=1.0));
-            }
-            add_point = ui.button("Add point").on_hover_text("Add a control point at the end of the spline").clicked();
-        }
-        if is_shape || is_spline {
-            let mut color = node.color.map(|c| c as f32);
-            field_row(ui, "Color", None, |ui, name, _| {
-                if ui.color_edit_button_rgb(&mut color).labelled_by(name).changed() {
-                    node.color = color.map(f64::from);
-                    edited = true;
-                }
-            });
-        }
-        ui.separator();
-        if let Some(mode) = labelled_block(ui, "Operation", ICON_LINE, |ui| icon_choice(ui, node.text("mode").unwrap_or("add"), &MODES, crate::icons::mode_icon, Some(crate::icons::mode_color))) {
-            node.set("mode", Value::from(mode));
-            edited = true;
-        }
-        edited |= param_number(ui, node, "blend", "Blend", 0.02, 0.002, Some(0.0..=10.0));
-        let mode = node.text("mode").unwrap_or("add").to_string();
-        if matches!(mode.as_str(), "push" | "avoid" | "emboss" | "deboss" | "shell") {
-            edited |= param_number(ui, node, "blend_strength", "Radius", 0.0, 0.002, Some(0.0..=10.0));
-        }
-        edited |= labelled_block(ui, "Blend edge", FIELD_LINE, |ui| param_flag(ui, node, "chamfer", "Chamfer"));
-        if is_spline {
-            ui.separator();
-            edited |= symmetry_rows(ui, node);
-        }
-        if is_shape {
-            let brush = node.text("brush").unwrap_or("sphere").to_string();
-            ui.separator();
-            ui.label("Modifiers");
-            edited |= param_number(ui, node, "round", "Round", 0.0, 0.005, Some(0.0..=1.0));
-            if brush != "sphere" {
-                edited |= param_number(ui, node, "bevel", "Bevel", 0.0, 0.005, Some(0.0..=1.0));
-            }
-            if brush == "cube" {
-                edited |= param_number(ui, node, "thickness", "Thickness", 1.0, 0.005, Some(0.0..=1.0));
-                edited |= param_number(ui, node, "cone", "Cone", 0.0, 0.005, Some(0.0..=1.0));
-            }
-            if brush == "polygon" {
-                edited |= param_number(ui, node, "points", "Points", 6.0, 0.1, Some(3.0..=32.0));
-                edited |= param_number(ui, node, "star", "Star", 0.0, 0.005, Some(0.0..=1.0));
-            }
-            ui.separator();
-            ui.label("Repetition");
-            edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
-            if node.text("repeat_mode") == Some("radial") {
-                edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
-                edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
-                edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
-            } else {
-                let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
-                let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
-                if vec3(ui, "Count", &mut counts, 0.1) {
-                    node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
-                    edited = true;
-                }
-                if vec3(ui, "Steps", &mut steps, 0.01) {
-                    node.set("steps", Value::from(steps.to_vec()));
+            if is_shape {
+                mark(is_mixed("brush"));
+                if let Some(brush) = labelled_block(ui, "Form", ICON_LINE, |ui| icon_choice(ui, node.text("brush").unwrap_or("sphere"), &BRUSHES, crate::icons::brush_icon, None)) {
+                    node.set("brush", Value::from(brush));
+                    touched("brush");
                     edited = true;
                 }
             }
             ui.separator();
-            edited |= symmetry_rows(ui, node);
+            edited |= transform_rows(ui, &mut node.position, &mut node.rotation, &mut node.scale, !is_shape && !is_spline);
+            if let Some(axis) = flip_row(ui, is_mirrored(node.scale)) {
+                flip_node(node, axis);
+                flipped = Some(axis);
+                edited = true;
+            }
+            if is_spline {
+                ui.separator();
+                ui.label("Curve");
+                edited |= param_choice(ui, node, "spline_behavior", "Behaviour", &BEHAVIOURS);
+                if node.text("spline_behavior") == Some("smooth") {
+                    ui.weak("Smooth: the curve passes through the end points only and is pulled toward the others.");
+                } else {
+                    edited |= param_number(ui, node, "curvature", "Curvature", 1.0, 0.005, Some(0.0..=1.0));
+                }
+                add_point = ui.button("Add point").on_hover_text("Add a control point at the end of the spline").clicked();
+            }
+            if is_shape || is_spline || (multi && shows("color")) {
+                let mut color = node.color.map(|c| c as f32);
+                mark(is_mixed("color"));
+                field_row(ui, "Color", None, |ui, name, _| {
+                    if ui.color_edit_button_rgb(&mut color).labelled_by(name).changed() {
+                        node.color = color.map(f64::from);
+                        touched("color");
+                        edited = true;
+                    }
+                });
+            }
+            ui.separator();
+            if shows("mode") {
+                mark(is_mixed("mode"));
+                if let Some(mode) = labelled_block(ui, "Operation", ICON_LINE, |ui| icon_choice(ui, node.text("mode").unwrap_or("add"), &MODES, crate::icons::mode_icon, Some(crate::icons::mode_color))) {
+                    node.set("mode", Value::from(mode));
+                    touched("mode");
+                    edited = true;
+                }
+            }
+            edited |= param_number(ui, node, "blend", "Blend", 0.02, 0.002, Some(0.0..=10.0));
+            let mode = node.text("mode").unwrap_or("add").to_string();
+            if matches!(mode.as_str(), "push" | "avoid" | "emboss" | "deboss" | "shell") {
+                edited |= param_number(ui, node, "blend_strength", "Radius", 0.0, 0.002, Some(0.0..=10.0));
+            }
+            if shows("chamfer") {
+                edited |= labelled_block(ui, "Blend edge", FIELD_LINE, |ui| param_flag(ui, node, "chamfer", "Chamfer"));
+            }
+            if is_shape {
+                let brush = node.text("brush").unwrap_or("sphere").to_string();
+                ui.separator();
+                ui.label("Modifiers");
+                edited |= param_number(ui, node, "round", "Round", 0.0, 0.005, Some(0.0..=1.0));
+                if brush != "sphere" {
+                    edited |= param_number(ui, node, "bevel", "Bevel", 0.0, 0.005, Some(0.0..=1.0));
+                }
+                if brush == "cube" {
+                    edited |= param_number(ui, node, "thickness", "Thickness", 1.0, 0.005, Some(0.0..=1.0));
+                    edited |= param_number(ui, node, "cone", "Cone", 0.0, 0.005, Some(0.0..=1.0));
+                }
+                if brush == "polygon" {
+                    edited |= param_number(ui, node, "points", "Points", 6.0, 0.1, Some(3.0..=32.0));
+                    edited |= param_number(ui, node, "star", "Star", 0.0, 0.005, Some(0.0..=1.0));
+                }
+                ui.separator();
+                ui.label("Repetition");
+                edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
+                if node.text("repeat_mode") == Some("radial") {
+                    edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
+                    edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
+                    edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
+                } else {
+                    let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
+                    let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
+                    mark(is_mixed("linear_repeats"));
+                    if vec3(ui, "Count", &mut counts, 0.1) {
+                        node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
+                        touched("linear_repeats");
+                        edited = true;
+                    }
+                    mark(is_mixed("steps"));
+                    if vec3(ui, "Steps", &mut steps, 0.01) {
+                        node.set("steps", Value::from(steps.to_vec()));
+                        touched("steps");
+                        edited = true;
+                    }
+                }
+            }
+            // Shapes and splines have mirrors; a group does not.
+            if node.params.contains_key("mirror_x") && shows("mirror_x") {
+                ui.separator();
+                edited |= symmetry_rows(ui, node);
+            }
+        }
+        let changed_keys = SHARED.with(|s| std::mem::take(&mut *s.borrow_mut()).touched);
+        if multi && (!changed_keys.is_empty() || flipped.is_some()) {
+            let first = node.clone();
+            for other in paths.iter().skip(1) {
+                let Some(target) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, other)) else { continue };
+                for key in &changed_keys {
+                    copy_setting(&first, target, key);
+                }
+                if let Some(axis) = flipped {
+                    flip_node(target, axis);
+                }
+            }
         }
         if edited {
             self.touch();
@@ -3750,6 +3809,126 @@ mod ui_tests {
         drag(&mut h, middle, middle + egui::vec2(70.0, 0.0));
         let scale = h.state().shapes()[0].scale;
         assert!(scale[0] > 1.5 && (scale[0] - scale[1]).abs() < 1e-9 && (scale[1] - scale[2]).abs() < 1e-9, "{scale:?}");
+    }
+
+    /// Two cubes, the second one at x = 2 with a different blend, both selected (the first holds the gizmo).
+    fn two_selected_cubes(h: &mut Harness<'static, Composer>) {
+        click(h, "Add cube");
+        click(h, "Add cube");
+        {
+            let c = h.state_mut();
+            let second = node_at_mut(c.shapes_mut().unwrap(), &[1]).unwrap();
+            second.position = [2.0, 0.0, 0.0];
+            second.set("blend", Value::from(0.3));
+            c.touch();
+            c.select_only(Some(vec![0]));
+            c.toggle_selected(vec![1]);
+        }
+        h.run();
+    }
+
+    #[test]
+    fn ctrl_click_in_the_outliner_adds_to_the_selection() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        click(&mut h, "Add sphere");
+        click(&mut h, "Cube");
+        h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]]);
+        h.get_by_label("2 shapes");
+        // Again takes it out.
+        h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert_eq!(h.state().selected_paths(), vec![vec![0]]);
+    }
+
+    #[test]
+    fn moving_the_first_of_two_selected_shapes_moves_both() {
+        let mut h = harness();
+        h.run();
+        two_selected_cubes(&mut h);
+        let c = h.state();
+        let g = c.gizmo_geometry(c.last_view).expect("the first cube has the gizmo");
+        let origin = view_projection(c, g.origin);
+        let tip = view_projection(c, [0, 1, 2].map(|k| g.origin[k] + g.axes[1][k] * g.length));
+        let grab = origin + (tip - origin) * 0.5;
+        drag(&mut h, grab, grab + (tip - origin) * 0.5);
+        let shapes = h.state().shapes();
+        let (a, b) = (shapes[0].position, shapes[1].position);
+        assert!(a[1] > 0.1, "the first moved up: {a:?}");
+        assert!((b[1] - a[1]).abs() < 1e-9 && (b[0] - 2.0).abs() < 1e-9, "the second moved the same: {b:?}");
+    }
+
+    #[test]
+    fn scaling_two_selected_shapes_keeps_their_arrangement() {
+        let mut h = harness();
+        h.run();
+        two_selected_cubes(&mut h);
+        h.state_mut().tool = Tool::Scale;
+        h.run();
+        let c = h.state();
+        let g = c.gizmo_geometry(c.last_view).unwrap();
+        let middle = view_projection(c, g.origin);
+        drag(&mut h, middle, middle + egui::vec2(70.0, 0.0));
+        let shapes = h.state().shapes();
+        let factor = shapes[0].scale[0];
+        assert!(factor > 1.5, "{factor}");
+        assert!((shapes[1].scale[0] - factor).abs() < 1e-6, "the second grew as much: {:?}", shapes[1].scale);
+        assert!((shapes[1].position[0] - 2.0 * factor).abs() < 1e-6, "and moved away from the first as much: {:?}", shapes[1].position);
+    }
+
+    #[test]
+    fn the_inspector_edits_every_selected_shape() {
+        use egui::accesskit::Role;
+        let mut h = harness();
+        h.run();
+        two_selected_cubes(&mut h);
+        assert!(SHARED.with(|s| !s.borrow().active), "the shared edit ends with the frame");
+        let (common, mixed) = {
+            let shapes = h.state().shapes();
+            shared_settings(&[&shapes[0], &shapes[1]])
+        };
+        assert!(common.contains("blend") && common.contains("round"));
+        assert!(mixed.contains("blend") && mixed.contains("position.0") && !mixed.contains("position.1") && !mixed.contains("round"));
+        // Dragging the Blend field sets both cubes' blend to the first one's new value.
+        let from = h.get_by_role_and_label(Role::SpinButton, "Blend").rect().center();
+        drag(&mut h, from, from + egui::vec2(40.0, 0.0));
+        let shapes = h.state().shapes();
+        let (a, b) = (shapes[0].number("blend").unwrap(), shapes[1].number("blend").unwrap());
+        assert!((a - 0.02).abs() > 1e-6, "the blend changed: {a}");
+        assert_eq!(a, b, "and is the same for both");
+        assert_eq!(shapes[1].position[0], 2.0, "nothing else was copied");
+    }
+
+    #[test]
+    fn a_shape_and_a_group_share_only_what_both_have() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        h.state_mut().add_node(new_group());
+        h.state_mut().select_only(Some(vec![0]));
+        h.state_mut().toggle_selected(vec![1]);
+        h.run();
+        h.get_by_label("2 nodes");
+        assert!(h.query_by_label("Round").is_none(), "a group has no modifiers");
+        assert!(h.query_by_label("Form").is_none());
+        h.get_by_label("Blend");
+    }
+
+    #[test]
+    fn delete_removes_every_selected_node() {
+        let mut c = Composer::default();
+        for brush in ["cube", "sphere", "cylinder"] {
+            c.add_node(new_shape(brush));
+        }
+        c.select_only(Some(vec![0]));
+        c.toggle_selected(vec![2]);
+        c.delete_selected();
+        assert_eq!(c.shapes().len(), 1);
+        assert_eq!(c.shapes()[0].text("brush"), Some("sphere"));
+        assert_eq!(c.selection, None);
     }
 
     #[test]
