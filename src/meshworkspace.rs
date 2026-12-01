@@ -58,7 +58,8 @@ struct RayRequest {
     base: PathBuf,
     seed: u32,
     view: [f32; 3],
-    size: u32,
+    /// Width and height in pixels.
+    size: [u32; 2],
     /// Draw with Z up (a terrain) instead of Y up.
     z_up: bool,
     /// The node whose value colours the surface (the one the editor previews), if any.
@@ -68,7 +69,9 @@ struct RayRequest {
 /// What the worker sends back: the surface seen (`FieldView::surface`, normals turned Y-up as the views draw them) for a
 /// request, or why there is none.
 struct RayResult {
-    size: u32,
+    size: [u32; 2],
+    /// The field the request was made from (0 for an answer that only keeps the count).
+    key: u64,
     rgba: Result<RaySurface, String>,
 }
 
@@ -80,7 +83,7 @@ struct RaySurface {
 }
 
 impl RaySurface {
-    fn image(&self, size: u32, shading: &crate::Shading, colour: [f32; 3]) -> egui::ColorImage {
+    fn image(&self, size: [u32; 2], shading: &crate::Shading, colour: [f32; 3]) -> egui::ColorImage {
         let sun = shading.sun();
         let pixels = self
             .pixels
@@ -93,7 +96,7 @@ impl RaySurface {
                 None => egui::Color32::TRANSPARENT,
             })
             .collect();
-        egui::ColorImage { size: [size as usize, size as usize], source_size: egui::vec2(size as f32, size as f32), pixels }
+        egui::ColorImage { size: [size[0] as usize, size[1] as usize], source_size: egui::vec2(size[0] as f32, size[1] as f32), pixels }
     }
 }
 
@@ -129,7 +132,7 @@ fn field_space(v: [f32; 3], z_up: bool) -> [f32; 3] {
 }
 
 /// The orthographic camera that matches the software view (`Preview::paint`) for a field with these bounds.
-fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: u32, z_up: bool) -> crate::meshexport::MarchCamera {
+fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: [u32; 2], z_up: bool) -> crate::meshexport::MarchCamera {
     let [yaw, pitch, zoom] = view;
     let centre: [f32; 3] = std::array::from_fn(|a| 0.5 * (lo[a] + hi[a]));
     let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
@@ -139,8 +142,10 @@ fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: u32, z_up: bool)
     // For a Z-up field, the view's Y-up axes are turned into the field's space (see iew_space).
     let (x, y, z) = (field_space(x, z_up), field_space(y, z_up), field_space(z, z_up));
     let half = radius / (0.9 * zoom);
-    let step = 2.0 * half / size as f32;
-    let at = |a: usize| centre[a] + z[a] * 2.0 * radius + x[a] * (-half + 0.5 * step) + y[a] * (half - 0.5 * step);
+    // The scale of a square picture of the shorter side, drawn on as much of the longer as there is.
+    let step = 2.0 * half / size[0].min(size[1]) as f32;
+    let (half_x, half_y) = (0.5 * step * size[0] as f32, 0.5 * step * size[1] as f32);
+    let at = |a: usize| centre[a] + z[a] * 2.0 * radius + x[a] * (-half_x + 0.5 * step) + y[a] * (half_y - 0.5 * step);
     let light: [f32; 3] = std::array::from_fn(|a| x[a] * 0.35 + y[a] * 0.55 + z[a] * 0.75);
     let l = (light[0] * light[0] + light[1] * light[1] + light[2] * light[2]).sqrt();
     crate::meshexport::MarchCamera {
@@ -171,7 +176,7 @@ impl RayWorker {
                 }
                 // Answer once per request so the sender can count, newest picture last.
                 for _ in 0..skipped {
-                    let _ = answers.send(RayResult { size: 0, rgba: Err(String::new()) });
+                    let _ = answers.send(RayResult { size: [0, 0], key: 0, rgba: Err(String::new()) });
                 }
                 if current.as_ref().map(|c| c.0) != Some(req.key) {
                     current = None;
@@ -182,11 +187,11 @@ impl RayWorker {
                     match built {
                         Ok(Ok(view)) => current = Some((req.key, view)),
                         Ok(Err(e)) => {
-                            let _ = answers.send(RayResult { size: req.size, rgba: Err(e) });
+                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err(e) });
                             continue;
                         }
                         Err(_) => {
-                            let _ = answers.send(RayResult { size: req.size, rgba: Err("the field could not be built".into()) });
+                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err("the field could not be built".into()) });
                             continue;
                         }
                     }
@@ -195,8 +200,8 @@ impl RayWorker {
                 let (lo, hi) = view.bounds();
                 let mut cam = ray_camera(lo, hi, req.view, req.size, req.z_up);
                 cam.clip = view.trace_box();
-                let pixels = view.surface(&cam, req.size, req.size).into_iter().map(|p| p.map(|(n, tint)| (view_space(n, req.z_up), tint))).collect();
-                let _ = answers.send(RayResult { size: req.size, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }) });
+                let pixels = view.surface(&cam, req.size[0], req.size[1]).into_iter().map(|p| p.map(|(n, tint)| (view_space(n, req.z_up), tint))).collect();
+                let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }) });
             }
         });
         RayWorker { tx, rx, outstanding: 0 }
@@ -345,7 +350,7 @@ impl MeshWorkspace {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         } else if self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0) {
             ui.add(egui::Spinner::new());
-            ui.weak("updating the field view");
+            ui.weak(if self.ray_sent.is_some_and(|(k, _, _)| k != self.ray_answered) { "building the field view" } else { "drawing the field view" });
         }
     }
 }
@@ -395,11 +400,13 @@ pub struct MeshWorkspace {
     ray: Option<RayWorker>,
     wire_worker: Option<WireWorker>,
     /// The field view's last surface and the look its picture was lit with.
-    ray_surface: Option<(u32, RaySurface)>,
+    ray_surface: Option<([u32; 2], RaySurface)>,
+    /// The field the newest answer was made from.
+    ray_answered: u64,
     ray_look: Option<crate::Shading>,
     ray_tex: Option<egui::TextureHandle>,
     ray_error: Option<String>,
-    ray_sent: Option<(u64, [i32; 3], u32)>,
+    ray_sent: Option<(u64, [i32; 3], [u32; 2])>,
     ray_key: (u64, Option<std::time::Instant>),
     /// Redo the quick preview a moment after the graph (or the noise graph it uses) changes.
     pub auto_preview: bool,
@@ -682,7 +689,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1497,7 +1504,9 @@ impl crate::App {
                 let halves = view_rect.width() / 2.0;
                 let field_rect = egui::Rect::from_min_size(view_rect.min, egui::vec2(halves, view_rect.height()));
                 view_rect.min.x += halves;
-                let side = (halves.min(view_rect.height()) as u32 / 8 * 8).clamp(128, 640);
+                // As much of the pane as there is, with the longer side at most 640 pixels.
+                let fit = (640.0 / halves.max(view_rect.height())).min(1.0);
+                let side = [halves, view_rect.height()].map(|d| ((d * fit) as u32 / 8 * 8).max(64));
                 if self.mesh_ws.ray.is_none() {
                     self.mesh_ws.ray = Some(RayWorker::spawn(self.rs.device.clone(), self.rs.queue.clone()));
                 }
@@ -1538,6 +1547,9 @@ impl crate::App {
                 if let Some(w) = &mut ws.ray {
                     while let Ok(r) = w.rx.try_recv() {
                         w.outstanding = w.outstanding.saturating_sub(1);
+                        if r.key != 0 {
+                            ws.ray_answered = r.key;
+                        }
                         match r.rgba {
                             Ok(surface) => {
                                 ws.ray_surface = Some((r.size, surface));
@@ -1563,9 +1575,7 @@ impl crate::App {
                 match (&ws.ray_tex, &ws.ray_error) {
                     (_, Some(e)) => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, format!("Field view: {e}"), egui::FontId::proportional(12.0), crate::tone::FAILURE),
                     (Some(tex), None) => {
-                        let s = fr.width().min(fr.height());
-                        let img = egui::Rect::from_center_size(fr.center(), egui::vec2(s, s));
-                        painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        painter.image(tex.id(), fr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     }
                     _ => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, "Field view: working...", egui::FontId::proportional(12.0), egui::Color32::from_gray(130)),
                 }
