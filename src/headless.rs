@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: noiser --headless --landscape-export P.landscape OUT.png [--erode]   (writes a landscape project's heightmap and its .json)
-   or: noiser --headless --mesh-graph FILE.meshgraph [--seed N] noiser --headless --mesh-graph FILE.meshgraph [--seed N] [--batch-dir SRC | --batch-file F ...]   (runs a mesh graph, once per mesh file for a batch: Load Mesh paths of {batch} and output names with {name})
+   or: noiser --headless --mesh-graph FILE.meshgraph [--seed N] noiser --headless --mesh-graph FILE.meshgraph [--seed N] [--timings] [--batch-dir SRC | --batch-file F ...]   (runs a mesh graph, once per mesh file for a batch: Load Mesh paths of {batch} and output names with {name})
    or: noiser --headless GRAPH.noisegraph --batch-out DIR (--batch-file F.obj ... | --batch-dir SRC)
   [--export-noiser OUT.noiser] [--export-shader OUT.hlsl|glsl|wgsl] [--manifest meshes.json] [--param name=value ...] [--set 3.scale=8 ...] [--amount 0.25] [--amount-var 0.2] [--tile 1.0] [--size 1.0] [--seed 0] [--seed-mode same|increment|random]
   [--res 256] [--grid-res 128] [--format obj|ply] [--cull 0.01] [--mask KIND ...]
@@ -326,10 +326,12 @@ fn run_mesh_graph(args: &[String], log: &mut Log) -> Result<usize, String> {
     };
     let tags = crate::meshgraph::RunTags::new(Some(&file), batch.len());
     let started = std::time::Instant::now();
+    // --timings: each log line says when it was written, for finding the slow stages.
+    let timings = args.iter().any(|a| a == "--timings");
     let (mut failed, mut written) = (0usize, 0usize);
     for (i, file) in batch.iter().enumerate() {
         let lines = std::cell::RefCell::new(Vec::<String>::new());
-        let mut note = |s: &str| lines.borrow_mut().push(s.to_string());
+        let mut note = |s: &str| lines.borrow_mut().push(if timings { format!("[{:7.2} s] {s}", started.elapsed().as_secs_f64()) } else { s.to_string() });
         let result = {
             let mut runner = crate::meshgraph::Runner { device: &device, queue: &queue, cache: &mut cache, base: base.clone(), seed: mode.seed_for(seed, i), progress: Default::default(), log: &mut note, batch_file: file.clone(), max_triangles: None, tags: tags.run(i) };
             runner.run(&graph)

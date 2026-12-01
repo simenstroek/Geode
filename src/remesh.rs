@@ -373,12 +373,13 @@ impl Mesh {
             for &t in &around {
                 self.grid_insert(t);
             }
-            let mut bad = Vec::new();
-            for &t in &around {
-                if self.crosses(t) {
-                    bad.extend(self.tris[t as usize].into_iter().filter(|v| moved.contains(v)));
-                }
-            }
+            // Each triangle's check only reads the mesh, so they run in parallel (a big first projection checks
+            // tens of thousands of triangles up to 40 times).
+            let bad: Vec<u32> = {
+                use rayon::prelude::*;
+                let this = &*self;
+                around.par_iter().filter(|&&t| this.crosses(t)).flat_map_iter(|&t| this.tris[t as usize].into_iter().filter(|v| moved.contains(v))).collect()
+            };
             if bad.is_empty() {
                 if iteration > 5 && std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
                     eprintln!("    commit needed {iteration} guard rounds");
