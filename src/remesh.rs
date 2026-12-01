@@ -186,6 +186,21 @@ impl Mesh {
 
     /// Whether triangle `id` passes through another live triangle (neighbours that only share its vertices do not count).
     fn crosses(&self, id: u32) -> bool {
+        self.find_crossings(id, |_| true)
+    }
+
+    /// The live triangles that triangle `id` passes through.
+    fn crossings(&self, id: u32) -> Vec<u32> {
+        let mut found = Vec::new();
+        self.find_crossings(id, |o| {
+            found.push(o);
+            false
+        });
+        found
+    }
+
+    /// Calls `found` with each triangle that `id` passes through, until it returns true; returns whether it did.
+    fn find_crossings(&self, id: u32, mut found: impl FnMut(u32) -> bool) -> bool {
         let Some(g) = self.grid.as_ref() else { return false };
         let b = self.cell_box(id, g.cell);
         let tri = self.tris[id as usize];
@@ -220,7 +235,7 @@ impl Mesh {
             if (0..3).any(|a| theirs.iter().all(|q| q[a] < lo[a]) || theirs.iter().all(|q| q[a] > hi[a])) {
                 continue;
             }
-            if crate::meshquality::triangles_cross(mine, tri, theirs, other) {
+            if crate::meshquality::triangles_cross(mine, tri, theirs, other) && found(o) {
                 return true;
             }
         }
@@ -339,6 +354,17 @@ impl Mesh {
         around.sort_unstable();
         around.dedup();
         let folded_before: std::collections::HashSet<u32> = around.iter().copied().filter(|&t| self.fold_at(t)).collect();
+        // Likewise for crossings: the mesh a remesh starts from can pass through itself, and a guard that demands those
+        // clear can only put every vertex back. Pairs, not triangles, are let off, so a triangle that crossed one
+        // neighbour may still not be pushed through another.
+        let pair = |a: u32, b: u32| (a.min(b), a.max(b));
+        let crossing_before: std::collections::HashSet<(u32, u32)> = if self.grid.is_some() {
+            use rayon::prelude::*;
+            let this = &*self;
+            around.par_iter().flat_map_iter(|&t| this.crossings(t).into_iter().map(move |o| pair(t, o))).collect()
+        } else {
+            Default::default()
+        };
         for &(v, q) in &moves {
             self.pos[v as usize] = q;
         }
@@ -374,11 +400,16 @@ impl Mesh {
                 self.grid_insert(t);
             }
             // Each triangle's check only reads the mesh, so they run in parallel (a big first projection checks
-            // tens of thousands of triangles up to 40 times).
+            // tens of thousands of triangles). Both triangles of a new crossing go back: the partner may be the one
+            // that moved into it.
             let bad: Vec<u32> = {
                 use rayon::prelude::*;
-                let this = &*self;
-                around.par_iter().filter(|&&t| this.crosses(t)).flat_map_iter(|&t| this.tris[t as usize].into_iter().filter(|v| moved.contains(v))).collect()
+                let (this, before) = (&*self, &crossing_before);
+                around
+                    .par_iter()
+                    .flat_map_iter(|&t| this.crossings(t).into_iter().filter(move |&o| !before.contains(&pair(t, o))).flat_map(move |o| [t, o]))
+                    .flat_map_iter(|t| this.tris[t as usize].into_iter().filter(|v| moved.contains(v)))
+                    .collect()
             };
             if bad.is_empty() {
                 if iteration > 5 && std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
@@ -394,6 +425,9 @@ impl Mesh {
             }
         }
         // Out of patience: nothing moves.
+        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+            eprintln!("    commit gave up: {} moves undone", moves.len());
+        }
         for &(v, _) in &moves {
             self.pos[v as usize] = old[v as usize];
         }
