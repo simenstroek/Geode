@@ -330,7 +330,9 @@ impl MeshWorkspace {
     /// What the tab is busy with, for the middle of the menu bar: a run or preview's estimated progress, or the field
     /// view being rebuilt. Nothing when idle.
     pub fn activity(&self, ui: &mut egui::Ui) {
-        let busy = self.job.is_some() || self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0);
+        // Only a compile of a changed graph is worth a message; a new camera is just a quick redraw.
+        let building = self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0) && self.ray_sent.is_some_and(|(k, _, _)| k != self.ray_answered);
+        let busy = self.job.is_some() || building;
         // In the middle of the bar, unless the status before it reaches past there.
         let gap = ui.max_rect().center().x - 160.0 - ui.cursor().min.x;
         if busy && gap > 0.0 {
@@ -348,9 +350,9 @@ impl MeshWorkspace {
             let text: String = text.chars().take(60).collect();
             ui.add(egui::ProgressBar::new(done).desired_width(320.0).animate(true).text(format!("{:.0}%  {text}", done * 100.0)));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-        } else if self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0) {
+        } else if building {
             ui.add(egui::Spinner::new());
-            ui.weak(if self.ray_sent.is_some_and(|(k, _, _)| k != self.ray_answered) { "building the field view" } else { "drawing the field view" });
+            ui.weak("building the field view");
         }
     }
 }
