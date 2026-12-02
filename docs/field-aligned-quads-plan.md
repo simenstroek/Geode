@@ -104,5 +104,39 @@ as given). Update this file before any pause. Check usage regularly; near 85-90%
 the background until it resets. Advisor before each milestone's design choices and before calling it done. A picture
 per milestone, sent to the user. Long runs get an estimate and a timer.
 
+## Source notes (milestone 0)
+
+Defaults (main.cpp, batch.cpp): extrinsic, rosy 4, posy 4, pure quad unless `--dominant`, 2 smoothing and reprojection
+steps, no crease angle, non-deterministic. Input is subdivided until its edges are under half the output edge. Uniform
+adjacency weights (1), summed when links merge on coarser levels.
+
+- Hierarchy (`hierarchy.cpp`): directed links sorted **descending** by `dot(n_i, n_k) * larger/smaller area`, greedy
+  pairs, coarse vertex area weighted; up to MAX_DEPTH 25 levels or one vertex. Greedy colouring in a random order.
+  Q random tangent and O random (within one scale) on every level.
+- Schedule (`field.cpp`, `Optimizer::run`): all of Q, then all of O. Coarsest to finest, 6 iterations per level, each a
+  colour-by-colour sweep; after the sixth the result is copied to the next finer level (Q projected onto the tangent
+  plane, O onto the tangent plane through the vertex). The "frozen" integer variables only matter for the GUI.
+- Orientation smoothing: running weighted average over neighbours with the total starting at 0 (the first neighbour
+  replaces the old value); the constraint is blended in with its weight after the neighbours.
+- Position smoothing: same running average of the compatible lattice points (found around `middle_point`, epsilon
+  1e-4), projected on the tangent plane, then rounded to the lattice point nearest the vertex.
+- Constraints: propagated pairwise, weights clamped to 1. The position part has `co -= n.dot(cq - v) * n` (should be
+  `co - v`). Position constraints are not ported yet (milestone 5), so the bug does not arise.
+- Extraction (`extract.h`/`.cpp`): `extract_graph(remove_spurious_vertices, remove_unnecessary_edges, snap_vertices =
+  true)`, `extract_faces(fill_holes = true, pure_quad = true, smooth_iterations = 2)`. Links with a lattice difference
+  over 1 or diagonal are ignored; difference 0 collapses, in ascending error order, unless the two clusters are already
+  joined by an edge. Spurious cut: collapses <= average / 10. Vertex position weight `exp(-9 |o - v|^2 / scale^2)`.
+  Thin-triangle threshold 0.3 * scale. Every edge with two triangles on it (a diagonal) is removed, squarest first.
+  Faces are walked by size (the code passes the unswapped loop variable: 3, 4, ... 8); a traced triangle becomes three
+  degenerate quads; holes of 7 or more corners are left open.
+- `ext/dset` is an empty submodule in the clone; the collapse is ported as a sequential union-find.
+
+Where the port differs: quads are traced first; loops through a vertex twice are split; holes of any size are filled
+(cut into quads, then the usual pure-quad split); quad-dominant keeps triangles and cuts pentagons instead of centroid
+fans; propagated constraint weights are the mean of the pair; the coarse levels' Q is the finer Q averaged before the
+position solve; reprojection is onto the SDF instead of a BVH.
+
 ## Progress log
 
+
+- M0 done: source notes above.
