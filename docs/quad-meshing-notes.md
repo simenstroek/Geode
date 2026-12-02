@@ -71,3 +71,29 @@ only zips edges that face each other within reach and the leftovers need the lea
   pentagons) instead of filling a strip between them.
 - Fill a gap from the dual contouring mesh and conform its border to the patches.
 - Grids aligned to every coaxial shape, not only spheres on a cylinder's axis; per-shape ring counts that match at joins.
+
+## Status and handoff (2026-12-02)
+
+The goal (Vase02: mostly quads, edge loops following the SDF shapes, no thin, hidden or flipped triangles) is **not met**.
+Everything is committed and pushed; the quad code is a standalone spike (`src/sdf_quads.rs`, test `quad_spike_a_file`) and is
+not wired into a Mesh graph node. Mesh preview work (`src/mesh_gpu.rs`, preview eye on Remesh/Subdivide/Displace) is done and
+separate from this.
+
+Default path, edge 0.15 unless noted:
+
+| File | Quads | Triangles | Open edges | Notes |
+|---|---|---|---|---|
+| Rook | 1311 | 220 | 0 | clean, 99% of reference area |
+| Mug | 1006 | 110 | 0 | clean, 97% |
+| Pawn | 550 | 124 | 6 | 8 overused, 38 inconsistent, 39 hidden (head sphere / collar) |
+| Vase | about 1314 | 173 | about 25 | hole interior and base seam rough |
+| Vase02 (0.06) | 1613 | 570 | about 200 | about 150 thin, about 78 inward, about 10 hidden, 94% area |
+
+Why Vase02 is stuck: gap filling pairs whole loops, but the window rims face only part of a long seam loop, and the flare is
+a wide gap with no surface of its own. That is structural, not a threshold. Next step I would take: build the seam into the
+patches (both patches put boundary corners on the same seam curve, merge matching corners, put the rest on the other patch's
+edges), instead of filling a strip afterwards. Other open items: chain-to-loop zipper for partial facing, Pawn folds, shallow
+emboss/deboss as edge loops, linear repeats and prism/polygon brushes, a Mesh-graph node, optional external AutoRemesher node.
+
+Before committing any change to the spike, re-check Rook, Mug, Pawn and Vase (Rook and Mug must stay closed with 0 bad edges).
+The zipper and surface-fill experiments stay in the code, off by default (`NOISER_QUAD_FILL=zipper|surface`).

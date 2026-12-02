@@ -10,12 +10,18 @@
             0.5,
             0.5,
             0.5
-          ]
+          ],
+          "stamp": false,
+          "snap": false,
+          "snap_high": false,
+          "sink": 0.05,
+          "z_up": false,
+          "layer": ""
         }
       },
       "pos": [
-        0.0,
-        0.0
+        -250.59845,
+        -54.972813
       ]
     },
     "1": {
@@ -23,14 +29,14 @@
         "NoiseGraph": {
           "file": "../Noises/Warped cells.noisegraph",
           "embedded": "{\n  \"nodes\": {\n    \"0\": {\n      \"kind\": {\n        \"Position\": {\n          \"scale\": [\n            1.0,\n            1.0,\n            1.0\n          ]\n        }\n      },\n      \"pos\": [\n        0.0,\n        0.0\n      ]\n    },\n    \"1\": {\n      \"kind\": {\n        \"Noise\": {\n          \"kind\": \"Perlin\",\n          \"feature\": \"F1\",\n          \"fractal\": false,\n          \"metric\": \"Euclidean\",\n          \"jitter\": 1.0,\n          \"scale\": 2.0,\n          \"normalize\": false,\n          \"octaves\": 2,\n          \"lacunarity\": 2.0,\n          \"roughness\": 0.5,\n          \"distortion\": 0.0,\n          \"seed\": 10,\n          \"amount\": 1.0\n        }\n      },\n      \"pos\": [\n        200.0,\n        0.0\n      ]\n    },\n    \"2\": {\n      \"kind\": {\n        \"Noise\": {\n          \"kind\": \"Perlin\",\n          \"feature\": \"F1\",\n          \"fractal\": false,\n          \"metric\": \"Euclidean\",\n          \"jitter\": 1.0,\n          \"scale\": 2.0,\n          \"normalize\": false,\n          \"octaves\": 2,\n          \"lacunarity\": 2.0,\n          \"roughness\": 0.5,\n          \"distortion\": 0.0,\n          \"seed\": 11,\n          \"amount\": 1.0\n        }\n      },\n      \"pos\": [\n        200.0,\n        160.0\n      ]\n    },\n    \"3\": {\n      \"kind\": {\n        \"Noise\": {\n          \"kind\": \"Perlin\",\n          \"feature\": \"F1\",\n          \"fractal\": false,\n          \"metric\": \"Euclidean\",\n          \"jitter\": 1.0,\n          \"scale\": 2.0,\n          \"normalize\": false,\n          \"octaves\": 2,\n          \"lacunarity\": 2.0,\n          \"roughness\": 0.5,\n          \"distortion\": 0.0,\n          \"seed\": 12,\n          \"amount\": 1.0\n        }\n      },\n      \"pos\": [\n        200.0,\n        320.0\n      ]\n    },\n    \"4\": {\n      \"kind\": {\n        \"Combine\": {\n          \"vals\": [\n            0.0,\n            0.0,\n            0.0\n          ]\n        }\n      },\n      \"pos\": [\n        420.0,\n        160.0\n      ]\n    },\n    \"5\": {\n      \"kind\": {\n        \"Math\": {\n          \"op\": \"Multiply\",\n          \"a\": 0.0,\n          \"b\": 0.15,\n          \"c\": 0.5\n        }\n      },\n      \"pos\": [\n        600.0,\n        160.0\n      ]\n    },\n    \"6\": {\n      \"kind\": {\n        \"Math\": {\n          \"op\": \"Add\",\n          \"a\": 0.0,\n          \"b\": 0.0,\n          \"c\": 0.5\n        }\n      },\n      \"pos\": [\n        780.0,\n        80.0\n      ]\n    },\n    \"7\": {\n      \"kind\": {\n        \"Noise\": {\n          \"kind\": \"Worley\",\n          \"feature\": \"Edges\",\n          \"fractal\": false,\n          \"metric\": \"Euclidean\",\n          \"jitter\": 1.0,\n          \"scale\": 5.0,\n          \"normalize\": false,\n          \"octaves\": 4,\n          \"lacunarity\": 2.0,\n          \"roughness\": 0.5,\n          \"distortion\": 0.0,\n          \"seed\": null,\n          \"amount\": 1.0\n        }\n      },\n      \"pos\": [\n        960.0,\n        80.0\n      ]\n    },\n    \"8\": {\n      \"kind\": \"OutDensity\",\n      \"pos\": [\n        1180.0,\n        0.0\n      ]\n    },\n    \"9\": {\n      \"kind\": \"OutNormal\",\n      \"pos\": [\n        1180.0,\n        120.0\n      ]\n    }\n  },\n  \"edges\": [\n    {\n      \"from\": 1,\n      \"to\": 4,\n      \"port\": 0\n    },\n    {\n      \"from\": 2,\n      \"to\": 4,\n      \"port\": 1\n    },\n    {\n      \"from\": 3,\n      \"to\": 4,\n      \"port\": 2\n    },\n    {\n      \"from\": 4,\n      \"to\": 5,\n      \"port\": 0\n    },\n    {\n      \"from\": 0,\n      \"to\": 6,\n      \"port\": 0\n    },\n    {\n      \"from\": 5,\n      \"to\": 6,\n      \"port\": 1\n    },\n    {\n      \"from\": 6,\n      \"to\": 7,\n      \"port\": 0\n    },\n    {\n      \"from\": 7,\n      \"to\": 8,\n      \"port\": 0\n    }\n  ]\n}",
-          "frequency": 0.8,
+          "frequency": 0.5,
           "amplitude": 0.1,
           "detached": false
         }
       },
       "pos": [
-        0.0,
-        130.0
+        -218.9318,
+        85.86052
       ]
     },
     "2": {
@@ -43,20 +49,22 @@
         }
       },
       "pos": [
-        220.0,
-        60.0
+        276.49854,
+        -12.388746
       ]
     },
     "3": {
       "kind": {
         "Remesh": {
           "triangles": 20000,
-          "adaptivity": 1.0
+          "adaptivity": 1.0,
+          "mesher": "DualContouring",
+          "auto_detail": false
         }
       },
       "pos": [
-        420.0,
-        60.0
+        567.4657,
+        -50.950077
       ]
     },
     "4": {
@@ -69,12 +77,13 @@
           "brute_force": true,
           "smoothing": 3,
           "merge_rounds": 0,
-          "absorb_tiny": true
+          "absorb_tiny": true,
+          "planar": false
         }
       },
       "pos": [
-        620.0,
-        60.0
+        914.00854,
+        117.662735
       ]
     },
     "5": {
@@ -84,12 +93,13 @@
           "name": "vase_rough",
           "image": "Png16",
           "ply": false,
-          "glb": false
+          "glb": false,
+          "centre": false
         }
       },
       "pos": [
-        820.0,
-        60.0
+        976.29346,
+        -51.832867
       ]
     }
   },
@@ -105,17 +115,17 @@
       "port": 1
     },
     {
-      "from": 2,
-      "to": 3,
-      "port": 0
-    },
-    {
       "from": 3,
       "to": 4,
       "port": 0
     },
     {
-      "from": 4,
+      "from": 0,
+      "to": 3,
+      "port": 0
+    },
+    {
+      "from": 3,
       "to": 5,
       "port": 0
     }
