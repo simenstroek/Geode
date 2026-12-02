@@ -34,7 +34,7 @@ Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) and s
 A second node graph for the whole game-mesh pipeline, where the nodes pass fields, meshes and images.
 
 - **Fields:** *Load Mesh* turns a mesh file into a signed distance field, *Load SDF* and *Noise Graph* nodes bring in Composer shapes and noise graphs, and math nodes combine them.
-- **Mesh:** *Remesh* turns a field into an adaptive triangle mesh (about 1,000 to 100,000 triangles, lying on the exact surface); *Auto UVs* unwraps it (xatlas); *Transfer UVs* carries UVs from another mesh.
+- **Mesh:** *Remesh* turns a field into an adaptive triangle mesh (about 1,000 to 100,000 triangles, lying on the exact surface); *Subdivide* adds triangles (midpoint, Loop, or only the edges longer than a limit) and *Displace* moves a mesh's vertices by a field (a number along the normals, or a vector field's vector); *Auto UVs* unwraps it (xatlas); *Transfer UVs* carries UVs from another mesh.
 - **Maps:** *Bake* samples normal (tangent space), occlusion, curvature, height, thickness, position or custom maps straight from the field onto the UVs, with no high-poly mesh in between. Channel split/combine and levels nodes work on the maps.
 - **Output and automation:** OBJ, PLY and GLB meshes, 16-bit PNG maps, batch runs over a folder of meshes, per-mesh seeds, and *UDIM pack* to gather a batch into one UDIM tileset.
 

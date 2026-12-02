@@ -19,6 +19,8 @@ mod meshexport;
 mod meshquality;
 mod remesh;
 mod decimate;
+mod subdivide;
+mod displace_mesh;
 mod uvgen;
 mod bake;
 mod meshgraph;

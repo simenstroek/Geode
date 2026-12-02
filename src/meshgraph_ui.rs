@@ -217,6 +217,32 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             });
             true
         }
+        NodeKind::Subdivide(p) => {
+            use crate::subdivide::{SubdivideMethod, SubdivideParams};
+            let d = SubdivideParams::default();
+            ui.weak("More triangles from a mesh. Midpoint cuts every triangle into four and keeps the surface exactly; Smooth (Loop) also rounds it; Edge length splits only the edges longer than the limit, until none is, so big triangles end up as small as the small ones. Useful before a Displace.");
+            crate::setting(ui, "method", &mut p.method, d.method, |ui, v| {
+                egui::ComboBox::from_id_salt("subdivide method").selected_text(v.label()).show_ui(ui, |ui| {
+                    for m in SubdivideMethod::ALL {
+                        ui.selectable_value(v, m, m.label());
+                    }
+                });
+            });
+            if p.method == SubdivideMethod::EdgeLength {
+                crate::setting(ui, "edge_length", &mut p.edge_length, d.edge_length, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001..=1000.0).speed(0.005).prefix("edges up to ")).on_hover_text("The longest edge left, in the mesh's units (those of the field it came from)."));
+            } else {
+                crate::setting(ui, "levels", &mut p.levels, d.levels, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=8).prefix("levels ")).on_hover_text("Each level makes four times the triangles."));
+            }
+            crate::setting(ui, "max_triangles", &mut p.max_triangles, d.max_triangles, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1000..=50_000_000).speed(1000.0).prefix("at most ").suffix(" triangles")).on_hover_text("A run that would make more triangles stops with an error instead."));
+            true
+        }
+        NodeKind::Displace(p) => {
+            let d = crate::displace_mesh::DisplaceParams::default();
+            ui.weak("Moves the vertices of the mesh (input 1) by a field (input 2). A number field (noise, Math) moves each vertex along its normal by (value - midlevel) x amount; a vector field moves it by the vector x amount. The mesh needs enough triangles for the detail: put a Subdivide before it.");
+            crate::setting(ui, "amount", &mut p.amount, d.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).prefix("amount ")).on_hover_text("In the mesh's units per unit of the field's value."));
+            crate::setting(ui, "midlevel", &mut p.midlevel, d.midlevel, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("midlevel ")).on_hover_text("The number that leaves a vertex where it is. A vector field has no midlevel."));
+            true
+        }
         NodeKind::TransferUv => {
             ui.weak("Carries the UVs of a mesh file (the Mesh output of a Load Mesh whose file has UVs) or of an unwrapped mesh (Auto UVs, for a lower level of detail that shares the layout and the maps) onto another mesh that lies on the same surface, such as the Remesh output. Corners look for the closest point on the island under their triangle, so triangles are not stretched across seams; the new mesh's seams follow the source's.");
             true

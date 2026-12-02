@@ -59,6 +59,8 @@ fn catalogue() -> Vec<(&'static str, NodeKind, &'static str)> {
         ("Bake", K::Bake(Default::default()), "Maps baked onto a mesh (input 0) from a field (input 1); one image output per map."),
         ("OutMesh", K::OutMesh(Default::default()), "Writes the mesh at input 0 to `folder`/`name`."),
         ("OutImage", K::OutImage(Default::default()), "Writes the image at input 0 to `folder`/`name`."),
+        ("Subdivide", K::Subdivide(Default::default()), "More triangles from a mesh (input 0). `method`: Midpoint (every triangle in four, the surface kept), Smooth (Loop subdivision, rounds the surface) or EdgeLength (only edges longer than `edge_length`, in the mesh's units, are split until none is: even triangles, the surface kept). `levels` (1..8, each four times the triangles) for Midpoint and Smooth; `max_triangles` stops a run that would make more. Put it before a Displace."),
+        ("Displace", K::Displace(Default::default()), "Moves the vertices of a mesh (input 0) by a field (input 1). A number field moves each vertex along its normal by (value - `midlevel`) * `amount`; a vector field (Combine, Position, Normal...) moves it by the vector * `amount`. `amount` is in the mesh's units. The mesh needs enough triangles for the detail, so wire a Subdivide before it."),
         ("TransferUv", K::TransferUv, "UVs of a mesh (input 1 from a LoadMesh's mesh output) carried onto another (input 0)."),
         ("ImageSplit", K::ImageSplit, "An image split into R, G, B, A grey images (outputs 0..3)."),
         ("ImageCombine", K::ImageCombine, "Four grey images (R, G, B, A inputs) combined into one."),
@@ -297,7 +299,7 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
         }
     }
     let connected = |id: u32, port: usize| g.edges.iter().any(|e| e.to == id && e.port == port);
-    let needs: &[(&str, &[usize])] = &[("Remesh", &[0]), ("AutoUv", &[0]), ("OutMesh", &[0]), ("OutImage", &[0]), ("Bake", &[0, 1]), ("OutDensity", &[0]), ("Scatter", &[0]), ("ScatterSurface", &[0]), ("TransferUv", &[0, 1])];
+    let needs: &[(&str, &[usize])] = &[("Remesh", &[0]), ("AutoUv", &[0]), ("OutMesh", &[0]), ("OutImage", &[0]), ("Bake", &[0, 1]), ("OutDensity", &[0]), ("Scatter", &[0]), ("ScatterSurface", &[0]), ("TransferUv", &[0, 1]), ("Subdivide", &[0]), ("Displace", &[0, 1])];
     for (id, n) in &g.nodes {
         let k = kind_name(&n.kind);
         if n.muted {
@@ -645,9 +647,9 @@ mod tests {
             // Made only by lowering, never written by hand: not in the catalogue.
             NodeKind::MeshAttr { .. } => {}
             NodeKind::SurfaceMeasure { .. } | NodeKind::ColorSelect { .. } |
-            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => {}
+            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
         };
-        assert_eq!(seen.len(), 46);
+        assert_eq!(seen.len(), 48);
     }
 
     #[test]

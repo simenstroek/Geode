@@ -748,3 +748,97 @@ fn mesh_the_graph() {
     let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: base.clone(), seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
     eprintln!("wrote {written:?}");
 }
+
+/// Subdivide and Displace in a graph: a Remesh quadruples under Midpoint, a number field pushes the vertices out along their
+/// normals and a vector field moves them all by the vector.
+#[test]
+fn subdivide_and_displace_nodes_run_in_a_graph() {
+    use crate::displace_mesh::DisplaceParams;
+    use crate::subdivide::{SubdivideMethod, SubdivideParams};
+    if gpu().is_none() {
+        return eprintln!("no GPU adapter; skipping");
+    }
+    let dir = std::env::temp_dir().join("noiser-subdivide-displace");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ball = crate::mesh::shapes::icosphere(1.0, 3);
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    // (triangles written, mean distance of the vertices from the origin, length of the mean vertex)
+    let make = |field: Option<NodeKind>, subdivide: Option<SubdivideMethod>, name: &str| -> (usize, f32, f32) {
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), centre: false, ..Default::default() }), [0.0; 2]);
+        g.connect(mesh, remesh, 0);
+        let mut last = remesh;
+        if let Some(method) = subdivide {
+            let sub = g.add(NodeKind::Subdivide(SubdivideParams { method, levels: 1, edge_length: 0.1, ..Default::default() }), [0.0; 2]);
+            g.connect(last, sub, 0);
+            last = sub;
+        }
+        if let Some(kind) = field {
+            let f = g.add(kind, [0.0; 2]);
+            let disp = g.add(NodeKind::Displace(DisplaceParams { amount: 1.0, midlevel: 0.0 }), [0.0; 2]);
+            g.connect(last, disp, 0);
+            g.connect(f, disp, 1);
+            last = disp;
+        }
+        g.connect(last, out, 0);
+        let (written, log) = run(&dir, &g);
+        let text = std::fs::read_to_string(&written[0]).unwrap_or_else(|e| panic!("{e}: {log:?}"));
+        let triangles = text.lines().filter(|l| l.starts_with("f ")).count();
+        let v: Vec<[f32; 3]> = vertices(&written[0]).iter().map(|p| [p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap()]).collect();
+        let n = v.len() as f32;
+        let mean_radius = v.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).sum::<f32>() / n;
+        let mean = [0, 1, 2].map(|a| v.iter().map(|p| p[a]).sum::<f32>() / n);
+        (triangles, mean_radius, (mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]).sqrt())
+    };
+    let (plain, plain_radius, _) = make(None, None, "plain");
+    let (quartered, quartered_radius, _) = make(None, Some(SubdivideMethod::Midpoint), "quartered");
+    assert!((quartered as f32 / plain as f32 - 4.0).abs() < 0.05, "{plain} triangles became {quartered}");
+    assert!((quartered_radius - plain_radius).abs() < 0.01, "midpoint subdivision keeps the shape: {plain_radius} against {quartered_radius}");
+    let (_, pushed_radius, _) = make(Some(NodeKind::Float(0.25)), Some(SubdivideMethod::Midpoint), "pushed");
+    assert!((pushed_radius - quartered_radius - 0.25).abs() < 0.02, "a field of 0.25 pushes the vertices out by 0.25: {quartered_radius} to {pushed_radius}");
+    let (_, _, moved) = make(Some(NodeKind::Vec3([0.3, 0.4, 0.0])), None, "moved");
+    assert!((moved - 0.5).abs() < 0.02, "a vector field of (0.3, 0.4, 0) moves the mesh by 0.5: {moved}");
+    let (even, _, _) = make(None, Some(SubdivideMethod::EdgeLength), "even");
+    assert!(even > plain, "edge length 0.1 splits the triangles of a ball of radius 1 ({plain} to {even})");
+}
+
+/// A noise field displaces a subdivided ball into a rough one: the vertices' distances from the centre now vary.
+#[test]
+fn displace_by_noise_roughens_a_subdivided_mesh() {
+    use crate::displace_mesh::DisplaceParams;
+    use crate::subdivide::{SubdivideMethod, SubdivideParams};
+    if gpu().is_none() {
+        return eprintln!("no GPU adapter; skipping");
+    }
+    let dir = std::env::temp_dir().join("noiser-displace-noise");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ball = crate::mesh::shapes::icosphere(1.0, 3);
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    let spread = |rough: bool, name: &str| -> f32 {
+        let mut g = Graph::default();
+        let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+        let sub = g.add(NodeKind::Subdivide(SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 0.08, ..Default::default() }), [0.0; 2]);
+        let pos = g.add(NodeKind::position(), [0.0; 2]);
+        let noise = g.add(NodeKind::Noise(NoiseParams { kind: NoiseKind::Perlin, scale: 3.0, octaves: 2, amount: 0.2, seed: Some(4), ..Default::default() }), [0.0; 2]);
+        let disp = g.add(NodeKind::Displace(DisplaceParams { amount: if rough { 1.0 } else { 0.0 }, midlevel: 0.0 }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), centre: false, ..Default::default() }), [0.0; 2]);
+        g.connect(mesh, remesh, 0);
+        g.connect(remesh, sub, 0);
+        g.connect(pos, noise, 0);
+        g.connect(sub, disp, 0);
+        g.connect(noise, disp, 1);
+        g.connect(disp, out, 0);
+        let (written, log) = run(&dir, &g);
+        let radii: Vec<f32> = vertices(&written[0]).iter().map(|p| p.iter().map(|c| c.parse::<f32>().unwrap().powi(2)).sum::<f32>().sqrt()).collect();
+        assert!(radii.len() > 1500, "{log:?}");
+        let mean = radii.iter().sum::<f32>() / radii.len() as f32;
+        (radii.iter().map(|r| (r - mean).powi(2)).sum::<f32>() / radii.len() as f32).sqrt()
+    };
+    let (smooth, rough) = (spread(false, "smooth"), spread(true, "rough"));
+    assert!(rough > 4.0 * smooth + 0.01, "the noise should roughen the ball: spread {smooth} became {rough}");
+}

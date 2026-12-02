@@ -981,6 +981,41 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
     }
 
+    /// The triangle mesh node `src` made (a Remesh, say), or a loaded mesh file's triangles; UVs are dropped.
+    fn mesh_in(&mut self, original: &Graph, lowered: &Graph, src: NodeId, memo: &mut BTreeMap<NodeId, Value>, fields: &mut Fields, id: NodeId, name: &str) -> Result<RawMesh, String> {
+        match self.value(original, lowered, src, memo, fields)? {
+            Value::Mesh(m) => Ok(m),
+            Value::Source(s) => {
+                let mut m = RawMesh { normals: vec![[0.0; 3]; s.positions.len()], positions: s.positions.clone(), triangles: s.triangles.clone() };
+                m.recompute_normals();
+                Ok(m)
+            }
+            _ => Err(format!("node {id} ({name}) needs a mesh without UVs: put it before Auto UVs")),
+        }
+    }
+
+    /// A vector field at `points`, one component at a time: the field's Dot with a unit vector whose value is set between
+    /// passes, so the shader is built once.
+    fn sample_vector(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), d: Displace, points: &[[f32; 3]]) -> Result<Vec<[f32; 3]>, String> {
+        let mut probe = lowered.clone();
+        let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
+        let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+        probe.connect_from(src.0, src.1, dot, 0);
+        probe.connect(pick, dot, 1);
+        let mut measured = self.field(original, &probe, (dot, 0), false, true, false)?;
+        let slot = measured.ev.slots[&pick];
+        let mut out = vec![[0.0f32; 3]; points.len()];
+        for axis in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            measured.ev.set_params(slot, &unit);
+            for (value, v) in out.iter_mut().zip(measured.ev.distances(d, points)) {
+                value[axis] = v;
+            }
+        }
+        Ok(out)
+    }
+
     fn value(&mut self, original: &Graph, lowered: &Graph, id: NodeId, memo: &mut BTreeMap<NodeId, Value>, fields: &mut Fields) -> Result<Value, String> {
         if let Some(v) = memo.get(&id) {
             return Ok(v.clone());
@@ -1065,6 +1100,34 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     (self.log)(&format!("  {line}"));
                 }
                 Value::Uv(uv)
+            }
+            NodeKind::Subdivide(params) => {
+                let (src, _) = input(0)?;
+                let mesh = self.mesh_in(original, lowered, src, memo, fields, id, "Subdivide")?;
+                (self.log)(&format!("subdividing {} triangles ({})", mesh.triangles.len(), params.method.label()));
+                let mut out = crate::subdivide::subdivide(&mesh, params).map_err(|e| format!("node {id} (Subdivide): {e}"))?;
+                out.recompute_normals();
+                (self.log)(&format!("  {} triangles", out.triangles.len()));
+                Value::Mesh(out)
+            }
+            NodeKind::Displace(params) => {
+                let (src, _) = input(0)?;
+                let field_src = input(1)?;
+                let mut mesh = self.mesh_in(original, lowered, src, memo, fields, id, "Displace")?;
+                let started = std::time::Instant::now();
+                let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+                let points = mesh.positions.clone();
+                let result = if original.output_type_at(field_src.0, field_src.1) == crate::graph::PortType::Vector {
+                    let values = self.sample_vector(original, lowered, field_src, d, &points)?;
+                    crate::displace_mesh::displace(&mut mesh, &crate::displace_mesh::Samples::Vector(&values), params)
+                } else {
+                    let field = self.field_for(original, lowered, field_src, false, false, fields)?;
+                    let values = field.ev.distances(d, &points);
+                    crate::displace_mesh::displace(&mut mesh, &crate::displace_mesh::Samples::Scalar(&values), params)
+                };
+                let longest = result.map_err(|e| format!("node {id} (Displace): {e}"))?;
+                (self.log)(&format!("displaced {} vertices, the farthest by {longest:.4}, in {:.1} s", mesh.positions.len(), started.elapsed().as_secs_f32()));
+                Value::Mesh(mesh)
             }
             NodeKind::Bake(settings) => {
                 let (mesh_src, _) = input(0)?;
