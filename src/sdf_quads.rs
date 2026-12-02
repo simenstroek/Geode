@@ -660,6 +660,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
         eprintln!("  {} of {} corners could not be moved onto the surface nearby; first {:.3?}", where_.len(), stuck.len(), where_.iter().take(4).collect::<Vec<_>>());
     }
     // A face the move onto the surface folds or crushes is dropped, and the fill takes its place.
+    let edge_stretch: f64 = std::env::var("NOISER_EDGE_STRETCH").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let mut kept = Vec::new();
     for (mut face, owner) in std::mem::take(&mut pool.faces).into_iter().zip(std::mem::take(&mut pool.owner)) {
         if face.iter().any(|&i| stuck[i as usize]) {
@@ -669,6 +670,27 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
         let was: Vec<V3> = face.iter().map(|&i| before[i as usize]).collect();
         let (now, then) = (newell(&c), newell(&was));
         if dot(now, then) < 0.5 * length(now) * length(then) || length(now) < 0.25 * length(then) {
+            continue;
+        }
+        // A corner that the projection landed closer to another shape's own surface than to this shape's own (a wall corner next
+        // to a thin neighbour, thrown onto it) makes the face that neighbour's, not this shape's: the fill covers the place.
+        if clip && std::env::var_os("NOISER_SNAP_DROP").is_some() {
+            let me = owner as usize;
+            let snapped = (0..c.len()).any(|k| {
+                length(sub(c[k], was[k])) > 0.3 * settings.edge && {
+                    let mine = own(me, c[k]).map_or(f64::INFINITY, f64::abs);
+                    active.iter().any(|&j| j != me && shapes[j].path != shapes[me].path && shapes[j].mode == Mode::Add && own(j, c[k]).is_some_and(|d| d.abs() < mine.min(0.25 * settings.edge)))
+                }
+            });
+            if snapped {
+                continue;
+            }
+        }
+        // One corner thrown onto a thin neighbour's surface stretches an edge of the face: that is not this shape's surface.
+        if clip && (0..c.len()).any(|k| {
+            let k2 = (k + 1) % c.len();
+            length(sub(c[k], c[k2])) > edge_stretch * length(sub(was[k], was[k2])).max(0.5 * settings.edge)
+        }) {
             continue;
         }
         let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
@@ -1862,8 +1884,8 @@ fn bridge_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &d
     let lengths: Vec<f64> = path.iter().map(|&(i, j)| dist2(i, offset + j).sqrt()).collect();
     let mean = lengths.iter().sum::<f64>() / lengths.len() as f64;
     let longest = lengths.iter().copied().fold(0.0, f64::max);
-    let rows = ((mean / edge).round() as usize).clamp(1, 6);
-    if mean > 6.0 * edge || longest > 10.0 * edge {
+    let rows = ((mean / edge).round() as usize).clamp(1, 12);
+    if mean > 12.0 * edge || longest > 20.0 * edge {
         if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
             eprintln!("  bridge strip: loops of {na} and {nb} points too far apart (mean rung {mean:.3}, longest {longest:.3})");
         }
@@ -1961,6 +1983,9 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let snap: f64 = std::env::var("NOISER_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
         let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach * settings.edge, snap * settings.edge);
         eprintln!("  seams: {joined} corners merged or inserted");
+        if std::env::var_os("NOISER_STOP_AFTER_SEAMS").is_some() {
+            return Hull { positions: welded.positions, faces: welded.faces, report: FillReport::default() };
+        }
         // The little holes the cut corners leave are closed on their own, before the fill groups loops that face each other.
         let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let small = fill_small_loops(&welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, most);
@@ -1982,6 +2007,9 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             }
         }
         welded.owner = vec![0; welded.faces.len()];
+        if std::env::var_os("NOISER_STOP_AFTER_SMALL").is_some() {
+            return Hull { positions: welded.positions, faces: welded.faces, report: FillReport::default() };
+        }
         trimmed = welded;
         &trimmed
     } else {
@@ -2291,6 +2319,8 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     gap_list.sort();
     // The triangles that fill the gap bounded by `members`, with the share of them that are thin; None when the fill would
     // be wrong (too big a polygon, too much area for a gap that is about a quad wide, or an edge that crosses the shape).
+    let fill_inward: f64 = std::env::var("NOISER_FILL_INWARD").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
+    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
     let fill_worst: f64 = std::env::var("NOISER_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let try_fill = |positions: &[V3], members: &[usize]| -> Option<(Vec<[u32; 3]>, f64)> {
         let mut sorted = members.to_vec();
@@ -2305,13 +2335,21 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
             ring.iter().all(|&i| length(sub(positions[i as usize], c)) <= 2.0 * settings.edge)
         };
         let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
-        if ring.len() > 700 {
+        if ring.len() > fill_ring {
             if debug {
                 eprintln!("  not filled: {} loops, polygon {} points, too big", members.len(), ring.len());
             }
             return None;
         }
         let triangles = triangulate(&positions, &outward, &ring);
+        // A fill that mostly faces into the shape is a cap inside it (where a handle enters the body), not a gap.
+        let inward = count_inward(field, positions, &triangles, step) as f64 / triangles.len().max(1) as f64;
+        if inward > fill_inward {
+            if debug {
+                eprintln!("  not filled: {} loops, polygon {} points, {:.0} percent of the fill faces into the shape", members.len(), ring.len(), 100.0 * inward);
+            }
+            return None;
+        }
         let area: f64 = triangles.iter().map(|t| 0.5 * length(cross(sub(positions[t[1] as usize], positions[t[0] as usize]), sub(positions[t[2] as usize], positions[t[0] as usize])))).sum();
         let border: f64 = members.iter().map(|&m| (0..loops[m].len()).map(|k| length(sub(positions[loops[m][k] as usize], positions[loops[m][(k + 1) % loops[m].len()] as usize]))).sum::<f64>()).sum();
         let allowed = (reach * border).max(std::f64::consts::PI * (2.0 * settings.edge).powi(2));
@@ -2485,7 +2523,21 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         faces.push(face);
     }
     faces.extend(paired.faces);
-    report.turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));
+    report.turned = if std::env::var_os("NOISER_ORIENT_EACH").is_some() {
+        // Each face faces where the surface does; no propagation through a mesh that is not one manifold.
+        let mut turned = 0;
+        for face in faces.iter_mut() {
+            let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
+            let middle = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+            if dot(newell(&c), gradient(&total, middle, step)) < 0.0 {
+                face.reverse();
+                turned += 1;
+            }
+        }
+        turned
+    } else {
+        orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step))
+    };
     unfold(&mut positions, &faces, &total, step, 30);
     report.collapsed = collapse_thin(&mut positions, &mut faces, &total, step);
     Hull { positions, faces, report }

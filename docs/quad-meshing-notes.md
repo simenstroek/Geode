@@ -210,6 +210,35 @@ cells that are really in the open. Not solved.
 What is still wrong on the fine Vase02 is a web of long triangles between the handle's arch and the neck, and about 40 edges used
 three times around the lower window pockets' tops.
 
+### The web at the handle (2026-12-02, later)
+
+Cause found: the long triangles between the handle's arch and the neck are not a fill. They are cells of the neck's own
+cylinder wall that sit beside the tube (the cylinder's own surface is where the handle leaves the wall, 0.34 out) and are
+kept because the whole's surface is within the tolerance there. The deboss carves the neck in to 0.2, so three corners of such a
+cell project in to the waist and the fourth lands on the tube: a quad 0.17 long (listed by `NOISER_QUAD_MOVE`-style prints in the
+history of this file; in the mesh as 88 faces with an edge over 0.1 at edge 0.03). Options, all off by default:
+
+- `NOISER_EDGE_STRETCH=k`: drop a face when an edge is more than k times longer after the projection (and 0.5 edge). At
+  k = 3 and edge 0.03 the web is gone and the arch and the wall around it are clean, but the flare loses cells too (its
+  cells stretch the same way) and a band round the neck is left open.
+- `NOISER_SNAP_DROP=1`: drop a face when a corner's projection lands closer to another added shape's own surface than to its
+  own (and moved more than 0.3 edge). It leaves the flare alone. Vase02 at 0.06: 0 edges used three times and 0 that run the
+  same way twice (was 42 and 44), thin 23 (37), triangles 228 (265), but 91 percent of the area and 52 open edges: the faces
+  beside the tube are left to the fill, which does not close them.
+- `NOISER_FILL_INWARD=f` (refuse a fill whose triangles face in over the share f), `NOISER_FILL_WORST=w` (refuse one that
+  floats w edges from the surface), `NOISER_FILL_RING=n` (refuse one with a polygon over n corners): with edge stretch 3 at
+  0.03 the fill otherwise caps the handle's lower end with 283 triangles that face into the body; `NOISER_FILL_RING=200` stops
+  that and leaves the end open.
+- `NOISER_ORIENT_EACH=1`: turn each face by the surface's outward direction instead of propagating through the mesh. Faces
+  turned in drop (13 to 11 at 0.03) but edges that run the same way twice go from 40 to 131, so neither is right; the
+  propagation flips whole pieces when the mesh is not one manifold (905 faces turned in at 0.03 with the snap drop).
+- `NOISER_QUAD_BRIDGE=1` now takes gaps up to 12 edges wide and bridges the handle's lower end, but puts faces inside the
+  body (105 percent of the area, 119 hidden), so it needs a check that the strip lies on the surface.
+
+Where it stands: with the defaults Vase02 has the handle and a web; with edge stretch 3 and the ring cap it has a clean handle and
+open bands. What is missing is a way to cover the fillets and bands that those options leave open with quads that follow the
+rings of the neck: a bridge that checks the strip lies on the surface, between the funnel's lower ring and the neck.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried
