@@ -50,7 +50,18 @@ triangles are thin, and about 190 faces point into the shape (the fill near the 
 - **Strips between two loops of any shape** (`loop_strip`): works only when the loops run round together; the loops that
   face each other across the flare or the windows are partial matches, so it declines them.
 
+## What the windows taught
+
+In isolation the eight window pockets close perfectly (two loops each, quad strips between them, no open edges). In Vase02
+the pockets straddle the seam between the body's rings and the funnel: each pocket's rim loop (10 to 12 points) faces a
+stretch of one long seam loop (80 to 113 points), not a loop of its own. Closing that needs a strip between a closed loop
+and a chain of another, i.e. a zipper that works on facing edges rather than whole loops.
+
 ## Ideas not yet tried
+
+- **Advancing-front zipper on a set of directed border edges.** Repeatedly take two facing border edges and add a quad (or an
+  edge and a nearby corner and add a triangle), replacing the two edges by the two new ones; loops merge and split as they
+  go; what is left are small holes. This is the structure the pairs-of-loops code is missing.
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
   pentagons) instead of filling a strip between them.

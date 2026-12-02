@@ -927,7 +927,7 @@ fn loop_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn
     };
     let gap = (0..pa.len()).map(|k| length(sub(pa[k], sample_loop(&pb, &fb, mapped[k])))).sum::<f64>() / pa.len() as f64;
     let rows = ((1.2 * gap / edge).round() as usize).max(1);
-    if rows > 14 {
+    if rows > 4 {
         if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
             eprintln!("  loop strip: {rows} rows is too many (gap {gap:.3})");
         }
@@ -1257,6 +1257,29 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             *facing.entry(((*k).min(*other), (*k).max(*other))).or_default() += 1;
         }
     }
+    // Two loops that face each other along most of their length are the two sides of one gap: strips between them first.
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        let mut all: Vec<(usize, usize, usize, usize, usize)> = facing.iter().map(|(k, n)| (k.0, k.1, loops[k.0].len(), loops[k.1].len(), *n)).collect();
+        all.sort();
+        eprintln!("  facing (loop a, loop b, points a, points b, facing edges): {all:?}");
+    }
+    let mut ranked: Vec<((usize, usize), f64)> = facing.iter().filter(|(k, _)| loops[k.0].len() <= 64 && loops[k.1].len() <= 64).map(|(k, n)| (*k, *n as f64 / loops[k.0].len().max(loops[k.1].len()) as f64)).filter(|(_, r)| *r >= 0.85).collect();
+    ranked.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+    for ((a, b), _) in ranked {
+        if consumed[a] || consumed[b] {
+            continue;
+        }
+        if let Some(faces) = loop_strip(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  loop strip between loops of {} and {} points: {} faces", loops[a].len(), loops[b].len(), faces.len());
+            }
+            strip_faces.extend(faces);
+            report.strips += 1;
+            consumed[a] = true;
+            consumed[b] = true;
+        }
+    }
+    facing.retain(|(a, b), _| !consumed[*a] && !consumed[*b]);
     // Loops that face each other are one gap, however many there are.
     let mut owner: Vec<usize> = (0..loops.len()).collect();
     fn find(owner: &mut [usize], mut i: usize) -> usize {
