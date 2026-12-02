@@ -927,6 +927,82 @@ impl LayerField {
     }
 }
 
+/// The kind of a primitive the quad mesher knows how to cover with a grid of quads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveKind {
+    Box,
+    Cylinder,
+    Sphere,
+}
+
+/// A shape of the assembly as the quad mesher sees it: a box, cylinder or ellipsoid in the assembly's frame.
+#[derive(Clone, Debug)]
+pub struct Primitive {
+    /// The shape's place in the file's tree (see `LayerField::node_distance`).
+    pub path: Vec<usize>,
+    pub kind: PrimitiveKind,
+    pub mode: Mode,
+    pub centre: V3,
+    /// `world = frame * local` (the columns are the primitive's own axes).
+    pub frame: M3,
+    /// Half sizes along the primitive's own axes, group scales applied.
+    pub half: V3,
+    /// The blend width of the shape's own join, in the assembly's units.
+    pub blend: f64,
+    /// Repeats, mirrors, hollow walls or a taper: the grid of plain faces does not describe this shape.
+    pub complicated: bool,
+}
+
+impl LayerField {
+    /// The boxes, cylinders and ellipsoids of the assembly, in the assembly's frame. Splines and the other brushes
+    /// (prism, polygon) are left out.
+    pub fn primitives(&self) -> Vec<Primitive> {
+        fn walk(items: &[Item], prefix: &mut Vec<usize>, group: (&M3, V3, f64), out: &mut Vec<Primitive>) {
+            let (g_rotation, g_position, g_scale) = group;
+            for (index, item) in items.iter().enumerate() {
+                prefix.push(index);
+                match item {
+                    Item::Shape(shape) => {
+                        let (kind, half, extra) = match &shape.brush {
+                            Brush::Sphere { radii } => (PrimitiveKind::Sphere, *radii, false),
+                            Brush::Cube { half, wall, taper, .. } => (PrimitiveKind::Box, *half, *wall < 1e2 || *taper != 0.0),
+                            Brush::Cylinder { half, .. } => (PrimitiveKind::Cylinder, *half, false),
+                            _ => {
+                                prefix.pop();
+                                continue;
+                            }
+                        };
+                        let scaled = shape.position.map(|v| v * g_scale);
+                        let centre = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k]).sum::<f64>());
+                        out.push(Primitive {
+                            path: prefix.clone(),
+                            kind,
+                            mode: shape.placement.mode,
+                            centre,
+                            frame: multiply(g_rotation, &shape.rotation),
+                            half: half.map(|v| v * g_scale),
+                            blend: shape.placement.blend * g_scale,
+                            complicated: extra || !matches!(shape.repeat, Repeat::None) || shape.mirror.iter().any(|m| *m),
+                        });
+                    }
+                    Item::Group(group) => {
+                        let scaled = group.position;
+                        let rotation = multiply(g_rotation, &group.rotation);
+                        let position = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k] * g_scale).sum::<f64>());
+                        walk(&group.children, prefix, (&rotation, position, g_scale * group.scale.abs()), out);
+                    }
+                    Item::Spline(_) | Item::Skipped => {}
+                }
+                prefix.pop();
+            }
+        }
+        let mut out = Vec::new();
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        walk(&self.items, &mut Vec::new(), (&identity, [0.0; 3], 1.0), &mut out);
+        out
+    }
+}
+
 /// Every layer of a file as a distance field.
 pub fn layer_fields(file: &SdfFile) -> Vec<LayerField> {
     file.layers.iter().filter_map(|layer| LayerField::new(file, layer)).collect()

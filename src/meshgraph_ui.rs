@@ -285,6 +285,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                     (o.ply, o.glb) = (ply, glb);
                 })));
+                crate::setting_ui(ui, "quads", |ui| ui.add_enabled(!o.ply && !o.glb, egui::Checkbox::new(&mut o.quads, "write quads (OBJ)")).on_hover_text("Pairs triangles that make a flat, well-shaped quad into one quad; the rest stay triangles. Best on a dual contouring mesh without simplifying (the Remesh mesher 'Dual contouring, quads'): its triangles are halves of grid quads."));
                 crate::setting_ui(ui, "centre", |ui| ui.checkbox(&mut o.centre, "pivot at centre").on_hover_text("Move the mesh so the middle of its bounding box is the origin: the point the mesh view turns around. Off: the field's own origin, for parts that must line up. Terrains are never moved."));
             }
             crate::setting_ui(ui, "folder", |ui| path_row(ui, "output folder", &mut o.folder, "folder (empty: library Bakes, else next to the graph)", None));

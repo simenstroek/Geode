@@ -31,6 +31,8 @@ mod landscape;
 mod landscape_field;
 mod landscape_gpu;
 mod mesh_gpu;
+mod polymesh;
+mod sdf_quads;
 mod landscape_terrain;
 mod landscape_layers;
 mod landscape_heightmap;

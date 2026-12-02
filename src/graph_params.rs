@@ -312,10 +312,13 @@ pub enum Mesher {
     /// Dual contouring on a regular grid: surface nets with each vertex placed on the field's tangent planes, so
     /// corners and creases stay sharp. Like surface nets, a few edges can be shared by four triangles.
     DualContouring,
+    /// Dual contouring at the grid the triangle count asks for, not simplified afterwards: the edges stay sharp and the
+    /// triangles stay the halves of grid quads, which the Mesh output can write as quads.
+    DualContouringQuads,
 }
 
 impl Mesher {
-    pub const ALL: [Mesher; 4] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring];
+    pub const ALL: [Mesher; 5] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring, Mesher::DualContouringQuads];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -323,6 +326,7 @@ impl Mesher {
             Mesher::SurfaceNets => "Surface nets (regular grid)",
             Mesher::MarchingTets => "Marching tetrahedra (always closed)",
             Mesher::DualContouring => "Dual contouring (sharp edges)",
+            Mesher::DualContouringQuads => "Dual contouring, quads (not simplified)",
         }
     }
 }

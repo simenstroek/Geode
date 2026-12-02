@@ -999,7 +999,7 @@ impl Job<'_> {
         };
         let mut mesh = match mesher {
             Mesher::MarchingTets => marching_tets(nx, ny, nz, &mut layer),
-            Mesher::DualContouring => {
+            Mesher::DualContouring | Mesher::DualContouringQuads => {
                 let (mut mesh, hermite) = crate::surface::surface_nets_hermite(nx, ny, nz, &mut layer);
                 let (points, normals) = self.hermite_data(&grid, &hermite);
                 crate::surface::dual_contour(&mut mesh, &hermite, &points, &normals);
@@ -1118,7 +1118,7 @@ impl Job<'_> {
     pub fn meshed(&self, mesher: Mesher, target: usize, adaptivity: f32, progress: &Progress) -> RawMesh {
         match mesher {
             Mesher::Adaptive => self.remeshed_with(target, adaptivity, progress),
-            Mesher::SurfaceNets | Mesher::MarchingTets | Mesher::DualContouring => {
+            Mesher::SurfaceNets | Mesher::MarchingTets | Mesher::DualContouring | Mesher::DualContouringQuads => {
                 // The triangle count of a grid mesh is about 2 A / h^2: size the grid from the surface area of a coarse one.
                 let coarse = self.with_res(48);
                 let mut probe = coarse.extract_with(progress, Mesher::MarchingTets);

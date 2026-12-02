@@ -79,11 +79,13 @@ pub struct OutParams {
     /// a terrain: its chunks must meet. Graphs saved before it existed read it as off (same files).
     #[serde(default)]
     pub centre: bool,
+    /// OBJ mesh outputs: triangles that make a well-shaped flat quad together are written as one quad.
+    pub quads: bool,
 }
 
 impl Default for OutParams {
     fn default() -> Self {
-        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false, centre: true }
+        OutParams { folder: String::new(), name: "output".into(), image: Default::default(), ply: false, glb: false, centre: true, quads: false }
     }
 }
 
@@ -951,7 +953,14 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                         centre_on_origin(&mut mesh.positions);
                     }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
-                    (if o.glb { crate::meshformats::write_glb(&path, &mesh.positions, &mesh.normals, None, &mesh.triangles) } else if o.ply { mesh.write_ply(&path) } else { mesh.write_obj(&path) }).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let quads = o.quads && !o.glb && !o.ply;
+                    if quads {
+                        let poly = crate::polymesh::PolyMesh::from_triangles(&mesh);
+                        (self.log)(&format!("{} quads and {} triangles", poly.quad_count(), poly.faces.len() - poly.quad_count()));
+                        poly.write_obj(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    } else {
+                        (if o.glb { crate::meshformats::write_glb(&path, &mesh.positions, &mesh.normals, None, &mesh.triangles) } else if o.ply { mesh.write_ply(&path) } else { mesh.write_obj(&path) }).map_err(|e| format!("{}: {e}", path.display()))?;
+                    }
                     (self.log)(&format!("wrote {}", path.display()));
                     written.push(path);
                 }

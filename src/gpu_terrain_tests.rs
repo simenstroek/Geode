@@ -872,3 +872,27 @@ fn a_preview_stops_at_the_chosen_step_without_a_triangle_limit() {
     assert_eq!(subdivided, remeshed * 4);
     assert_eq!(preview(None), remeshed, "with no step the first Remesh is shown");
 }
+
+#[test]
+fn dual_contouring_quads_are_written_as_quads() {
+    if gpu().is_none() {
+        return eprintln!("no GPU adapter; skipping");
+    }
+    let dir = std::env::temp_dir().join("noiser-quads-out");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ball = crate::mesh::shapes::icosphere(1.0, 3);
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    let mut g = Graph::default();
+    let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 4000, adaptivity: 1.0, mesher: crate::graph::Mesher::DualContouringQuads, auto_detail: false }, [0.0; 2]);
+    let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "quads".into(), quads: true, ..Default::default() }), [0.0; 2]);
+    g.connect(mesh, remesh, 0);
+    g.connect(remesh, out, 0);
+    let (written, log) = run(&dir, &g);
+    let text = std::fs::read_to_string(&written[0]).unwrap();
+    let sizes: Vec<usize> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().count() - 1).collect();
+    let quads = sizes.iter().filter(|n| **n == 4).count();
+    assert!(sizes.len() > 1000, "{log:?}");
+    assert!(quads as f32 > 0.95 * sizes.len() as f32, "{quads} quads of {} faces", sizes.len());
+}
