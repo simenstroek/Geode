@@ -179,7 +179,7 @@ fn fit_ring(positions: &[V3], ids: &[u32], edge: f64) -> Option<RingFit> {
     let e2 = cross(axis, e1);
     let turn: f64 = (0..moved.len()).map(|k| wrap(dot(moved[(k + 1) % moved.len()], e2).atan2(dot(moved[(k + 1) % moved.len()], e1)) - dot(moved[k], e2).atan2(dot(moved[k], e1)))).sum();
     let once = (turn.abs() - std::f64::consts::TAU).abs() < 0.3;
-    (flat && round && once && radius > 0.5 * edge).then_some(RingFit { centre, axis, radius })
+    (flat && round && once && radius > 2.0 * edge).then_some(RingFit { centre, axis, radius })
 }
 
 /// The angle of `p` about the axis through `centre`, measured from `e1` towards `e2`.
@@ -745,7 +745,9 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let g = gradient(&total, p, step);
         g.map(|v| v / length(g).max(1e-30))
     };
-    for (i, j, fit_a, fit_b) in pair_rings(&positions, &loops, settings.edge, reach, &outward_unit) {
+    // Rings can face each other across a wide blend: the facing check keeps wrong pairs out.
+    let ring_reach = reach + 3.0 * shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
+    for (i, j, fit_a, fit_b) in pair_rings(&positions, &loops, settings.edge, ring_reach, &outward_unit) {
         let faces = ring_strip(&mut positions, &loops[i], &loops[j], &fit_a, &fit_b, &total, step, settings.edge);
         strip_faces.extend(faces);
         consumed[i] = true;
@@ -838,7 +840,11 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             let c = ring.iter().map(|&i| positions[i as usize]).fold([0.0; 3], |m, p| [m[0] + p[0], m[1] + p[1], m[2] + p[2]]).map(|v| v / ring.len() as f64);
             ring.iter().all(|&i| length(sub(positions[i as usize], c)) <= 2.0 * settings.edge)
         };
+        let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
         if !small_hole || ring.len() > 700 {
+            if debug {
+                eprintln!("  not filled: {} loops, polygon {} points, {}", members.len(), ring.len(), if small_hole { "too big" } else { "a lone loop that is not small" });
+            }
             return None;
         }
         let triangles = triangulate(&positions, &outward, &ring);
@@ -847,6 +853,9 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let allowed = (reach * border).max(std::f64::consts::PI * (2.0 * settings.edge).powi(2));
         let longest = triangles.iter().flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3]))).map(|(a, b)| length(sub(positions[a as usize], positions[b as usize]))).fold(0.0, f64::max);
         if area > allowed || longest > 6.0 * settings.edge {
+            if debug {
+                eprintln!("  not filled: {} loops, polygon {} points, fill area {area:.3} against {allowed:.3}, longest edge {longest:.3}", members.len(), ring.len());
+            }
             return None;
         }
         let thin = triangles
