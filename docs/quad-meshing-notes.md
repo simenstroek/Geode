@@ -41,6 +41,15 @@ triangles are thin, and about 190 faces point into the shape (the fill near the 
 - **Emboss and deboss depth** (0.012) is below the quad size: the ridge and groove are projected, not modelled.
 - Linear repeats, prism and polygon brushes are not covered.
 
+## Tried and dropped
+
+- **Filling gaps from a surface nets mesh** (`NOISER_QUAD_FILL=surface`, `fill_from_surface`): keep the mesh triangles no
+  covered face lies under, merge their border corners into the covered border's corners or put them on its edges. The border
+  never conforms: hundreds of open edges and overlaps on every file. Left in the code, off by default.
+- **Pairing loops greedily** instead of grouping them: breaks Rook, whose windows need loops taken together.
+- **Strips between two loops of any shape** (`loop_strip`): works only when the loops run round together; the loops that
+  face each other across the flare or the windows are partial matches, so it declines them.
+
 ## Ideas not yet tried
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
