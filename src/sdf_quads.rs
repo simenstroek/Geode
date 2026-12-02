@@ -1544,6 +1544,42 @@ fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3
     joined
 }
 
+/// One row of paving: every border corner that faces a border edge across a gap wider than `narrow` grows a new corner into
+/// the gap (a row's height, onto the surface), and the border edges whose both ends grew get a quad. The rows continue the
+/// patches' own grids, and nothing that is there moves. Returns the number of quads added.
+fn pave_row(positions: &mut Vec<V3>, faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, edge: f64, narrow: f64, reach: f64) -> usize {
+    let (edges, corners) = border_info(positions, faces, total, step);
+    let mut grown: HashMap<u32, u32> = HashMap::new();
+    let mut fresh: Vec<V3> = Vec::new();
+    for (id, side) in &corners {
+        let p = positions[*id as usize];
+        let Some((_, _, _, d)) = nearest_border(positions, &edges, total, step, p, *id, *side, true, reach) else { continue };
+        if d <= narrow {
+            continue;
+        }
+        let h = ((d - edge) / 2.0).clamp(0.6 * edge, edge);
+        let q = project(total, [0, 1, 2].map(|i| p[i] + h * side[i]), step);
+        grown.insert(*id, (positions.len() + fresh.len()) as u32);
+        fresh.push(q);
+    }
+    positions.extend(fresh);
+    let mut added = 0;
+    for e in &edges {
+        let (Some(&a2), Some(&b2)) = (grown.get(&e.a), grown.get(&e.b)) else { continue };
+        // The face of the edge runs a to b, so the new one runs b to a.
+        let face = vec![e.b, e.a, a2, b2];
+        let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
+        let middle = [0, 1, 2].map(|i| c.iter().map(|p| p[i]).sum::<f64>() / 4.0);
+        let n = newell(&c);
+        if dot(n, gradient(total, middle, step)) <= 0.0 || length(n) < 0.15 * edge * edge {
+            continue;
+        }
+        faces.push(face);
+        added += 1;
+    }
+    added
+}
+
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
     if std::env::var("NOISER_QUAD_FILL").is_ok_and(|m| m == "weld") {
         let total = |p: V3| field.assembly_distance(p);
@@ -1576,12 +1612,68 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach, 0.3 * settings.edge);
         eprintln!("  welded {joined} corners");
         welded.owner = vec![0; welded.faces.len()];
-        return close_gaps_with(field, shapes, &welded, settings);
+        return close_gaps_with(field, shapes, &welded, settings, "");
     }
-    close_gaps_with(field, shapes, patches, settings)
+    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
+    if mode == "pave" {
+        // Rows grown from both sides of a gap until they are one row apart, zipped, and the usual fill for what is left.
+        let total = |p: V3| field.assembly_distance(p);
+        let step = settings.edge * 1e-3;
+        let blend = shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
+        let outward = |p: V3| {
+            let g = gradient(&total, p, step);
+            g.map(|v| v / length(g).max(1e-30))
+        };
+        let mut positions = patches.positions.clone();
+        let mut faces = patches.faces.clone();
+        let loops: Vec<Vec<u32>> = border_loops(&patches.faces)
+            .into_iter()
+            .map(|mut l| {
+                l.reverse();
+                l
+            })
+            .collect();
+        let ring_reach = 2.5 * settings.edge + 3.5 * blend;
+        for (i, j, fit_a, fit_b) in pair_rings(&positions, &loops, settings.edge, ring_reach, &outward) {
+            for mut face in ring_strip(&mut positions, &loops[i], &loops[j], &fit_a, &fit_b, &total, step, settings.edge) {
+                let c: Vec<V3> = face.iter().map(|&k| positions[k as usize]).collect();
+                let middle = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+                if dot(newell(&c), outward(middle)) < 0.0 {
+                    face.reverse();
+                }
+                faces.push(face);
+            }
+        }
+        let (narrow, reach) = (2.2 * settings.edge, 2.5 * settings.edge + 0.5 * blend);
+        for round in 0..20 {
+            let zipped = zip_gaps(&positions, &faces, &total, step, narrow);
+            let zn = zipped.len();
+            faces.extend(zipped);
+            let rows = pave_row(&mut positions, &mut faces, &total, step, settings.edge, narrow, reach);
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  pave round {round}: {zn} zipped, {rows} paved");
+            }
+            if zn + rows == 0 {
+                break;
+            }
+        }
+        if std::env::var_os("NOISER_PAVE_ONLY").is_some() {
+            let turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));
+            return Hull { positions, faces, report: FillReport { turned, ..Default::default() } };
+        }
+        let next = Patches { owner: vec![0; faces.len()], positions, faces };
+        return close_gaps_with(field, shapes, &next, settings, "");
+    }
+    if mode == "zipfill" {
+        // The zipper first (it moves nothing of the patches), then the usual fill for what it left open.
+        let zipped = close_gaps_with(field, shapes, patches, settings, "zipper");
+        let next = Patches { owner: vec![0; zipped.faces.len()], positions: zipped.positions, faces: zipped.faces };
+        return close_gaps_with(field, shapes, &next, settings, "");
+    }
+    close_gaps_with(field, shapes, patches, settings, &mode)
 }
 
-fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
+fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings, mode: &str) -> Hull {
     let total = |p: V3| field.assembly_distance(p);
     let step = settings.edge * 1e-3;
     let mut positions = patches.positions.clone();
@@ -1612,7 +1704,6 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         consumed[j] = true;
         report.strips += 1;
     }
-    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
     if mode == "zipper" {
         let outward_at = |c: &[V3]| gradient(&total, [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64), step);
         let mut faces: Vec<Vec<u32>> = patches.faces.clone();
