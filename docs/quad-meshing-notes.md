@@ -29,10 +29,11 @@ except for the hole's interior and the base seam. Pawn has a few overlaps where 
 
 ## Vase02 (edge 0.06)
 
-The silhouette, the flare, the ridge bands and the windows come out, but about 300 edges are open, 400 triangles are thin
-and the handle is junk. Missing or weak:
+The silhouette, the flare, the ridge bands, the windows and the handle come out, but about 200 edges are open, 150
+triangles are thin, and about 190 faces point into the shape (the fill near the flare and the windows). Missing or weak:
 
-- **Handle.** A spline (swept sphere) has no patches: it needs a tube grid with rings along the curve and caps.
+- **Handle.** Splines now get a tube grid (rings along the curve, hemispherical ends) and it is exact; the junction with the
+  body is filled like any other gap, and is rough.
 - **Windows.** Pockets cut from the sphere leave staircase holes in its rings; the fills there are wrinkled. Cutting the
   rings cleanly around a pocket, or giving each pocket its own ring construction, would fix them.
 - **The flare** (deboss with blend 0.445) has no surface of its own; the ring strips cover it only when the loops on both

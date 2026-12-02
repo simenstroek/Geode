@@ -933,6 +933,8 @@ pub enum PrimitiveKind {
     Box,
     Cylinder,
     Sphere,
+    /// A spline: a sphere swept along Bezier segments (`Primitive::segments`).
+    Tube,
 }
 
 /// A shape of the assembly as the quad mesher sees it: a box, cylinder or ellipsoid in the assembly's frame.
@@ -951,6 +953,8 @@ pub struct Primitive {
     pub blend: f64,
     /// The depth of an emboss or deboss (the mode's radius), in the assembly's units.
     pub strength: f64,
+    /// The Bezier segments of a tube (rows of x, y, z and radius), in the assembly's frame; empty for the other kinds.
+    pub segments: Vec<Segment>,
     /// Repeats, mirrors, hollow walls or a taper: the grid of plain faces does not describe this shape.
     pub complicated: bool,
 }
@@ -1033,6 +1037,7 @@ impl LayerField {
                                 half: half.map(|v| v * g_scale),
                                 blend: shape.placement.blend * g_scale,
                                 strength: shape.placement.strength * g_scale,
+                                segments: Vec::new(),
                                 complicated,
                             });
                         }
@@ -1043,7 +1048,25 @@ impl LayerField {
                         let position = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k] * g_scale).sum::<f64>());
                         walk(&group.children, prefix, (&rotation, position, g_scale * group.scale.abs()), out);
                     }
-                    Item::Spline(_) | Item::Skipped => {}
+                    Item::Spline(spline) => {
+                        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                        let top = g_scale == 1.0 && g_position == [0.0; 3] && *g_rotation == identity && !spline.mirror.iter().any(|m| *m);
+                        if top {
+                            out.push(Primitive {
+                                path: prefix.clone(),
+                                kind: PrimitiveKind::Tube,
+                                mode: spline.placement.mode,
+                                centre: [0.0; 3],
+                                frame: identity,
+                                half: [0.0; 3],
+                                blend: spline.placement.blend,
+                                strength: spline.placement.strength,
+                                segments: spline.segments.clone(),
+                                complicated: false,
+                            });
+                        }
+                    }
+                    Item::Skipped => {}
                 }
                 prefix.pop();
             }

@@ -5,7 +5,7 @@
 
 #![allow(dead_code)] // a spike: only its tests use it so far
 
-use crate::sdf_model::{LayerField, Mode, Primitive, PrimitiveKind, V3};
+use crate::sdf_model::{LayerField, Mode, Primitive, PrimitiveKind, Segment, V3};
 use std::collections::HashMap;
 
 /// The quads of every primitive's grid in one pool of vertices.
@@ -179,7 +179,7 @@ fn fit_ring(positions: &[V3], ids: &[u32], edge: f64) -> Option<RingFit> {
     let e2 = cross(axis, e1);
     let turn: f64 = (0..moved.len()).map(|k| wrap(dot(moved[(k + 1) % moved.len()], e2).atan2(dot(moved[(k + 1) % moved.len()], e1)) - dot(moved[k], e2).atan2(dot(moved[k], e1)))).sum();
     let once = (turn.abs() - std::f64::consts::TAU).abs() < 0.3;
-    (flat && round && once && radius > 2.0 * edge).then_some(RingFit { centre, axis, radius })
+    (flat && round && once && radius > 0.5 * edge).then_some(RingFit { centre, axis, radius })
 }
 
 /// The angle of `p` about the axis through `centre`, measured from `e1` towards `e2`.
@@ -239,6 +239,89 @@ fn sample_ring(points: &[V3], angles: &[f64], phi: f64) -> V3 {
     [0, 1, 2].map(|a| p[a] + (q[a] - p[a]) * t)
 }
 
+/// The point (x, y, z, radius) of a Bezier segment at `t`, and its direction of travel.
+fn bezier(segment: &Segment, t: f64) -> ([f64; 4], V3) {
+    let u = 1.0 - t;
+    let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    let slopes = [3.0 * u * u, 6.0 * u * t, 3.0 * t * t];
+    let point = [0, 1, 2, 3].map(|a| (0..4).map(|k| weights[k] * segment[k][a]).sum::<f64>());
+    let direction = [0, 1, 2].map(|a| (0..3).map(|k| slopes[k] * (segment[k + 1][a] - segment[k][a])).sum::<f64>());
+    (point, direction)
+}
+
+/// A tube along Bezier segments: rings around the curve (their counts follow the radius) with hemispherical ends.
+fn tube_grid(segments: &[Segment], edge: f64, points: &mut Vec<V3>, faces: &mut Vec<Vec<u32>>) {
+    // Samples along the curve with their arc length so far.
+    let mut samples: Vec<([f64; 4], V3, f64)> = Vec::new();
+    let mut travelled = 0.0;
+    for segment in segments {
+        for k in 0..=48 {
+            if k == 0 && !samples.is_empty() {
+                continue;
+            }
+            let (p, d) = bezier(segment, k as f64 / 48.0);
+            if let Some((last, _, _)) = samples.last() {
+                travelled += length(sub([p[0], p[1], p[2]], [last[0], last[1], last[2]]));
+            }
+            samples.push((p, d, travelled));
+        }
+    }
+    if samples.len() < 2 || travelled < 1e-9 {
+        return;
+    }
+    let rows = cells(travelled, edge).max(2);
+    // The rows' centres and radii along the curve, then each row's direction from its neighbours (the curve's own
+    // derivative is zero where control points are repeated).
+    let mut centres: Vec<(V3, f64)> = Vec::new();
+    for i in 0..=rows {
+        let wanted = travelled * i as f64 / rows as f64;
+        let at = samples.iter().position(|s| s.2 >= wanted).unwrap_or(samples.len() - 1).max(1);
+        let (a, b) = (&samples[at - 1], &samples[at]);
+        let f = ((wanted - a.2) / (b.2 - a.2).max(1e-12)).clamp(0.0, 1.0);
+        let mix = |x: f64, y: f64| x + (y - x) * f;
+        centres.push(([mix(a.0[0], b.0[0]), mix(a.0[1], b.0[1]), mix(a.0[2], b.0[2])], mix(a.0[3], b.0[3]).max(0.01)));
+    }
+    let unit = |v: V3| {
+        let l = length(v).max(1e-30);
+        v.map(|x| x / l)
+    };
+    let mut axis_rings: Vec<(V3, V3, V3, V3, f64)> = Vec::new();
+    let mut normal = [0.0; 3];
+    for i in 0..=rows {
+        let tangent = unit(sub(centres[(i + 1).min(rows)].0, centres[i.saturating_sub(1)].0));
+        if i == 0 {
+            let helper = if tangent[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            normal = unit(cross(tangent, helper));
+        } else {
+            normal = unit(sub(normal, tangent.map(|x| x * dot(normal, tangent))));
+        }
+        axis_rings.push((centres[i].0, tangent, normal, cross(tangent, normal), centres[i].1));
+    }
+    let around = |radius: f64| ((std::f64::consts::TAU * radius / edge).round() as usize).max(5);
+    let make = |points: &mut Vec<V3>, centre: V3, n: V3, b: V3, radius: f64, count: usize| {
+        ring(points, count, &|phi: f64| [0, 1, 2].map(|a| centre[a] + radius * (phi.cos() * n[a] + phi.sin() * b[a])))
+    };
+    let body: Vec<Ring> = axis_rings.iter().map(|(c, _, n, b, r)| make(points, *c, *n, *b, *r, around(*r))).collect();
+    for pair in body.windows(2) {
+        zip_rings(&pair[0], &pair[1], faces);
+    }
+    // The ends: rings shrinking to a point, as on a sphere.
+    for (end, sign) in [(0usize, -1.0), (axis_rings.len() - 1, 1.0)] {
+        let (c, t, n, b, r) = axis_rings[end];
+        let steps = cells(std::f64::consts::FRAC_PI_2 * r, edge).max(2);
+        let mut previous = Ring { ids: body[end].ids.clone(), angles: body[end].angles.clone() };
+        for k in 1..=steps {
+            let theta = std::f64::consts::FRAC_PI_2 * k as f64 / steps as f64;
+            let centre = [0, 1, 2].map(|a| c[a] + sign * t[a] * r * theta.sin());
+            let radius = r * theta.cos();
+            let count = if k == steps { 1 } else { around(radius).min(previous.ids.len()) };
+            let next = make(points, centre, n, b, radius, count);
+            zip_rings(&previous, &next, faces);
+            previous = next;
+        }
+    }
+}
+
 /// A grid of `nu` x `nv` cells over `at(u, v)`, u and v in 0 to 1: its points and its quads (indices into the points).
 fn grid(nu: usize, nv: usize, at: &dyn Fn(f64, f64) -> V3, points: &mut Vec<V3>, quads: &mut Vec<Vec<u32>>) {
     let base = points.len() as u32;
@@ -260,9 +343,10 @@ fn cells(length: f64, edge: f64) -> usize {
 }
 
 /// The even grids that cover the primitive's plain surface, in the primitive's own frame.
-fn local_grids(kind: PrimitiveKind, half: V3, edge: f64, pole: Option<usize>) -> (Vec<V3>, Vec<Vec<u32>>) {
+fn local_grids(kind: PrimitiveKind, half: V3, edge: f64, pole: Option<usize>, segments: &[Segment]) -> (Vec<V3>, Vec<Vec<u32>>) {
     let (mut points, mut quads) = (Vec::new(), Vec::new());
     match kind {
+        PrimitiveKind::Tube => tube_grid(segments, edge, &mut points, &mut quads),
         PrimitiveKind::Box => {
             for axis in 0..3 {
                 let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -385,8 +469,19 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let mut candidates: Vec<(usize, Vec<V3>)> = Vec::new();
     for &index in &active {
         let shape = &shapes[index];
-        let (local, faces) = local_grids(shape.kind, shape.half, settings.edge, poles[index]);
+        let (local, faces) = local_grids(shape.kind, shape.half, settings.edge, poles[index], &shape.segments);
         let on_shape: Vec<V3> = local.iter().map(|p| project(&|q| own(index, q), to_world(shape, *p), step)).collect();
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
+            let on_total = on_shape.iter().filter(|p| total(**p).is_some_and(|d| d.abs() <= tolerance_at(**p))).count();
+            let moved = local.iter().zip(&on_shape).map(|(a, b)| length(sub(*a, *b))).fold(0.0, f64::max);
+            eprintln!("  tube: {} points, {} faces, {on_total} on the surface, moved at most {moved:.3}; first {:?} -> {:?}", local.len(), faces.len(), local.first(), on_shape.first());
+            let mut order: Vec<usize> = (0..local.len()).collect();
+            order.sort_by(|&x, &y| length(sub(local[y], on_shape[y])).total_cmp(&length(sub(local[x], on_shape[x]))));
+            for &k in order.iter().take(3) {
+                eprintln!("    point {k}: {:.3?} -> {:.3?}, own before {:?}", local[k], on_shape[k], own(index, local[k]));
+            }
+            eprintln!("    segments: {:?}", shape.segments.iter().map(|s| s.map(|r| r.map(|v| (v * 1000.0).round() / 1000.0))).collect::<Vec<_>>());
+        }
         // A corner is kept when it is on the whole's surface and this shape's own surface is the closest to it there.
         let keep: Vec<bool> = on_shape
             .iter()
@@ -701,7 +796,7 @@ fn pair_rings(positions: &[V3], loops: &[Vec<u32>], edge: f64, reach: f64, outwa
             let offset = sub(b.centre, a.centre);
             let along = dot(offset, a.axis);
             let aside = length(sub(offset, a.axis.map(|v| v * along)));
-            if aside < 0.15 * edge && along.abs() < reach && (a.radius - b.radius).abs() < reach && gap_faces(positions, &loops[i], &loops[j], outward) && gap_faces(positions, &loops[j], &loops[i], outward) {
+            if aside < 0.15 * edge && along.abs() < reach && (a.radius - b.radius).abs() < reach && (along * along + (a.radius - b.radius).powi(2)).sqrt() < 2.0 * a.radius.min(b.radius) + 2.0 * edge && gap_faces(positions, &loops[i], &loops[j], outward) && gap_faces(positions, &loops[j], &loops[i], outward) {
                 candidates.push((along.abs() + (a.radius - b.radius).abs(), i, j));
             }
         }
@@ -738,7 +833,7 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
     report.loops = loops.len();
     // Loops that come close to each other are the two sides of one gap.
     let _ = shapes;
-    let reach = 2.5 * settings.edge;
+    let reach = 2.5 * settings.edge + 0.5 * shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
     let mut consumed = vec![false; loops.len()];
     let mut strip_faces: Vec<Vec<u32>> = Vec::new();
     let outward_unit = |p: V3| {
