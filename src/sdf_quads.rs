@@ -255,6 +255,286 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     pool
 }
 
+/// The patches with their gaps filled: polygons (quads where the filling pairs up well, else triangles) in one pool.
+pub struct Hull {
+    pub positions: Vec<V3>,
+    pub faces: Vec<Vec<u32>>,
+    pub report: FillReport,
+}
+
+#[derive(Debug, Default)]
+pub struct FillReport {
+    /// Borders of the patches, the groups of them that make one gap, and the gaps filled and left alone.
+    pub loops: usize,
+    pub gaps: usize,
+    pub filled: usize,
+    pub skipped: usize,
+    /// The filler's triangles before refining.
+    pub filler_triangles: usize,
+}
+
+/// Directed edges the patches use only in one direction, chained into loops. Each loop runs with its quads on the left,
+/// so the unmeshed surface is on the right.
+fn border_loops(quads: &[[u32; 4]]) -> Vec<Vec<u32>> {
+    let mut directed: HashMap<(u32, u32), bool> = HashMap::new();
+    for quad in quads {
+        for k in 0..4 {
+            directed.insert((quad[k], quad[(k + 1) % 4]), true);
+        }
+    }
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(a, b) in directed.keys() {
+        if !directed.contains_key(&(b, a)) {
+            next.entry(a).or_default().push(b);
+        }
+    }
+    let mut starts: Vec<u32> = next.keys().copied().collect();
+    starts.sort_unstable();
+    let mut loops = Vec::new();
+    for start in starts {
+        while let Some(first) = next.get_mut(&start).and_then(|v| v.pop()) {
+            let mut chain = vec![start];
+            let mut at = first;
+            while at != start {
+                chain.push(at);
+                let Some(step) = next.get_mut(&at).and_then(|v| v.pop()) else { break };
+                at = step;
+            }
+            if at == start && chain.len() >= 3 {
+                loops.push(chain);
+            }
+        }
+    }
+    loops
+}
+
+/// A triangulation of the polygon `ring` (corner ids, the gap on the left) with the least total area, as triangles of
+/// ids; triangles that repeat a corner (a keyhole's bridge) are left out.
+fn triangulate(positions: &[V3], outward: &[V3], ring: &[u32]) -> Vec<[u32; 3]> {
+    let n = ring.len();
+    let point = |i: usize| positions[ring[i] as usize];
+    // A triangle that faces into the shape costs far more than any that faces out.
+    let area = |i: usize, k: usize, j: usize| {
+        let normal = cross(sub(point(k), point(i)), sub(point(j), point(i)));
+        let up = [0, 1, 2].map(|a| outward[ring[i] as usize][a] + outward[ring[k] as usize][a] + outward[ring[j] as usize][a]);
+        let size = 0.5 * length(normal);
+        if dot(normal, up) < 0.0 { 1000.0 * size + 1e-3 } else { size }
+    };
+    let mut best = vec![0.0f64; n * n];
+    let mut split = vec![0usize; n * n];
+    for span in 2..n {
+        for i in 0..n - span {
+            let j = i + span;
+            let mut least = f64::INFINITY;
+            for k in i + 1..j {
+                let cost = best[i * n + k] + best[k * n + j] + area(i, k, j);
+                if cost < least {
+                    least = cost;
+                    split[i * n + j] = k;
+                }
+            }
+            best[i * n + j] = least;
+        }
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((i, j)) = stack.pop() {
+        if j < i + 2 {
+            continue;
+        }
+        let k = split[i * n + j];
+        let tri = [ring[i], ring[k], ring[j]];
+        if tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2] {
+            out.push(tri);
+        }
+        stack.push((i, k));
+        stack.push((k, j));
+    }
+    out
+}
+
+/// Joins `loop_ids` into `ring` through the closest pair of corners (a keyhole), so one polygon holds both.
+fn bridge(positions: &[V3], ring: &[u32], loop_ids: &[u32]) -> Vec<u32> {
+    let mut best = (f64::INFINITY, 0, 0);
+    for (i, &a) in ring.iter().enumerate() {
+        for (j, &b) in loop_ids.iter().enumerate() {
+            let d = length(sub(positions[a as usize], positions[b as usize]));
+            if d < best.0 {
+                best = (d, i, j);
+            }
+        }
+    }
+    let (_, i, j) = best;
+    let mut out: Vec<u32> = ring[..=i].to_vec();
+    out.extend(loop_ids[j..].iter().chain(&loop_ids[..j]));
+    out.push(loop_ids[j]);
+    out.push(ring[i]);
+    out.extend(&ring[i + 1..]);
+    out
+}
+
+fn root(group: &mut [usize], mut i: usize) -> usize {
+    while group[i] != i {
+        group[i] = group[group[i]];
+        i = group[i];
+    }
+    i
+}
+
+/// Fills the gaps the patches leave: each gap's border becomes one polygon, is triangulated, refined to the quad size,
+/// moved onto the surface and relaxed, and its triangles are paired into quads where they form good ones.
+pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
+    let total = |p: V3| field.assembly_distance(p);
+    let step = settings.edge * 1e-3;
+    let mut positions = patches.positions.clone();
+    let mut report = FillReport::default();
+    let loops: Vec<Vec<u32>> = border_loops(&patches.quads)
+        .into_iter()
+        .map(|mut l| {
+            l.reverse();
+            l
+        })
+        .collect();
+    report.loops = loops.len();
+    // Loops that come close to each other are the two sides of one gap.
+    let reach = 2.0 * settings.edge + 3.0 * shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
+    let mut group: Vec<usize> = (0..loops.len()).collect();
+    for a in 0..loops.len() {
+        for b in a + 1..loops.len() {
+            let near = loops[a].iter().any(|&p| loops[b].iter().any(|&q| length(sub(positions[p as usize], positions[q as usize])) < reach));
+            if near {
+                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                group[ra] = rb;
+            }
+        }
+    }
+    let mut gaps: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..loops.len() {
+        let r = root(&mut group, i);
+        gaps.entry(r).or_default().push(i);
+    }
+    report.gaps = gaps.len();
+    let outward: Vec<V3> = positions
+        .iter()
+        .map(|p| {
+            let g = gradient(&total, *p, step);
+            let l = length(g).max(1e-30);
+            g.map(|v| v / l)
+        })
+        .collect();
+    let mut filler: Vec<[u32; 3]> = Vec::new();
+    let mut gap_list: Vec<Vec<usize>> = gaps.into_values().collect();
+    gap_list.sort();
+    for mut members in gap_list {
+        members.sort_by_key(|&m| std::cmp::Reverse(loops[m].len()));
+        let mut ring = loops[members[0]].clone();
+        for &m in &members[1..] {
+            ring = bridge(&positions, &ring, &loops[m]);
+        }
+        if ring.len() > 900 {
+            report.skipped += 1;
+            continue;
+        }
+        report.filled += 1;
+        filler.extend(triangulate(&positions, &outward, &ring));
+    }
+    report.filler_triangles = filler.len();
+    // Refine the filler to the quad size, onto the surface, and relax the new corners along it.
+    let normal_at = |p: V3| {
+        let g = gradient(&total, p, step);
+        let l = length(g).max(1e-30);
+        [(g[0] / l) as f32, (g[1] / l) as f32, (g[2] / l) as f32]
+    };
+    let old = positions.len();
+    let mut mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: positions.iter().map(|p| normal_at(*p)).collect(), triangles: filler };
+    let params = crate::subdivide::SubdivideParams { method: crate::subdivide::SubdivideMethod::EdgeLength, edge_length: (1.5 * settings.edge) as f32, max_triangles: 8_000_000, ..Default::default() };
+    if let Ok(refined) = crate::subdivide::subdivide(&mesh, &params) {
+        mesh = refined;
+    }
+    positions.extend(mesh.positions[old..].iter().map(|p| p.map(|v| v as f64)));
+    for p in &mut positions[old..] {
+        *p = project(&total, *p, step);
+    }
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); positions.len()];
+    for t in &mesh.triangles {
+        for k in 0..3 {
+            around[t[k] as usize].extend([t[(k + 1) % 3], t[(k + 2) % 3]]);
+        }
+    }
+    for _ in 0..10 {
+        let moved: Vec<(usize, V3)> = (old..positions.len())
+            .filter(|&i| !around[i].is_empty())
+            .map(|i| {
+                let n = around[i].len() as f64;
+                let mean = [0, 1, 2].map(|a| around[i].iter().map(|&j| positions[j as usize][a]).sum::<f64>() / n);
+                (i, project(&total, mean, step))
+            })
+            .collect();
+        for (i, p) in moved {
+            positions[i] = p;
+        }
+    }
+    mesh.positions = positions.iter().map(|p| p.map(|v| v as f32)).collect();
+    mesh.normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
+    let mut faces: Vec<Vec<u32>> = patches.quads.iter().map(|q| q.to_vec()).collect();
+    faces.extend(paired.faces);
+    Hull { positions, faces, report }
+}
+
+/// How closed and how true a hull is.
+#[derive(Debug, Default)]
+pub struct HullMeasure {
+    pub quads: usize,
+    pub triangles: usize,
+    pub area: f64,
+    pub border_edges: usize,
+    pub overused_edges: usize,
+    /// Faces whose normal points into the shape.
+    pub flipped: usize,
+    /// The distance of a face's middle from the surface, in quad edge lengths: the bend a flat face cuts off.
+    pub worst_sag: f64,
+    pub mean_sag: f64,
+}
+
+pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
+    let mut m = HullMeasure::default();
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut sag_sum = 0.0;
+    for face in &hull.faces {
+        match face.len() {
+            4 => m.quads += 1,
+            3 => m.triangles += 1,
+            _ => {}
+        }
+        let c: Vec<V3> = face.iter().map(|&i| hull.positions[i as usize]).collect();
+        let mut normal = [0.0; 3];
+        for k in 1..c.len() - 1 {
+            let n = cross(sub(c[k], c[0]), sub(c[k + 1], c[0]));
+            for a in 0..3 {
+                normal[a] += n[a];
+            }
+        }
+        m.area += 0.5 * length(normal);
+        let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+        let sag = field.assembly_distance(centre).unwrap_or(0.0).abs() / edge;
+        m.worst_sag = m.worst_sag.max(sag);
+        sag_sum += sag;
+        let outward = gradient(&|p| field.assembly_distance(p), centre, edge * 1e-3);
+        if dot(normal, outward) < 0.0 {
+            m.flipped += 1;
+        }
+        for k in 0..face.len() {
+            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    m.mean_sag = sag_sum / hull.faces.len().max(1) as f64;
+    m.border_edges = edges.values().filter(|n| **n == 1).count();
+    m.overused_edges = edges.values().filter(|n| **n > 2).count();
+    m
+}
+
 /// What the patches cover and how well they sit on the surface.
 #[derive(Debug, Default)]
 pub struct Measure {
@@ -399,14 +679,25 @@ mod tests {
         let usable = primitives.iter().filter(|p| !p.complicated && matches!(p.mode, Mode::Add | Mode::Sub | Mode::Intersect)).count();
         let patches = patches(&field, &primitives, settings);
         let m = measure(&field, &patches);
+        let hull = close_gaps(&field, &primitives, &patches, settings);
+        let h = measure_hull(&field, &hull, settings.edge);
         let reference = crate::sdf_mesh::raw_mesh_from_file(&file, 220).map(|mesh| mesh.surface_area() as f64).unwrap_or(f64::NAN);
         eprintln!("{path}: {} primitives, {usable} covered", primitives.len());
         eprintln!("  {} quads, area {:.3} of the surface's {:.3} ({:.0}%)", m.quads, m.area, reference, 100.0 * m.area / reference);
         eprintln!("  corners off the surface: worst {:.2e}, mean {:.2e}", m.worst_off, m.mean_off);
         eprintln!("  border edges {}, edges used 3+ times {}", m.border_edges, m.overused_edges);
         eprintln!("  quad corners off 90 degrees: worst {:.1}, mean {:.1}", m.worst_corner, m.mean_corner);
+        let only_patches = Hull { positions: hull.positions.clone(), faces: hull.faces[..patches.quads.len()].to_vec(), report: Default::default() };
+        eprintln!("  of the patches' own quads, turned in: {}", measure_hull(&field, &only_patches, settings.edge).flipped);
+        eprintln!("  fill: {:?}", hull.report);
+        eprintln!("  hull: {} quads, {} triangles, area {:.3} ({:.0}%); border edges {}, edges used 3+ times {}, faces turned in {}", h.quads, h.triangles, h.area, 100.0 * h.area / reference, h.border_edges, h.overused_edges, h.flipped);
+        eprintln!("  face middles off the surface, in edge lengths: worst {:.3}, mean {:.4}", h.worst_sag, h.mean_sag);
         if let Ok(out) = std::env::var("NOISER_QUAD_OUT") {
-            to_poly(&patches).write_obj(std::path::Path::new(&out)).unwrap();
+            let mut poly = to_poly(&patches);
+            poly.positions = hull.positions.iter().map(|p| p.map(|v| v as f32)).collect();
+            poly.normals = vec![[0.0, 1.0, 0.0]; poly.positions.len()];
+            poly.faces = hull.faces.clone();
+            poly.write_obj(std::path::Path::new(&out)).unwrap();
         }
     }
 }
