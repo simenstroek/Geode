@@ -466,6 +466,21 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let poles = sphere_poles(shapes, settings.edge);
     let active: Vec<usize> = (0..shapes.len()).filter(|&i| !shapes[i].complicated && matches!(shapes[i].mode, Mode::Add | Mode::Sub | Mode::Intersect)).collect();
     let own = |shape: usize, p: V3| field.node_distance(&shapes[shape].path, p);
+    // Trim every grid along the curve where its shape's surface meets the others', instead of dropping the cells near it.
+    let clip = std::env::var_os("NOISER_QUAD_CLIP").is_some() && active.iter().all(|&i| shapes[i].mode != Mode::Intersect);
+    // How far a point of shape `index`'s surface is on the visible side: above zero where it is not buried in another
+    // shape (an added shape is seen outside the others, a subtracted one inside the material), zero on the curve.
+    let margin = |index: usize, p: V3| -> f64 {
+        let mine = &shapes[index];
+        let others = || active.iter().copied().filter(|&j| shapes[j].path != mine.path);
+        if mine.mode == Mode::Sub {
+            let inside_material = others().filter(|&j| shapes[j].mode == Mode::Add).filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min);
+            let outside_carvers = others().filter(|&j| shapes[j].mode == Mode::Sub).filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min);
+            (-inside_material).min(outside_carvers)
+        } else {
+            others().filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min)
+        }
+    };
     let mut candidates: Vec<(usize, Vec<V3>)> = Vec::new();
     for &index in &active {
         let shape = &shapes[index];
@@ -481,6 +496,80 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                 eprintln!("    point {k}: {:.3?} -> {:.3?}, own before {:?}", local[k], on_shape[k], own(index, local[k]));
             }
             eprintln!("    segments: {:?}", shape.segments.iter().map(|s| s.map(|r| r.map(|v| (v * 1000.0).round() / 1000.0))).collect::<Vec<_>>());
+        }
+        if clip {
+            let n = on_shape.len();
+            let valid: Vec<bool> = on_shape.iter().map(|p| total(*p).is_some_and(|d| d.abs() <= tolerance_at(*p))).collect();
+            let m: Vec<f64> = on_shape.iter().map(|p| margin(index, *p)).collect();
+            let mut inside: Vec<bool> = (0..n).map(|c| valid[c] && m[c] >= 0.0).collect();
+            // Where the edge from the visible corner `u` to the buried corner `w` meets the curve: how far along, and where.
+            let crossing = |u: usize, w: usize| -> (f64, V3) {
+                let at = |t: f64| project(&|q| own(index, q), [0, 1, 2].map(|a| on_shape[u][a] + t * (on_shape[w][a] - on_shape[u][a])), step);
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..16 {
+                    let mid = 0.5 * (lo + hi);
+                    if margin(index, at(mid)) >= 0.0 { lo = mid } else { hi = mid }
+                }
+                (lo, at(lo))
+            };
+            let mut edges: HashMap<(usize, usize), (f64, V3)> = HashMap::new();
+            for face in &faces {
+                for k in 0..face.len() {
+                    let (a, b) = (face[k] as usize, face[(k + 1) % face.len()] as usize);
+                    if inside[a] != inside[b] {
+                        let (u, w) = if inside[a] { (a, b) } else { (b, a) };
+                        if valid[w] {
+                            edges.entry((u, w)).or_insert_with(|| crossing(u, w));
+                        }
+                    }
+                }
+            }
+            // A crossing close to a corner moves that corner onto the curve instead of cutting a sliver.
+            let mut pos = on_shape.clone();
+            let mut on_curve: std::collections::HashSet<usize> = Default::default();
+            let mut best: HashMap<usize, (f64, V3, bool)> = HashMap::new();
+            for (&(u, w), &(t, q)) in &edges {
+                for (corner, distance, pulled) in [(u, t, false), (w, 1.0 - t, true)] {
+                    if distance < 0.2 && best.get(&corner).is_none_or(|b| distance < b.0) {
+                        best.insert(corner, (distance, q, pulled));
+                    }
+                }
+            }
+            for (corner, (_, q, pulled)) in best {
+                pos[corner] = q;
+                on_curve.insert(corner);
+                if pulled {
+                    inside[corner] = true;
+                }
+            }
+            for face in faces {
+                let mut polygon: Vec<V3> = Vec::new();
+                let mut whole = true;
+                for k in 0..face.len() {
+                    let (a, b) = (face[k] as usize, face[(k + 1) % face.len()] as usize);
+                    if inside[a] {
+                        polygon.push(pos[a]);
+                    }
+                    if inside[a] != inside[b] {
+                        let (u, w) = if inside[a] { (a, b) } else { (b, a) };
+                        if on_curve.contains(&u) {
+                            continue;
+                        }
+                        match edges.get(&(u, w)) {
+                            Some(&(_, q)) => polygon.push(q),
+                            None => {
+                                whole = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                polygon.dedup_by(|x, y| length(sub(*x, *y)) < 1e-9);
+                if whole && polygon.len() >= 3 && polygon.first().zip(polygon.last()).is_none_or(|(x, y)| length(sub(*x, *y)) > 1e-9) {
+                    candidates.push((index, polygon));
+                }
+            }
+            continue;
         }
         // A corner is kept when it is on the whole's surface and this shape's own surface is the closest to it there.
         let keep: Vec<bool> = on_shape
@@ -601,6 +690,10 @@ pub struct FillReport {
     /// Faces turned round to agree with their neighbours, and thin triangles collapsed.
     pub turned: usize,
     pub collapsed: usize,
+}
+
+fn centroid3(a: V3, b: V3, c: V3) -> V3 {
+    [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)
 }
 
 /// Directed edges the patches use only in one direction, chained into loops. Each loop runs with its quads on the left,
@@ -1660,6 +1753,22 @@ fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(
 }
 
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
+    // Grids trimmed along the curves where the shapes meet: both sides of a seam lie on the same curve, so what is left is
+    // to merge the corners that meet along it.
+    let trimmed;
+    let patches = if std::env::var_os("NOISER_QUAD_CLIP").is_some() {
+        let total = |p: V3| field.assembly_distance(p);
+        let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
+        let reach: f64 = std::env::var("NOISER_SEAM_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
+        let snap: f64 = std::env::var("NOISER_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
+        let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach * settings.edge, snap * settings.edge);
+        eprintln!("  seams: {joined} corners merged or inserted");
+        welded.owner = vec![0; welded.faces.len()];
+        trimmed = welded;
+        &trimmed
+    } else {
+        patches
+    };
     if std::env::var("NOISER_QUAD_FILL").is_ok_and(|m| m == "weld") {
         let total = |p: V3| field.assembly_distance(p);
         let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
@@ -1977,9 +2086,9 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
             ring.iter().all(|&i| length(sub(positions[i as usize], c)) <= 2.0 * settings.edge)
         };
         let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
-        if !small_hole || ring.len() > 700 {
+        if ring.len() > 700 {
             if debug {
-                eprintln!("  not filled: {} loops, polygon {} points, {}", members.len(), ring.len(), if small_hole { "too big" } else { "a lone loop that is not small" });
+                eprintln!("  not filled: {} loops, polygon {} points, too big", members.len(), ring.len());
             }
             return None;
         }
@@ -1991,6 +2100,15 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         if area > allowed || longest > 6.0 * settings.edge {
             if debug {
                 eprintln!("  not filled: {} loops, polygon {} points, fill area {area:.3} against {allowed:.3}, longest edge {longest:.3}", members.len(), ring.len());
+            }
+            return None;
+        }
+        // A hole through the shape is not a gap: the surface is not under the middle of the fill.
+        let off: f64 = triangles.iter().map(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).map_or(0.0, f64::abs)).sum::<f64>() / triangles.len().max(1) as f64;
+        // A big lone loop is a hole of the surface only when the fill lies on it.
+        if off > if small_hole { 0.6 } else { 0.25 } * settings.edge {
+            if debug {
+                eprintln!("  not filled: {} loops, polygon {} points, a hole (the surface is {off:.3} from the fill)", members.len(), ring.len());
             }
             return None;
         }
