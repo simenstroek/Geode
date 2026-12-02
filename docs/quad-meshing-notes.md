@@ -239,6 +239,28 @@ Where it stands: with the defaults Vase02 has the handle and a web; with edge st
 open bands. What is missing is a way to cover the fillets and bands that those options leave open with quads that follow the
 rings of the neck: a bridge that checks the strip lies on the surface, between the funnel's lower ring and the neck.
 
+### Automatic choice (`NOISER_QUAD_AUTO=1`), 2026-12-02
+
+The neck bands are closed by the paving rows and zipping (`NOISER_QUAD_FILL=pave`) on top of the trimmed grids and the
+options for the handle; the band between the funnel's lower ring and the neck, 0.24 tall (8 rows at edge 0.03), comes out as
+rings of quads that follow the neck. Paving is worse than the usual fill on Rook and Mug at 0.15 (12 and 6 open edges), so
+`NOISER_QUAD_AUTO=1` runs both and keeps the one with the lower defect count (`defects`: twice the open edges, five times the
+edges used three times, twice the edges run the same way twice and the faces hidden, once the faces turned in, half the thin
+triangles). It also turns on the trimmed grids, the edge stretch limit 3 and the fill ring cap 200, and closes what is still
+open, not too big and lying on the surface (up to 80 corners) at the end.
+
+| File | Edge | Quads | Triangles | Open | Used 3+ times | Chosen |
+|---|---|---|---|---|---|---|
+| Rook | 0.15 / 0.075 | 1144 / 4817 | 157 / 221 | 0 / 44 | 0 / 2 | usual / usual |
+| Mug | 0.15 / 0.075 | 996 / 4046 | 88 / 148 | 0 / 0 | 0 / 0 | usual / paving |
+| Pawn | 0.15 / 0.075 | 528 / 2236 | 94 / 207 | 0 / 0 | 0 / 0 | either / either |
+| Vase | 0.15 / 0.075 | 1229 / 5157 | 116 / 246 | 0 / 0 | 0 / 0 | either / either |
+| Vase02 | 0.06 / 0.03 | 1431 / 5560 | 281 / 293 | 44 / 165 | 42 / 38 | usual / paving |
+
+Vase02 at 0.03: the vase is one continuous surface (funnel, neck, body, the windows, the handle with its arch). What is left is
+the two ends of the handle (about 165 open edges, ragged fins) and about 38 edges used three times around the tops of the
+lower window pockets.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried

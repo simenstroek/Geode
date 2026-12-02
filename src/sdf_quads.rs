@@ -468,7 +468,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let active: Vec<usize> = (0..shapes.len()).filter(|&i| !shapes[i].complicated && matches!(shapes[i].mode, Mode::Add | Mode::Sub | Mode::Intersect)).collect();
     let own = |shape: usize, p: V3| field.node_distance(&shapes[shape].path, p);
     // Trim every grid along the curve where its shape's surface meets the others', instead of dropping the cells near it.
-    let clip = std::env::var_os("NOISER_QUAD_CLIP").is_some() && active.iter().all(|&i| shapes[i].mode != Mode::Intersect);
+    let clip = clip_on() && active.iter().all(|&i| shapes[i].mode != Mode::Intersect);
     // How far a point of shape `index`'s surface is on the visible side: above zero where it is not buried in another
     // shape (an added shape is seen outside the others, a subtracted one inside the material), zero on the curve.
     let margin = |index: usize, p: V3| -> f64 {
@@ -660,7 +660,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
         eprintln!("  {} of {} corners could not be moved onto the surface nearby; first {:.3?}", where_.len(), stuck.len(), where_.iter().take(4).collect::<Vec<_>>());
     }
     // A face the move onto the surface folds or crushes is dropped, and the fill takes its place.
-    let edge_stretch: f64 = std::env::var("NOISER_EDGE_STRETCH").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
+    let edge_stretch: f64 = std::env::var("NOISER_EDGE_STRETCH").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 3.0 } else { 1e9 });
     let mut kept = Vec::new();
     for (mut face, owner) in std::mem::take(&mut pool.faces).into_iter().zip(std::mem::take(&mut pool.owner)) {
         if face.iter().any(|&i| stuck[i as usize]) {
@@ -1934,6 +1934,12 @@ fn strip_between(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &
 /// Closes every border loop of at most `most` corners: triangulated by least area facing out and paired into quads. No
 /// corner is added or moved.
 fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, most: usize) -> usize {
+    fill_loops_on_surface(positions, faces, total, step, most, f64::INFINITY)
+}
+
+/// `fill_small_loops`, refusing a loop whose fill does not lie within `off` of the surface (a hole through the shape, or a
+/// flat patch over a curve).
+fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, most: usize, off: f64) -> usize {
     let outward: Vec<V3> = positions
         .iter()
         .map(|p| {
@@ -1961,6 +1967,9 @@ fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(
         if doubled {
             continue;
         }
+        if off.is_finite() && filler.iter().any(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).is_none_or(|d| d.abs() > off)) {
+            continue;
+        }
         if std::env::var_os("NOISER_QUAD_LOOPS").is_some() {
             eprintln!("  small loop {:?} -> triangles {:?}", l, filler);
         }
@@ -1972,11 +1981,44 @@ fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(
     loops
 }
 
+/// `NOISER_QUAD_AUTO=1`: trimmed grids, and of the two ways to close what is left (the usual fill, or paving rows and zipping)
+/// the one that leaves fewer defects on this file.
+fn auto() -> bool {
+    std::env::var_os("NOISER_QUAD_AUTO").is_some()
+}
+
+fn clip_on() -> bool {
+    auto() || std::env::var_os("NOISER_QUAD_CLIP").is_some()
+}
+
+/// How much is wrong with a hull: open edges, edges used three times or run the same way twice, faces turned in or hidden, thin
+/// triangles. Lower is better.
+fn defects(m: &HullMeasure) -> f64 {
+    2.0 * m.border_edges as f64 + 5.0 * m.overused_edges as f64 + 2.0 * m.inconsistent_edges as f64 + m.flipped as f64 + 2.0 * m.hidden as f64 + 0.5 * m.thin as f64
+}
+
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
+    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
+    if auto() && mode.is_empty() {
+        let usual = close_gaps_as(field, shapes, patches, settings, "");
+        let paved = close_gaps_as(field, shapes, patches, settings, "pave");
+        let (a, b) = (defects(&measure_hull(field, &usual, settings.edge)), defects(&measure_hull(field, &paved, settings.edge)));
+        eprintln!("  defects: usual fill {a:.0}, paving {b:.0}");
+        let mut best = if b < a { paved } else { usual };
+        // What is still open and not too big is closed as it is: a flat fill that lies on the surface.
+        let total = |p: V3| field.assembly_distance(p);
+        let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80, 0.5 * settings.edge);
+        eprintln!("  {closed} more loops closed as they are");
+        return best;
+    }
+    close_gaps_as(field, shapes, patches, settings, &mode)
+}
+
+fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings, mode: &str) -> Hull {
     // Grids trimmed along the curves where the shapes meet: both sides of a seam lie on the same curve, so what is left is
     // to merge the corners that meet along it.
     let trimmed;
-    let patches = if std::env::var_os("NOISER_QUAD_CLIP").is_some() {
+    let patches = if clip_on() {
         let total = |p: V3| field.assembly_distance(p);
         let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
         let reach: f64 = std::env::var("NOISER_SEAM_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
@@ -2015,7 +2057,7 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
     } else {
         patches
     };
-    if std::env::var("NOISER_QUAD_FILL").is_ok_and(|m| m == "weld") {
+    if mode == "weld" {
         let total = |p: V3| field.assembly_distance(p);
         let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
         let blend = shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
@@ -2048,7 +2090,6 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         welded.owner = vec![0; welded.faces.len()];
         return close_gaps_with(field, shapes, &welded, settings, "");
     }
-    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
     if mode == "pave" {
         // Rows grown from both sides of a gap until they are one row apart, zipped, and the usual fill for what is left.
         let total = |p: V3| field.assembly_distance(p);
@@ -2131,7 +2172,7 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let next = Patches { owner: vec![0; zipped.faces.len()], positions: zipped.positions, faces: zipped.faces };
         return close_gaps_with(field, shapes, &next, settings, "");
     }
-    close_gaps_with(field, shapes, patches, settings, &mode)
+    close_gaps_with(field, shapes, patches, settings, mode)
 }
 
 fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings, mode: &str) -> Hull {
@@ -2320,7 +2361,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     // The triangles that fill the gap bounded by `members`, with the share of them that are thin; None when the fill would
     // be wrong (too big a polygon, too much area for a gap that is about a quad wide, or an edge that crosses the shape).
     let fill_inward: f64 = std::env::var("NOISER_FILL_INWARD").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
-    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
+    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 200 } else { 700 });
     let fill_worst: f64 = std::env::var("NOISER_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let try_fill = |positions: &[V3], members: &[usize]| -> Option<(Vec<[u32; 3]>, f64)> {
         let mut sorted = members.to_vec();
