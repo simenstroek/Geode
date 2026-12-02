@@ -57,11 +57,15 @@ the pockets straddle the seam between the body's rings and the funnel: each pock
 stretch of one long seam loop (80 to 113 points), not a loop of its own. Closing that needs a strip between a closed loop
 and a chain of another, i.e. a zipper that works on facing edges rather than whole loops.
 
-## Ideas not yet tried
+## Tried: advancing-front zipper (`NOISER_QUAD_FILL=zipper`, `zip_gaps`)
 
-- **Advancing-front zipper on a set of directed border edges.** Repeatedly take two facing border edges and add a quad (or an
-  edge and a nearby corner and add a triangle), replacing the two edges by the two new ones; loops merge and split as they
-  go; what is left are small holes. This is the structure the pairs-of-loops code is missing.
+Works on the set of directed border edges: two facing edges get a quad, an edge facing only a corner gets a triangle, the
+two new edges seal against border edges or become the border. It gives clean topology (few triangles, none thin,
+consistent orientation) but stops early: Rook 169, Mug 54, Vase 72 and Vase02 about 800 border edges stay open, because it
+only zips edges that face each other within reach and the leftovers need the least-area fill. Not the default. Combining it
+(zip first, then least-area fill of what is left, then the thin-triangle passes) is the obvious next experiment.
+
+## Ideas not yet tried
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
   pentagons) instead of filling a strip between them.

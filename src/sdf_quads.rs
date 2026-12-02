@@ -1163,6 +1163,209 @@ fn fill_from_surface(positions: &mut Vec<V3>, covered: &mut Vec<Vec<u32>>, total
     crate::polymesh::PolyMesh::from_triangles(&mesh).faces
 }
 
+/// Closes the gaps along the border of `covered` by advancing the border: two border edges that face each other across
+/// the gap get a quad between them, and an edge facing only a corner gets a triangle; the two new edges either seal
+/// against border edges that are already there or become the new border. Returns the faces it added. What cannot be
+/// closed this way (nothing faces anything within `reach`) is left open.
+fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option<f64>, step: f64, reach: f64) -> Vec<Vec<u32>> {
+    // The border, with the gap on the left of each directed edge.
+    let mut border: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for l in border_loops(covered) {
+        for k in 0..l.len() {
+            border.insert((l[(k + 1) % l.len()], l[k]));
+        }
+    }
+    let mut uses: HashMap<(u32, u32), usize> = HashMap::new();
+    for face in covered {
+        for k in 0..face.len() {
+            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let outward = |p: V3| {
+        let g = gradient(total, p, step);
+        g.map(|v| v / length(g).max(1e-30))
+    };
+    let mid = |a: u32, b: u32| [0, 1, 2].map(|i| 0.5 * (positions[a as usize][i] + positions[b as usize][i]));
+    let side_of = |a: u32, b: u32| {
+        let t = sub(positions[b as usize], positions[a as usize]);
+        let s = cross(outward(mid(a, b)), t);
+        s.map(|v| v / length(s).max(1e-30))
+    };
+    let mut added: Vec<Vec<u32>> = Vec::new();
+    // The faces there are by place, so a new face is not put over one: the middle of a face over another is no gap.
+    let mut under: HashMap<[i64; 3], Vec<(V3, V3, V3)>> = HashMap::new();
+    let mut index_face = |under: &mut HashMap<[i64; 3], Vec<(V3, V3, V3)>>, face: &[u32]| {
+        for k in 1..face.len() - 1 {
+            let (a, b, c) = (positions[face[0] as usize], positions[face[k] as usize], positions[face[k + 1] as usize]);
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for p in [a, b, c] {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            let (k0, k1) = (lo.map(|v| (v / reach).floor() as i64), hi.map(|v| (v / reach).floor() as i64));
+            for x in k0[0]..=k1[0] {
+                for y in k0[1]..=k1[1] {
+                    for z in k0[2]..=k1[2] {
+                        under.entry([x, y, z]).or_default().push((a, b, c));
+                    }
+                }
+            }
+        }
+    };
+    for face in covered {
+        index_face(&mut under, face);
+    }
+    let mut seal_or_add = |border: &mut std::collections::HashSet<(u32, u32)>, x: u32, y: u32| {
+        if !border.remove(&(x, y)) {
+            border.insert((y, x));
+        }
+    };
+    let acceptable = |face: &[u32], uses: &HashMap<(u32, u32), usize>, under: &HashMap<[i64; 3], Vec<(V3, V3, V3)>>| -> bool {
+        let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
+        let n = newell(&c);
+        let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+        if dot(n, outward(centre)) <= 0.0 {
+            return false;
+        }
+        // A face that bridges two places that are not one gap cuts through the shape or floats off it.
+        if total(centre).is_none_or(|d| d.abs() > 0.3 * reach) {
+            return false;
+        }
+        let key = centre.map(|v| (v / reach).floor() as i64);
+        if under.get(&key).is_some_and(|list| list.iter().any(|(a, b, c)| point_triangle_distance(centre, *a, *b, *c) < 0.12 * reach)) {
+            return false;
+        }
+        let longest = (0..c.len()).map(|k| length(sub(c[(k + 1) % c.len()], c[k]))).fold(0.0, f64::max);
+        let shortest = (0..c.len()).map(|k| length(sub(c[(k + 1) % c.len()], c[k]))).fold(f64::MAX, f64::min);
+        if longest > 3.0 * reach || shortest < 1e-9 || longest > 6.0 * shortest + 0.5 * reach {
+            return false;
+        }
+        (0..face.len()).all(|k| {
+            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+            uses.get(&(a.min(b), a.max(b))).copied().unwrap_or(0) < 2
+        })
+    };
+    for pass in 0..1500 {
+        let edges: Vec<(u32, u32)> = border.iter().copied().collect();
+        if edges.is_empty() {
+            break;
+        }
+        // Spatial hash of the edges by their middle.
+        let mut hash: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (n, &(a, b)) in edges.iter().enumerate() {
+            hash.entry(mid(a, b).map(|v| (v / reach).floor() as i64)).or_default().push(n);
+        }
+        let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
+        for (n, &(a, b)) in edges.iter().enumerate() {
+            let (m, s) = (mid(a, b), side_of(a, b));
+            let key = m.map(|v| (v / reach).floor() as i64);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(list) = hash.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) else { continue };
+                        for &o in list {
+                            let (c, d) = edges[o];
+                            if o <= n || c == a || c == b || d == a || d == b {
+                                continue;
+                            }
+                            let m2 = mid(c, d);
+                            let gap = length(sub(m2, m));
+                            if gap > reach || dot(sub(m2, m), s) <= 0.0 || dot(sub(m, m2), side_of(c, d)) <= 0.0 {
+                                continue;
+                            }
+                            // The edges run opposite ways, so b is near c and a is near d.
+                            let straight = length(sub(positions[b as usize], positions[c as usize])) + length(sub(positions[a as usize], positions[d as usize]));
+                            let crossed = length(sub(positions[a as usize], positions[c as usize])) + length(sub(positions[b as usize], positions[d as usize]));
+                            if straight < crossed {
+                                candidates.push((straight, n, o));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut used = vec![false; edges.len()];
+        let mut done = 0;
+        for (_, n, o) in candidates {
+            if used[n] || used[o] {
+                continue;
+            }
+            let ((a, b), (c, d)) = (edges[n], edges[o]);
+            if !border.contains(&(a, b)) || !border.contains(&(c, d)) {
+                continue;
+            }
+            let face = vec![a, b, c, d];
+            if !acceptable(&face, &uses, &under) {
+                continue;
+            }
+            used[n] = true;
+            used[o] = true;
+            border.remove(&(a, b));
+            border.remove(&(c, d));
+            seal_or_add(&mut border, b, c);
+            seal_or_add(&mut border, d, a);
+            for k in 0..4 {
+                let (x, y) = (face[k], face[(k + 1) % 4]);
+                *uses.entry((x.min(y), x.max(y))).or_default() += 1;
+            }
+            index_face(&mut under, &face);
+            added.push(face);
+            done += 1;
+        }
+        if done == 0 {
+            // Triangles: an edge and a corner of an edge that faces it.
+            let mut tri: Vec<(f64, u32, u32, u32)> = Vec::new();
+            for &(a, b) in &edges {
+                let (m, s) = (mid(a, b), side_of(a, b));
+                for &(c, d) in &edges {
+                    for corner in [c, d] {
+                        if corner == a || corner == b {
+                            continue;
+                        }
+                        let q = positions[corner as usize];
+                        let gap = length(sub(q, m));
+                        if gap <= reach && dot(sub(q, m), s) > 0.0 {
+                            tri.push((gap, a, b, corner));
+                        }
+                    }
+                }
+            }
+            tri.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (_, a, b, c) in tri {
+                if !border.contains(&(a, b)) {
+                    continue;
+                }
+                let face = vec![a, b, c];
+                if !acceptable(&face, &uses, &under) {
+                    continue;
+                }
+                border.remove(&(a, b));
+                seal_or_add(&mut border, b, c);
+                seal_or_add(&mut border, c, a);
+                for k in 0..3 {
+                    let (x, y) = (face[k], face[(k + 1) % 3]);
+                    *uses.entry((x.min(y), x.max(y))).or_default() += 1;
+                }
+                index_face(&mut under, &face);
+                added.push(face);
+                done += 1;
+                break;
+            }
+        }
+        if done == 0 {
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  zipper stopped after {pass} passes with {} border edges left", border.len());
+            }
+            break;
+        }
+    }
+    added
+}
+
 /// Fills the gaps the patches leave: each gap's border becomes one polygon, is triangulated, refined to the quad size,
 /// moved onto the surface and relaxed, and its triangles are paired into quads where they form good ones.
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
@@ -1196,7 +1399,28 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         consumed[j] = true;
         report.strips += 1;
     }
-    if std::env::var("NOISER_QUAD_FILL").is_ok_and(|v| v == "surface") {
+    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
+    if mode == "zipper" {
+        let outward_at = |c: &[V3]| gradient(&total, [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64), step);
+        let mut faces: Vec<Vec<u32>> = patches.faces.clone();
+        for mut face in strip_faces {
+            let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
+            if dot(newell(&c), outward_at(&c)) < 0.0 {
+                face.reverse();
+            }
+            faces.push(face);
+        }
+        let zip_reach = 2.5 * settings.edge + 0.5 * shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
+        let added = zip_gaps(&positions, &faces, &total, step, zip_reach);
+        report.filler_triangles = added.len();
+        report.filled = 1;
+        faces.extend(added);
+        report.turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));
+        unfold(&mut positions, &faces, &total, step, 30);
+        report.collapsed = collapse_thin(&mut positions, &mut faces, &total, step);
+        return Hull { positions, faces, report };
+    }
+    if mode == "surface" {
         // What the ring strips left open is filled from a surface nets mesh of the whole.
         let outward_at = |c: &[V3]| gradient(&total, [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64), step);
         let mut covered: Vec<Vec<u32>> = patches.faces.clone();
