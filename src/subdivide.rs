@@ -169,7 +169,7 @@ fn smooth_level(mesh: &RawMesh) -> RawMesh {
 
 /// `mesh` with every edge longer than `longest` split at its midpoint, the triangles around split edges cut to match;
 /// `None` when no edge is too long.
-fn split_long_edges(mesh: &RawMesh, longest: f32) -> Option<RawMesh> {
+pub(crate) fn split_long_edges(mesh: &RawMesh, longest: f32) -> Option<RawMesh> {
     let mut splits: HashMap<(u32, u32), u32> = HashMap::new();
     let mut out = RawMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), triangles: Vec::with_capacity(mesh.triangles.len() + mesh.triangles.len() / 2) };
     let mut split = |out: &mut RawMesh, a: u32, b: u32| -> Option<u32> {

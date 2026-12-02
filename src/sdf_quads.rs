@@ -381,6 +381,19 @@ fn root(group: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// The triangles whose normal points into the shape, for finding where a fill goes wrong.
+fn count_inward(field: &LayerField, positions: &[V3], triangles: &[[u32; 3]], step: f64) -> usize {
+    triangles
+        .iter()
+        .filter(|t| {
+            let c = t.map(|i| positions[i as usize]);
+            let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+            let centre = [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0);
+            dot(normal, gradient(&|p| field.assembly_distance(p), centre, step)) < 0.0
+        })
+        .count()
+}
+
 /// Fills the gaps the patches leave: each gap's border becomes one polygon, is triangulated, refined to the quad size,
 /// moved onto the surface and relaxed, and its triangles are paired into quads where they form good ones.
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
@@ -439,6 +452,10 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         filler.extend(triangulate(&positions, &outward, &ring));
     }
     report.filler_triangles = filler.len();
+    let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
+    if debug {
+        eprintln!("  after the triangulation: {} of {} filler triangles face in", count_inward(field, &positions, &filler, step), filler.len());
+    }
     // Refine the filler to the quad size, onto the surface, and relax the new corners along it.
     let normal_at = |p: V3| {
         let g = gradient(&total, p, step);
@@ -447,13 +464,31 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
     };
     let old = positions.len();
     let mut mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: positions.iter().map(|p| normal_at(*p)).collect(), triangles: filler };
-    let params = crate::subdivide::SubdivideParams { method: crate::subdivide::SubdivideMethod::EdgeLength, edge_length: (1.5 * settings.edge) as f32, max_triangles: 8_000_000, ..Default::default() };
-    if let Ok(refined) = crate::subdivide::subdivide(&mesh, &params) {
-        mesh = refined;
+    // Split the long edges one pass at a time, moving each new corner onto the surface before the next pass measures.
+    for _ in 0..12 {
+        let before = mesh.positions.len();
+        let Some(next) = crate::subdivide::split_long_edges(&mesh, (1.5 * settings.edge) as f32) else { break };
+        mesh = next;
+        for i in before..mesh.positions.len() {
+            let on_surface = project(&total, mesh.positions[i].map(|v| v as f64), step);
+            mesh.positions[i] = on_surface.map(|v| v as f32);
+            positions.push(on_surface);
+        }
     }
-    positions.extend(mesh.positions[old..].iter().map(|p| p.map(|v| v as f64)));
-    for p in &mut positions[old..] {
-        *p = project(&total, *p, step);
+    if debug {
+        eprintln!("  after the refining: {} of {}", count_inward(field, &positions, &mesh.triangles, step), mesh.triangles.len());
+    }
+    if debug {
+        let mut rows: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+        for t in &mesh.triangles {
+            let c = t.map(|i| positions[i as usize]);
+            let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+            let centre = [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0);
+            if dot(normal, gradient(&|p| field.assembly_distance(p), centre, step)) < 0.0 {
+                *rows.entry((centre[1] * 5.0).round() as i64).or_default() += 1;
+            }
+        }
+        eprintln!("  inward triangles by height (x5): {rows:?}");
     }
     let mut around: Vec<Vec<u32>> = vec![Vec::new(); positions.len()];
     for t in &mesh.triangles {
@@ -474,6 +509,9 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             positions[i] = p;
         }
     }
+    if debug {
+        eprintln!("  after the relaxing: {} of {}", count_inward(field, &positions, &mesh.triangles, step), mesh.triangles.len());
+    }
     mesh.positions = positions.iter().map(|p| p.map(|v| v as f32)).collect();
     mesh.normals = vec![[0.0, 0.0, 1.0]; positions.len()];
     let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
@@ -490,6 +528,8 @@ pub struct HullMeasure {
     pub area: f64,
     pub border_edges: usize,
     pub overused_edges: usize,
+    /// Edges two faces both run the same way along: the faces disagree about which side is outside.
+    pub inconsistent_edges: usize,
     /// Faces whose normal points into the shape.
     pub flipped: usize,
     /// The distance of a face's middle from the surface, in quad edge lengths: the bend a flat face cuts off.
@@ -500,6 +540,7 @@ pub struct HullMeasure {
 pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
     let mut m = HullMeasure::default();
     let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut directed: HashMap<(u32, u32), u32> = HashMap::new();
     let mut sag_sum = 0.0;
     for face in &hull.faces {
         match face.len() {
@@ -527,8 +568,10 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         for k in 0..face.len() {
             let (a, b) = (face[k], face[(k + 1) % face.len()]);
             *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            *directed.entry((a, b)).or_default() += 1;
         }
     }
+    m.inconsistent_edges = directed.values().filter(|n| **n > 1).count();
     m.mean_sag = sag_sum / hull.faces.len().max(1) as f64;
     m.border_edges = edges.values().filter(|n| **n == 1).count();
     m.overused_edges = edges.values().filter(|n| **n > 2).count();
@@ -690,7 +733,7 @@ mod tests {
         let only_patches = Hull { positions: hull.positions.clone(), faces: hull.faces[..patches.quads.len()].to_vec(), report: Default::default() };
         eprintln!("  of the patches' own quads, turned in: {}", measure_hull(&field, &only_patches, settings.edge).flipped);
         eprintln!("  fill: {:?}", hull.report);
-        eprintln!("  hull: {} quads, {} triangles, area {:.3} ({:.0}%); border edges {}, edges used 3+ times {}, faces turned in {}", h.quads, h.triangles, h.area, 100.0 * h.area / reference, h.border_edges, h.overused_edges, h.flipped);
+        eprintln!("  hull: {} quads, {} triangles, area {:.3} ({:.0}%); border edges {}, edges used 3+ times {}, faces turned in {}, edges run the same way twice {}", h.quads, h.triangles, h.area, 100.0 * h.area / reference, h.border_edges, h.overused_edges, h.flipped, h.inconsistent_edges);
         eprintln!("  face middles off the surface, in edge lengths: worst {:.3}, mean {:.4}", h.worst_sag, h.mean_sag);
         if let Ok(out) = std::env::var("NOISER_QUAD_OUT") {
             let mut poly = to_poly(&patches);
