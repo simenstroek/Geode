@@ -340,7 +340,9 @@ impl MeshWorkspace {
         let building = self.field_view && self.ray.as_ref().is_some_and(|w| w.outstanding > 0) && self.ray_sent.is_some_and(|(k, _, _)| k != self.ray_answered);
         let busy = self.job.is_some() || building;
         // In the middle of the bar, unless the status before it reaches past there.
-        let gap = ui.max_rect().center().x - 160.0 - ui.cursor().min.x;
+        // As wide as the bar allows (a long status line was cut off at 320 points), in the middle of it.
+        let width = (ui.max_rect().width() * 0.6).clamp(320.0, 900.0);
+        let gap = ui.max_rect().center().x - 0.5 * width - ui.cursor().min.x;
         if busy && gap > 0.0 {
             ui.add_space(gap);
         }
@@ -353,8 +355,8 @@ impl MeshWorkspace {
                 done = ((files as f32 + done) / job.total as f32).min(1.0);
                 text = format!("file {} of {}: {text}", (files + 1).min(job.total), job.total);
             }
-            let text: String = text.chars().take(60).collect();
-            ui.add(egui::ProgressBar::new(done).desired_width(320.0).animate(true).text(format!("{:.0}%  {text}", done * 100.0)));
+            let text: String = text.chars().take(((width - 70.0) / 6.5) as usize).collect();
+            ui.add(egui::ProgressBar::new(done).desired_width(width).animate(true).text(format!("{:.0}%  {text}", done * 100.0)));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         } else if building {
             ui.add(egui::Spinner::new());

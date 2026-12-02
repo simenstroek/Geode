@@ -2046,7 +2046,7 @@ fn bridge_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &d
 
 /// `loop_strip` for loops that run round together, the dynamic-programming bridge for the rest.
 fn strip_between(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn Fn(V3) -> Option<f64>, step: f64, edge: f64) -> Option<Vec<Vec<u32>>> {
-    loop_strip(positions, a_ids, b_ids, total, step, edge).or_else(|| if std::env::var_os("NOISER_QUAD_BRIDGE").is_some() { bridge_strip(positions, a_ids, b_ids, total, step, edge) } else { None })
+    loop_strip(positions, a_ids, b_ids, total, step, edge).or_else(|| if auto() || std::env::var_os("NOISER_QUAD_BRIDGE").is_some() { bridge_strip(positions, a_ids, b_ids, total, step, edge) } else { None })
 }
 
 /// Closes every border loop of at most `most` corners: triangulated by least area facing out and paired into quads. No
@@ -2229,6 +2229,7 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
         let total = |p: V3| field.assembly_distance(p);
         let step_out = 0.3 * settings.edge;
         let mut dropped = 0;
+        let mut flipped: std::collections::BTreeMap<i64, usize> = Default::default();
         for face in &hull.faces {
             for k in 1..face.len().saturating_sub(1) {
                 let mut t = [face[0], face[k], face[k + 1]];
@@ -2240,7 +2241,8 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
                 }
                 let middle = [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0);
                 // A triangle that floats in the air or hides in the material is a leftover of a fill across an opening, not surface.
-                if total(middle).is_none_or(|d| d.abs() > 0.6 * settings.edge) {
+                let longest = (0..3).map(|k| length(sub(c[(k + 1) % 3], c[k]))).fold(0.0, f64::max);
+                if longest > 3.0 * settings.edge && total(middle).is_none_or(|d| d.abs() > 0.6 * settings.edge) {
                     dropped += 1;
                     continue;
                 }
@@ -2249,13 +2251,20 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
                     (Some(o), Some(b)) => o < b,
                     _ => dot(normal, gradient(&total, middle, settings.edge * 1e-3)) < 0.0,
                 };
+                if std::env::var_os("NOISER_QUAD_BAND").is_some() && (middle[1] - 0.84).abs() < 0.03 {
+                    eprintln!("  band face at r {:.3} y {:.3}: total {:?}, out {:?} back {:?}, turned {inward}, edge {:.3}", (middle[0] * middle[0] + middle[2] * middle[2]).sqrt(), middle[1], total(middle), total(out), total(back), (0..3).map(|k| length(sub(c[(k + 1) % 3], c[k]))).fold(0.0, f64::max));
+                }
                 if inward {
                     t.swap(1, 2);
+                    *flipped.entry((middle[1] * 10.0).round() as i64).or_default() += 1;
                 }
                 mesh.triangles.push([base + t[0], base + t[1], base + t[2]]);
             }
         }
         log(&format!("  layer {n}: {} faces, {dropped} triangles floating off the surface left out", hull.faces.len()));
+        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+            eprintln!("  turned by the field, by height x10: {flipped:?}");
+        }
     }
     mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
     if mesh.triangles.is_empty() {
@@ -2290,7 +2299,7 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         // What is still open and not too big is closed as it is: a flat fill that lies on the surface.
         let total = |p: V3| field.assembly_distance(p);
         let leftover_off: f64 = std::env::var("NOISER_LEFTOVER_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.8);
-        let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80, leftover_off * settings.edge);
+        let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80usize.max((2.4 / settings.edge) as usize), leftover_off * settings.edge);
         eprintln!("  {closed} more loops closed as they are");
         return best;
     }
@@ -2306,13 +2315,19 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
         let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
         let reach: f64 = std::env::var("NOISER_SEAM_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
         let snap: f64 = std::env::var("NOISER_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
-        let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach * settings.edge, snap * settings.edge);
+        // A blend moves the surface off the crease by a fraction of its width, whatever the edge: at a short edge the corners of two
+        // patches can be further apart than a third of it, so the distances have a floor in the file's units.
+        let mut blends: Vec<f64> = shapes.iter().map(|s| s.blend).filter(|b| *b > 1e-6).collect();
+        blends.sort_by(f64::total_cmp);
+        let typical = blends.get(blends.len() / 2).copied().unwrap_or(0.0);
+        let floor: f64 = std::env::var("NOISER_SNAP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or((0.8 * typical).min(0.8 * settings.edge));
+        let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, (reach * settings.edge).max(1.5 * floor), (snap * settings.edge).max(floor));
         eprintln!("  seams: {joined} corners merged or inserted");
         if std::env::var_os("NOISER_STOP_AFTER_SEAMS").is_some() {
             return Hull { positions: welded.positions, faces: welded.faces, report: FillReport::default() };
         }
         // The little holes the cut corners leave are closed on their own, before the fill groups loops that face each other.
-        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
         let small = fill_small_loops(&welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, most);
         eprintln!("  {small} small loops closed");
         if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
@@ -2406,8 +2421,11 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
             let area: f64 = faces.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| positions[i as usize]).collect::<Vec<_>>()))).sum();
             eprintln!("  patches {} faces, with ring strips {} faces; area {area:.3}", patches.faces.len(), faces.len());
         }
-        let (narrow, reach) = (2.2 * settings.edge, 2.5 * settings.edge + 0.5 * blend);
-        for round in 0..20 {
+        let narrow_by: f64 = std::env::var("NOISER_NARROW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.2);
+        let (narrow, reach) = (narrow_by * settings.edge, 2.5 * settings.edge + 0.5 * blend);
+        // Rows grow one edge at a time, so a wide band takes more rounds at a short edge.
+        let rounds = 20usize.max((0.6 / settings.edge) as usize);
+        for round in 0..rounds {
             if stop() {
                 break;
             }
@@ -2440,7 +2458,7 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
                 eprintln!("  slit welding joined {joined} corners");
             }
         }
-        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
         let small = fill_small_loops(&positions, &mut faces, &total, step, most);
         if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
             eprintln!("  closed {small} small loops");
@@ -2647,7 +2665,8 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     // The triangles that fill the gap bounded by `members`, with the share of them that are thin; None when the fill would
     // be wrong (too big a polygon, too much area for a gap that is about a quad wide, or an edge that crosses the shape).
     let fill_inward: f64 = std::env::var("NOISER_FILL_INWARD").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
-    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 200 } else { 700 });
+    // A polygon of this many corners: a length (6) at small edge lengths, so the same bands are taken on at any edge.
+    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 200usize.max((6.0 / settings.edge) as usize) } else { 700 });
     let fill_worst: f64 = std::env::var("NOISER_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let try_fill = |positions: &[V3], members: &[usize]| -> Option<(Vec<[u32; 3]>, f64)> {
         let mut sorted = members.to_vec();
@@ -2845,10 +2864,13 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     // A strip that crosses an opening (a ring strip round the neck where the handle leaves it) has faces that float in the air:
     // they are not part of the surface and are left out.
     let strip_off: f64 = std::env::var("NOISER_STRIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 0.5 } else { 1e9 });
+    // (Only a long face: the faces of a strip across a wide flare are short and sag off the surface by more than an edge at
+    // a small edge length, while the ones that cross an opening are several edges long.)
     strip_faces.retain(|f| {
         let c: Vec<V3> = f.iter().map(|&i| positions[i as usize]).collect();
         let m = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
-        total(m).is_none_or(|d| d.abs() <= strip_off * settings.edge)
+        let longest = (0..c.len()).map(|k| length(sub(c[(k + 1) % c.len()], c[k]))).fold(0.0, f64::max);
+        longest <= 3.0 * settings.edge || total(m).is_some_and(|d| d.abs() <= strip_off * settings.edge)
     });
     for mut face in strip_faces {
         let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
