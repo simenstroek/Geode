@@ -2040,9 +2040,15 @@ fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dy
         let ring: std::collections::HashSet<(u32, u32)> = (0..l.len()).map(|k| (l[k].min(l[(k + 1) % l.len()]), l[k].max(l[(k + 1) % l.len()]))).collect();
         let doubled = filler.iter().flat_map(|t| (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))).any(|e| !ring.contains(&e) && existing.contains(&e));
         if doubled {
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && l.len() > most / 4 {
+                eprintln!("  loop of {} corners not closed: a chord is already an edge", l.len());
+            }
             continue;
         }
         if off.is_finite() && filler.iter().any(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).is_none_or(|d| d.abs() > off)) {
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  loop of {} corners not closed: the fill is off the surface", l.len());
+            }
             continue;
         }
         if std::env::var_os("NOISER_QUAD_LOOPS").is_some() {
@@ -2082,7 +2088,8 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let mut best = if b < a { paved } else { usual };
         // What is still open and not too big is closed as it is: a flat fill that lies on the surface.
         let total = |p: V3| field.assembly_distance(p);
-        let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80, 0.5 * settings.edge);
+        let leftover_off: f64 = std::env::var("NOISER_LEFTOVER_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.8);
+        let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80, leftover_off * settings.edge);
         eprintln!("  {closed} more loops closed as they are");
         return best;
     }

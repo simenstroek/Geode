@@ -282,6 +282,17 @@ too, which had 44 open). Vase02 at 0.03: 5475 quads, 337 triangles, 90 open edge
 with its opening clear. What is left: a narrow slit along each side of the tube where it meets the neck, the ragged ends of the
 handle, and the three-face edges at the tops of the lower window pockets.
 
+### The slits beside the tube (2026-12-02)
+
+After paving two border loops of 17 and 18 corners were left, one along each side of the tube where it meets the neck (a
+slit a few edges wide). The last-resort fill (loops up to 80 corners, `fill_loops_on_surface`) refused them because the fill
+lay more than half an edge off the surface: the slit is on the fillet from the wall to the tube, so a flat fill of it sits up to
+about 0.7 edge off. The limit is 0.8 edge now (`NOISER_LEFTOVER_OFF`). Vase02 at 0.03: open edges 90 to 55, area 97 to 99
+percent, and the wall around the tube is continuous; the other files are unchanged (0 open and 0 bad edges at both sizes).
+
+What is left on Vase02 at 0.03: the ragged ends of the handle (fins where it meets the neck at the top and the body at the
+bottom), 51 edges used three times around the tops of the lower window pockets, and 55 open edges, mostly at the handle's ends.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried
