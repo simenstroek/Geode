@@ -1368,7 +1368,220 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
 
 /// Fills the gaps the patches leave: each gap's border becomes one polygon, is triangulated, refined to the quad size,
 /// moved onto the surface and relaxed, and its triangles are paired into quads where they form good ones.
+/// One border edge of a mesh: its corners, the face that runs along it, and the way the unmeshed side lies.
+struct BorderEdge {
+    a: u32,
+    b: u32,
+    face: usize,
+    unmeshed: V3,
+}
+
+/// The directed edges only one face uses, and for each border corner the way the unmeshed side lies there.
+fn border_info(positions: &[V3], faces: &[Vec<u32>], total: &dyn Fn(V3) -> Option<f64>, step: f64) -> (Vec<BorderEdge>, Vec<(u32, V3)>) {
+    let mut runs: HashMap<(u32, u32), usize> = HashMap::new();
+    for (n, f) in faces.iter().enumerate() {
+        for k in 0..f.len() {
+            runs.insert((f[k], f[(k + 1) % f.len()]), n);
+        }
+    }
+    let mut border: Vec<((u32, u32), usize)> = runs.iter().filter(|((a, b), _)| !runs.contains_key(&(*b, *a))).map(|(k, n)| (*k, *n)).collect();
+    border.sort();
+    let mut corner: HashMap<u32, V3> = HashMap::new();
+    let edges: Vec<BorderEdge> = border
+        .into_iter()
+        .map(|((a, b), face)| {
+            let (pa, pb) = (positions[a as usize], positions[b as usize]);
+            let middle = [0, 1, 2].map(|i| 0.5 * (pa[i] + pb[i]));
+            let n = gradient(total, middle, step);
+            // The face is on the left of its edge seen from outside, so the unmeshed side is on the right.
+            let side = cross(sub(pb, pa), n);
+            let unmeshed = side.map(|v| v / length(side).max(1e-30));
+            for id in [a, b] {
+                let c = corner.entry(id).or_default();
+                for i in 0..3 {
+                    c[i] += unmeshed[i];
+                }
+            }
+            BorderEdge { a, b, face, unmeshed }
+        })
+        .collect();
+    let mut corners: Vec<(u32, V3)> = corner.into_iter().map(|(id, s)| (id, s.map(|v| v / length(s).max(1e-30)))).collect();
+    corners.sort_by_key(|c| c.0);
+    (edges, corners)
+}
+
+/// The border edge nearest `p` that is not at `skip`, within `limit`, as (edge, how far along it, the point, distance). With
+/// `facing` the edge must lie on the unmeshed side `side` of `p` and face back at it.
+fn nearest_border(positions: &[V3], edges: &[BorderEdge], total: &dyn Fn(V3) -> Option<f64>, step: f64, p: V3, skip: u32, side: V3, facing: bool, limit: f64) -> Option<(usize, f64, V3, f64)> {
+    let mut best: Option<(usize, f64, V3, f64)> = None;
+    for (j, e) in edges.iter().enumerate() {
+        if e.a == skip || e.b == skip {
+            continue;
+        }
+        let (a, b) = (positions[e.a as usize], positions[e.b as usize]);
+        let ab = sub(b, a);
+        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-30)).clamp(0.0, 1.0);
+        let q = [0, 1, 2].map(|i| a[i] + t * ab[i]);
+        let d = length(sub(q, p));
+        if d >= limit || best.is_some_and(|x| x.3 <= d) {
+            continue;
+        }
+        if facing {
+            if dot(sub(q, p), side) <= 0.0 || dot(sub(p, q), e.unmeshed) <= 0.0 {
+                continue;
+            }
+            // The same sheet of the surface: the way between them stays on it, and it faces about the same way.
+            let middle = [0, 1, 2].map(|i| 0.5 * (p[i] + q[i]));
+            if total(middle).is_none_or(|h| h.abs() > 0.8 * d + 0.02 * limit) {
+                continue;
+            }
+            let (np, nq) = (gradient(total, p, step), gradient(total, q, step));
+            if dot(np, nq) < 0.3 * length(np) * length(nq) {
+                continue;
+            }
+        }
+        best = Some((j, t, q, d));
+    }
+    best
+}
+
+/// Applies a renumbering of corners to the faces: neighbours that became one corner are dropped, a face left with fewer
+/// than three corners or pinched is removed.
+fn renumber(faces: &mut Vec<Vec<u32>>, map: &[u32]) {
+    for f in faces.iter_mut() {
+        let mut out: Vec<u32> = Vec::with_capacity(f.len());
+        for &id in f.iter() {
+            let id = map[id as usize];
+            if out.last() != Some(&id) {
+                out.push(id);
+            }
+        }
+        if out.len() > 1 && out.first() == out.last() {
+            out.pop();
+        }
+        *f = out;
+    }
+    faces.retain(|f| f.len() >= 3 && (0..f.len()).all(|a| (a + 1..f.len()).all(|b| f[a] != f[b])));
+}
+
+/// Joins the two sides of every seam by moving them together instead of filling between them: the border corners that face
+/// a border edge across a gap move to the middle of the gap, corners that then meet are merged, and one that meets the middle
+/// of an edge is put into that edge (the face there gets a corner more). Returns how many corners were merged or inserted.
+fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, reach: f64, snap: f64) -> usize {
+    let mut joined = 0;
+    let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
+    for round in 0..std::env::var("NOISER_WELD_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4) {
+        // Move: each border corner halfway to the nearest border edge that faces it.
+        let (edges, corners) = border_info(positions, faces, total, step);
+        let mut moves: Vec<(u32, V3)> = Vec::new();
+        for (id, side) in &corners {
+            let p = positions[*id as usize];
+            if let Some((_, _, q, _)) = nearest_border(positions, &edges, total, step, p, *id, *side, true, reach) {
+                moves.push((*id, project(total, [0, 1, 2].map(|i| 0.5 * (p[i] + q[i])), step)));
+            }
+        }
+        for (id, p) in &moves {
+            positions[*id as usize] = *p;
+        }
+        // Merge corners that now meet, nearest pairs first, each corner once.
+        let (_, corners) = border_info(positions, faces, total, step);
+        let mut pairs: Vec<(f64, u32, u32)> = Vec::new();
+        for (i, (a, _)) in corners.iter().enumerate() {
+            for (b, _) in &corners[i + 1..] {
+                let d = length(sub(positions[*a as usize], positions[*b as usize]));
+                if d < snap {
+                    pairs.push((d, *a, *b));
+                }
+            }
+        }
+        pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let mut map: Vec<u32> = (0..positions.len() as u32).collect();
+        let mut used: HashMap<u32, ()> = HashMap::new();
+        let mut merged = 0;
+        for (_, a, b) in pairs {
+            if used.contains_key(&a) || used.contains_key(&b) {
+                continue;
+            }
+            used.insert(a, ());
+            used.insert(b, ());
+            let at = project(total, [0, 1, 2].map(|i| 0.5 * (positions[a as usize][i] + positions[b as usize][i])), step);
+            positions[a as usize] = at;
+            map[b as usize] = a;
+            merged += 1;
+        }
+        renumber(faces, &map);
+        // Insert: a corner that meets the middle of an edge goes into that edge.
+        let (edges, corners) = border_info(positions, faces, total, step);
+        let mut inserts: HashMap<usize, Vec<(f64, u32)>> = HashMap::new();
+        for (id, side) in &corners {
+            let p = positions[*id as usize];
+            if let Some((j, t, q, _)) = nearest_border(positions, &edges, total, step, p, *id, *side, false, snap)
+                && t > 0.02
+                && t < 0.98
+            {
+                positions[*id as usize] = q;
+                inserts.entry(j).or_default().push((t, *id));
+            }
+        }
+        let inserted = inserts.values().map(|v| v.len()).sum::<usize>();
+        for (j, mut ids) in inserts {
+            ids.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let e = &edges[j];
+            let face = &mut faces[e.face];
+            let at = (0..face.len()).find(|&k| face[k] == e.a && face[(k + 1) % face.len()] == e.b).unwrap();
+            for (n, (_, id)) in ids.iter().enumerate() {
+                face.insert(at + 1 + n, *id);
+            }
+        }
+        joined += merged + inserted;
+        if debug {
+            eprintln!("  weld round {round}: {} corners moved, {merged} merged, {inserted} inserted", moves.len());
+        }
+        if merged + inserted == 0 && moves.is_empty() {
+            break;
+        }
+    }
+    joined
+}
+
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
+    if std::env::var("NOISER_QUAD_FILL").is_ok_and(|m| m == "weld") {
+        let total = |p: V3| field.assembly_distance(p);
+        let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
+        let blend = shapes.iter().map(|s| s.blend).fold(0.0, f64::max);
+        let reach = 2.5 * settings.edge + 0.5 * blend;
+        let step = settings.edge * 1e-3;
+        // Coaxial rings that face each other already get clean strips; the welding is for the seams that have no such rings.
+        let outward = |p: V3| {
+            let g = gradient(&total, p, step);
+            g.map(|v| v / length(g).max(1e-30))
+        };
+        let loops: Vec<Vec<u32>> = border_loops(&patches.faces)
+            .into_iter()
+            .map(|mut l| {
+                l.reverse();
+                l
+            })
+            .collect();
+        for (i, j, fit_a, fit_b) in pair_rings(&welded.positions, &loops, settings.edge, reach + 3.0 * blend, &outward) {
+            for mut face in ring_strip(&mut welded.positions, &loops[i], &loops[j], &fit_a, &fit_b, &total, step, settings.edge) {
+                let c: Vec<V3> = face.iter().map(|&k| welded.positions[k as usize]).collect();
+                let middle = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+                if dot(newell(&c), outward(middle)) < 0.0 {
+                    face.reverse();
+                }
+                welded.faces.push(face);
+            }
+        }
+        let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach, 0.3 * settings.edge);
+        eprintln!("  welded {joined} corners");
+        welded.owner = vec![0; welded.faces.len()];
+        return close_gaps_with(field, shapes, &welded, settings);
+    }
+    close_gaps_with(field, shapes, patches, settings)
+}
+
+fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
     let total = |p: V3| field.assembly_distance(p);
     let step = settings.edge * 1e-3;
     let mut positions = patches.positions.clone();
@@ -2166,7 +2379,7 @@ mod tests {
         eprintln!("  corners off the surface: worst {:.2e}, mean {:.2e}", m.worst_off, m.mean_off);
         eprintln!("  border edges {}, edges used 3+ times {}", m.border_edges, m.overused_edges);
         eprintln!("  quad corners off 90 degrees: worst {:.1}, mean {:.1}", m.worst_corner, m.mean_corner);
-        let only_patches = Hull { positions: hull.positions.clone(), faces: hull.faces[..patches.faces.len()].to_vec(), report: Default::default() };
+        let only_patches = Hull { positions: hull.positions.clone(), faces: hull.faces[..patches.faces.len().min(hull.faces.len())].to_vec(), report: Default::default() };
         eprintln!("  of the patches' own quads, turned in: {}", measure_hull(&field, &only_patches, settings.edge).flipped);
         if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
             for p in [[0.0, -1.675, 0.0], [0.28, -1.675, 0.0], [0.5, -1.675, 0.0], [0.6, -1.675, 0.0], [0.7, -1.6, 0.0], [0.7, -1.5, 0.0]] {
@@ -2197,6 +2410,11 @@ mod tests {
         eprintln!("  patch triangles {tri}; (triangles, quads) per shape {by_owner:?}");
         eprintln!("  fill: {:?}", hull.report);
         eprintln!("  hull: {} quads, {} triangles, area {:.3} ({:.0}%); border edges {}, edges used 3+ times {}, faces turned in {}, edges run the same way twice {}; thin triangles {}, hidden or floating faces {}", h.quads, h.triangles, h.area, 100.0 * h.area / reference, h.border_edges, h.overused_edges, h.flipped, h.inconsistent_edges, h.thin, h.hidden);
+        let mut sizes: std::collections::BTreeMap<usize, usize> = Default::default();
+        for f in &hull.faces {
+            *sizes.entry(f.len()).or_default() += 1;
+        }
+        eprintln!("  faces by corner count: {sizes:?}");
         eprintln!("  face middles off the surface, in edge lengths: worst {:.3}, mean {:.4}", h.worst_sag, h.mean_sag);
         if let Ok(out) = std::env::var("NOISER_QUAD_REF") {
             crate::sdf_mesh::raw_mesh_from_file(&file, 260).unwrap().write_obj(std::path::Path::new(&out)).unwrap();

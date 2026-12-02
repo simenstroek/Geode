@@ -65,6 +65,34 @@ consistent orientation) but stops early: Rook 169, Mug 54, Vase 72 and Vase02 ab
 only zips edges that face each other within reach and the leftovers need the least-area fill. Not the default. Combining it
 (zip first, then least-area fill of what is left, then the thin-triangle passes) is the obvious next experiment.
 
+## Tried: welding the seams (`NOISER_QUAD_FILL=weld`, `weld_seams`), 2026-12-02
+
+Approach 1 from the handoff, in a first form. Ring strips first (as the default does), then each border corner that faces a
+border edge across a gap (unmeshed sides pointing at each other, same sheet: the normals agree) moves halfway to it, corners
+that then meet within 0.3 edge are merged, a corner that meets the inside of an edge is put into that edge (the face gets a
+corner more), and the rest goes through the normal fill. Up to 4 rounds (`NOISER_WELD_ROUNDS`).
+
+| File | Default | Weld |
+|---|---|---|
+| Vase02 (0.06) | 1613 q, 569 t, 207 open, 148 thin, 77 turned in, 0 bad edges | 984 q + 166 pentagons and up, 228 t, 124 open, 28 thin, 147 turned in, 30 edges used 3+ times, 67 edges run the same way twice |
+| Rook | 1311 q, 220 t, 0 open | 1066 q, 164 t, **28 open**, 3 edges used 3+ times: 0 |
+| Mug | 1006 q, 110 t, 0 open | 941 q, 98 t, 0 open |
+
+What it shows: the seams do close by moving and merging (far fewer triangles, thin triangles and open edges on Vase02, and
+the stitched seams are quads and a few pentagons instead of a refined filler), but it is not yet clean. It makes Rook leave
+28 open edges that the default closes, and on Vase02 it leaves non-manifold edges (a corner merged where three patches meet)
+and inconsistent orientation. Not the default, so Rook and Mug keep their results.
+
+Learned while tuning it:
+
+- A "same sheet" test by the depth of the middle of the segment between the two corners fails at convex corners (a chord
+  across a 90 degree edge is 0.35 of its length deep) and cannot tell a thin wall from a corner; the normals agreeing
+  (dot above 0.3) does the job.
+- Running more rounds (8) or a stricter test made Rook worse: corners that find no partner keep drifting.
+- Merging is where the damage is: a pair merged on one side of a three-way meeting pinches the faces there. Next: merge only
+  corners whose faces are on different patches, skip a merge that would make an edge used three times, and split pentagons
+  and up into quads and triangles after the weld.
+
 ## Ideas not yet tried
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
