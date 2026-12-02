@@ -714,6 +714,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             (n, serde_json::to_string(&node.kind).unwrap_or_default(), node.muted).hash(&mut h);
             match &node.kind {
                 NodeKind::LoadSdf(p) => sdfs.push(p.file.clone()),
+                NodeKind::QuadMesh(p) => sdfs.push(p.file.clone()),
                 NodeKind::ScatterSurface(p) => sdfs.push(p.file.clone()),
                 NodeKind::LoadMesh(p) => std::fs::metadata(self.resolve(&p.path)).and_then(|m| m.modified()).ok().hash(&mut h),
                 _ => {}
@@ -854,7 +855,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// first mesh output: a quick look while the noise graphs are being tuned.
     pub fn preview(&mut self, graph: &Graph, step: Option<NodeId>) -> Result<RawMesh, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
-        let step = step.filter(|id| graph.nodes.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Remesh { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_))));
+        let step = step.filter(|id| graph.nodes.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_))));
         let at = match step {
             Some(id) => id,
             None => {
@@ -862,7 +863,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 // Walk back along mesh wires to the Remesh node.
                 let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
                 for _ in 0..graph.nodes.len() {
-                    if matches!(graph.nodes[&at].kind, NodeKind::Remesh { .. }) {
+                    if matches!(graph.nodes[&at].kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_)) {
                         break;
                     }
                     at = graph.input_from(at, 0).ok_or("the chain before the Mesh output has no Remesh node")?.0;
@@ -1042,28 +1043,14 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let node = original.nodes.get(&id).ok_or("a wire reads a missing node")?;
         let input = |port: usize| original.input_from(id, port).ok_or_else(|| format!("node {id} has input {} unconnected", port + 1));
         let v = match &node.kind {
-            NodeKind::Remesh { triangles, mesher: crate::graph::Mesher::SdfQuads, .. } => {
-                let (src, _) = input(0)?;
-                let Some(NodeKind::LoadSdf(p)) = original.nodes.get(&src).map(|n| &n.kind) else {
-                    return Err(format!("node {id} (Remesh, quads that follow the SDF shapes): connect a Load SDF node straight to it"));
-                };
+            NodeKind::QuadMesh(p) => {
                 if p.file.is_empty() {
-                    return Err("the Load SDF node has no file chosen".into());
+                    return Err(format!("node {id} (Quad Mesh) has no file chosen"));
                 }
                 let found = crate::sdf_node::resolve(&p.file);
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
-                // Where the Load SDF node puts the shape: fitted into the tile, and turned for a terrain's z up.
-                let loaded = p.load();
-                let [ox, oy, oz, scale, cx, cy, cz] = p.shader_params(loaded.as_ref().as_ref().ok());
-                let z_up = p.z_up;
-                let place = move |q: [f64; 3]| {
-                    let r = [(q[0] - cx as f64) * scale as f64, (q[1] - cy as f64) * scale as f64, (q[2] - cz as f64) * scale as f64];
-                    let r = if z_up { [r[0], -r[2], r[1]] } else { r };
-                    [ox as f64 + r[0], oy as f64 + r[1], oz as f64 + r[2]]
-                };
-                let wanted = self.max_triangles.map_or(*triangles, |m| (*triangles).min(m)) as usize;
-                let mut mesh = crate::sdf_quads::mesh_file(&file, wanted, &p.layer, &place, self.log)?;
+                let mut mesh = crate::sdf_quads::mesh_file(&file, p.edge as f64, &p.layer, &|q| q, self.log)?;
                 mesh.recompute_normals();
                 (self.log)(&format!("  {} triangles in all", mesh.triangles.len()));
                 Value::Mesh(mesh)

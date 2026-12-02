@@ -1005,7 +1005,7 @@ impl Job<'_> {
                 crate::surface::dual_contour(&mut mesh, &hermite, &points, &normals);
                 mesh
             }
-            Mesher::SurfaceNets | Mesher::Adaptive | Mesher::SdfQuads => surface_nets(nx, ny, nz, &mut layer),
+            Mesher::SurfaceNets | Mesher::Adaptive => surface_nets(nx, ny, nz, &mut layer),
         };
         for p in &mut mesh.positions {
             *p = [grid.min[0] + p[0] * grid.h, grid.min[1] + p[1] * grid.h, grid.min[2] + p[2] * grid.h];
@@ -1117,8 +1117,7 @@ impl Job<'_> {
     /// The surface as about `target` triangles by the chosen mesher, in the preview's space.
     pub fn meshed(&self, mesher: Mesher, target: usize, adaptivity: f32, progress: &Progress) -> RawMesh {
         match mesher {
-            // The quad mesher works from the SDF file itself (the runner calls it); a field that is not a Load SDF gets the adaptive one.
-            Mesher::Adaptive | Mesher::SdfQuads => self.remeshed_with(target, adaptivity, progress),
+            Mesher::Adaptive => self.remeshed_with(target, adaptivity, progress),
             Mesher::SurfaceNets | Mesher::MarchingTets | Mesher::DualContouring | Mesher::DualContouringQuads => {
                 // The triangle count of a grid mesh is about 2 A / h^2: size the grid from the surface area of a coarse one.
                 let coarse = self.with_res(48);

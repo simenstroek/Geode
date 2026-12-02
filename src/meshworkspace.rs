@@ -1514,7 +1514,9 @@ impl crate::App {
                 }
             }
             // The ray-marched field, to the left of the software view.
-            let show_field = self.mesh_ws.field_view && !map_view && !self.mesh_ws.show_uv;
+            // The field view draws the field before a Remesh node: a graph without one (a Quad Mesh node reads its file itself) has none.
+            let has_remesh = self.mesh_ws.graph.nodes.values().any(|n| matches!(n.kind, NodeKind::Remesh { .. }));
+            let show_field = self.mesh_ws.field_view && has_remesh && !map_view && !self.mesh_ws.show_uv;
             let mut view_rect = view_rect;
             if show_field {
                 let halves = view_rect.width() / 2.0;

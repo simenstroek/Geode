@@ -161,6 +161,10 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             });
             true
         }
+        NodeKind::QuadMesh(p) => {
+            crate::sdf_quads::props(ui, p);
+            true
+        }
         NodeKind::AutoUv(uv) => {
             let d = crate::uvgen::UvParams::default();
             ui.weak("An overlap-free atlas of islands in the 0 to 1 square.");

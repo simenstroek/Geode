@@ -191,6 +191,7 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::LoadMesh(p) => std::path::Path::new(&p.path).file_stem().filter(|_| !p.path.is_empty()).map_or(if p.landscape { "Load Landscape" } else if p.sdf { "Load SDF" } else { "Load Mesh" }.into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::NoiseGraph(p) => std::path::Path::new(&p.file).file_stem().map_or("Noise Graph".into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::Remesh { .. } => "Remesh".into(),
+        NodeKind::QuadMesh(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Quad Mesh".into(), |s| format!("Quads: {}", s.to_string_lossy())),
         NodeKind::AutoUv(_) => "Auto UVs".into(),
         NodeKind::Bake(_) => "Bake".into(),
         NodeKind::OutMesh(p) => format!("Mesh: {}", p.name),
@@ -298,7 +299,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) => Color32::from_rgb(50, 95, 70),
         NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Color32::from_rgb(70, 110, 60),
         NodeKind::SurfaceMeasure { .. } => Color32::from_rgb(50, 95, 70),
-        NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => Color32::from_rgb(50, 100, 110),
+        NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => Color32::from_rgb(50, 100, 110),
         _ => Color32::from_rgb(78, 78, 84),
     }
 }
@@ -390,6 +391,7 @@ fn mesh_palette() -> Vec<(&'static str, NodeKind)> {
         ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
         ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
         ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
+        ("Quad Mesh", NodeKind::QuadMesh(Default::default())),
         ("Auto UVs", NodeKind::AutoUv(Default::default())),
         ("Transfer UVs", NodeKind::TransferUv),
         ("Subdivide", NodeKind::Subdivide(Default::default())),
@@ -799,7 +801,7 @@ impl Editor {
                 _ => None,
             };
             // In the mesh graph, a Remesh, Subdivide or Displace can be the step the mesh view shows.
-            let mesh_step = self.mesh_mode && matches!(node.kind, NodeKind::Remesh { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_));
+            let mesh_step = self.mesh_mode && matches!(node.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_));
             let previewing = if mesh_step { self.mesh_preview == Some(id) } else { self.preview == Some(id) };
             let r = CornerRadius::same((5.0 * z) as u8);
             painter.rect_filled(l.rect, r, Color32::from_gray(48));

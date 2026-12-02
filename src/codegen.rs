@@ -745,7 +745,7 @@ impl Gen<'_> {
                 (Ty::V, format!("mesh_attr_{slot}(p, {attr}u)"))
             }
             NodeKind::NoiseGraph(_) => return Err("a Noise Graph node must be lowered first (meshgraph::lowered_mesh)".into()),
-            NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => return Err("this node does not produce a field".into()),
+            NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => return Err("this node does not produce a field".into()),
             NodeKind::TerrainLayer { name } => {
                 let Some(land) = self.land_slot() else { return Err("a Terrain Layer node needs a terrain: add a Load Mesh node with a heightmap".into()) };
                 let Some(k) = terrain_maps(self.g).iter().position(|m| m == name) else {

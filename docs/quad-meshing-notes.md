@@ -320,15 +320,19 @@ the carved surface). The legs have 189 thin triangles. The simple files and Vase
 
 ### In the app (2026-12-02)
 
-The Remesh node has a new mesher, **Quads that follow the SDF shapes (Load SDF)** (`Mesher::SdfQuads`). The Remesh input must be
-a Load SDF node straight on it (otherwise the run says so); `triangles` is about twice the quads wanted (the edge length is taken
-from the file's surface area, found on a coarse mesh). Each visible layer (or the one named in the Load SDF node's `layer`) is
-meshed with the automatic mode (`sdf_quads::mesh_file`) in its assembly's frame and placed by the layer's own placement, then by
-what the Load SDF node does (`fit`, `size`, `offset`, `z_up`). The result goes down the graph as triangles (a quad is two, a
-polygon of five or more is fanned): an OutMesh with `quads: true` pairs them back and writes the quads. Not covered: a Load SDF
-that is not straight on the Remesh (noise or math in between), `snap`/`stamp`, shapes with repeats or mirrors (no grid of their
-own), and a UV unwrap straight from the result has not been tried. `examples/Specs/Quad-vase.spec.json` builds a graph for it
-(Vase.sdf, 3132 quads and 198 triangles at 6000 triangles, 0.5 s).
+A **Quad Mesh** node in the Mesh graph's add menu (`NodeKind::QuadMesh`, `sdf_quads::QuadMeshParams`): no inputs, a mesh output.
+Its panel has the `.sdf` file (Browse), the layer (when the file has several) and the **edge length** of the quads in the file's
+units. Every visible layer (or the one picked) is meshed with the automatic mode (`sdf_quads::mesh_file`) in its assembly's frame
+and placed by the layer's own placement. The result goes down the graph as triangles (a quad is two, a polygon of five or more is
+fanned), each turned to face where the field rises, so a Mesh output with `quads: true` pairs them back and writes the quads.
+It has the preview eye like Remesh. The field view (the ray marched picture beside the mesh) is hidden in a graph without a
+Remesh node. `examples/Specs/Quad-vase.spec.json` builds a graph for it (Vase.sdf, edge 0.1: 2900 quads and 200 triangles, 0.4 s;
+Vase02 at 0.04: 3387 quads and 760 triangles, 4.6 s).
+
+(An earlier version of this was a mesher choice on the Remesh node, which needs a field in and only worked with a Load SDF
+straight on it; it was taken out for this node.) Not covered: shapes with repeats or mirrors (no grid of their own), a UV unwrap
+straight from the result has not been tried, and the handle of Vase02 has holes where the tube meets the neck (a viewer paints
+the inside of the far wall red through them).
 
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 

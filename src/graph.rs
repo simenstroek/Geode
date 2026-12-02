@@ -178,6 +178,8 @@ pub enum NodeKind {
     },
     /// Mesh graph: UVs for a mesh.
     AutoUv(crate::uvgen::UvParams),
+    /// An SDF file as quads that follow its shapes (no inputs, a mesh output).
+    QuadMesh(crate::sdf_quads::QuadMeshParams),
     /// Mesh graph: maps baked onto a mesh (input 0) from a field (input 1); one image output per map.
     Bake(crate::bake::Settings),
     /// Mesh graph: writes a mesh.
@@ -250,6 +252,7 @@ impl NodeKind {
             NodeKind::ScatterSurface(_) => 3,
             NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
             NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
+            NodeKind::QuadMesh(_) => 0,
             NodeKind::Bake(s) => 2 + s.custom.len(),
             NodeKind::ImageCombine => 4,
             NodeKind::TransferUv | NodeKind::Displace(_) => 2,
@@ -528,7 +531,7 @@ impl Graph {
 
     fn connect_typed(&mut self, from: NodeId, from_port: usize, to: NodeId, port: usize) {
         // Meshes and images only go to inputs of their own kind.
-        let special = |id: &NodeId| matches!(self.nodes.get(id).map(|n| &n.kind), Some(NodeKind::LoadMesh(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_)));
+        let special = |id: &NodeId| matches!(self.nodes.get(id).map(|n| &n.kind), Some(NodeKind::LoadMesh(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_)));
         if (special(&from) || special(&to)) && self.nodes.contains_key(&from) && self.nodes.contains_key(&to) && !self.output_type_at(from, from_port).connects_to(self.input_type(to, port)) {
             return;
         }
@@ -846,7 +849,7 @@ impl Graph {
                 t => t,
             },
             NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Broken("scattered shapes do not tile".into()),
-            NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => Const,
+            NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => Const,
             // Each axis times a whole number (a default, or a Value node's) is still a coordinate.
             NodeKind::Position { scale } => {
                 let whole = (0..3).all(|p| match self.input(id, p).map(|s| &self.nodes[&s].kind) {
@@ -1077,7 +1080,7 @@ impl Graph {
 
     pub fn output_type(&self, id: NodeId) -> PortType {
         match &self.nodes[&id].kind {
-            NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => return PortType::Mesh,
+            NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => return PortType::Mesh,
             NodeKind::Bake(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => return PortType::Image,
             _ => {}
         }
@@ -1151,7 +1154,7 @@ impl Graph {
         let r = match &self.nodes[&id].kind {
             NodeKind::Float(v) => (*v, *v),
             NodeKind::Vec3(v) => (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max)),
-            NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => UNBOUNDED,
+            NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => UNBOUNDED,
             NodeKind::ColorSelect { .. } => (0.0, 1.0),
             NodeKind::Separate => match self.input(id, 0) {
                 Some(src) => self.range_of(src, stack),

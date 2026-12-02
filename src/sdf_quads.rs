@@ -2108,16 +2108,66 @@ fn auto() -> bool {
 /// Set by `mesh_file`: the automatic mode without the environment variable.
 static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The quads of a whole SDF file for the Mesh graph's Remesh node: every visible layer's assembly meshed with the automatic mode
-/// at an edge length that gives about `triangles / 2` quads in all, placed by the layer's own placement, as triangles (a quad is
-/// two, and the Mesh output writes them as a quad again). The polygons of five or more corners are fanned. `layer` picks one
-/// layer by name (empty: the visible ones); `place` takes a point of the file to where the Load SDF node puts it.
-pub fn mesh_file(file: &crate::sdf_file::SdfFile, triangles: usize, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str)) -> Result<crate::surface::RawMesh, String> {
+/// The Quad Mesh node of the Mesh graph: an SDF file as quads that follow its shapes.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct QuadMeshParams {
+    pub file: String,
+    /// Only this layer by name (empty: the visible ones).
+    pub layer: String,
+    /// The edge length of the quads, in the units of the file.
+    pub edge: f32,
+}
+
+impl Default for QuadMeshParams {
+    fn default() -> Self {
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1 }
+    }
+}
+
+/// The panel of the Quad Mesh node.
+pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
+    use eframe::egui;
+    ui.weak("An SDF Composer file as quads that follow its shapes: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. No field goes in: the file is read here. Shapes with repeats or mirrors have no grid of their own.");
+    crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut p.file).hint_text("a .sdf file").desired_width(150.0).id_salt("quad mesh path"));
+        if ui.button("Browse…").clicked() {
+            let mut dialog = rfd::FileDialog::new().add_filter("SDF Modeler file", &["sdf"]);
+            if let Some(dir) = std::path::Path::new(&p.file).parent().filter(|d| d.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(picked) = dialog.pick_file() {
+                p.file = picked.to_string_lossy().into_owned();
+            }
+        }
+    }));
+    if !p.file.is_empty()
+        && let Ok(all) = &*crate::sdf_node::load(&crate::sdf_node::resolve(&p.file))
+        && (all.layers.len() > 1 || !p.layer.is_empty())
+    {
+        crate::setting_ui(ui, "layer", |ui| ui.horizontal(|ui| {
+            ui.label("layer");
+            let shown = if p.layer.is_empty() { "All layers".to_string() } else { p.layer.clone() };
+            egui::ComboBox::from_id_salt("quad mesh layer").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.layer, String::new(), "All layers");
+                for name in &all.layers {
+                    ui.selectable_value(&mut p.layer, name.clone(), name);
+                }
+            });
+        }));
+    }
+    let d = QuadMeshParams::default();
+    crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
+}
+
+/// The quads of a whole SDF file: every visible layer's assembly meshed with the automatic mode at `edge`, placed by the layer's
+/// own placement, as triangles (a quad is two, and the Mesh output writes them as a quad again). The polygons of five or more
+/// corners are fanned. `layer` picks one layer by name (empty: the visible ones); `place` takes a point of the file to where the
+/// result should be.
+pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str)) -> Result<crate::surface::RawMesh, String> {
     FORCE_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
-    let area = crate::sdf_mesh::raw_mesh_from_file(file, 64)?.surface_area() as f64;
-    let quads = (triangles / 2).max(50) as f64;
-    let edge_in_file = (area / quads).sqrt();
-    log(&format!("quads of the SDF shapes: surface about {area:.2}, {quads:.0} quads asked for, edge {edge_in_file:.4}"));
+    let edge_in_file = edge.max(1e-4);
+    log(&format!("quads of the SDF shapes, edge {edge_in_file:.4}"));
     let mut mesh = crate::surface::RawMesh::default();
     for (n, field) in crate::sdf_model::layer_fields(file).iter().enumerate() {
         if !layer.is_empty() && field.name != layer || layer.is_empty() && field.hidden {
@@ -2134,12 +2184,39 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, triangles: usize, layer: &str,
         let hull = close_gaps(field, &shapes, &covered, settings);
         let base = mesh.positions.len() as u32;
         mesh.positions.extend(hull.positions.iter().map(|p| place(field.to_file(*p)).map(|v| v as f32)));
+        // Each triangle faces out of the shape: toward where the field rises, a little way out along its own normal (a viewer
+        // paints a back face red, and a quad that is folded has one triangle each way). The gradient at the middle of a face next to
+        // a thin neighbour can point at the neighbour, so it is only the fallback.
+        let total = |p: V3| field.assembly_distance(p);
+        let step_out = 0.3 * settings.edge;
+        let mut dropped = 0;
         for face in &hull.faces {
             for k in 1..face.len().saturating_sub(1) {
-                mesh.triangles.push([base + face[0], base + face[k], base + face[k + 1]]);
+                let mut t = [face[0], face[k], face[k + 1]];
+                let c = t.map(|i| hull.positions[i as usize]);
+                let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+                let len = length(normal);
+                if len < 1e-18 {
+                    continue;
+                }
+                let middle = [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0);
+                // A triangle that floats in the air or hides in the material is a leftover of a fill across an opening, not surface.
+                if total(middle).is_none_or(|d| d.abs() > 0.6 * settings.edge) {
+                    dropped += 1;
+                    continue;
+                }
+                let (out, back) = ([0, 1, 2].map(|a| middle[a] + step_out * normal[a] / len), [0, 1, 2].map(|a| middle[a] - step_out * normal[a] / len));
+                let inward = match (total(out), total(back)) {
+                    (Some(o), Some(b)) => o < b,
+                    _ => dot(normal, gradient(&total, middle, settings.edge * 1e-3)) < 0.0,
+                };
+                if inward {
+                    t.swap(1, 2);
+                }
+                mesh.triangles.push([base + t[0], base + t[1], base + t[2]]);
             }
         }
-        log(&format!("  layer {n}: {} faces", hull.faces.len()));
+        log(&format!("  layer {n}: {} faces, {dropped} triangles floating off the surface left out", hull.faces.len()));
     }
     mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
     if mesh.triangles.is_empty() {
@@ -3168,14 +3245,14 @@ mod tests {
             [shape("sphere", "add", [0.0; 3], [2.0; 3], 0.0), shape("cube", "add", [1.2, 0.0, 0.0], [1.0; 3], 0.0)].join(",")
         );
         let file = SdfFile::from_json(&text).unwrap();
-        let mesh = mesh_file(&file, 3000, "", &|p| p, &mut |_| {}).unwrap();
+        let mesh = mesh_file(&file, 0.12, "", &|p| p, &mut |_| {}).unwrap();
         assert!(mesh.triangles.len() > 1000, "{}", mesh.triangles.len());
         // The layer sits one unit to the right: the sphere's far side is at x = 1 - 1 and 1 + 1 (radius 1), the cube reaches 1 + 1.7.
         let (lo, hi) = mesh.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
         assert!(lo < 0.05 && hi > 2.6, "{lo} {hi}");
         let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
         assert!(paired.quad_count() * 2 * 10 > mesh.triangles.len() * 7, "{} quads of {} triangles", paired.quad_count(), mesh.triangles.len());
-        assert!(mesh_file(&file, 3000, "no such layer", &|p| p, &mut |_| {}).is_err());
+        assert!(mesh_file(&file, 0.12, "no such layer", &|p| p, &mut |_| {}).is_err());
     }
 
     #[test]
