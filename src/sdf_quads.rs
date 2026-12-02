@@ -2102,7 +2102,50 @@ fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dy
 /// `NOISER_QUAD_AUTO=1`: trimmed grids, and of the two ways to close what is left (the usual fill, or paving rows and zipping)
 /// the one that leaves fewer defects on this file.
 fn auto() -> bool {
-    std::env::var_os("NOISER_QUAD_AUTO").is_some()
+    FORCE_AUTO.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("NOISER_QUAD_AUTO").is_some()
+}
+
+/// Set by `mesh_file`: the automatic mode without the environment variable.
+static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The quads of a whole SDF file for the Mesh graph's Remesh node: every visible layer's assembly meshed with the automatic mode
+/// at an edge length that gives about `triangles / 2` quads in all, placed by the layer's own placement, as triangles (a quad is
+/// two, and the Mesh output writes them as a quad again). The polygons of five or more corners are fanned. `layer` picks one
+/// layer by name (empty: the visible ones); `place` takes a point of the file to where the Load SDF node puts it.
+pub fn mesh_file(file: &crate::sdf_file::SdfFile, triangles: usize, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str)) -> Result<crate::surface::RawMesh, String> {
+    FORCE_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
+    let area = crate::sdf_mesh::raw_mesh_from_file(file, 64)?.surface_area() as f64;
+    let quads = (triangles / 2).max(50) as f64;
+    let edge_in_file = (area / quads).sqrt();
+    log(&format!("quads of the SDF shapes: surface about {area:.2}, {quads:.0} quads asked for, edge {edge_in_file:.4}"));
+    let mut mesh = crate::surface::RawMesh::default();
+    for (n, field) in crate::sdf_model::layer_fields(file).iter().enumerate() {
+        if !layer.is_empty() && field.name != layer || layer.is_empty() && field.hidden {
+            continue;
+        }
+        let settings = QuadSettings { edge: edge_in_file / field.layer_scale().max(1e-9), tolerance: 0.05 };
+        let shapes = field.primitives();
+        let usable = shapes.iter().filter(|p| !p.complicated && matches!(p.mode, Mode::Add | Mode::Sub | Mode::Intersect)).count();
+        if usable == 0 {
+            log(&format!("  layer {n}: no box, cylinder, sphere or spline to cover, left out"));
+            continue;
+        }
+        let covered = patches(field, &shapes, settings);
+        let hull = close_gaps(field, &shapes, &covered, settings);
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(hull.positions.iter().map(|p| place(field.to_file(*p)).map(|v| v as f32)));
+        for face in &hull.faces {
+            for k in 1..face.len().saturating_sub(1) {
+                mesh.triangles.push([base + face[0], base + face[k], base + face[k + 1]]);
+            }
+        }
+        log(&format!("  layer {n}: {} faces", hull.faces.len()));
+    }
+    mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
+    if mesh.triangles.is_empty() {
+        return Err("the file has no visible layer made of boxes, cylinders, spheres or splines".into());
+    }
+    Ok(mesh)
 }
 
 fn clip_on() -> bool {
@@ -3116,6 +3159,23 @@ mod tests {
         assert_eq!(m.border_edges, 0, "{m:?}");
         let expected = 2.0 * std::f64::consts::PI * 1.0 * 2.0 + 2.0 * std::f64::consts::PI;
         assert!((m.area - expected).abs() / expected < 0.03, "{m:?} against {expected}");
+    }
+
+    #[test]
+    fn a_file_is_meshed_into_triangles_that_pair_back_into_quads() {
+        let text = format!(
+            r#"{{"version": [0,6,1], "environment": {{}}, "assemblies": [{{"resolution": 5, "shapes": [{}]}}], "layers": [{{"name": "L", "assembly": 0, "hidden": false, "position": [1,0,0], "rotation": [0,0,0], "scale": [1,1,1]}}]}}"#,
+            [shape("sphere", "add", [0.0; 3], [2.0; 3], 0.0), shape("cube", "add", [1.2, 0.0, 0.0], [1.0; 3], 0.0)].join(",")
+        );
+        let file = SdfFile::from_json(&text).unwrap();
+        let mesh = mesh_file(&file, 3000, "", &|p| p, &mut |_| {}).unwrap();
+        assert!(mesh.triangles.len() > 1000, "{}", mesh.triangles.len());
+        // The layer sits one unit to the right: the sphere's far side is at x = 1 - 1 and 1 + 1 (radius 1), the cube reaches 1 + 1.7.
+        let (lo, hi) = mesh.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+        assert!(lo < 0.05 && hi > 2.6, "{lo} {hi}");
+        let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
+        assert!(paired.quad_count() * 2 * 10 > mesh.triangles.len() * 7, "{} quads of {} triangles", paired.quad_count(), mesh.triangles.len());
+        assert!(mesh_file(&file, 3000, "no such layer", &|p| p, &mut |_| {}).is_err());
     }
 
     #[test]

@@ -850,6 +850,18 @@ impl LayerField {
         None
     }
 
+    /// A point in the assembly's own frame, in the file's coordinates (the layer's scale, rotation and position applied).
+    pub fn to_file(&self, p: V3) -> V3 {
+        let s = [p[0] * self.scale[0], p[1] * self.scale[1], p[2] * self.scale[2]];
+        let m = &self.rotation;
+        [0, 1, 2].map(|i| self.position[i] + m[i][0] * s[0] + m[i][1] * s[1] + m[i][2] * s[2])
+    }
+
+    /// The layer's scale (the factor from the assembly's units to the file's).
+    pub fn layer_scale(&self) -> f64 {
+        self.scale[0].abs()
+    }
+
     /// The path and mode of every node of the tree, groups included (hidden and unsupported nodes are left out).
     pub fn node_modes(&self) -> Vec<(Vec<usize>, Mode)> {
         fn walk(items: &[Item], prefix: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, Mode)>) {

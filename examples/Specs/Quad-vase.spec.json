@@ -1,0 +1,12 @@
+{
+  "about": "A .meshgraph from a spec: a Composer shape (../SDFs/Vase.sdf) meshed as quads that follow its shapes (about 6000 triangles, so about 3000 quads) and written as an OBJ with quads to out/vase_quads.obj. Build next to the SDFs folder. Run it with: noiser --headless --mesh-graph out.meshgraph",
+  "nodes": {
+    "shape":  { "LoadSdf": { "file": "../SDFs/Vase.sdf", "fit": false } },
+    "remesh": { "Remesh": { "triangles": 6000, "mesher": "SdfQuads" } },
+    "save":   { "OutMesh": { "folder": "out", "name": "vase_quads", "quads": true, "centre": false } }
+  },
+  "edges": [
+    ["shape", "remesh", 0],
+    ["remesh", "save", 0]
+  ]
+}

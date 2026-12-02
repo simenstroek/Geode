@@ -318,6 +318,18 @@ shapes with repeats or mirrors have no grid of their own (they are covered only 
 the carved surface). The legs have 189 thin triangles. The simple files and Vase02 are unchanged to within noise (Vase02 at 0.03:
 5518 quads, 368 triangles, 98 open edges against 5486, 346 and 55 before).
 
+### In the app (2026-12-02)
+
+The Remesh node has a new mesher, **Quads that follow the SDF shapes (Load SDF)** (`Mesher::SdfQuads`). The Remesh input must be
+a Load SDF node straight on it (otherwise the run says so); `triangles` is about twice the quads wanted (the edge length is taken
+from the file's surface area, found on a coarse mesh). Each visible layer (or the one named in the Load SDF node's `layer`) is
+meshed with the automatic mode (`sdf_quads::mesh_file`) in its assembly's frame and placed by the layer's own placement, then by
+what the Load SDF node does (`fit`, `size`, `offset`, `z_up`). The result goes down the graph as triangles (a quad is two, a
+polygon of five or more is fanned): an OutMesh with `quads: true` pairs them back and writes the quads. Not covered: a Load SDF
+that is not straight on the Remesh (noise or math in between), `snap`/`stamp`, shapes with repeats or mirrors (no grid of their
+own), and a UV unwrap straight from the result has not been tried. `examples/Specs/Quad-vase.spec.json` builds a graph for it
+(Vase.sdf, 3132 quads and 198 triangles at 6000 triangles, 0.5 s).
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried

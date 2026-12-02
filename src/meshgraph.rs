@@ -1042,6 +1042,32 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let node = original.nodes.get(&id).ok_or("a wire reads a missing node")?;
         let input = |port: usize| original.input_from(id, port).ok_or_else(|| format!("node {id} has input {} unconnected", port + 1));
         let v = match &node.kind {
+            NodeKind::Remesh { triangles, mesher: crate::graph::Mesher::SdfQuads, .. } => {
+                let (src, _) = input(0)?;
+                let Some(NodeKind::LoadSdf(p)) = original.nodes.get(&src).map(|n| &n.kind) else {
+                    return Err(format!("node {id} (Remesh, quads that follow the SDF shapes): connect a Load SDF node straight to it"));
+                };
+                if p.file.is_empty() {
+                    return Err("the Load SDF node has no file chosen".into());
+                }
+                let found = crate::sdf_node::resolve(&p.file);
+                let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
+                let file = crate::sdf_file::SdfFile::load(&path)?;
+                // Where the Load SDF node puts the shape: fitted into the tile, and turned for a terrain's z up.
+                let loaded = p.load();
+                let [ox, oy, oz, scale, cx, cy, cz] = p.shader_params(loaded.as_ref().as_ref().ok());
+                let z_up = p.z_up;
+                let place = move |q: [f64; 3]| {
+                    let r = [(q[0] - cx as f64) * scale as f64, (q[1] - cy as f64) * scale as f64, (q[2] - cz as f64) * scale as f64];
+                    let r = if z_up { [r[0], -r[2], r[1]] } else { r };
+                    [ox as f64 + r[0], oy as f64 + r[1], oz as f64 + r[2]]
+                };
+                let wanted = self.max_triangles.map_or(*triangles, |m| (*triangles).min(m)) as usize;
+                let mut mesh = crate::sdf_quads::mesh_file(&file, wanted, &p.layer, &place, self.log)?;
+                mesh.recompute_normals();
+                (self.log)(&format!("  {} triangles in all", mesh.triangles.len()));
+                Value::Mesh(mesh)
+            }
             NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail } => {
                 let field = self.field_for(original, lowered, input(0)?, true, false, fields)?;
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.

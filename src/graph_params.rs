@@ -315,10 +315,13 @@ pub enum Mesher {
     /// Dual contouring at the grid the triangle count asks for, not simplified afterwards: the edges stay sharp and the
     /// triangles stay the halves of grid quads, which the Mesh output can write as quads.
     DualContouringQuads,
+    /// Quads that follow the shapes of a Load SDF file: every box, cylinder, sphere and spline gets an even grid of its own,
+    /// trimmed where the shapes meet, and what is left between is closed with quads. Needs a Load SDF node as the input.
+    SdfQuads,
 }
 
 impl Mesher {
-    pub const ALL: [Mesher; 5] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring, Mesher::DualContouringQuads];
+    pub const ALL: [Mesher; 6] = [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring, Mesher::DualContouringQuads, Mesher::SdfQuads];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -327,6 +330,7 @@ impl Mesher {
             Mesher::MarchingTets => "Marching tetrahedra (always closed)",
             Mesher::DualContouring => "Dual contouring (sharp edges)",
             Mesher::DualContouringQuads => "Dual contouring, quads (not simplified)",
+            Mesher::SdfQuads => "Quads that follow the SDF shapes (Load SDF)",
         }
     }
 }
