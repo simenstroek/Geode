@@ -637,12 +637,34 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     }
     // The kept corners onto the combined surface, then each face turned to face out of the shape.
     let total_distance = |p: V3| field.assembly_distance(p);
-    for p in &mut pool.positions {
-        *p = project(&total_distance, *p, step);
+    // With trimmed grids a corner that cannot be moved onto the surface nearby is not moved, and the faces on it are left to the
+    // fill: moving it all the way would jump it to another wall (next to a thin shell the surface has two sides).
+    let mut stuck = vec![false; pool.positions.len()];
+    for (i, p) in pool.positions.iter_mut().enumerate() {
+        if clip {
+            let limit = 2.0 * tolerance_at(*p).max(settings.edge);
+            // The plain projection is what the nearest-surface step gives; small steps find the surface nearby when it jumps.
+            let plain = project(&total_distance, *p, step);
+            match project_near(&total_distance, *p, step, 0.25 * settings.edge, limit) {
+                Some(near) if length(sub(near, plain)) > (0.3 * settings.edge).max(0.05) => *p = near,
+                Some(_) => *p = plain,
+                None => stuck[i] = true,
+            }
+        } else {
+            *p = project(&total_distance, *p, step);
+        }
+    }
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        let mut where_: Vec<V3> = pool.positions.iter().zip(&stuck).filter(|(_, s)| **s).map(|(p, _)| *p).collect();
+        where_.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        eprintln!("  {} of {} corners could not be moved onto the surface nearby; first {:.3?}", where_.len(), stuck.len(), where_.iter().take(4).collect::<Vec<_>>());
     }
     // A face the move onto the surface folds or crushes is dropped, and the fill takes its place.
     let mut kept = Vec::new();
     for (mut face, owner) in std::mem::take(&mut pool.faces).into_iter().zip(std::mem::take(&mut pool.owner)) {
+        if face.iter().any(|&i| stuck[i as usize]) {
+            continue;
+        }
         let c: Vec<V3> = face.iter().map(|&i| pool.positions[i as usize]).collect();
         let was: Vec<V3> = face.iter().map(|&i| before[i as usize]).collect();
         let (now, then) = (newell(&c), newell(&was));
@@ -1484,6 +1506,33 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
 
 /// Fills the gaps the patches leave: each gap's border becomes one polygon, is triangulated, refined to the quad size,
 /// moved onto the surface and relaxed, and its triangles are paired into quads where they form good ones.
+/// Moves `p` onto the surface like `project`, but in steps of at most `cap`, and None when it would go further than `limit`
+/// from where it started or does not arrive: next to a thin shell the plain projection can jump to the far wall.
+fn project_near(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64, cap: f64, limit: f64) -> Option<V3> {
+    let mut q = p;
+    for _ in 0..120 {
+        let d = distance(q)?;
+        if d.abs() < 1e-9 {
+            return Some(q);
+        }
+        let g = gradient(distance, q, step);
+        let l2 = dot(g, g);
+        if l2 < 1e-12 {
+            return None;
+        }
+        let mut delta = g.map(|v| d * v / l2);
+        let len = length(delta);
+        if len > cap {
+            delta = delta.map(|v| v * cap / len);
+        }
+        q = sub(q, delta);
+        if length(sub(q, p)) > limit {
+            return None;
+        }
+    }
+    distance(q).is_some_and(|d| d.abs() < 1e-6).then_some(q)
+}
+
 /// One border edge of a mesh: its corners, the face that runs along it, and the way the unmeshed side lies.
 struct BorderEdge {
     a: u32,
@@ -2242,6 +2291,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     gap_list.sort();
     // The triangles that fill the gap bounded by `members`, with the share of them that are thin; None when the fill would
     // be wrong (too big a polygon, too much area for a gap that is about a quad wide, or an edge that crosses the shape).
+    let fill_worst: f64 = std::env::var("NOISER_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let try_fill = |positions: &[V3], members: &[usize]| -> Option<(Vec<[u32; 3]>, f64)> {
         let mut sorted = members.to_vec();
         sorted.sort_by_key(|&m| std::cmp::Reverse(loops[m].len()));
@@ -2275,6 +2325,14 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         // A hole through the shape is not a gap: the surface is not under the middle of the fill.
         let off: f64 = triangles.iter().map(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).map_or(0.0, f64::abs)).sum::<f64>() / triangles.len().max(1) as f64;
         // A big lone loop is a hole of the surface only when the fill lies on it.
+        // Nor is it a gap when part of the fill floats in the air or hides in the material (the opening of a handle).
+        let worst: f64 = triangles.iter().map(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).map_or(0.0, f64::abs)).fold(0.0, f64::max);
+        if worst > fill_worst * settings.edge {
+            if debug {
+                eprintln!("  not filled: {} loops, polygon {} points, part of the fill is {worst:.3} from the surface", members.len(), ring.len());
+            }
+            return None;
+        }
         if off > if small_hole { 0.6 } else { 0.25 } * settings.edge {
             if debug {
                 eprintln!("  not filled: {} loops, polygon {} points, a hole (the surface is {off:.3} from the fill)", members.len(), ring.len());

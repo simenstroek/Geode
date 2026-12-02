@@ -189,6 +189,27 @@ cut end, and the fill makes a fan of triangles between them (a collar of fins); 
 run the same way twice around the tops of the lower window pockets (at y 0.03, radius 0.45), which come from the patches
 themselves (two faces of one box's wall run an edge the same way there), not from the weld or the fill.
 
+### The projection snap (2026-12-02)
+
+Spotted by the user on the handle: wall corners next to the handle jumped onto the handle or the far wall when they were
+projected onto the surface. The cause is the projection itself: the plain projection (up to eight full Newton steps along the
+gradient) next to a thin shell can land on the other side of it; 312 corners of the neck's wall near the handle moved by up to
+0.23, one of them from z +0.06 to z -0.09, across the neck. With trimmed grids each corner is now also moved in small steps
+(`project_near`, at most a quarter of an edge each, giving up beyond twice the larger of the tolerance and the edge), and where
+that lands more than 0.05 (or 0.3 edge) from the plain projection the small-step result is used. Vase02 at 0.03 goes from 423 to 323
+triangles, thin ones from 71 to 19, faces turned in from 50 to 13; at 0.06 the handle is whole with its arch and its lower end.
+
+Things tried for the handle that did not help (so they are not in the code): moving a corner along its own shape's normal when
+the nearest-surface move is sideways (misfires at every rim, such as the funnel's top cap); dropping faces the projection
+stretches (carves the flare out); deciding burial from what the rest of the assembly makes without the shape (a deboss or an
+emboss acts on the shape too, so the area grows to 111 to 126 percent); calling a point visible when the whole's surface is
+within the tolerance (patches overlap, 113 to 115 percent). What does explain half the tube being clipped: the handle's two ends
+are inside the neck's own cylinder, which a deboss carves away, so the burial test (own surfaces of the other shapes) clips tube
+cells that are really in the open. Not solved.
+
+What is still wrong on the fine Vase02 is a web of long triangles between the handle's arch and the neck, and about 40 edges used
+three times around the lower window pockets' tops.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried
