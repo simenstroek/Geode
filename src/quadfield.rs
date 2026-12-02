@@ -858,12 +858,56 @@ pub fn extract(level: &Level, scale: f64, pure: bool) -> Polygons {
     for ring in holes(&mesh.faces) {
         cut_polygon(&mut mesh.positions, ring, &mut edges, &mut mesh.faces);
     }
+    remove_doublets(&mut mesh.faces);
+    for ring in std::mem::take(&mut mesh.faces) {
+        cut_polygon(&mut mesh.positions, ring, &mut edges, &mut mesh.faces);
+    }
     drop_specks(&mut mesh);
     if pure {
         subdivide(&mut mesh);
     }
     compact(&mut mesh);
     mesh
+}
+
+/// Two faces around a vertex that no third face uses share two edges: they become one face without it.
+fn remove_doublets(faces: &mut Vec<Vec<u32>>) {
+    loop {
+        let mut around: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (n, f) in faces.iter().enumerate() {
+            for &v in f {
+                around.entry(v).or_default().push(n);
+            }
+        }
+        let mut doublets: Vec<(u32, usize, usize)> = around.into_iter().filter(|(_, f)| f.len() == 2 && f[0] != f[1]).map(|(v, f)| (v, f[0], f[1])).collect();
+        doublets.sort_unstable();
+        let mut changed = vec![false; faces.len()];
+        for (v, a, b) in doublets {
+            if changed[a] || changed[b] || faces[a].len() + faces[b].len() < 7 {
+                continue;
+            }
+            let from = |f: &[u32]| {
+                let k = f.iter().position(|&x| x == v).unwrap();
+                (0..f.len()).map(|i| f[(k + i) % f.len()]).collect::<Vec<u32>>()
+            };
+            let (x, y) = (from(&faces[a]), from(&faces[b]));
+            // `x` runs v, p, ..., q; `y` runs v, q, ..., p: together they run p, ..., q, ..., back to p.
+            if x[1] != y[y.len() - 1] || y[1] != x[x.len() - 1] {
+                continue;
+            }
+            let merged: Vec<u32> = x[1..].iter().chain(&y[2..y.len() - 1]).copied().collect();
+            if merged.iter().collect::<HashSet<_>>().len() != merged.len() {
+                continue;
+            }
+            faces[a] = merged;
+            faces[b].clear();
+            (changed[a], changed[b]) = (true, true);
+        }
+        if !changed.contains(&true) {
+            return;
+        }
+        faces.retain(|f| !f.is_empty());
+    }
 }
 
 fn subdivide(mesh: &mut Polygons) {
@@ -908,7 +952,7 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
                 let mean = mul(adj[i].iter().fold([0.0; 3], |s, &j| add(s, mesh.positions[j as usize])), 1.0 / adj[i].len().max(1) as f64);
                 let there = project_safe(distance, mean, step);
                 // A projection that jumps to another sheet is not an improvement.
-                if !adj[i].is_empty() && len(sub(there, mean)) < 0.5 * scale { there } else { project_safe(distance, here, step) }
+                if !adj[i].is_empty() && len(sub(there, mean)) < 0.5 * scale && dot(gradient(&|p| distance(p), there, step), gradient(&|p| distance(p), here, step)) > 0.0 { there } else { project_safe(distance, here, step) }
             })
             .collect();
     }
@@ -987,7 +1031,7 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
 
 /// Quads (and the odd triangle) as the two triangles each that the OutMesh node pairs back into quads: cut along the
 /// shorter diagonal that is not already an edge.
-fn triangulate(mesh: &Polygons, out: &mut RawMesh, base: u32) {
+fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
     let mut edges: HashSet<(u32, u32)> = HashSet::new();
     for f in &mesh.faces {
         for k in 0..f.len() {
@@ -1001,19 +1045,27 @@ fn triangulate(mesh: &Polygons, out: &mut RawMesh, base: u32) {
             let d = |a: usize, b: usize| len(sub(mesh.positions[f[a] as usize], mesh.positions[f[b] as usize]));
             let free = |a: usize, b: usize| !edges.contains(&(f[a].min(f[b]), f[a].max(f[b])));
             let (first, second) = (free(0, 2), free(1, 3));
+            if !first && !second {
+                // Both diagonals are taken: a fan around the middle, so that no edge gets a third face.
+                let middle = mul(f.iter().fold([0.0; 3], |s, &v| add(s, mesh.positions[v as usize])), 0.25);
+                let m = mesh.positions.len() as u32;
+                mesh.positions.push(middle);
+                out.triangles.extend((0..4).map(|k| [f[k], f[(k + 1) % 4], m]));
+                continue;
+            }
             if second && (!first || d(1, 3) < d(0, 2)) {
                 f.rotate_left(1);
             }
             edges.insert((f[0].min(f[2]), f[0].max(f[2])));
         }
         for k in 1..f.len() - 1 {
-            out.triangles.push([base + f[0], base + f[k], base + f[k + 1]]);
+            out.triangles.push([f[0], f[k], f[k + 1]]);
         }
     }
 }
 
-/// An SDF file as field-aligned quads with edges of about `edge` (in the file's units): each layer on its own, `layer`
-/// naming one (empty: the visible ones), `place` applied to every point. The arguments are those of
+/// An SDF file as field-aligned quads with edges of about `edge` (in the file's units): one surface around the union of
+/// the visible layers (or of the layer named `layer`), `place` applied to every point. The arguments are those of
 /// `sdf_quads::mesh_file`; `pure` asks for quads only.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
@@ -1024,24 +1076,18 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, place: &dyn
         return Err(format!("an edge of {edge} makes about {expected:.0} quads (the limit is {MOST_QUADS:.0}): use a longer edge"));
     }
     log(&format!("field-aligned quads, edge {edge:.4}, about {expected:.0} quads"));
+    progress(0);
+    let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).collect();
+    // Overlapping layers meshed on their own would leave surfaces buried in each other: the union is one field.
+    let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
+    let nothing = || "this .sdf file has nothing to draw: no visible shapes".to_string();
+    let bounds = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| (std::array::from_fn(|i| a.0[i].min(b.0[i])), std::array::from_fn(|i| a.1[i].max(b.1[i])))).ok_or_else(nothing)?;
+    let mut mesh = mesh_distance(&distance, bounds, edge, pure, log)?;
     let mut out = RawMesh::default();
-    let fields = crate::sdf_model::layer_fields(file);
-    let layers = fields.len().max(1) as u32;
-    for (n, field) in fields.iter().enumerate() {
-        progress(1000 * n as u32 / layers);
-        if !layer.is_empty() && field.name != layer || layer.is_empty() && field.hidden {
-            continue;
-        }
-        let Some(bounds) = field.gpu_scene(None).bounds else { continue };
-        let distance = |p: V3| field.assembly_distance(p);
-        let mesh = mesh_distance(&distance, bounds, edge / field.layer_scale().max(1e-9), pure, log)?;
-        let base = out.positions.len() as u32;
-        triangulate(&mesh, &mut out, base);
-        out.positions.extend(mesh.positions.iter().map(|p| place(field.to_file(*p)).map(|v| v as f32)));
-    }
-    out.normals = vec![[0.0, 0.0, 1.0]; out.positions.len()];
+    triangulate(&mut mesh, &mut out);
+    out.positions = mesh.positions.iter().map(|p| place(*p).map(|v| v as f32)).collect();
     if out.triangles.is_empty() {
-        return Err("this .sdf file has nothing to draw: no visible shapes".into());
+        return Err(nothing());
     }
     out.recompute_normals();
     Ok(out)

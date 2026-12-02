@@ -130,6 +130,13 @@ fn check_closed(distance: &(dyn Fn(V3) -> Option<f64> + Sync), pure: bool) {
     let edge = 0.15;
     let mesh = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &mut |_| {}).unwrap();
     assert_eq!(edge_defects(&mesh.faces), (0, 0, 0), "pure {pure}");
+    // And what ships: triangles, paired back into quads.
+    let mut shipped = Polygons { positions: mesh.positions.clone(), faces: mesh.faces.clone() };
+    let mut raw = RawMesh::default();
+    triangulate(&mut shipped, &mut raw);
+    raw.positions = shipped.positions.iter().map(|p| p.map(|x| x as f32)).collect();
+    raw.normals = vec![[0.0, 0.0, 1.0]; raw.positions.len()];
+    assert_eq!(edge_defects(&PolyMesh::from_triangles(&raw).faces), (0, 0, 0), "shipped, pure {pure}");
     let mean = mean_edge(&mesh.positions, &mesh.faces);
     assert!((mean / edge - 1.0).abs() < 0.2, "mean edge {mean} for {edge}, pure {pure}");
     let quads = mesh.faces.iter().filter(|f| f.len() == 4).count();
@@ -315,4 +322,12 @@ fn field_picture_of_a_file() {
     }
     eprintln!("{path}: {} dense vertices, {singular} singular triangles", level.v.len());
     picture(&mesh, &out);
+}
+
+#[test]
+fn a_doublet_becomes_one_face() {
+    let mut faces = vec![vec![0, 1, 2, 3], vec![0, 3, 2, 4]];
+    remove_doublets(&mut faces);
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].len(), 4);
 }

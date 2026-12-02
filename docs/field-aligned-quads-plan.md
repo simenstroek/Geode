@@ -165,3 +165,10 @@ position solve; reprojection is onto the SDF instead of a BVH.
   the part). StoneLantern 0.15: closed, but |sdf| max 4.4 edges and 142 turned in, probably because its three layers
   overlap and are meshed separately (not checked further). Vase02 0.04: 8 / 23 turned in.
   `field_picture_of_a_file` draws the orientation field (M1): Vase02, 100 singular dense triangles of the 200-sample mesh.
+- Gate fixes after M2. StoneLantern: not a frame mix (each layer alone reads |sdf| 0.000, 0 turned, 0 defects); the
+  overlapping layers left buried surfaces. `quadfield::mesh_file` now meshes **one union of the visible layers in file
+  coordinates** (design item 1; the patch mesher still meshes per layer): 0.15 dominant / pure now |sdf| 0.000, turned
+  0 / 8 (was 142 / 169). Bearing 0.15 non-manifold edge: a doublet (two quads around a valence-2 vertex) whose diagonals
+  coincide; doublets are merged and a quad with both diagonals taken is fanned: 0 / 0. Mug 0.15 turned: reprojection to
+  the opposite side of a thin wall is now rejected: 25/55 -> 26/28; the rest is edge longer than the wall (0 at 0.075).
+  Vase02 0.04 turned went 8/23 -> 2/13.
