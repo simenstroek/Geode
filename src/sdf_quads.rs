@@ -65,8 +65,32 @@ fn gradient(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
     g
 }
 
+/// Moves `p` onto the nearest surface in small steps: each step is the distance read at the point, along the unit gradient (the
+/// plain Newton step divides by the gradient's length, which is not 1 in a blend and can overshoot to the next surface over).
+fn project_safe(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
+    let mut p = p;
+    for _ in 0..60 {
+        let Some(d) = distance(p) else { break };
+        if d.abs() < 1e-9 {
+            break;
+        }
+        let g = gradient(distance, p, step);
+        let l = length(g);
+        if l < 1e-9 {
+            break;
+        }
+        for a in 0..3 {
+            p[a] -= d * g[a] / l;
+        }
+    }
+    p
+}
+
 /// Moves `p` onto the surface where `distance` is zero, along the gradient.
 fn project(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
+    if auto() {
+        return project_safe(distance, p, step);
+    }
     let mut p = p;
     for _ in 0..8 {
         let Some(d) = distance(p) else { break };
@@ -617,6 +641,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let mut weld: HashMap<[i64; 3], u32> = HashMap::new();
     let quantum = settings.edge * 1e-4;
     let mut before: Vec<V3> = Vec::new();
+    let mut shape_of: Vec<usize> = Vec::new();
     for (index, corners) in candidates {
         let ids: Vec<u32> = corners
             .iter()
@@ -625,6 +650,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                 *weld.entry(key).or_insert_with(|| {
                     pool.positions.push(*p);
                     before.push(*p);
+                    shape_of.push(index);
                     (pool.positions.len() - 1) as u32
                 })
             })
@@ -641,7 +667,17 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     // fill: moving it all the way would jump it to another wall (next to a thin shell the surface has two sides).
     let mut stuck = vec![false; pool.positions.len()];
     for (i, p) in pool.positions.iter_mut().enumerate() {
-        if clip {
+        if clip && std::env::var_os("NOISER_BOTH").is_some() {
+            // Along the shape's own normal, both ways, to the closer surface.
+            let index = shape_of[i];
+            let g = gradient(&|q| own(index, q), *p, step);
+            let n = g.map(|v| v / length(g).max(1e-30));
+            let limit = 2.0 * tolerance_at(*p).max(settings.edge);
+            match project_both_ways(&total_distance, *p, n, limit, 0.25 * settings.edge) {
+                Some(q) => *p = q,
+                None => stuck[i] = true,
+            }
+        } else if clip {
             let limit = 2.0 * tolerance_at(*p).max(settings.edge);
             // The plain projection is what the nearest-surface step gives; small steps find the surface nearby when it jumps.
             let plain = project(&total_distance, *p, step);
@@ -1383,6 +1419,7 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
             border.insert((y, x));
         }
     };
+    let zip_off: f64 = std::env::var("NOISER_ZIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
     let acceptable = |face: &[u32], uses: &HashMap<(u32, u32), usize>, under: &HashMap<[i64; 3], Vec<(V3, V3, V3)>>| -> bool {
         let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
         let n = newell(&c);
@@ -1391,7 +1428,7 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
             return false;
         }
         // A face that bridges two places that are not one gap cuts through the shape or floats off it.
-        if total(centre).is_none_or(|d| d.abs() > 0.3 * reach) {
+        if total(centre).is_none_or(|d| d.abs() > zip_off * reach) {
             return false;
         }
         let key = centre.map(|v| (v / reach).floor() as i64);
@@ -1553,6 +1590,44 @@ fn project_near(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64, cap: f64
         }
     }
     distance(q).is_some_and(|d| d.abs() < 1e-6).then_some(q)
+}
+
+/// The surface nearest to `p` along the line through it with direction `n`: the first crossing of zero each way, the closer
+/// of the two (so a far wall behind a near one is not what it finds). None when there is none within `range`.
+fn project_both_ways(distance: &dyn Fn(V3) -> Option<f64>, p: V3, n: V3, range: f64, scan: f64) -> Option<V3> {
+    let at = |t: f64| [0, 1, 2].map(|a| p[a] + t * n[a]);
+    let f0 = distance(p)?;
+    if f0.abs() < 1e-9 {
+        return Some(p);
+    }
+    let mut best: Option<f64> = None;
+    for dir in [1.0, -1.0] {
+        let (mut before, mut f_before) = (0.0, f0);
+        let mut t = scan;
+        while t <= range {
+            let f = distance(at(dir * t))?;
+            if (f > 0.0) != (f_before > 0.0) {
+                let (mut lo, mut hi) = (before, t);
+                for _ in 0..30 {
+                    let mid = 0.5 * (lo + hi);
+                    if (distance(at(dir * mid))? > 0.0) == (f_before > 0.0) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let root = 0.5 * (lo + hi);
+                if best.is_none_or(|b| root < b.abs()) {
+                    best = Some(dir * root);
+                }
+                break;
+            }
+            before = t;
+            f_before = f;
+            t += scan;
+        }
+    }
+    best.map(at)
 }
 
 /// One border edge of a mesh: its corners, the face that runs along it, and the way the unmeshed side lies.
@@ -2556,6 +2631,14 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
     let mut faces: Vec<Vec<u32>> = patches.faces.clone();
     let outward_at = |c: &[V3]| gradient(&total, [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64), step);
+    // A strip that crosses an opening (a ring strip round the neck where the handle leaves it) has faces that float in the air:
+    // they are not part of the surface and are left out.
+    let strip_off: f64 = std::env::var("NOISER_STRIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 0.5 } else { 1e9 });
+    strip_faces.retain(|f| {
+        let c: Vec<V3> = f.iter().map(|&i| positions[i as usize]).collect();
+        let m = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+        total(m).is_none_or(|d| d.abs() <= strip_off * settings.edge)
+    });
     for mut face in strip_faces {
         let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
         if dot(newell(&c), outward_at(&c)) < 0.0 {
@@ -2563,7 +2646,18 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         }
         faces.push(face);
     }
+    let before_filler = faces.len();
     faces.extend(paired.faces);
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        let off = |f: &Vec<u32>| {
+            let c: Vec<V3> = f.iter().map(|&i| positions[i as usize]).collect();
+            let m = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+            total(m).map_or(0.0, f64::abs) / settings.edge
+        };
+        let strips_hidden = faces[patches.faces.len()..before_filler].iter().filter(|f| off(f) > 0.34).count();
+        let fill_hidden = faces[before_filler..].iter().filter(|f| off(f) > 0.34).count();
+        eprintln!("  strips: {} faces, {strips_hidden} hidden; fill: {} faces, {fill_hidden} hidden", before_filler - patches.faces.len(), faces.len() - before_filler);
+    }
     report.turned = if std::env::var_os("NOISER_ORIENT_EACH").is_some() {
         // Each face faces where the surface does; no propagation through a mesh that is not one manifold.
         let mut turned = 0;
@@ -3010,6 +3104,11 @@ mod tests {
         let h = measure_hull(&field, &hull, settings.edge);
         let reference = crate::sdf_mesh::raw_mesh_from_file(&file, 220).map(|mesh| mesh.surface_area() as f64).unwrap_or(f64::NAN);
         eprintln!("{path}: {} primitives, {usable} covered", primitives.len());
+        if let Ok(spec) = std::env::var("NOISER_PROBE") {
+            let v: Vec<f64> = spec.split(',').filter_map(|x| x.parse().ok()).collect();
+            let line: Vec<String> = (0..=30).map(|k| { let x = v[2] + (v[3] - v[2]) * k as f64 / 30.0; format!("{x:.2}:{:.3}", field.assembly_distance([x, v[0], v[1]]).unwrap_or(f64::NAN)) }).collect();
+            eprintln!("  probe y {} z {}: {}", v[0], v[1], line.join(" "));
+        }
         eprintln!("  {} quads, area {:.3} of the surface's {:.3} ({:.0}%)", m.quads, m.area, reference, 100.0 * m.area / reference);
         eprintln!("  corners off the surface: worst {:.2e}, mean {:.2e}", m.worst_off, m.mean_off);
         eprintln!("  border edges {}, edges used 3+ times {}", m.border_edges, m.overused_edges);

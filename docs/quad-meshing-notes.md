@@ -261,6 +261,27 @@ Vase02 at 0.03: the vase is one continuous surface (funnel, neck, body, the wind
 the two ends of the handle (about 165 open edges, ragged fins) and about 38 edges used three times around the tops of the
 lower window pockets.
 
+### The handle's inner side (2026-12-02, after the user's note)
+
+The user saw the inner side of the handle torn and said the vertices should look for the surface in both directions and take
+the closest, not the first one in one direction (which can be the next surface over). Two changes, both in the automatic mode:
+
+- `project_safe`: the projection moves in small steps of the distance read at the point along the **unit** gradient, instead of
+  full Newton steps (which divide by the gradient's length; in a blend that is not 1 and a step can overshoot to the far
+  wall). Open edges on Vase02 at 0.03 go from 165 to 63.
+- Strip faces that float are left out (`NOISER_STRIP_OFF`, half an edge in the automatic mode). That was the web across the
+  handle's opening: the ring strip round the neck is built as a full circle, and where the handle leaves the neck the strip
+  crossed the opening. In the field the opening is almost zero (the blend of the deboss makes it under 0.05 deep over a gap
+  0.14 wide), so the tolerance checks on the fill do not see that it is empty; the strip's faces' middles do (64 of 376 hidden).
+
+I also tried what the user described literally, a search along the shape's own normal both ways to the closer crossing
+(`NOISER_BOTH=1`): it is worse on Vase02 (the flare's cells then stretch, 632 triangles, 375 open edges), so it stays off.
+
+Result of the automatic mode now: Rook, Mug, Pawn and Vase close with 0 open edges and 0 bad edges at both sizes (Rook at 0.075
+too, which had 44 open). Vase02 at 0.03: 5475 quads, 337 triangles, 90 open edges, 51 edges used three times, the handle whole
+with its opening clear. What is left: a narrow slit along each side of the tube where it meets the neck, the ragged ends of the
+handle, and the three-face edges at the tops of the lower window pockets.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried
