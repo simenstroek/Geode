@@ -1498,10 +1498,38 @@ fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3
         let mut map: Vec<u32> = (0..positions.len() as u32).collect();
         let mut used: HashMap<u32, ()> = HashMap::new();
         let mut merged = 0;
+        // How many faces use each edge: merging two corners must not make an edge that three faces use.
+        let mut uses: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut around: HashMap<u32, Vec<u32>> = HashMap::new();
+        for f in faces.iter() {
+            for k in 0..f.len() {
+                let (x, y) = (f[k], f[(k + 1) % f.len()]);
+                *uses.entry((x.min(y), x.max(y))).or_default() += 1;
+                around.entry(x).or_default().push(y);
+                around.entry(y).or_default().push(x);
+            }
+        }
         for (_, a, b) in pairs {
             if used.contains_key(&a) || used.contains_key(&b) {
                 continue;
             }
+            let key = |x: u32, y: u32| (x.min(y), x.max(y));
+            let mut neighbours = around.get(&b).cloned().unwrap_or_default();
+            neighbours.sort();
+            neighbours.dedup();
+            if neighbours.iter().any(|&x| x != a && uses.contains_key(&key(a, x)) && uses[&key(a, x)] + uses[&key(b, x)] > 2) {
+                continue;
+            }
+            for &x in &neighbours {
+                if x == a {
+                    continue;
+                }
+                let moved = uses.remove(&key(b, x)).unwrap_or(0);
+                *uses.entry(key(a, x)).or_default() += moved;
+                around.entry(a).or_default().push(x);
+                around.entry(x).or_default().push(a);
+            }
+            uses.remove(&key(a, b));
             used.insert(a, ());
             used.insert(b, ());
             let at = project(total, [0, 1, 2].map(|i| 0.5 * (positions[a as usize][i] + positions[b as usize][i])), step);
@@ -1510,14 +1538,37 @@ fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3
             merged += 1;
         }
         renumber(faces, &map);
+        let overused = |faces: &[Vec<u32>]| {
+            let mut u: HashMap<(u32, u32), u32> = HashMap::new();
+            for f in faces {
+                for k in 0..f.len() {
+                    let (x, y) = (f[k], f[(k + 1) % f.len()]);
+                    *u.entry((x.min(y), x.max(y))).or_default() += 1;
+                }
+            }
+            u.values().filter(|n| **n > 2).count()
+        };
+        if debug {
+            eprintln!("  after merging: {} edges used 3+ times", overused(faces));
+        }
         // Insert: a corner that meets the middle of an edge goes into that edge.
         let (edges, corners) = border_info(positions, faces, total, step);
         let mut inserts: HashMap<usize, Vec<(f64, u32)>> = HashMap::new();
+        let mut edge_uses: HashMap<(u32, u32), u32> = HashMap::new();
+        for f in faces.iter() {
+            for k in 0..f.len() {
+                let (x, y) = (f[k], f[(k + 1) % f.len()]);
+                *edge_uses.entry((x.min(y), x.max(y))).or_default() += 1;
+            }
+        }
+        let used_by = |x: u32, y: u32| edge_uses.get(&(x.min(y), x.max(y))).copied().unwrap_or(0);
         for (id, side) in &corners {
             let p = positions[*id as usize];
             if let Some((j, t, q, _)) = nearest_border(positions, &edges, total, step, p, *id, *side, false, snap)
                 && t > 0.02
                 && t < 0.98
+                && used_by(edges[j].a, *id) < 2
+                && used_by(*id, edges[j].b) < 2
             {
                 positions[*id as usize] = q;
                 inserts.entry(j).or_default().push((t, *id));
@@ -1534,6 +1585,9 @@ fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3
             }
         }
         joined += merged + inserted;
+        if debug {
+            eprintln!("  after inserting: {} edges used 3+ times", overused(faces));
+        }
         if debug {
             eprintln!("  weld round {round}: {} corners moved, {merged} merged, {inserted} inserted", moves.len());
         }
@@ -1578,6 +1632,31 @@ fn pave_row(positions: &mut Vec<V3>, faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V
         added += 1;
     }
     added
+}
+
+/// Closes every border loop of at most `most` corners: triangulated by least area facing out and paired into quads. No
+/// corner is added or moved.
+fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, most: usize) -> usize {
+    let outward: Vec<V3> = positions
+        .iter()
+        .map(|p| {
+            let g = gradient(total, *p, step);
+            g.map(|v| v / length(g).max(1e-30))
+        })
+        .collect();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut loops = 0;
+    for mut l in border_loops(faces) {
+        if l.len() > most {
+            continue;
+        }
+        l.reverse();
+        triangles.extend(triangulate(positions, &outward, &l));
+        loops += 1;
+    }
+    let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles };
+    faces.extend(crate::polymesh::PolyMesh::from_triangles(&mesh).faces);
+    loops
 }
 
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
@@ -1644,18 +1723,45 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
                 faces.push(face);
             }
         }
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            let area: f64 = faces.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| positions[i as usize]).collect::<Vec<_>>()))).sum();
+            eprintln!("  patches {} faces, with ring strips {} faces; area {area:.3}", patches.faces.len(), faces.len());
+        }
         let (narrow, reach) = (2.2 * settings.edge, 2.5 * settings.edge + 0.5 * blend);
         for round in 0..20 {
-            let zipped = zip_gaps(&positions, &faces, &total, step, narrow);
+            let zipped = if std::env::var_os("NOISER_NOZIP").is_some() { Vec::new() } else { zip_gaps(&positions, &faces, &total, step, narrow) };
             let zn = zipped.len();
+            let area_of = |fs: &[Vec<u32>], p: &[V3]| fs.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| p[i as usize]).collect::<Vec<_>>()))).sum::<f64>();
+            let zarea = area_of(&zipped, &positions);
             faces.extend(zipped);
+            let before = faces.len();
             let rows = pave_row(&mut positions, &mut faces, &total, step, settings.edge, narrow, reach);
             if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
-                eprintln!("  pave round {round}: {zn} zipped, {rows} paved");
+                eprintln!("  pave round {round}: {zn} zipped (area {zarea:.3}), {rows} paved (area {:.3})", area_of(&faces[before..], &positions));
             }
             if zn + rows == 0 {
                 break;
             }
+        }
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            let mut sizes: std::collections::BTreeMap<usize, usize> = Default::default();
+            for l in border_loops(&faces) {
+                *sizes.entry(l.len()).or_default() += 1;
+            }
+            eprintln!("  after paving, border loops by length: {sizes:?}");
+        }
+        // Slits too narrow to zip: pull the two sides together and merge what meets.
+        let slit: f64 = std::env::var("NOISER_SLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        if slit > 0.0 {
+            let joined = weld_seams(&mut positions, &mut faces, &total, step, slit * settings.edge, 0.3 * settings.edge);
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  slit welding joined {joined} corners");
+            }
+        }
+        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let small = fill_small_loops(&positions, &mut faces, &total, step, most);
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            eprintln!("  closed {small} small loops");
         }
         if std::env::var_os("NOISER_PAVE_ONLY").is_some() {
             let turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));

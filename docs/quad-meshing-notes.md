@@ -93,6 +93,34 @@ Learned while tuning it:
   corners whose faces are on different patches, skip a merge that would make an edge used three times, and split pentagons
   and up into quads and triangles after the weld.
 
+## Tried: paving rows and zipping (`NOISER_QUAD_FILL=pave`), 2026-12-02
+
+The weld moved corners of patches that were already fine and mangled them (the render shows crumpled triangles in places
+the patches had covered cleanly), so this one moves nothing that is there:
+
+1. Ring strips, as in the default.
+2. Rounds of: `zip_gaps` with a short reach (2.2 edges: quads between border edges that face each other one row apart, a
+   triangle where an edge faces a corner), then `pave_row`: every border corner that faces a border edge across a gap wider
+   than that grows a new corner into the gap (a row's height, onto the surface), and each border edge whose two ends grew gets
+   a quad. The rows continue the patches' own grids and fronts from both sides meet in the middle, where the zipper joins them.
+3. Border loops of up to 8 corners are closed by least-area triangles paired into quads (`fill_small_loops`, `NOISER_SMALL_LOOP`).
+4. `NOISER_PAVE_ONLY=1` stops there and skips the default fill, which only added triangles on Vase02.
+5. Optional: `NOISER_SLIT=k` welds what is left after that with `weld_seams` at reach k edges. It halves the open edges on
+   Vase02 but adds pentagons and crumples the windows, so it is off.
+
+Vase02 at 0.06, pave only: about 1630 quads, 240 triangles (default 1613 and 569), thin triangles 26 (148). The flare and the
+neck, which the default left open as a wide band, close into clean rings of quads that follow the neck's circumference; the
+handle stays whole. Still wrong: about 460 open edges (the upper windows and slits along the neck), the windows are crumpled,
+about 110 faces face in (the top rim, which the patches' own quads already had), 18 edges used 3+ times.
+
+Rook and Mug are **not** clean in this mode (Rook about 100 open edges, Mug 5): the zipper bridges places the default fill
+closes better. With `NOISER_NOZIP=1 NOISER_SLIT=0` (rows only, then the default fill) they stay closed with 0 bad edges, but
+Vase02 then gains nothing (the rows need the zipper to meet). Merging corners in `weld_seams` no longer makes an edge used
+three times (it checks the edge counts), and an inserted corner is skipped when it would overuse an edge.
+
+Next: the windows (the pocket rims and the staircase holes in the sphere face each other along a curve that is not a ring), and
+choosing per file between the default fill and this by which leaves fewer open and inward faces.
+
 ## Ideas not yet tried
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
