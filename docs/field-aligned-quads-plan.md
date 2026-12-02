@@ -202,3 +202,10 @@ position solve; reprojection is onto the SDF instead of a BVH.
   pockets are not visibly cleaner and Rook gets small triangle clusters at its window corners.
   Pure mode guided has fewer irregular vertices on most shapes (Vase02 0.02 5.9 vs 7.3) but aligns somewhat worse
   (7.10 vs 5.83) and turns a few more faces: default left for M4.
+- M3 verdict: alignment gate **partly met**. Where unguided was expected to be off: StoneLantern clearly better, Rook
+  modest (0.075) or flat (0.15); Cube, RotBox, BoxCyl were already aligned unguided (the extrinsic field follows box
+  creases); HexNutComplex has no reading, but its unguided picture shows loops already following the hex sides. The
+  Sphere number only shows the field follows the chosen pole axis. Share of edges the metric covers (strength >= 0.5):
+  RotBox 94, BoxCyl 93, Cube 100, Rook 95-97, StoneLantern 76, Mug 98, Pawn 93, Vase 83, Vase02 48-49, Sphere 76,
+  Bearing 34%. Putting loops on rims (Vase02 pockets) needs position pins (M5); direction constraints cannot.
+  Bearing at 0.15 still fails the quad gate (62 / 40% quads, 46 / 65 turned): edge longer than the part's features.
