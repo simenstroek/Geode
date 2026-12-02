@@ -394,6 +394,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let mut pool = Patches { positions: Vec::new(), faces: Vec::new(), owner: Vec::new() };
     let mut weld: HashMap<[i64; 3], u32> = HashMap::new();
     let quantum = settings.edge * 1e-4;
+    let mut before: Vec<V3> = Vec::new();
     for (index, corners) in candidates {
         let ids: Vec<u32> = corners
             .iter()
@@ -401,6 +402,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                 let key = p.map(|v| (v / quantum).round() as i64);
                 *weld.entry(key).or_insert_with(|| {
                     pool.positions.push(*p);
+                    before.push(*p);
                     (pool.positions.len() - 1) as u32
                 })
             })
@@ -416,13 +418,25 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     for p in &mut pool.positions {
         *p = project(&total_distance, *p, step);
     }
-    for face in &mut pool.faces {
+    // A face the move onto the surface folds or crushes is dropped, and the fill takes its place.
+    let mut kept = Vec::new();
+    for (mut face, owner) in std::mem::take(&mut pool.faces).into_iter().zip(std::mem::take(&mut pool.owner)) {
         let c: Vec<V3> = face.iter().map(|&i| pool.positions[i as usize]).collect();
+        let was: Vec<V3> = face.iter().map(|&i| before[i as usize]).collect();
+        let (now, then) = (newell(&c), newell(&was));
+        if dot(now, then) < 0.5 * length(now) * length(then) || length(now) < 0.25 * length(then) {
+            continue;
+        }
         let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
         let outward = gradient(&total_distance, centre, step);
-        if dot(newell(&c), outward) < 0.0 {
+        if dot(now, outward) < 0.0 {
             face.reverse();
         }
+        kept.push((face, owner));
+    }
+    for (face, owner) in kept {
+        pool.faces.push(face);
+        pool.owner.push(owner);
     }
     pool
 }
@@ -572,14 +586,6 @@ fn bridge(positions: &[V3], ring: &[u32], loop_ids: &[u32]) -> Vec<u32> {
     out
 }
 
-fn root(group: &mut [usize], mut i: usize) -> usize {
-    while group[i] != i {
-        group[i] = group[group[i]];
-        i = group[i];
-    }
-    i
-}
-
 /// The triangles whose normal points into the shape, for finding where a fill goes wrong.
 fn count_inward(field: &LayerField, positions: &[V3], triangles: &[[u32; 3]], step: f64) -> usize {
     triangles
@@ -714,7 +720,6 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
     // Loops that come close to each other are the two sides of one gap.
     let _ = shapes;
     let reach = 2.5 * settings.edge;
-    let mut group: Vec<usize> = (0..loops.len()).collect();
     let mut consumed = vec![false; loops.len()];
     let mut strip_faces: Vec<Vec<u32>> = Vec::new();
     let outward_unit = |p: V3| {
@@ -740,28 +745,47 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             eprintln!("  loop {k}: {} points, centre y {:.3}, axis {:.2?}, plane error {:.3}, radius {:.3} to {:.3}, {}", l.len(), c[1], axis, flat, lo, hi, if consumed[k] { "in a strip" } else { "left to the fill" });
         }
     }
-    for a in 0..loops.len() {
-        if consumed[a] {
+    // Loops are the sides of one gap when edges of them face each other across it: the unmeshed side of each edge points
+    // at the other, and they are close.
+    let mut edges: Vec<(usize, V3, V3)> = Vec::new();
+    for (k, l) in loops.iter().enumerate() {
+        if consumed[k] {
             continue;
         }
-        for b in a + 1..loops.len() {
-            if consumed[b] {
-                continue;
-            }
-            let near = loops[a].iter().any(|&p| loops[b].iter().any(|&q| length(sub(positions[p as usize], positions[q as usize])) < reach));
-            if near {
-                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
-                group[ra] = rb;
-            }
+        for e in 0..l.len() {
+            let (a, b) = (positions[l[e] as usize], positions[l[(e + 1) % l.len()] as usize]);
+            let middle = [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+            let side = cross(outward_unit(middle), sub(b, a));
+            let len = length(side).max(1e-30);
+            edges.push((k, middle, side.map(|v| v / len)));
+        }
+    }
+    let mut owner: Vec<usize> = (0..loops.len()).collect();
+    fn find(owner: &mut [usize], mut i: usize) -> usize {
+        while owner[i] != i {
+            owner[i] = owner[owner[i]];
+            i = owner[i];
+        }
+        i
+    }
+    for (k, middle, side) in &edges {
+        let best = edges
+            .iter()
+            .filter(|(other, m2, _)| other != k && dot(sub(*m2, *middle), *side) > 0.0 && length(sub(*m2, *middle)) < reach)
+            .min_by(|x, y| length(sub(x.1, *middle)).total_cmp(&length(sub(y.1, *middle))));
+        if let Some((other, m2, side2)) = best
+            && dot(sub(*middle, *m2), *side2) > 0.0
+        {
+            let (ra, rb) = (find(&mut owner, *k), find(&mut owner, *other));
+            owner[ra] = rb;
         }
     }
     let mut gaps: HashMap<usize, Vec<usize>> = HashMap::new();
     for i in 0..loops.len() {
-        if consumed[i] {
-            continue;
+        if !consumed[i] {
+            let r = find(&mut owner, i);
+            gaps.entry(r).or_default().push(i);
         }
-        let r = root(&mut group, i);
-        gaps.entry(r).or_default().push(i);
     }
     report.gaps = gaps.len();
     let outward: Vec<V3> = positions
@@ -782,7 +806,12 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
             ring = bridge(&positions, &ring, &loops[m]);
         }
         // The gaps are about a quad wide now, so a big polygon is not a gap but loops wrongly taken together.
-        if ring.len() > 48 {
+        // A loop alone is a hole only when it is small; a big one has unmeshed surface beyond it that no fill should cover.
+        let small_hole = members.len() > 1 || {
+            let c = ring.iter().map(|&i| positions[i as usize]).fold([0.0; 3], |m, p| [m[0] + p[0], m[1] + p[1], m[2] + p[2]]).map(|v| v / ring.len() as f64);
+            ring.iter().all(|&i| length(sub(positions[i as usize], c)) <= 2.0 * settings.edge)
+        };
+        if !small_hole || ring.len() > 700 {
             report.skipped += 1;
             continue;
         }
@@ -921,6 +950,16 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
     m.mean_sag = sag_sum / hull.faces.len().max(1) as f64;
     m.border_edges = edges.values().filter(|n| **n == 1).count();
     m.overused_edges = edges.values().filter(|n| **n > 2).count();
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        for ((p, q), n) in edges.iter().filter(|(_, n)| **n > 2) {
+            let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
+            eprintln!("  edge used {n} times at y {:.3}, radius {:.3}, ids {p} {q}", 0.5 * (a[1] + b[1]), (0.25 * (a[0] + b[0]).powi(2) + 0.25 * (a[2] + b[2]).powi(2)).sqrt());
+        }
+        for ((p, q), n) in directed.iter().filter(|(_, n)| **n > 1).take(6) {
+            let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
+            eprintln!("  edge run the same way {n} times at y {:.3}, radius {:.3}", 0.5 * (a[1] + b[1]), (0.25 * (a[0] + b[0]).powi(2) + 0.25 * (a[2] + b[2]).powi(2)).sqrt());
+        }
+    }
     m
 }
 
@@ -1069,6 +1108,20 @@ mod tests {
                 eprintln!("  total at {p:?}: {:?}; shape 0 alone: {:?}", field.assembly_distance(p), field.node_distance(&primitives[0].path, p));
             }
             eprintln!("  shape 0: {:?}", primitives[0]);
+        }
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            let mut directed: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+            for (n, f) in patches.faces.iter().enumerate() {
+                for k in 0..f.len() {
+                    directed.entry((f[k], f[(k + 1) % f.len()])).or_default().push(n);
+                }
+            }
+            let twice: Vec<_> = directed.iter().filter(|(_, v)| v.len() > 1).collect();
+            eprintln!("  patch edges run the same way twice: {}", twice.len());
+            for ((a, b), v) in twice.iter().take(4) {
+                let (pa, pb) = (patches.positions[*a as usize], patches.positions[*b as usize]);
+                eprintln!("    at y {:.3}, radius {:.3}; faces {:?} of shapes {:?}", 0.5 * (pa[1] + pb[1]), (0.25 * (pa[0] + pb[0]).powi(2) + 0.25 * (pa[2] + pb[2]).powi(2)).sqrt(), v, v.iter().map(|n| patches.owner[*n]).collect::<Vec<_>>());
+            }
         }
         let tri = patches.faces.iter().filter(|f| f.len() == 3).count();
         let mut by_owner: std::collections::BTreeMap<u32, (usize, usize)> = std::collections::BTreeMap::new();
