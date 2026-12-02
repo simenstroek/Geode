@@ -293,6 +293,31 @@ percent, and the wall around the tube is continuous; the other files are unchang
 What is left on Vase02 at 0.03: the ragged ends of the handle (fins where it meets the neck at the top and the body at the
 bottom), 51 edges used three times around the tops of the lower window pockets, and 55 open edges, mostly at the handle's ends.
 
+### Intersect shapes and groups: the stone lantern (2026-12-02)
+
+`StoneLantern.sdf` (three layers: a roof, a body, legs) uses intersect shapes and groups, which the trimmed grids refused (they
+fell back to the old rule and made a mess of the legs: 2703 quads and 1635 triangles). The burial test (`margin`) now follows
+the tree: at each level the siblings combine in order, so a node is seen outside the material the earlier siblings make
+(that material is built sharply, in order: add takes the smaller distance, subtract the larger of its negative, intersect the
+larger), clear of the added and subtracted siblings after it and inside the intersecting ones after it; a subtracting or
+intersecting node is seen inside that material instead. A group is one node at its level (`LayerField::node_modes`,
+`node_distance` of the group's path), so a cube intersecting inside the legs' group clips only that group. Each layer is one
+assembly; `NOISER_ASSEMBLY=n` picks it in the test.
+
+At edge 0.08, run with `NOISER_QUAD_AUTO=1`, about 12 seconds in all:
+
+| Layer | Quads | Triangles | Open edges | Used 3+ times |
+|---|---|---|---|---|
+| Roof | 2416 | 140 | 64 | 0 |
+| Body | 3408 | 125 | 55 | 0 |
+| Legs | 7800 | 812 | 104 | 42 |
+
+The three together read as the lantern: the finial, the roof slab, the body with its round window, the collar, the dome and
+arch with the four feet and the bar between them. Missing: the roof's four curved corners (the carve with a radial repeat), because
+shapes with repeats or mirrors have no grid of their own (they are covered only by the other shapes' cells being projected onto
+the carved surface). The legs have 189 thin triangles. The simple files and Vase02 are unchanged to within noise (Vase02 at 0.03:
+5518 quads, 368 triangles, 98 open edges against 5486, 346 and 55 before).
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried

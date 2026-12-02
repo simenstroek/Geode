@@ -850,6 +850,27 @@ impl LayerField {
         None
     }
 
+    /// The path and mode of every node of the tree, groups included (hidden and unsupported nodes are left out).
+    pub fn node_modes(&self) -> Vec<(Vec<usize>, Mode)> {
+        fn walk(items: &[Item], prefix: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, Mode)>) {
+            for (index, item) in items.iter().enumerate() {
+                prefix.push(index);
+                match item {
+                    Item::Shape(_) | Item::Spline(_) => out.push((prefix.clone(), item.placement().mode)),
+                    Item::Group(group) => {
+                        out.push((prefix.clone(), group.placement.mode));
+                        walk(&group.children, prefix, out);
+                    }
+                    Item::Skipped => {}
+                }
+                prefix.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, &mut Vec::new(), &mut out);
+        out
+    }
+
     /// The tree paths of every drawable shape.
     pub fn leaf_paths(&self) -> Vec<Vec<usize>> {
         fn walk(items: &[Item], prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {

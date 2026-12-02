@@ -492,19 +492,56 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     let active: Vec<usize> = (0..shapes.len()).filter(|&i| !shapes[i].complicated && matches!(shapes[i].mode, Mode::Add | Mode::Sub | Mode::Intersect)).collect();
     let own = |shape: usize, p: V3| field.node_distance(&shapes[shape].path, p);
     // Trim every grid along the curve where its shape's surface meets the others', instead of dropping the cells near it.
-    let clip = clip_on() && active.iter().all(|&i| shapes[i].mode != Mode::Intersect);
-    // How far a point of shape `index`'s surface is on the visible side: above zero where it is not buried in another
-    // shape (an added shape is seen outside the others, a subtracted one inside the material), zero on the curve.
+    let clip = clip_on();
+    // How far a point of shape `index`'s surface is on the visible side: above zero where it is not buried, zero on the curve.
+    // At each level of the tree the siblings combine in order, so a node only hides or cuts what came before it: an added node is
+    // seen outside the added ones before it and outside what comes after it (added and subtracted) and inside what intersects
+    // after it; a subtracted or intersecting node is seen inside the material that the ones before it make, as well as clear of
+    // what comes after it. A group is one node at its own level (its children combine inside it), and applies from there.
+    let modes: HashMap<Vec<usize>, Mode> = field.node_modes().into_iter().collect();
+    let mut kids: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
+    for path in modes.keys() {
+        kids.entry(path[..path.len() - 1].to_vec()).or_default().push(path[path.len() - 1]);
+    }
     let margin = |index: usize, p: V3| -> f64 {
-        let mine = &shapes[index];
-        let others = || active.iter().copied().filter(|&j| shapes[j].path != mine.path);
-        if mine.mode == Mode::Sub {
-            let inside_material = others().filter(|&j| shapes[j].mode == Mode::Add).filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min);
-            let outside_carvers = others().filter(|&j| shapes[j].mode == Mode::Sub).filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min);
-            (-inside_material).min(outside_carvers)
-        } else {
-            others().filter_map(|j| own(j, p)).fold(f64::INFINITY, f64::min)
+        let path = &shapes[index].path;
+        let mut m = f64::INFINITY;
+        for depth in 0..path.len() {
+            let parent = &path[..depth];
+            let mine = path[depth];
+            let my_mode = modes.get(&path[..=depth]).copied().unwrap_or(Mode::Add);
+            let siblings: Vec<usize> = kids.get(parent).map(|v| v.iter().copied().filter(|&k| k != mine).collect()).unwrap_or_default();
+            let first = !siblings.iter().any(|&k| k < mine);
+            let cutter = !first && matches!(my_mode, Mode::Sub | Mode::Intersect);
+            // The material the earlier siblings make (sharp, in order); the node is seen outside it (added) or inside it (cutting).
+            let mut before = f64::INFINITY;
+            let mut later_limit = f64::INFINITY;
+            let mut ordered = siblings;
+            ordered.sort_unstable();
+            for k in ordered {
+                let sibling = [parent, &[k]].concat();
+                let (Some(&mode), Some(d)) = (modes.get(&sibling), field.node_distance(&sibling, p)) else { continue };
+                if k < mine {
+                    before = match mode {
+                        Mode::Add => before.min(d),
+                        Mode::Sub => before.max(-d),
+                        Mode::Intersect => before.max(d),
+                        _ => before,
+                    };
+                } else if matches!(mode, Mode::Add | Mode::Sub) {
+                    later_limit = later_limit.min(d);
+                } else if mode == Mode::Intersect {
+                    later_limit = later_limit.min(-d);
+                }
+            }
+            m = m.min(later_limit);
+            if before.is_finite() {
+                m = m.min(if cutter { -before } else { before });
+            } else if cutter {
+                m = f64::NEG_INFINITY;
+            }
         }
+        m
     };
     let mut candidates: Vec<(usize, Vec<V3>)> = Vec::new();
     for &index in &active {
@@ -3102,7 +3139,7 @@ mod tests {
         let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
         let number = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
         let settings = QuadSettings { edge: number("NOISER_QUAD_EDGE", 0.15), tolerance: number("NOISER_QUAD_TOL", 0.05) };
-        let field = LayerField::for_assembly(&file, 0).unwrap();
+        let field = LayerField::for_assembly(&file, number("NOISER_ASSEMBLY", 0.0) as usize).unwrap();
         let primitives = field.primitives();
         let usable = primitives.iter().filter(|p| !p.complicated && matches!(p.mode, Mode::Add | Mode::Sub | Mode::Intersect)).count();
         let patches = patches(&field, &primitives, settings);
