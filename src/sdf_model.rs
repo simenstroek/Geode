@@ -949,6 +949,8 @@ pub struct Primitive {
     pub half: V3,
     /// The blend width of the shape's own join, in the assembly's units.
     pub blend: f64,
+    /// The depth of an emboss or deboss (the mode's radius), in the assembly's units.
+    pub strength: f64,
     /// Repeats, mirrors, hollow walls or a taper: the grid of plain faces does not describe this shape.
     pub complicated: bool,
 }
@@ -974,16 +976,66 @@ impl LayerField {
                         };
                         let scaled = shape.position.map(|v| v * g_scale);
                         let centre = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k]).sum::<f64>());
-                        out.push(Primitive {
-                            path: prefix.clone(),
-                            kind,
-                            mode: shape.placement.mode,
-                            centre,
-                            frame: multiply(g_rotation, &shape.rotation),
-                            half: half.map(|v| v * g_scale),
-                            blend: shape.placement.blend * g_scale,
-                            complicated: extra || !matches!(shape.repeat, Repeat::None) || shape.mirror.iter().any(|m| *m),
-                        });
+                        let base_frame = multiply(g_rotation, &shape.rotation);
+                        let at_top = g_scale == 1.0 && g_position == [0.0; 3] && *g_rotation == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                        // The copies of a radial repeat, as an offset and a turn in the shape's own frame.
+                        let mut copies: Vec<(V3, M3)> = vec![([0.0; 3], identity)];
+                        let mut complicated = extra;
+                        match &shape.repeat {
+                            Repeat::None => {}
+                            Repeat::Radial { radius, count, axis } => {
+                                copies.clear();
+                                for k in 0..(*count as usize).max(1) {
+                                    let (sin, cos) = (TAU * k as f64 / count).sin_cos();
+                                    let turn = match axis {
+                                        0 => [[1.0, 0.0, 0.0], [0.0, cos, sin], [0.0, -sin, cos]],
+                                        1 => [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                                        _ => [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
+                                    };
+                                    let off = if *axis == 2 { [0.0, *radius, 0.0] } else { [0.0, 0.0, *radius] };
+                                    let at = [0, 1, 2].map(|i| (0..3).map(|j| turn[i][j] * off[j]).sum::<f64>());
+                                    copies.push((at, turn));
+                                }
+                            }
+                            Repeat::Linear { .. } => complicated = true,
+                        }
+                        let mirrored: Vec<usize> = (0..3).filter(|a| shape.mirror[*a]).collect();
+                        if !mirrored.is_empty() && !at_top {
+                            complicated = true;
+                        }
+                        let mut placed: Vec<(V3, M3)> = Vec::new();
+                        for (offset, turn) in &copies {
+                            let shifted = [0, 1, 2].map(|i| (0..3).map(|j| base_frame[i][j] * offset[j]).sum::<f64>() * g_scale);
+                            placed.push(([0, 1, 2].map(|i| centre[i] + shifted[i]), multiply(&base_frame, turn)));
+                        }
+                        // A mirror makes a reflected copy of everything so far, about the plane through the origin.
+                        for axis in mirrored {
+                            let reflected: Vec<(V3, M3)> = placed
+                                .iter()
+                                .map(|(c, f)| {
+                                    let mut c = *c;
+                                    c[axis] = -c[axis];
+                                    let mut f = *f;
+                                    f[axis] = f[axis].map(|v| -v);
+                                    (c, f)
+                                })
+                                .collect();
+                            placed.extend(reflected);
+                        }
+                        for (copy_centre, copy_frame) in placed {
+                            out.push(Primitive {
+                                path: prefix.clone(),
+                                kind,
+                                mode: shape.placement.mode,
+                                centre: copy_centre,
+                                frame: copy_frame,
+                                half: half.map(|v| v * g_scale),
+                                blend: shape.placement.blend * g_scale,
+                                strength: shape.placement.strength * g_scale,
+                                complicated,
+                            });
+                        }
                     }
                     Item::Group(group) => {
                         let scaled = group.position;
