@@ -545,6 +545,9 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     };
     let mut candidates: Vec<(usize, Vec<V3>)> = Vec::new();
     for &index in &active {
+        if stop() {
+            break;
+        }
         let shape = &shapes[index];
         let (local, faces) = local_grids(shape.kind, shape.half, settings.edge, poles[index], &shape.segments);
         let on_shape: Vec<V3> = local.iter().map(|p| project(&|q| own(index, q), to_world(shape, *p), step)).collect();
@@ -1483,6 +1486,9 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
         })
     };
     for pass in 0..1500 {
+        if stop() {
+            break;
+        }
         let edges: Vec<(u32, u32)> = border.iter().copied().collect();
         if edges.is_empty() {
             break;
@@ -2105,6 +2111,14 @@ fn auto() -> bool {
     FORCE_AUTO.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("NOISER_QUAD_AUTO").is_some()
 }
 
+/// The run was cancelled (the Mesh graph's Stop button): the long loops give up and the caller discards what is left.
+fn stop() -> bool {
+    crate::meshgraph::CANCEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The most quads `mesh_file` takes on: past this the grids alone take minutes and gigabytes.
+const MOST_QUADS: f64 = 250_000.0;
+
 /// Set by `mesh_file`: the automatic mode without the environment variable.
 static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -2163,13 +2177,23 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
 /// The quads of a whole SDF file: every visible layer's assembly meshed with the automatic mode at `edge`, placed by the layer's
 /// own placement, as triangles (a quad is two, and the Mesh output writes them as a quad again). The polygons of five or more
 /// corners are fanned. `layer` picks one layer by name (empty: the visible ones); `place` takes a point of the file to where the
-/// result should be.
-pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str)) -> Result<crate::surface::RawMesh, String> {
+/// result should be. `progress` is told how far along it is in thousandths.
+pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<crate::surface::RawMesh, String> {
     FORCE_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
     let edge_in_file = edge.max(1e-4);
-    log(&format!("quads of the SDF shapes, edge {edge_in_file:.4}"));
+    // How many quads that edge makes, from the surface area of a coarse mesh: refused when it would be absurd.
+    let area = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64;
+    let expected = area / (edge_in_file * edge_in_file);
+    if expected > MOST_QUADS {
+        return Err(format!("an edge of {edge_in_file} makes about {expected:.0} quads (the limit is {MOST_QUADS:.0}): use a longer edge"));
+    }
+    log(&format!("quads of the SDF shapes, edge {edge_in_file:.4}, about {expected:.0} quads"));
     let mut mesh = crate::surface::RawMesh::default();
-    for (n, field) in crate::sdf_model::layer_fields(file).iter().enumerate() {
+    let fields = crate::sdf_model::layer_fields(file);
+    let layers = fields.len().max(1) as u32;
+    for (n, field) in fields.iter().enumerate() {
+        let (from, share) = (1000 * n as u32 / layers, 1000 / layers);
+        progress(from);
         if !layer.is_empty() && field.name != layer || layer.is_empty() && field.hidden {
             continue;
         }
@@ -2180,8 +2204,23 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
             log(&format!("  layer {n}: no box, cylinder, sphere or spline to cover, left out"));
             continue;
         }
+        if stop() {
+            return Err("cancelled".into());
+        }
+        let t0 = std::time::Instant::now();
         let covered = patches(field, &shapes, settings);
+        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+            eprintln!("  patches {:?}", t0.elapsed());
+        }
+        progress(from + share / 5);
+        log(&format!("  layer {n}: {} quads of the shapes themselves, closing what is left between them", covered.faces.len()));
+        if stop() {
+            return Err("cancelled".into());
+        }
         let hull = close_gaps(field, &shapes, &covered, settings);
+        if stop() {
+            return Err("cancelled".into());
+        }
         let base = mesh.positions.len() as u32;
         mesh.positions.extend(hull.positions.iter().map(|p| place(field.to_file(*p)).map(|v| v as f32)));
         // Each triangle faces out of the shape: toward where the field rises, a little way out along its own normal (a viewer
@@ -2238,8 +2277,13 @@ fn defects(m: &HullMeasure) -> f64 {
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
     let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
     if auto() && mode.is_empty() {
+        let t0 = std::time::Instant::now();
         let usual = close_gaps_as(field, shapes, patches, settings, "");
+        let t1 = std::time::Instant::now();
         let paved = close_gaps_as(field, shapes, patches, settings, "pave");
+        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+            eprintln!("  usual fill {:?}, paving {:?}", t1 - t0, t1.elapsed());
+        }
         let (a, b) = (defects(&measure_hull(field, &usual, settings.edge)), defects(&measure_hull(field, &paved, settings.edge)));
         eprintln!("  defects: usual fill {a:.0}, paving {b:.0}");
         let mut best = if b < a { paved } else { usual };
@@ -2364,6 +2408,9 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
         }
         let (narrow, reach) = (2.2 * settings.edge, 2.5 * settings.edge + 0.5 * blend);
         for round in 0..20 {
+            if stop() {
+                break;
+            }
             let zipped = if std::env::var_os("NOISER_NOZIP").is_some() { Vec::new() } else { zip_gaps(&positions, &faces, &total, step, narrow) };
             let zn = zipped.len();
             let area_of = |fs: &[Vec<u32>], p: &[V3]| fs.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| p[i as usize]).collect::<Vec<_>>()))).sum::<f64>();
@@ -3245,14 +3292,14 @@ mod tests {
             [shape("sphere", "add", [0.0; 3], [2.0; 3], 0.0), shape("cube", "add", [1.2, 0.0, 0.0], [1.0; 3], 0.0)].join(",")
         );
         let file = SdfFile::from_json(&text).unwrap();
-        let mesh = mesh_file(&file, 0.12, "", &|p| p, &mut |_| {}).unwrap();
+        let mesh = mesh_file(&file, 0.12, "", &|p| p, &mut |_| {}, &|_| {}).unwrap();
         assert!(mesh.triangles.len() > 1000, "{}", mesh.triangles.len());
         // The layer sits one unit to the right: the sphere's far side is at x = 1 - 1 and 1 + 1 (radius 1), the cube reaches 1 + 1.7.
         let (lo, hi) = mesh.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
         assert!(lo < 0.05 && hi > 2.6, "{lo} {hi}");
         let paired = crate::polymesh::PolyMesh::from_triangles(&mesh);
         assert!(paired.quad_count() * 2 * 10 > mesh.triangles.len() * 7, "{} quads of {} triangles", paired.quad_count(), mesh.triangles.len());
-        assert!(mesh_file(&file, 0.12, "no such layer", &|p| p, &mut |_| {}).is_err());
+        assert!(mesh_file(&file, 0.12, "no such layer", &|p| p, &mut |_| {}, &|_| {}).is_err());
     }
 
     #[test]

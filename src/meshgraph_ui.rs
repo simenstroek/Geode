@@ -317,6 +317,20 @@ mod tests {
         }, kind)
     }
 
+    /// `NOISER_PANEL_SDF=file.sdf cargo test --release quad_mesh_panel -- --ignored --nocapture`: the Quad Mesh panel with a file, for some frames.
+    #[test]
+    #[ignore = "reads a file named by NOISER_PANEL_SDF"]
+    fn quad_mesh_panel_with_a_file_stays_quick() {
+        let Ok(file) = std::env::var("NOISER_PANEL_SDF") else { return };
+        let mut h = harness(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, ..Default::default() }));
+        let start = std::time::Instant::now();
+        for _ in 0..30 {
+            h.step();
+        }
+        eprintln!("30 frames in {:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() < 5);
+    }
+
     /// Typing into a node's number field (double-click, type, Enter) and moving a slider with the keyboard change the node.
     #[test]
     fn remesh_fields_can_be_typed_into_and_the_slider_moved() {

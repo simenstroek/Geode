@@ -1050,7 +1050,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let found = crate::sdf_node::resolve(&p.file);
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
-                let mut mesh = crate::sdf_quads::mesh_file(&file, p.edge as f64, &p.layer, &|q| q, self.log)?;
+                let mut mesh = {
+                    let progress = self.progress.clone();
+                    crate::sdf_quads::mesh_file(&file, p.edge as f64, &p.layer, &|q| q, self.log, &move |v| progress.store(v, std::sync::atomic::Ordering::Relaxed))?
+                };
                 mesh.recompute_normals();
                 (self.log)(&format!("  {} triangles in all", mesh.triangles.len()));
                 Value::Mesh(mesh)
@@ -1459,6 +1462,30 @@ pub(crate) mod mask_tests {
 #[cfg(test)]
 mod wire_range_tests {
     use super::*;
+
+    /// `NOISER_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
+    /// background workers do with a graph that has a Quad Mesh node (the wire labels, the preview), and how long they take.
+    #[test]
+    #[ignore = "reads a file named by NOISER_PANEL_SDF"]
+    fn quad_mesh_node_in_the_workers() {
+        let Ok(file) = std::env::var("NOISER_PANEL_SDF") else { return };
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let mut g = Graph::default();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect(quads, out, 0);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let t = std::time::Instant::now();
+        let labels = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: std::env::temp_dir(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.wire_ranges(&g);
+        eprintln!("wire ranges: {:?} in {:?}", labels.as_ref().map(|l| l.len()), t.elapsed());
+        let t = std::time::Instant::now();
+        let mesh = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: std::env::temp_dir(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&g, None);
+        eprintln!("preview: {:?} in {:?}", mesh.as_ref().map(|m| m.triangles.len()), t.elapsed());
+        let t = std::time::Instant::now();
+        let view = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: std::env::temp_dir(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.field_view(&g);
+        eprintln!("field view: {:?} in {:?}", view.as_ref().map(|_| "a view").map_err(|e| e.clone()), t.elapsed());
+    }
 
     #[test]
     fn float_and_vector_wires_get_their_ranges() {
