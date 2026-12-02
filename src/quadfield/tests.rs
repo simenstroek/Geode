@@ -128,7 +128,7 @@ fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
 
 fn check_closed(distance: &(dyn Fn(V3) -> Option<f64> + Sync), pure: bool) {
     let edge = 0.15;
-    let mesh = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &mut |_| {}).unwrap();
+    let mesh = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}).unwrap();
     assert_eq!(edge_defects(&mesh.faces), (0, 0, 0), "pure {pure}");
     // And what ships: triangles, paired back into quads.
     let mut shipped = Polygons { positions: mesh.positions.clone(), faces: mesh.faces.clone() };
@@ -143,7 +143,7 @@ fn check_closed(distance: &(dyn Fn(V3) -> Option<f64> + Sync), pure: bool) {
     assert!(quads * 10 >= mesh.faces.len() * 9, "{quads} quads of {}", mesh.faces.len());
     assert!(!pure || quads == mesh.faces.len());
     // The same input gives the same mesh.
-    let again = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &mut |_| {}).unwrap();
+    let again = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}).unwrap();
     assert!(mesh.faces == again.faces && mesh.positions == again.positions);
 }
 
@@ -225,7 +225,7 @@ fn face_area(p: &[[f32; 3]], face: &[u32]) -> f32 {
     (1..face.len() - 1).map(|k| len(cross(sub(at(face[k]), at(face[0])), sub(at(face[k + 1]), at(face[0])))) / 2.0).sum::<f64>() as f32
 }
 
-/// NOISER_SDF, NOISER_QUAD_EDGE, NOISER_QUAD_PURE=1, NOISER_QUAD_OUT (OBJ), NOISER_QUAD_PNG. Measures what the OutMesh
+/// NOISER_SDF, NOISER_QUAD_EDGE, NOISER_QUAD_PURE=1, NOISER_QUAD_GUIDED=0, NOISER_QUAD_OUT (OBJ), NOISER_QUAD_PNG. Measures what the OutMesh
 /// node would write.
 #[test]
 #[ignore = "reads a file named by NOISER_SDF"]
@@ -234,8 +234,9 @@ fn field_spike_a_file() {
     let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
     let edge: f64 = std::env::var("NOISER_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15);
     let pure = std::env::var("NOISER_QUAD_PURE").is_ok_and(|v| v == "1");
+    let guided = std::env::var("NOISER_QUAD_GUIDED").is_ok_and(|v| v == "1");
     let t0 = std::time::Instant::now();
-    let raw = match mesh_file(&file, edge, "", pure, &|p| p, &mut |line| eprintln!("{line}"), &|_| {}) {
+    let raw = match mesh_file(&file, edge, "", pure, guided, &|p| p, &mut |line| eprintln!("{line}"), &|_| {}) {
         Ok(raw) => raw,
         Err(error) => panic!("{path}: {error}"),
     };
@@ -273,6 +274,8 @@ fn field_spike_a_file() {
         })
         .count();
     eprintln!("  faces turned in {turned}");
+    let (angle, coverage, curves) = alignment(&Guides::new(&file, ""), &union, &positions, &poly.faces, edge);
+    eprintln!("  guided {guided}: alignment {angle:.2} degrees (random 22.5) over {coverage:.0}% of edges; on intersection curves {curves:.2}");
     eprintln!(
         "  |sdf| in edges: vertices max {:.3} mean {:.4}, face middles max {:.3} mean {:.4}; mean edge {:.4} ({:.2} of asked); {seconds:.1} s",
         at_vertices.0, at_vertices.1, at_middles.0, at_middles.1, mean_edge(&positions, &poly.faces), mean_edge(&positions, &poly.faces) / edge
@@ -330,4 +333,49 @@ fn a_doublet_becomes_one_face() {
     remove_doublets(&mut faces);
     assert_eq!(faces.len(), 1);
     assert_eq!(faces[0].len(), 4);
+}
+
+/// The mean angle (weighted by the guide's strength, modulo 90 degrees) between the edges and the guide at their
+/// middles, the share of edges that have a guide of strength 0.5 or more, and the mean angle on intersection curves.
+fn alignment(guides: &Guides, distance: &dyn Fn(V3) -> Option<f64>, positions: &[V3], faces: &[Vec<u32>], edge: f64) -> (f64, f64, f64) {
+    let (mut curve_sum, mut curve_total) = (0.0, 0.0);
+    let edges: std::collections::BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+    let (mut sum, mut total, mut covered) = (0.0, 0.0, 0usize);
+    for &(a, b) in &edges {
+        let (a, b) = (positions[a as usize], positions[b as usize]);
+        let middle = mul(add(a, b), 0.5);
+        let Some(guide) = guides.at(middle, edge).filter(|g| g.strength >= 0.5) else { continue };
+        let n = unit(gradient(distance, middle, edge * 1e-3));
+        let (along, g) = (unit(tangent(sub(b, a), n)), unit(tangent(guide.direction, n)));
+        let angle = dot(along, g).abs().min(1.0).acos().to_degrees();
+        sum += guide.strength * angle.min(90.0 - angle);
+        total += guide.strength;
+        if guide.curve {
+            curve_sum += angle.min(90.0 - angle);
+            curve_total += 1.0;
+        }
+        covered += 1;
+    }
+    (sum / total.max(1e-12), 100.0 * covered as f64 / edges.len().max(1) as f64, curve_sum / f64::max(curve_total, 1.0))
+}
+
+#[test]
+fn the_guide_of_a_turned_box_follows_its_axes_through_a_turned_layer() {
+    // A box turned 0.3 about z in a layer turned 0.4 about z, moved and scaled by 2: its axes are at 0.7 rad.
+    let json = r#"{"version":[0,6,1],"environment":{},
+        "assemblies":[{"resolution":5,"shapes":[{"name":"","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0,0,0.3],
+          "scale":[2,1,1],"color":[1,1,1],"mode":"add","chamfer":false,"blend":0,"blend_strength":0,"mirror_x":false,"mirror_y":false,
+          "mirror_z":false,"mirror_blend":0,"brush":"cube","bevel":0,"round":0,"thickness":1,"cone":0,"star":0,"points":6,
+          "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}]}],
+        "layers":[{"name":"L","assembly":0,"hidden":false,"position":[3,1,0],"rotation":[0,0,0.4],"scale":[2,2,2]}]}"#;
+    let file = SdfFile::from_json(json).unwrap();
+    let field = &crate::sdf_model::layer_fields(&file)[0];
+    let guides = Guides::new(&file, "");
+    // The middle of the +z face.
+    let p = field.to_file([0.0, 0.0, 0.5]);
+    assert!(field.distance(p).unwrap().abs() < 1e-3, "{:?}", field.distance(p));
+    let guide = guides.at(p, 0.1).unwrap();
+    let axis = [0.7f64.cos(), 0.7f64.sin(), 0.0];
+    let c = dot(guide.direction, axis).abs().max(dot(guide.direction, cross([0.0, 0.0, 1.0], axis)).abs());
+    assert!(c > 0.9999 && !guide.curve, "{guide:?}");
 }

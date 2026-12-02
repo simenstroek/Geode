@@ -14,7 +14,17 @@ use crate::surface::{RawMesh, surface_nets};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
+mod guide;
+use guide::Guides;
+
 type V3 = [f64; 3];
+
+/// Constraint weight of a guide of full strength: on a shape's own surface, and on an intersection curve.
+const SURFACE_WEIGHT: f64 = 0.02;
+const CURVE_WEIGHT: f64 = 0.2;
+
+/// A constraint at a point: a direction and its weight (0 to 1).
+type Constraint<'a> = dyn Fn(V3) -> Option<(V3, f64)> + Sync + 'a;
 
 fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -966,7 +976,7 @@ const MOST_CELLS: f64 = 500.0;
 const MOST_QUADS: f64 = 250_000.0;
 
 /// The surface of one SDF (negative inside, within `bounds`) as polygons with edges of about `edge`.
-pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, log: &mut dyn FnMut(&str)) -> Result<Polygons, String> {
+pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, constraint: &Constraint, log: &mut dyn FnMut(&str)) -> Result<Polygons, String> {
     let (mut lo, hi) = bounds;
     let longest = (0..3).map(|a| hi[a] - lo[a]).fold(1e-6, f64::max);
     let mut cell = edge / 3.0;
@@ -1008,7 +1018,17 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     log(&format!("  dense mesh: {} vertices, {:.1} s", v.len(), t0.elapsed().as_secs_f32()));
     let t0 = std::time::Instant::now();
     let mut hierarchy = Hierarchy::new(v, n, &raw.triangles);
-    // Milestone 3's guides go into `hierarchy.levels[0].cq` / `cqw` here.
+    let level = &mut hierarchy.levels[0];
+    let found: Vec<Option<(V3, f64)>> = level.v.par_iter().map(|&p| constraint(p)).collect();
+    for (i, found) in found.into_iter().enumerate() {
+        if let Some((direction, weight)) = found {
+            let direction = unit(tangent(direction, level.n[i]));
+            if len(direction) > 0.5 {
+                level.cq[i] = direction;
+                level.cqw[i] = weight;
+            }
+        }
+    }
     hierarchy.propagate_constraints();
     // Pure quads come from splitting every polygon once, so they are solved at twice the edge.
     let scale = if pure { 2.0 * edge } else { edge };
@@ -1066,9 +1086,9 @@ fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
 
 /// An SDF file as field-aligned quads with edges of about `edge` (in the file's units): one surface around the union of
 /// the visible layers (or of the layer named `layer`), `place` applied to every point. The arguments are those of
-/// `sdf_quads::mesh_file`; `pure` asks for quads only.
+/// `sdf_quads::mesh_file`; `pure` asks for quads only, `guided` for loops that follow the shapes.
 #[allow(clippy::too_many_arguments)]
-pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
+pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
     let edge = edge.max(1e-4);
     let area = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64;
     let expected = area / (edge * edge);
@@ -1082,7 +1102,12 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, place: &dyn
     let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
     let nothing = || "this .sdf file has nothing to draw: no visible shapes".to_string();
     let bounds = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| (std::array::from_fn(|i| a.0[i].min(b.0[i])), std::array::from_fn(|i| a.1[i].max(b.1[i])))).ok_or_else(nothing)?;
-    let mut mesh = mesh_distance(&distance, bounds, edge, pure, log)?;
+    let guides = Guides::new(file, layer);
+    let constraint = |p: V3| {
+        let guide = guided.then(|| guides.at(p, edge)).flatten()?;
+        Some((guide.direction, guide.strength * if guide.curve { CURVE_WEIGHT } else { SURFACE_WEIGHT }))
+    };
+    let mut mesh = mesh_distance(&distance, bounds, edge, pure, &constraint, log)?;
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| place(*p).map(|v| v as f32)).collect();

@@ -850,6 +850,12 @@ impl LayerField {
         None
     }
 
+    /// A point of the file's coordinates in the assembly's own frame (the reverse of `to_file`).
+    pub fn to_assembly(&self, p: V3) -> V3 {
+        let local = into_frame(&self.rotation, sub(p, self.position));
+        [local[0] / self.scale[0], local[1] / self.scale[1], local[2] / self.scale[2]]
+    }
+
     /// A point in the assembly's own frame, in the file's coordinates (the layer's scale, rotation and position applied).
     pub fn to_file(&self, p: V3) -> V3 {
         let s = [p[0] * self.scale[0], p[1] * self.scale[1], p[2] * self.scale[2]];

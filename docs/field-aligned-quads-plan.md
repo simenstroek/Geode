@@ -172,3 +172,33 @@ position solve; reprojection is onto the SDF instead of a BVH.
   coincide; doublets are merged and a quad with both diagonals taken is fanned: 0 / 0. Mug 0.15 turned: reprojection to
   the opposite side of a thin wall is now rejected: 25/55 -> 26/28; the rest is edge longer than the wall (0 at 0.075).
   Vase02 0.04 turned went 8/23 -> 2/13.
+- M3 done: `src/quadfield/guide.rs` (owner by `node_distance`, box / cylinder / sphere / tube directions, intersection
+  tangents where two shapes are within 0.7 edge; weights 0.02 surface, 0.2 curve; sphere caps free), `mesh_file` takes
+  `guided`. Metric in the spike: weighted mean angle modulo 90 to the guide over edges with strength >= 0.5 (random
+  22.5), and the same on intersection curves. It is measured against the guide that drives, and it sees no shape the
+  guide does not cover (prisms, polygons, linear repeats, emboss/deboss: HexNutComplex has 0% coverage, gate not
+  judgeable there). Quad-dominant, unguided -> guided: alignment (degrees) / on curves / irregular vertices %:
+
+  | shape, edge | alignment | curves | irregular |
+  |---|---|---|---|
+  | RotBox 0.15 (scratchpad) | 1.05 -> 0.57 | - | 1.1 -> 0.6 |
+  | BoxCyl 0.15 (scratchpad) | 2.46 -> 2.21 | 9.98 -> 9.79 | 3.6 -> 3.1 |
+  | Cube 0.04 | 0.28 -> 0.32 | - | 0.2 -> 0.2 |
+  | Rook 0.15 | 6.45 -> 6.21 | 6.07 -> 5.91 | 10.4 -> 10.4 |
+  | Rook 0.075 | 5.38 -> 4.27 | 4.92 -> 4.36 | 4.9 -> 5.4 |
+  | HexNutComplex 0.075 | no guide | - | 11.7 -> 11.7 |
+  | StoneLantern 0.15 | 11.67 -> 8.92 | 11.64 -> 8.36 | 15.2 -> 15.6 |
+  | Mug 0.075 | 4.28 -> 3.32 | 6.00 -> 5.22 | 3.1 -> 3.5 |
+  | Pawn 0.075 | 6.64 -> 5.61 | 8.71 -> 8.16 | 6.9 -> 7.6 |
+  | Vase 0.075 | 9.94 -> 3.64 | 3.98 -> 2.66 | 5.8 -> 6.0 |
+  | Vase02 0.04 | 9.38 -> 8.05 | 13.10 -> 9.31 | 13.9 -> 14.3 |
+  | Vase02 0.02 | 7.31 -> 5.83 | 10.11 -> 7.22 | 7.4 -> 7.3 |
+  | Sphere 0.04 | 25.35 -> 6.91 | - | 5.9 -> 6.2 |
+  | Bearing 0.04 | 7.98 -> 7.44 | 12.21 -> 11.23 | 10.8 -> 11.3 |
+
+  Guided, all closed manifold, at least 90% quads (dominant), Vase02 0.02 in 2.7 s; turned faces: StoneLantern 4,
+  Vase02 3 / 2 (0.04 / 0.02), others 0. Gate: clearly better on Sphere, Vase, StoneLantern, Vase02 curves; small on
+  Rook, Mug, Pawn, Bearing; boxes were already aligned unguided. Pictures: the difference is modest; Vase02's belly
+  pockets are not visibly cleaner and Rook gets small triangle clusters at its window corners.
+  Pure mode guided has fewer irregular vertices on most shapes (Vase02 0.02 5.9 vs 7.3) but aligns somewhat worse
+  (7.10 vs 5.83) and turns a few more faces: default left for M4.
