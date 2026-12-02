@@ -87,6 +87,8 @@ pub struct Editor {
     node_dragged: bool,
     /// Node shown in the 3D and slice views instead of the Density output.
     pub preview: Option<NodeId>,
+    /// The mesh graph's Remesh, Subdivide or Displace whose mesh the mesh view shows.
+    pub mesh_preview: Option<NodeId>,
     /// Text over the middle of wires, by their source (node, output port): what flows through them. Empty: none.
     pub wire_labels: crate::wire_values::Labels,
     /// How often each node was picked from the wire-drop menu; most used are listed first.
@@ -127,6 +129,7 @@ impl Default for Editor {
             frame_next: false,
             node_dragged: false,
             preview: None,
+            mesh_preview: None,
             wire_labels: Default::default(),
             picks: BTreeMap::new(),
             wire: None,
@@ -765,6 +768,7 @@ impl Editor {
         let mut moved = Vec2::ZERO;
         let mut detach = None;
         let mut toggle_preview = None;
+        let mut toggle_mesh_preview = None;
         let mut toggle_cache = None;
         let mut set_value = None;
         let mut set_op = None;
@@ -794,7 +798,9 @@ impl Editor {
                 Some(Tiling::Broken(why)) => Some(why.clone()),
                 _ => None,
             };
-            let previewing = self.preview == Some(id);
+            // In the mesh graph, a Remesh, Subdivide or Displace can be the step the mesh view shows.
+            let mesh_step = self.mesh_mode && matches!(node.kind, NodeKind::Remesh { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_));
+            let previewing = if mesh_step { self.mesh_preview == Some(id) } else { self.preview == Some(id) };
             let r = CornerRadius::same((5.0 * z) as u8);
             painter.rect_filled(l.rect, r, Color32::from_gray(48));
             let header = Rect::from_min_size(l.rect.min, Vec2::new(l.rect.width(), HEADER_H * z));
@@ -871,20 +877,26 @@ Remesh, Bake and Run always use the real field.".into(),
             // Preview eye (registered after the body so it wins the hit test). Outputs are the normal view.
             // In the mesh graph, a field node colours the field view's surface by its value (a mask being built).
             let field_node = !matches!(graph.output_type(id), PortType::Mesh | PortType::Image) && !matches!(node.kind, NodeKind::LoadMesh(_));
-            if has_output(&node.kind) && (!self.mesh_mode || field_node) {
+            if has_output(&node.kind) && (!self.mesh_mode || field_node || mesh_step) {
                 let eye = Rect::from_center_size(Pos2::new(header.right() - 18.0 * z, header.center().y), Vec2::splat(14.0 * z));
                 // Also senses drags so a drag that starts on the eye doesn't move the node.
                 let er = ui.interact(eye.expand(2.0 * z), ui.scope_id().with(("eye", id)), Sense::click_and_drag());
                 let tint = if previewing { ACCENT } else if er.hovered() { Color32::WHITE } else { Color32::from_gray(140) };
                 egui::Image::new(egui::include_image!("../assets/icons/visibility.svg")).tint(tint).paint_at(ui, eye);
                 let tip = match (self.mesh_mode, previewing) {
+                    (true, true) if mesh_step => "Stop showing this step in the mesh view",
+                    (true, false) if mesh_step => "Make this step's mesh and show it in the mesh view (no triangle limit, no UVs or maps)",
                     (true, true) => "Stop colouring the field view by this node",
                     (true, false) => "Colour the field view's surface by this node's value: blue 0, green 0.5, red 1 (black below 0, magenta above 1)",
                     (false, true) => "Back to the Density output",
                     (false, false) => "Preview this node in the 3D and slice views",
                 };
                 if er.on_hover_text(tip).clicked() {
-                    toggle_preview = Some(id);
+                    if mesh_step {
+                        toggle_mesh_preview = Some(id);
+                    } else {
+                        toggle_preview = Some(id);
+                    }
                 }
             }
 
@@ -980,6 +992,9 @@ Remesh, Bake and Run always use the real field.".into(),
         }
         if let Some(id) = toggle_preview {
             self.preview = if self.preview == Some(id) { None } else { Some(id) };
+        }
+        if let Some(id) = toggle_mesh_preview {
+            self.mesh_preview = if self.mesh_preview == Some(id) { None } else { Some(id) };
         }
         if let Some(n) = toggle_cache.and_then(|id| graph.nodes.get_mut(&id)) {
             n.cache = if n.cache.is_some() { None } else { Some(0) };

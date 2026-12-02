@@ -1861,7 +1861,7 @@ fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
     g.connect(uv, out, 0);
     let mut cache = crate::meshgraph::MeshCache::default();
     let mut note = |_: &str| {};
-    let m = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: Some(1500), tags: Default::default() }.preview(&g).unwrap();
+    let m = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: Some(1500), tags: Default::default() }.preview(&g, None).unwrap();
     assert!((1200..1800).contains(&m.triangles.len()), "{} triangles", m.triangles.len());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the input file is there: nothing was written");
 }

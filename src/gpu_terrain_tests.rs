@@ -842,3 +842,33 @@ fn displace_by_noise_roughens_a_subdivided_mesh() {
     let (smooth, rough) = (spread(false, "smooth"), spread(true, "rough"));
     assert!(rough > 4.0 * smooth + 0.01, "the noise should roughen the ball: spread {smooth} became {rough}");
 }
+
+#[test]
+fn a_preview_stops_at_the_chosen_step_without_a_triangle_limit() {
+    use crate::subdivide::SubdivideParams;
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let dir = std::env::temp_dir().join("noiser-preview-step");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ball = crate::mesh::shapes::icosphere(1.0, 3);
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    let mut g = Graph::default();
+    let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+    let sub = g.add(NodeKind::Subdivide(SubdivideParams { levels: 1, ..Default::default() }), [0.0; 2]);
+    let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "unused".into(), ..Default::default() }), [0.0; 2]);
+    g.connect(mesh, remesh, 0);
+    g.connect(remesh, sub, 0);
+    g.connect(sub, out, 0);
+    let preview = |step| {
+        let mut cache = crate::meshgraph::MeshCache::default();
+        let mut quiet = |_: &str| {};
+        crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&g, step).unwrap().triangles.len()
+    };
+    let remeshed = preview(Some(remesh));
+    let subdivided = preview(Some(sub));
+    // A limit of 6,000 would have cut the remesh down; the chosen step decides what is shown.
+    assert!(remeshed > 6000, "{remeshed}");
+    assert_eq!(subdivided, remeshed * 4);
+    assert_eq!(preview(None), remeshed, "with no step the first Remesh is shown");
+}

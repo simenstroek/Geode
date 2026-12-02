@@ -30,6 +30,7 @@ mod multiedit;
 mod landscape;
 mod landscape_field;
 mod landscape_gpu;
+mod mesh_gpu;
 mod landscape_terrain;
 mod landscape_layers;
 mod landscape_heightmap;

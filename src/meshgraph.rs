@@ -848,19 +848,26 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         Ok(labels)
     }
 
-    /// The first Remesh result upstream of the first mesh output, at the triangle limit: a quick look at the shape
-    /// while the noise graphs are being tuned.
-    pub fn preview(&mut self, graph: &Graph) -> Result<RawMesh, String> {
+    /// The mesh `step` (a Remesh, Subdivide or Displace) makes, or with no step the first Remesh result upstream of the
+    /// first mesh output: a quick look while the noise graphs are being tuned.
+    pub fn preview(&mut self, graph: &Graph, step: Option<NodeId>) -> Result<RawMesh, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
-        let Some(out) = graph.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_))).map(|(id, _)| *id) else { return Err("the graph has no Mesh output node".into()) };
-        // Walk back along mesh wires to the Remesh node.
-        let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
-        for _ in 0..graph.nodes.len() {
-            if matches!(graph.nodes[&at].kind, NodeKind::Remesh { .. }) {
-                break;
+        let step = step.filter(|id| graph.nodes.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Remesh { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_))));
+        let at = match step {
+            Some(id) => id,
+            None => {
+                let Some(out) = graph.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_))).map(|(id, _)| *id) else { return Err("the graph has no Mesh output node".into()) };
+                // Walk back along mesh wires to the Remesh node.
+                let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
+                for _ in 0..graph.nodes.len() {
+                    if matches!(graph.nodes[&at].kind, NodeKind::Remesh { .. }) {
+                        break;
+                    }
+                    at = graph.input_from(at, 0).ok_or("the chain before the Mesh output has no Remesh node")?.0;
+                }
+                at
             }
-            at = graph.input_from(at, 0).ok_or("the chain before the Mesh output has no Remesh node")?.0;
-        }
+        };
         let mut memo = BTreeMap::new();
         let mut fields: Fields = BTreeMap::new();
         self.begin_grids();

@@ -1,0 +1,86 @@
+// The Mesh graph tab's mesh view on the GPU: the mesh is drawn into an offscreen picture with a depth buffer, lit like
+// the other tabs' views (a port of `Shading::shade`), and that picture is then drawn into egui's pass, which has no depth.
+
+struct U {
+    axis_x: vec4f,   // where the view puts the x, y and z axes of the mesh (a rotation)
+    axis_y: vec4f,
+    axis_z: vec4f,
+    scale: vec4f,    // x, y: clip space per unit of view space; z: 1 when egui's target is sRGB
+    sun: vec4f,      // the sun's direction in view space
+    up: vec4f,       // the sky's up in view space
+    light: array<vec4f, 4>,   // Lighting::pack: [sun direction, strength], [sun colour, ambient], sky top, sky bottom
+    look: array<vec4f, 2>,    // Material: [colour, specular], [roughness, ...]
+    albedo: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var picture_sampler: sampler;
+
+struct MeshOut {
+    @builtin(position) pos: vec4f,
+    @location(0) normal: vec3f,
+}
+
+@vertex
+fn mesh_vs(@location(0) p: vec3f, @location(1) n: vec3f) -> MeshOut {
+    let v = u.axis_x.xyz * p.x + u.axis_y.xyz * p.y + u.axis_z.xyz * p.z;
+    let nv = u.axis_x.xyz * n.x + u.axis_y.xyz * n.y + u.axis_z.xyz * n.z;
+    var out: MeshOut;
+    // Orthographic, looking down -z: nearer (larger z) gets the smaller depth.
+    out.pos = vec4f(v.x * u.scale.x, v.y * u.scale.y, 0.5 - v.z * 0.25, 1.0);
+    out.normal = nv;
+    return out;
+}
+
+fn shade(n: vec3f, rd: vec3f) -> vec3f {
+    let l0 = u.light[0];
+    let l1 = u.light[1];
+    let diff = max(dot(n, u.sun.xyz), 0.0);
+    let sky = 0.5 + 0.5 * dot(n, u.up.xyz);
+    let rough = max(u.look[1].x, 0.05);
+    let specular = u.look[0].w;
+    let h = u.sun.xyz - rd;
+    let hl = max(length(h), 1e-20);
+    var spec = 0.0;
+    if (diff > 0.0) {
+        spec = specular * pow(max(dot(n, h) / hl, 0.0), 2.0 / (rough * rough));
+    }
+    let r = rd - 2.0 * dot(rd, n) * n;
+    let m = dot(r, u.up.xyz) * 0.5 + 0.5;
+    let env = (u.light[3].xyz + (u.light[2].xyz - u.light[3].xyz) * m) * 3.0 * l1.w;
+    let c = u.albedo.xyz * (diff * 0.9 * l0.w * l1.xyz + sky * 0.25 * l1.w) + spec * l0.w + env * specular * (1.0 - rough);
+    return pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+}
+
+// Faces turned away show dark red, which also exposes inside-out or folded triangles. Premultiplied, opaque.
+@fragment
+fn mesh_fs(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    if (!front) {
+        return vec4f(110.0 / 255.0, 25.0 / 255.0, 25.0 / 255.0, 1.0);
+    }
+    return vec4f(shade(normalize(in.normal), vec3f(0.0, 0.0, -1.0)), 1.0);
+}
+
+struct BlitOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn blit_vs(@builtin(vertex_index) i: u32) -> BlitOut {
+    let corner = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: BlitOut;
+    out.pos = vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2f(corner.x, 1.0 - corner.y);
+    return out;
+}
+
+@fragment
+fn blit_fs(in: BlitOut) -> @location(0) vec4f {
+    let c = textureSample(picture, picture_sampler, in.uv);
+    if (u.scale.z > 0.5) {
+        return vec4f(pow(c.rgb / max(c.a, 1e-4), vec3f(2.2)) * c.a, c.a);
+    }
+    return c;
+}

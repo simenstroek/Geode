@@ -109,6 +109,12 @@ struct RayWorker {
     outstanding: usize,
 }
 
+/// The most triangles the software textured view rasterizes; bigger meshes are shown shaded on the GPU.
+const TEXTURED_TRIANGLES: usize = 150_000;
+
+/// The most vertex data the GPU view takes (a buffer of 256 MiB is the usual limit).
+const MAX_GPU_MESH_BYTES: usize = 250 * 1024 * 1024;
+
 /// A point or direction as the views see it: they are drawn Y-up, so with `z_up` (a terrain) the field's Z becomes
 /// the view's Y, `(x, y, z) -> (x, z, -y)` (a rotation, so nothing is mirrored).
 fn view_space(p: [f32; 3], z_up: bool) -> [f32; 3] {
@@ -415,6 +421,9 @@ pub struct MeshWorkspace {
     /// What the last preview was made from, and since when the graph has differed from it.
     preview_key: u64,
     changed_since: Option<std::time::Instant>,
+    /// The step (Remesh, Subdivide or Displace) the last quick preview was asked for, and where the worker leaves the mesh.
+    previewed_step: Option<crate::graph::NodeId>,
+    preview_slot: Arc<Mutex<Option<Preview>>>,
     history: crate::history::History,
     yaw: f32,
     pitch: f32,
@@ -431,6 +440,33 @@ fn shapes_stamp(g: &Graph) -> u64 {
     }))
 }
 
+/// Smooth vertex normals: the faces' normals around each vertex, weighted by area.
+fn smooth_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0f32; 3]; positions.len()];
+    for t in triangles {
+        let [a, b, c] = t.map(|i| positions[i as usize]);
+        let (e1, e2) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        for &i in t {
+            for k in 0..3 {
+                normals[i as usize][k] += n[k];
+            }
+        }
+    }
+    for n in &mut normals {
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-20);
+        *n = [n[0] / l, n[1] / l, n[2] / l];
+    }
+    normals
+}
+
+/// The mesh in the layout the GPU view takes, with a key of its own: the view uploads a mesh once per key.
+fn gpu_mesh(positions: &[[f32; 3]], normals: &[[f32; 3]], triangles: &[[u32; 3]]) -> Arc<crate::mesh_gpu::GpuMesh> {
+    static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let vertices = positions.iter().zip(normals).flat_map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
+    Arc::new(crate::mesh_gpu::GpuMesh { key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed), vertices, indices: triangles.iter().flatten().copied().collect() })
+}
+
 /// A mesh to look at: positions centred and scaled to a unit radius, with triangles.
 struct Preview {
     positions: Vec<[f32; 3]>,
@@ -444,6 +480,8 @@ struct Preview {
     /// The baked maps of the run (RGB, at most 1024 px) for the textured views, and whether the normal map has green up.
     maps: Vec<MapImage>,
     green_up: bool,
+    /// What the GPU view draws.
+    gpu: Arc<crate::mesh_gpu::GpuMesh>,
 }
 
 /// A baked map kept in memory for the textured mesh view.
@@ -489,22 +527,29 @@ impl Preview {
         let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
         let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect();
         let island = if mesh.uvs.len() == mesh.triangles.len() && !mesh.uvs.is_empty() { crate::uvtransfer::islands(&mesh) } else { Vec::new() };
-        let mut normals = vec![[0.0f32; 3]; positions.len()];
-        for t in &mesh.triangles {
-            let [a, b, c] = t.map(|i| positions[i as usize]);
-            let (e1, e2) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            for &i in t {
-                for k in 0..3 {
-                    normals[i as usize][k] += n[k];
-                }
+        let normals = smooth_normals(&positions, &mesh.triangles);
+        let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
+        Ok(Preview { normals, positions, triangles: mesh.triangles, name: path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), uvs: if island.is_empty() { Vec::new() } else { mesh.uvs }, island, maps: Vec::new(), green_up: false, gpu })
+    }
+
+    /// A mesh straight from a graph run (no file, no UVs or maps).
+    fn from_raw(mesh: &crate::surface::RawMesh, name: &str) -> Preview {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &mesh.positions {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
             }
         }
-        for n in &mut normals {
-            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-20);
-            *n = [n[0] / l, n[1] / l, n[2] / l];
+        if mesh.positions.is_empty() {
+            (lo, hi) = ([0.0; 3], [0.0; 3]);
         }
-        Ok(Preview { normals, positions, triangles: mesh.triangles, name: path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), uvs: if island.is_empty() { Vec::new() } else { mesh.uvs }, island, maps: Vec::new(), green_up: false })
+        let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+        let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
+        let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect();
+        let normals = smooth_normals(&positions, &mesh.triangles);
+        let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
+        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu }
     }
 
     /// The UV layout: the 0 to 1 square with every triangle, filled by island.
@@ -638,49 +683,6 @@ impl Preview {
         }
         Some(egui::ColorImage { size: [size, size], source_size: egui::vec2(size as f32, size as f32), pixels })
     }
-
-    /// Smooth-shaded triangles, far ones first, as one egui mesh in `rect`.
-    #[allow(clippy::too_many_arguments)]
-    fn paint(&self, painter: &egui::Painter, rect: egui::Rect, yaw: f32, pitch: f32, zoom: f32, z_up: bool, shading: &crate::Shading, colour: [f32; 3]) {
-        const LIMIT: usize = 150_000;
-        if self.triangles.len() > LIMIT {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("{} triangles: too many to preview here", self.triangles.len()), egui::FontId::proportional(14.0), egui::Color32::GRAY);
-            return;
-        }
-        let turn = turn(yaw, pitch);
-        let view = |p: [f32; 3]| turn(view_space(p, z_up));
-        let (sun, up) = (turn(shading.sun()), turn([0.0, 1.0, 0.0]));
-        let v: Vec<[f32; 3]> = self.positions.iter().map(|p| view(*p)).collect();
-        let vn: Vec<[f32; 3]> = self.normals.iter().map(|n| view(*n)).collect();
-        let scale = 0.45 * rect.width().min(rect.height()) * zoom;
-        let to_screen = |p: [f32; 3]| egui::pos2(rect.center().x + p[0] * scale, rect.center().y - p[1] * scale);
-        let mut order: Vec<(f32, usize)> = self.triangles.iter().enumerate().map(|(i, t)| (t.iter().map(|&k| v[k as usize][2]).sum::<f32>(), i)).collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut mesh = egui::epaint::Mesh::default();
-        for (_, i) in order {
-            let t = self.triangles[i];
-            let [a, b, c] = t.map(|k| v[k as usize]);
-            let (e1, e2) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-20);
-            // Faces turned away show dark red, which also exposes inside-out or folded triangles; the rest is shaded
-            // per vertex from averaged normals.
-            let back = n[2] < 0.0;
-            let _ = len;
-            let base = mesh.vertices.len() as u32;
-            for (j, p) in [a, b, c].into_iter().enumerate() {
-                let colour = if back {
-                    egui::Color32::from_rgb(110, 25, 25)
-                } else {
-                    let c = shading.shade(vn[t[j] as usize], [0.0, 0.0, -1.0], up, sun, colour, true);
-                    egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
-                };
-                mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(p), uv: egui::epaint::WHITE_UV, color: colour });
-            }
-            mesh.indices.extend([base, base + 1, base + 2]);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    }
 }
 
 impl Default for MeshWorkspace {
@@ -691,7 +693,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -806,6 +808,8 @@ impl MeshWorkspace {
     }
 
     fn set(&mut self, graph: Graph, path: Option<PathBuf>) {
+        self.editor.mesh_preview = None;
+        self.previewed_step = None;
         self.saved = graph.clone();
         self.history = crate::history::History::new(&graph);
         self.graph = graph;
@@ -904,20 +908,22 @@ impl MeshWorkspace {
         Ok(())
     }
 
-    /// A quick look: the shape the first Remesh gives, at most 6000 triangles, written to a temporary file and shown.
-    fn start_preview(&mut self, graph: Graph, device: eframe::wgpu::Device, queue: eframe::wgpu::Queue) {
+    /// A quick look: the mesh the `step` node (the first Remesh when there is none) makes, at the triangle count it is set
+    /// to, without UVs or maps. The mesh view takes it from the worker, not from a file.
+    fn start_preview(&mut self, graph: Graph, step: Option<crate::graph::NodeId>, device: eframe::wgpu::Device, queue: eframe::wgpu::Queue) {
         let progress = crate::meshexport::Progress::default();
         let log = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel();
-        let (cache, seed, p, l, base) = (self.cache.clone(), self.seed, progress.clone(), log.clone(), self.base());
+        let (cache, seed, p, l, base, slot) = (self.cache.clone(), self.seed, progress.clone(), log.clone(), self.base(), self.preview_slot.clone());
+        self.previewed_step = step;
         std::thread::spawn(move || {
             let mut cache = cache.lock().unwrap();
             let mut note = |s: &str| l.lock().unwrap().push(s.to_string());
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(6000), tags: Default::default() }.preview(&graph)?;
-                let path = std::env::temp_dir().join("noiser-mesh-preview.obj");
-                mesh.write_obj(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(vec![path])
+                // `Some` keeps a terrain whole instead of cutting it into chunks; the largest count is no limit.
+                let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&graph, step)?;
+                *slot.lock().unwrap() = Some(Preview::from_raw(&mesh, "preview"));
+                Ok(vec![std::env::temp_dir().join("noiser-mesh-preview.obj")])
             }));
             let _ = tx.send(result.unwrap_or_else(|_| Err("the preview crashed".into())));
         });
@@ -1194,7 +1200,7 @@ impl crate::App {
             match r {
                 Ok(files) if files.len() == 1 && files[0].file_name().is_some_and(|n| n == "noiser-mesh-preview.obj") => {
                     self.mesh_ws.status = "Mesh graph preview ready (nothing written to your folders)".into();
-                    self.mesh_ws.preview = Preview::load(&files[0]).ok();
+                    self.mesh_ws.preview = self.mesh_ws.preview_slot.lock().unwrap().take();
                 }
                 Ok(files) => {
                     self.mesh_ws.status = format!("Mesh graph: {} file(s) written", files.len());
@@ -1255,6 +1261,7 @@ impl crate::App {
             g.to_json().hash(&mut h);
             self.mesh_ws.seed.hash(&mut h);
             shapes_stamp(&g).hash(&mut h);
+            self.mesh_ws.editor.mesh_preview.hash(&mut h);
             let key = h.finish();
             if key != self.mesh_ws.preview_key {
                 let since = *self.mesh_ws.changed_since.get_or_insert_with(std::time::Instant::now);
@@ -1262,12 +1269,23 @@ impl crate::App {
                     self.mesh_ws.preview_key = key;
                     self.mesh_ws.changed_since = None;
                     let (d, q) = (self.rs.device.clone(), self.rs.queue.clone());
-                    self.mesh_ws.start_preview(g, d, q);
+                    let step = self.mesh_ws.editor.mesh_preview;
+                    self.mesh_ws.start_preview(g, step, d, q);
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(300));
                 }
             } else {
                 self.mesh_ws.changed_since = None;
+            }
+        }
+        // The eye on a Remesh, Subdivide or Displace node was clicked: make that step's mesh and show it.
+        if self.mesh_ws.editor.mesh_preview != self.mesh_ws.previewed_step && !self.mesh_ws.running() {
+            let step = self.mesh_ws.editor.mesh_preview;
+            if step.is_some() {
+                let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
+                self.mesh_ws.start_preview(g, step, d, q);
+            } else {
+                self.mesh_ws.previewed_step = None;
             }
         }
         // Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z) act on this graph here, unless a text field has the keyboard.
@@ -1303,10 +1321,6 @@ impl crate::App {
                     let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
                     self.mesh_ws.start(g, d, q, vec![None]);
                 }
-                if crate::icons::button(ui, "preview", "Preview", None, !running).on_hover_text("A quick look at the shape the first Remesh makes (6,000 triangles at most), without UVs or maps: for tuning the noise graphs.").clicked() {
-                    let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
-                    self.mesh_ws.start_preview(g, d, q);
-                }
                 if crate::icons::tinted_button(ui, "run_files", "Run on files…", None, !running, Some(egui::Color32::from_rgb(110, 200, 120))).on_hover_text("Runs the graph once for each mesh file you pick: a Load Mesh node whose path is {batch} reads that file, and {name} in an output name becomes its name. Other smart tags: {seed}, {index}, {timestamp}, {date}, {time}, {graph}, {count}.").clicked()
                     && let Some(files) = rfd::FileDialog::new().add_filter("Mesh", &["obj", "ply", "stl", "gltf", "glb", "fbx", "sdf"]).pick_files() {
                         let (d, q, g) = (self.rs.device.clone(), self.rs.queue.clone(), self.graph_for_run());
@@ -1340,7 +1354,7 @@ impl crate::App {
             });
             self.mesh_ws.udim.window(ui.ctx());
             ui.checkbox(&mut self.mesh_ws.field_view, "Field view (ray marched, beside the mesh)").on_hover_text("Draws the field of the first Remesh directly on the GPU, without making a mesh: it follows the graph as you edit it and turns with the mesh view.");
-            ui.checkbox(&mut self.mesh_ws.auto_preview, "Preview again after changes").on_hover_text("A second after the graph, or the noise graph open in the Noise tab, stops changing, the quick preview runs again.");
+            ui.checkbox(&mut self.mesh_ws.auto_preview, "Preview again after changes").on_hover_text("A second after the graph, or the noise graph open in the Noise tab, stops changing, the mesh of the step with its eye switched on (the first Remesh without one) is made again.");
             if let Some(job) = &self.mesh_ws.job {
                 let p = job.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
                 ui.add(egui::ProgressBar::new(p).show_percentage());
@@ -1595,7 +1609,7 @@ impl crate::App {
                     } else {
                         let ws = &mut self.mesh_ws;
                         let side = (view_rect.width().min(view_rect.height()) as usize).clamp(64, 800);
-                        let textured = ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= 150_000;
+                        let textured = ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
                         let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up, shading);
                         if textured {
                             if (ws.surface_key != Some(key) || ws.surface_tex.is_none())
@@ -1607,8 +1621,13 @@ impl crate::App {
                                 let img = egui::Rect::from_center_size(view_rect.center(), egui::vec2(side as f32, side as f32));
                                 painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                             }
+                        } else if p.gpu.vertices.len() * 4 > MAX_GPU_MESH_BYTES {
+                            painter.text(view_rect.center(), egui::Align2::CENTER_CENTER, format!("{} triangles: too many to show here", p.triangles.len()), egui::FontId::proportional(14.0), egui::Color32::GRAY);
                         } else {
-                            p.paint(&painter, view_rect, ws.yaw, ws.pitch, ws.zoom, z_up, &shading, self.pv.color);
+                            let turned = turn(ws.yaw, ws.pitch);
+                            let rotate = |q: [f32; 3]| turned(view_space(q, z_up));
+                            let uniforms = crate::mesh_gpu::MeshUniforms::new(&rotate, turned(shading.sun()), turned([0.0, 1.0, 0.0]), ws.zoom, (view_rect.width(), view_rect.height()), &shading, self.pv.color, self.rs.target_format.is_srgb());
+                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };
