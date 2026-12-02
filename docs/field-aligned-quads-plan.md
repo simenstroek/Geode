@@ -142,3 +142,19 @@ position solve; reprojection is onto the SDF instead of a BVH.
 - M0 done: source notes above.
 - M1 done: hierarchy, colouring, orientation field with constraints in `src/quadfield.rs`. Unit tests: plane 0
   singularities, cylinder at most 4, sphere index sum 8 over at most 16 faces, constrained plane within 1 degree.
+- M2 done: position field, extraction, pure-quad option, SDF snapping, `quadfield::mesh_file` (arguments of
+  `sdf_quads::mesh_file` plus `pure`; returns triangles for OutMesh to pair). Spike test
+  `cargo test --release field_spike_a_file -- --ignored --nocapture` (NOISER_SDF, NOISER_QUAD_EDGE, NOISER_QUAD_PURE,
+  NOISER_QUAD_OUT, NOISER_QUAD_PNG). Measured after OutMesh pairing; all rows 0 open, 0 non-manifold, 0 inconsistent.
+
+  | shape, edge | mode | faces | quads | irregular | mean edge / asked | sag max / mean (edges) | s |
+  |---|---|---|---|---|---|---|---|
+  | Sphere 0.04 | dominant / pure | 2028 / 2038 | 96.1 / 99.8% | 5.9 / 3.4% | 0.99 / 0.98 | 0.03 / 0.02 | 0.1 |
+  | Cube 0.04 | dominant / pure | 5414 / 5328 | 100 / 100% | 0.2 / 0.2% | 1.00 / 1.01 | 0.38 / 0.014 | 0.2 |
+  | Vase 0.04 | dominant / pure | 18166 / 18178 | 97.7 / 99.8% | 3.6 / 2.5% | 1.00 / 0.99 | 0.43 / 0.012 | 2.4 |
+  | Vase 0.15 | dominant / pure | 1329 / 1291 | 93.4 / 98.3% | 9.9 / 7.9% | 0.98 / 0.98 | 0.67 / 0.048 | 0.1 |
+  | Vase02 0.04 | dominant / pure | 3308 / 3398 | 91.1 / 95.5% | 14.1 / 11.5% | 0.99 / 0.97 | 0.59 / 0.057 | 0.4 |
+  | Vase02 0.02 | dominant / pure | 13391 / 13296 | 95.6 / 98.2% | 7.5 / 6.1% | 0.99 / 0.98 | 0.61 / 0.038 | 2.5 |
+
+  Known: creases are rounded or cut (no position pins yet, M5); pure mode is not 100% quads after OutMesh, since it
+  keeps a bent quad as two triangles; layers are meshed separately, so overlapping layers interpenetrate.
