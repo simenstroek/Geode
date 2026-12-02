@@ -598,6 +598,9 @@ pub struct FillReport {
     pub strips: usize,
     /// The filler's triangles before refining.
     pub filler_triangles: usize,
+    /// Faces turned round to agree with their neighbours, and thin triangles collapsed.
+    pub turned: usize,
+    pub collapsed: usize,
 }
 
 /// Directed edges the patches use only in one direction, chained into loops. Each loop runs with its quads on the left,
@@ -1005,11 +1008,21 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
     };
     let old = positions.len();
     let mut mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: positions.iter().map(|p| normal_at(*p)).collect(), triangles: filler };
+    // About as many triangles as the gaps' area holds at the quad size, with room to spare: more is a runaway.
+    let filler_area: f64 = mesh
+        .triangles
+        .iter()
+        .map(|t| {
+            let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+            0.5 * length(cross(sub(b, a), sub(c, a)))
+        })
+        .sum();
+    let refine_limit = ((filler_area / (0.3 * settings.edge * settings.edge)) as usize * 3).max(2000);
     // Split the long edges one pass at a time, moving each new corner onto the surface before the next pass measures.
     for _ in 0..12 {
         let before = mesh.positions.len();
         let Some(next) = crate::subdivide::split_long_edges(&mesh, (1.5 * settings.edge) as f32) else { break };
-        if next.triangles.len() > 200_000 {
+        if next.triangles.len() > refine_limit {
             break;
         }
         mesh = next;
@@ -1069,7 +1082,201 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         faces.push(face);
     }
     faces.extend(paired.faces);
+    report.turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));
+    unfold(&mut positions, &faces, &total, step, 30);
+    report.collapsed = collapse_thin(&mut positions, &mut faces, &total, step);
     Hull { positions, faces, report }
+}
+
+/// Makes the faces agree about which side is outside: neighbours across an edge run along it in opposite directions, and
+/// each connected piece faces the way most of its faces face by the surface's gradient. Returns how many faces it turned.
+fn orient_consistently(positions: &[V3], faces: &mut [Vec<u32>], outward: &dyn Fn(V3) -> V3) -> usize {
+    // The faces on each edge, over edges with exactly two faces (the rest do not pass orientation on).
+    let mut on_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (n, face) in faces.iter().enumerate() {
+        for k in 0..face.len() {
+            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+            on_edge.entry((a.min(b), a.max(b))).or_default().push(n);
+        }
+    }
+    let runs = |face: &Vec<u32>, a: u32, b: u32| (0..face.len()).any(|k| face[k] == a && face[(k + 1) % face.len()] == b);
+    let mut seen = vec![false; faces.len()];
+    let mut turned = 0;
+    for first in 0..faces.len() {
+        if seen[first] {
+            continue;
+        }
+        let mut piece = vec![first];
+        seen[first] = true;
+        let mut at = 0;
+        while at < piece.len() {
+            let current = piece[at];
+            at += 1;
+            for k in 0..faces[current].len() {
+                let (a, b) = (faces[current][k], faces[current][(k + 1) % faces[current].len()]);
+                let Some(users) = on_edge.get(&(a.min(b), a.max(b))) else { continue };
+                if users.len() != 2 {
+                    continue;
+                }
+                let other = if users[0] == current { users[1] } else { users[0] };
+                if seen[other] {
+                    continue;
+                }
+                seen[other] = true;
+                // Both run a to b: the neighbour has to be turned round.
+                if runs(&faces[other], a, b) {
+                    faces[other].reverse();
+                    turned += 1;
+                }
+                piece.push(other);
+            }
+        }
+        let inward = piece
+            .iter()
+            .filter(|&&n| {
+                let c: Vec<V3> = faces[n].iter().map(|&i| positions[i as usize]).collect();
+                let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+                dot(newell(&c), outward(centre)) < 0.0
+            })
+            .count();
+        if inward * 2 > piece.len() {
+            for &n in &piece {
+                faces[n].reverse();
+            }
+            turned += piece.len();
+        }
+    }
+    turned
+}
+
+/// Smooths the corners of faces that fold (face into the shape) or are thin, along the surface: each moves to the mean of
+/// the corners it shares a face with and is projected back onto the surface.
+fn unfold(positions: &mut [V3], faces: &[Vec<u32>], total: &dyn Fn(V3) -> Option<f64>, step: f64, passes: usize) {
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); positions.len()];
+    for face in faces {
+        for k in 0..face.len() {
+            around[face[k] as usize].extend([face[(k + 1) % face.len()], face[(k + face.len() - 1) % face.len()]]);
+        }
+    }
+    for _ in 0..passes {
+        let mut bad = vec![false; positions.len()];
+        for face in faces {
+            let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
+            let centre = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
+            let outward = gradient(total, centre, step);
+            let normal = newell(&c);
+            let folded = dot(normal, outward) < 0.0;
+            let thin = c.len() == 3 && {
+                let least = (0..3)
+                    .map(|k| {
+                        let (u, v) = (sub(c[(k + 1) % 3], c[k]), sub(c[(k + 2) % 3], c[k]));
+                        (dot(u, v) / (length(u) * length(v)).max(1e-30)).clamp(-1.0, 1.0).acos().to_degrees()
+                    })
+                    .fold(180.0, f64::min);
+                least < 15.0
+            };
+            if folded || thin {
+                for &i in face {
+                    bad[i as usize] = true;
+                }
+            }
+        }
+        if !bad.iter().any(|b| *b) {
+            break;
+        }
+        let moved: Vec<(usize, V3)> = (0..positions.len())
+            .filter(|&i| bad[i] && !around[i].is_empty())
+            .map(|i| {
+                let n = around[i].len() as f64;
+                let mean = [0, 1, 2].map(|a| around[i].iter().map(|&j| positions[j as usize][a]).sum::<f64>() / n);
+                (i, project(total, mean, step))
+            })
+            .collect();
+        for (i, p) in moved {
+            positions[i] = p;
+        }
+    }
+}
+
+/// The smallest corner of a triangle, in degrees.
+fn least_angle(c: &[V3]) -> f64 {
+    (0..3)
+        .map(|k| {
+            let (u, v) = (sub(c[(k + 1) % 3], c[k]), sub(c[(k + 2) % 3], c[k]));
+            (dot(u, v) / (length(u) * length(v)).max(1e-30)).clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .fold(180.0, f64::min)
+}
+
+/// Removes thin triangles (a corner under 15 degrees) by collapsing their shortest edge: the two corners become one at
+/// the middle, projected onto the surface; the triangle goes and a quad beside it becomes a triangle. A collapse that
+/// would leave an edge with more than two faces, open a border, or turn a face inward is not done.
+fn collapse_thin(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64) -> usize {
+    let mut done = 0;
+    let mut refused: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for _ in 0..4000 {
+        let mut edge_faces: HashMap<(u32, u32), usize> = HashMap::new();
+        for face in faces.iter() {
+            for k in 0..face.len() {
+                let (a, b) = (face[k], face[(k + 1) % face.len()]);
+                *edge_faces.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        // The thin triangle with an edge that has not been refused yet.
+        let mut candidate: Option<(u32, u32)> = None;
+        for face in faces.iter().filter(|f| f.len() == 3) {
+            let c = face.iter().map(|&i| positions[i as usize]).collect::<Vec<_>>();
+            if least_angle(&c) >= 15.0 {
+                continue;
+            }
+            let mut edges: Vec<(f64, u32, u32)> = (0..3).map(|k| (length(sub(c[k], c[(k + 1) % 3])), face[k], face[(k + 1) % 3])).collect();
+            edges.sort_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some(&(_, a, b)) = edges.iter().find(|(_, a, b)| !refused.contains(&((*a).min(*b), (*a).max(*b))) && edge_faces.get(&((*a).min(*b), (*a).max(*b))) == Some(&2)) {
+                candidate = Some((a, b));
+                break;
+            }
+        }
+        let Some((a, b)) = candidate else { break };
+        let key = (a.min(b), a.max(b));
+        let middle = project(total, [0, 1, 2].map(|i| 0.5 * (positions[a as usize][i] + positions[b as usize][i])), step);
+        // The faces after the collapse: b becomes a.
+        let mut after: Vec<Vec<u32>> = Vec::new();
+        for face in faces.iter() {
+            let mut f: Vec<u32> = face.iter().map(|&v| if v == b { a } else { v }).collect();
+            f.dedup();
+            if f.len() > 1 && f[0] == f[f.len() - 1] {
+                f.pop();
+            }
+            if f.len() >= 3 {
+                after.push(f);
+            }
+        }
+        let mut counts: HashMap<(u32, u32), usize> = HashMap::new();
+        for face in &after {
+            for k in 0..face.len() {
+                let (x, y) = (face[k], face[(k + 1) % face.len()]);
+                *counts.entry((x.min(y), x.max(y))).or_default() += 1;
+            }
+        }
+        let before_border = edge_faces.values().filter(|n| **n == 1).count();
+        let keeps = counts.values().all(|n| *n <= 2) && counts.values().filter(|n| **n == 1).count() <= before_border;
+        let saved = positions[a as usize];
+        positions[a as usize] = middle;
+        let sound = keeps
+            && after.iter().filter(|f| f.contains(&a)).all(|f| {
+                let c: Vec<V3> = f.iter().map(|&i| positions[i as usize]).collect();
+                let centre = [0, 1, 2].map(|i| c.iter().map(|p| p[i]).sum::<f64>() / c.len() as f64);
+                dot(newell(&c), gradient(total, centre, step)) > 0.0 && (c.len() != 3 || least_angle(&c) > 10.0)
+            });
+        if sound {
+            *faces = after;
+            done += 1;
+        } else {
+            positions[a as usize] = saved;
+            refused.insert(key);
+        }
+    }
+    done
 }
 
 /// How closed and how true a hull is.
@@ -1098,6 +1305,7 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
     let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
     let mut directed: HashMap<(u32, u32), u32> = HashMap::new();
     let mut sag_sum = 0.0;
+    let mut inward_bins: std::collections::BTreeMap<(i64, i64, usize), usize> = std::collections::BTreeMap::new();
     for face in &hull.faces {
         match face.len() {
             4 => m.quads += 1,
@@ -1132,6 +1340,10 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         let outward = gradient(&|p| field.assembly_distance(p), centre, edge * 1e-3);
         if dot(normal, outward) < 0.0 {
             m.flipped += 1;
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                let radius = (centre[0] * centre[0] + centre[2] * centre[2]).sqrt();
+                *inward_bins.entry(((centre[1] * 10.0).round() as i64, (radius * 5.0).round() as i64, face.len())).or_default() += 1;
+            }
         }
         for k in 0..face.len() {
             let (a, b) = (face[k], face[(k + 1) % face.len()]);
@@ -1140,9 +1352,21 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         }
     }
     m.inconsistent_edges = directed.values().filter(|n| **n > 1).count();
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        eprintln!("  inward faces by (height x10, radius x5, corners): {inward_bins:?}");
+    }
     m.mean_sag = sag_sum / hull.faces.len().max(1) as f64;
     m.border_edges = edges.values().filter(|n| **n == 1).count();
     m.overused_edges = edges.values().filter(|n| **n > 2).count();
+    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        let mut bins: std::collections::BTreeMap<(i64, i64), usize> = std::collections::BTreeMap::new();
+        for ((p, q), _) in edges.iter().filter(|(_, n)| **n == 1) {
+            let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
+            let (y, r) = (0.5 * (a[1] + b[1]), (0.25 * (a[0] + b[0]).powi(2) + 0.25 * (a[2] + b[2]).powi(2)).sqrt());
+            *bins.entry(((y * 10.0).round() as i64, (r * 10.0).round() as i64)).or_default() += 1;
+        }
+        eprintln!("  open edges by (height x10, radius x10): {bins:?}");
+    }
     if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
         for ((p, q), n) in edges.iter().filter(|(_, n)| **n > 2) {
             let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
