@@ -254,6 +254,18 @@ fn field_spike_a_file() {
         valence.len(),
         100.0 * irregular as f64 / valence.len() as f64,
     );
+    let union = |p: V3| Some(fields.iter().filter_map(|f| f.distance(p)).fold(f64::INFINITY, f64::min));
+    let turned = poly
+        .faces
+        .iter()
+        .filter(|f| {
+            let at = |k: usize| positions[f[k % f.len()] as usize];
+            let normal = (0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+            let middle = mul((0..f.len()).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / f.len() as f64);
+            dot(normal, gradient(&union, middle, edge * 1e-3)) < 0.0
+        })
+        .count();
+    eprintln!("  faces turned in {turned}");
     eprintln!(
         "  |sdf| in edges: vertices max {:.3} mean {:.4}, face middles max {:.3} mean {:.4}; mean edge {:.4} ({:.2} of asked); {seconds:.1} s",
         at_vertices.0, at_vertices.1, at_middles.0, at_middles.1, mean_edge(&positions, &poly.faces), mean_edge(&positions, &poly.faces) / edge
@@ -264,4 +276,43 @@ fn field_spike_a_file() {
     if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
         picture(&poly, &out);
     }
+}
+
+/// NOISER_SDF, NOISER_QUAD_PNG: the orientation field of the file as small crosses, its singular triangles in orange.
+#[test]
+#[ignore = "reads a file named by NOISER_SDF"]
+fn field_picture_of_a_file() {
+    let (Ok(path), Ok(out)) = (std::env::var("NOISER_SDF"), std::env::var("NOISER_QUAD_PNG")) else { return };
+    let raw = crate::sdf_mesh::raw_mesh_from_file(&SdfFile::load(std::path::Path::new(&path)).unwrap(), 200).unwrap();
+    // Back from Z up to the file's axes.
+    let back = |p: [f32; 3]| [p[0] as f64, p[2] as f64, -p[1] as f64];
+    let v: Vec<V3> = raw.positions.iter().map(|&p| back(p)).collect();
+    let n: Vec<V3> = raw.normals.iter().map(|&p| unit(back(p))).collect();
+    let mut h = Hierarchy::new(v, n, &raw.triangles);
+    h.solve_orientation();
+    let level = &h.levels[0];
+    let size = mean_edge(&level.v, &raw.triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
+    let mut mesh = PolyMesh::default();
+    let mut face = |corners: &[V3]| {
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(corners.iter().map(|p| p.map(|x| x as f32)));
+        mesh.faces.push((base..mesh.positions.len() as u32).collect());
+    };
+    for i in (0..level.v.len()).step_by(9) {
+        let (p, q, t) = (add(level.v[i], mul(level.n[i], size * 0.2)), level.q[i], cross(level.n[i], level.q[i]));
+        for (a, b) in [(q, t), (t, mul(q, -1.0))] {
+            let (a, b) = (mul(a, size * 1.3), mul(b, size * 0.12));
+            face(&[sub(sub(p, a), b), sub(add(p, a), b), add(add(p, a), b), add(sub(p, a), b)]);
+        }
+    }
+    let mut singular = 0;
+    for t in &raw.triangles {
+        if !singularities(level, std::slice::from_ref(t)).is_empty() {
+            singular += 1;
+            let c = mul(t.iter().fold([0.0; 3], |s, &i| add(s, level.v[i as usize])), 1.0 / 3.0);
+            face(&t.map(|i| add(c, mul(sub(level.v[i as usize], c), 5.0))));
+        }
+    }
+    eprintln!("{path}: {} dense vertices, {singular} singular triangles", level.v.len());
+    picture(&mesh, &out);
 }

@@ -158,3 +158,10 @@ position solve; reprojection is onto the SDF instead of a BVH.
 
   Known: creases are rounded or cut (no position pins yet, M5); pure mode is not 100% quads after OutMesh, since it
   keeps a bent quad as two triangles; layers are meshed separately, so overlapping layers interpenetrate.
+- Rest of the set (unguided, after M2). Rook, Mug, Pawn, Vase at 0.075: closed manifold, 95 to 98% quads dominant, mean
+  edge 0.99 to 1.00. At 0.15 also closed, Mug has 25 (dominant) / 55 (pure) faces turned in, none at 0.075. HexNutComplex
+  0.04 to 0.15 closed (0.15 pure: edge 0.80 of asked, 83% quads). Bearing: closed at 0.04 and 0.075 (0.075 pure: 73%
+  quads, 81 turned in, thin parts); **fails at 0.15 dominant with 1 non-manifold edge** (62% quads, edge far too long for
+  the part). StoneLantern 0.15: closed, but |sdf| max 4.4 edges and 142 turned in, probably because its three layers
+  overlap and are meshed separately (not checked further). Vase02 0.04: 8 / 23 turned in.
+  `field_picture_of_a_file` draws the orientation field (M1): Vase02, 100 singular dense triangles of the 200-sample mesh.
