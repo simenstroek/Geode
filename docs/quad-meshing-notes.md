@@ -121,6 +121,46 @@ three times (it checks the edge counts), and an inserted corner is skipped when 
 Next: the windows (the pocket rims and the staircase holes in the sphere face each other along a curve that is not a ring), and
 choosing per file between the default fill and this by which leaves fewer open and inward faces.
 
+## Tried: trimming the grids along the intersection curves (`NOISER_QUAD_CLIP=1`), 2026-12-02: the best so far
+
+Suggested by the user: start from the intersection lines and fill afterwards. Instead of dropping every cell whose corners are
+not all visible (which leaves a staircase border and a band along every join), each primitive's grid is cut along the curve
+where its own surface meets the others':
+
+- `margin(i, p)` is how far a point of shape `i`'s surface is on the visible side: the least own distance of the other shapes
+  (an added shape is seen outside the others; a subtracted one inside the material and outside the other carvers). Zero on the
+  curve. (Not used when an intersect shape exists; those files keep the old rule.)
+- A cell with some corners visible and some buried is cut where each edge crosses the curve (bisection on the margin, the point
+  held on the shape's own surface). A crossing within 0.2 of an edge's end moves that corner onto the curve instead of cutting
+  a sliver. The cut cells become triangles and pentagons, and the boundary of every patch is the curve itself.
+- Every corner is then projected onto the whole surface as before, so a blend is covered by the stretched cells of both sides
+  and nothing is left to fill along a join.
+- Both sides of a seam now lie on one curve, so `weld_seams` (reach 0.6 edge, snap 0.35) only merges corners and inserts one
+  into the other side's edge; the moves are tiny and along the curve, which is why this does not mangle patches the way the
+  weld across a gap did.
+- What is left goes through the default fill. Two changes there: a fill is refused when the surface is not under it (a hole
+  through the shape, the mean distance of the filler's triangles from the surface over 0.6 edge, 0.25 for a big lone loop), and
+  a big lone loop is no longer refused for size alone (Rook's crown has two).
+
+| File (edge) | Before | With `NOISER_QUAD_CLIP=1` |
+|---|---|---|
+| Rook 0.15 | 1311 q, 220 t, 0 open | 1147 q, 157 t, 0 open, 8 faces turned in |
+| Mug 0.15 | 1006 q, 110 t, 0 open | 996 q, 88 t, 0 open |
+| Pawn 0.15 | 550 q, 124 t, 6 open, 8 overused, 38 inconsistent, 39 hidden | 528 q, 94 t, **0 bad edges, 0 hidden** |
+| Vase 0.15 | 1314 q, 173 t, about 25 open | 1229 q, 116 t, **0 bad edges** |
+| Vase02 0.06 | 1613 q, 569 t, 207 open, 148 thin | 1440 q, 332 t, 112 pentagons, 139 open, 45 overused, 80 thin, 98% of the reference area |
+
+On Vase02 the neck and flare are now one continuous surface of the patches themselves (no band, no filler), the eight windows
+and the slots keep their shape, and the handle is whole except at its two ends. What is still wrong: the handle's junction with
+the body and with the neck (the tube's cells are cut or dropped there and the fill is rough: that is where most of the 139 open
+and 45 overused edges are), 112 pentagons (cells cut at a seam that were not paired), and 80 thin triangles.
+
+Next: look at why the tube's patch loses cells near the junctions (validity test against the whole's surface, or the margin
+against a blended neighbour), split pentagons into quads and triangles after the weld, and then make this the default (the
+Rook, Mug, Pawn and Vase checks all pass with it).
+
+The pave and weld experiments above are superseded by this, and stay in the code off by default.
+
 ## Ideas not yet tried
 
 - Snap the boundary corners of two patches onto the seam curve and merge their polylines (T-corners become triangles or
