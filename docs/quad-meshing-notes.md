@@ -159,6 +159,36 @@ Next: look at why the tube's patch loses cells near the junctions (validity test
 against a blended neighbour), split pentagons into quads and triangles after the weld, and then make this the default (the
 Rook, Mug, Pawn and Vase checks all pass with it).
 
+### Double the resolution (2026-12-02, after the trimmed grids)
+
+Suggested by the user: build at half the edge length and reduce afterwards if needed. With `NOISER_QUAD_CLIP=1` the finer
+mesh is better in every file: the cut cells and the seams are a smaller share of the surface, so the triangles fall from
+about 12 to 5 percent and the surfaces are crisp. Nothing reduces it yet (a quad coarsening would remove every other edge
+ring; the cut cells at the seams make that hard).
+
+| File | Edge | Quads | Triangles | Open | Used 3+ times |
+|---|---|---|---|---|---|
+| Rook | 0.15 / 0.075 | 1144 / 4821 | 157 / 255 | 0 / 72 | 0 / 0 |
+| Mug | 0.15 / 0.075 | 996 / 4043 | 88 / 155 | 0 / 39 | 0 / 0 |
+| Pawn | 0.15 / 0.075 | 528 / 2236 | 94 / 199 | 0 / 24 | 0 / 0 |
+| Vase | 0.15 / 0.075 | 1229 / 5157 | 116 / 246 | 0 / 0 | 0 / 0 |
+| Vase02 | 0.06 / 0.03 | 1428 / 5550 | 276 / 423 | 62 / 333 | 48 / 47 |
+
+The few open edges at the finer size are mid-size loops (20 to 50 corners) that the fill still refuses (a crown's notches, a
+group of loops whose fill has an edge over six quads long).
+
+Changes made along the way: `border_loops` is deterministic now (the result used to change from run to run with the hash
+order, 332 against 604 triangles on Vase02); small loops (up to 8 corners, `NOISER_SMALL_LOOP`) are closed on their own right
+after the seams, before the fill groups loops that face each other (open edges 138 to 45, triangles 334 to 269, thin 77 to
+30), skipping a loop whose chord is already an edge; `bridge_strip` (`NOISER_QUAD_BRIDGE=1`, off) bridges any two loops that
+lie side by side by dynamic programming over the rungs, with rows for a wide gap, as a fallback to `loop_strip`: it made no
+difference on these files yet.
+
+What is left on Vase02 is the handle: the wall around each end of the tube is cut into a hole whose border faces the tube's
+cut end, and the fill makes a fan of triangles between them (a collar of fins); and about 48 edges used three times and 50 that
+run the same way twice around the tops of the lower window pockets (at y 0.03, radius 0.45), which come from the patches
+themselves (two faces of one box's wall run an edge the same way there), not from the weld or the fill.
+
 The pave and weld experiments above are superseded by this, and stay in the code off by default.
 
 ## Ideas not yet tried

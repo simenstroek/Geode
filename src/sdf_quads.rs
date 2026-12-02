@@ -451,13 +451,14 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     }
     // How far the whole's surface can be from a shape's own at `p`: a blend moves it by up to a quarter of its width and an
     // emboss or deboss by its depth, but only within reach of that shape's surface.
+    let blend_share: f64 = std::env::var("NOISER_QUAD_BLEND_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.26);
     let tolerance_at = |p: V3| -> f64 {
         let widest = distinct
             .iter()
             .filter_map(|&j| {
                 let d = field.node_distance(&shapes[j].path, p)?.abs();
                 let reach = shapes[j].blend + shapes[j].strength;
-                (d < reach + base_tolerance).then_some(0.26 * shapes[j].blend + shapes[j].strength)
+                (d < reach + base_tolerance).then_some(blend_share * shapes[j].blend + shapes[j].strength)
             })
             .fold(0.0, f64::max);
         base_tolerance + widest
@@ -502,6 +503,21 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
             let valid: Vec<bool> = on_shape.iter().map(|p| total(*p).is_some_and(|d| d.abs() <= tolerance_at(*p))).collect();
             let m: Vec<f64> = on_shape.iter().map(|p| margin(index, *p)).collect();
             let mut inside: Vec<bool> = (0..n).map(|c| valid[c] && m[c] >= 0.0).collect();
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
+                let mut who: std::collections::BTreeMap<usize, usize> = Default::default();
+                for c in 0..n {
+                    if m[c] < 0.0 {
+                        let j = active.iter().copied().filter(|&j| shapes[j].path != shape.path).min_by(|&x, &y| own(x, on_shape[c]).unwrap_or(f64::INFINITY).total_cmp(&own(y, on_shape[c]).unwrap_or(f64::INFINITY))).unwrap();
+                        *who.entry(j).or_default() += 1;
+                    }
+                }
+                eprintln!("  tube corners buried by shape: {who:?}");
+                let c = (0..n).find(|&c| m[c] < 0.0).unwrap();
+                eprintln!("  e.g. corner {:?} margin {} own of the buriers: {:?}", on_shape[c], m[c], who.keys().map(|&j| (j, own(j, on_shape[c]), shapes[j].kind)).collect::<Vec<_>>());
+            }
+            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+                eprintln!("  shape {index} ({:?}, {:?}): {n} corners, {} off the whole's surface, {} buried, {} faces", shape.kind, shape.mode, valid.iter().filter(|v| !**v).count(), (0..n).filter(|&c| valid[c] && m[c] < 0.0).count(), faces.len());
+            }
             // Where the edge from the visible corner `u` to the buried corner `w` meets the curve: how far along, and where.
             let crossing = |u: usize, w: usize| -> (f64, V3) {
                 let at = |t: f64| project(&|q| own(index, q), [0, 1, 2].map(|a| on_shape[u][a] + t * (on_shape[w][a] - on_shape[u][a])), step);
@@ -565,6 +581,9 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                     }
                 }
                 polygon.dedup_by(|x, y| length(sub(*x, *y)) < 1e-9);
+                if std::env::var_os("NOISER_QUAD_RING").is_some() && polygon.iter().any(|p| (p[1] - 0.03).abs() < 0.03 && ((p[0] * p[0] + p[2] * p[2]).sqrt() - 0.455).abs() < 0.03) {
+                    eprintln!("  ring face of shape {index} ({:?}, {:?}), whole {whole}, {} corners, y {:.3?}", shape.kind, shape.mode, polygon.len(), polygon.iter().map(|p| p[1]).collect::<Vec<_>>());
+                }
                 if whole && polygon.len() >= 3 && polygon.first().zip(polygon.last()).is_none_or(|(x, y)| length(sub(*x, *y)) > 1e-9) {
                     candidates.push((index, polygon));
                 }
@@ -710,6 +729,10 @@ fn border_loops(faces: &[Vec<u32>]) -> Vec<Vec<u32>> {
         if !directed.contains_key(&(b, a)) {
             next.entry(a).or_default().push(b);
         }
+    }
+    // The same loops every run: where a corner has several ways out, the lowest corner is taken first.
+    for outs in next.values_mut() {
+        outs.sort_unstable_by(|x, y| y.cmp(x));
     }
     let mut starts: Vec<u32> = next.keys().copied().collect();
     starts.sort_unstable();
@@ -1727,6 +1750,116 @@ fn pave_row(positions: &mut Vec<V3>, faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V
     added
 }
 
+/// A strip of quads between two closed loops that lie side by side, whatever their shapes and counts: the rungs between the two
+/// are chosen by dynamic programming (each step advances along one loop, the other or both, so a quad where both advance and a
+/// triangle where one does), starting from whichever alignment of the loops costs least, and a wide gap gets rows of rungs
+/// (new corners on the surface). Nothing that is there moves. None when the loops are too far apart or too big.
+fn bridge_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn Fn(V3) -> Option<f64>, step: f64, edge: f64) -> Option<Vec<Vec<u32>>> {
+    let (na, nb) = (a_ids.len(), b_ids.len());
+    if na < 3 || nb < 3 || na > 300 || nb > 300 {
+        return None;
+    }
+    // The loops each have their mesh on the left, so they run opposite ways round the gap: walk the second one backwards.
+    let b: Vec<u32> = b_ids.iter().rev().copied().collect();
+    let at = |ids: &[u32], k: usize| positions[ids[k % ids.len()] as usize];
+    let dist2 = |i: usize, j: usize| {
+        let d = sub(at(a_ids, i), at(&b, j));
+        dot(d, d)
+    };
+    let triangle_cost = 0.25 * edge * edge;
+    let mut best: Option<(f64, usize, Vec<(usize, usize)>)> = None;
+    for offset in 0..nb {
+        // cost[i][j]: the cheapest ladder from the rung (0, offset) to the rung (i, offset + j).
+        let width = nb + 1;
+        let mut cost = vec![f64::INFINITY; (na + 1) * width];
+        let mut from = vec![0u8; (na + 1) * width];
+        cost[0] = dist2(0, offset);
+        for i in 0..=na {
+            for j in 0..=nb {
+                let here = cost[i * width + j];
+                if !here.is_finite() {
+                    continue;
+                }
+                for (di, dj) in [(1, 0), (0, 1), (1, 1)] {
+                    let (ni, nj) = (i + di, j + dj);
+                    if ni > na || nj > nb {
+                        continue;
+                    }
+                    let c = here + dist2(ni, offset + nj) + if di + dj == 1 { triangle_cost } else { 0.0 };
+                    if c < cost[ni * width + nj] {
+                        cost[ni * width + nj] = c;
+                        from[ni * width + nj] = (di * 2 + dj) as u8;
+                    }
+                }
+            }
+        }
+        let total_cost = cost[na * width + nb];
+        if best.as_ref().is_none_or(|x| total_cost < x.0) {
+            let mut path = vec![(na, nb)];
+            let (mut i, mut j) = (na, nb);
+            while (i, j) != (0, 0) {
+                let step_back = from[i * width + j];
+                let (di, dj) = (usize::from(step_back >= 2), usize::from(step_back == 1 || step_back == 3));
+                i -= di;
+                j -= dj;
+                path.push((i, j));
+            }
+            path.reverse();
+            best = Some((total_cost, offset, path));
+        }
+    }
+    let (_, offset, path) = best?;
+    // Rungs, with rows of corners between their ends when the gap is wider than a quad.
+    let lengths: Vec<f64> = path.iter().map(|&(i, j)| dist2(i, offset + j).sqrt()).collect();
+    let mean = lengths.iter().sum::<f64>() / lengths.len() as f64;
+    let longest = lengths.iter().copied().fold(0.0, f64::max);
+    let rows = ((mean / edge).round() as usize).clamp(1, 6);
+    if mean > 6.0 * edge || longest > 10.0 * edge {
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            eprintln!("  bridge strip: loops of {na} and {nb} points too far apart (mean rung {mean:.3}, longest {longest:.3})");
+        }
+        return None;
+    }
+    let mut rungs: HashMap<(usize, usize), Vec<u32>> = HashMap::new();
+    let mut rung = |positions: &mut Vec<V3>, i: usize, j: usize| -> Vec<u32> {
+        let key = (i % na, (offset + j) % nb);
+        if let Some(r) = rungs.get(&key) {
+            return r.clone();
+        }
+        let (ia, ib) = (a_ids[key.0], b[key.1]);
+        let (pa, pb) = (positions[ia as usize], positions[ib as usize]);
+        let mut ids = vec![ia];
+        for t in 1..rows {
+            let f = t as f64 / rows as f64;
+            positions.push(project(total, [0, 1, 2].map(|c| pa[c] + f * (pb[c] - pa[c])), step));
+            ids.push(positions.len() as u32 - 1);
+        }
+        ids.push(ib);
+        rungs.insert(key, ids.clone());
+        ids
+    };
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for w in path.windows(2) {
+        let (r0, r1) = (rung(positions, w[0].0, w[0].1), rung(positions, w[1].0, w[1].1));
+        for t in 0..rows {
+            let mut face = vec![r0[t], r0[t + 1], r1[t + 1], r1[t]];
+            face.dedup();
+            if face.len() > 1 && face.first() == face.last() {
+                face.pop();
+            }
+            if face.len() >= 3 && (0..face.len()).all(|x| (x + 1..face.len()).all(|y| face[x] != face[y])) {
+                faces.push(face);
+            }
+        }
+    }
+    Some(faces)
+}
+
+/// `loop_strip` for loops that run round together, the dynamic-programming bridge for the rest.
+fn strip_between(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn Fn(V3) -> Option<f64>, step: f64, edge: f64) -> Option<Vec<Vec<u32>>> {
+    loop_strip(positions, a_ids, b_ids, total, step, edge).or_else(|| if std::env::var_os("NOISER_QUAD_BRIDGE").is_some() { bridge_strip(positions, a_ids, b_ids, total, step, edge) } else { None })
+}
+
 /// Closes every border loop of at most `most` corners: triangulated by least area facing out and paired into quads. No
 /// corner is added or moved.
 fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, most: usize) -> usize {
@@ -1737,6 +1870,12 @@ fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(
             g.map(|v| v / length(g).max(1e-30))
         })
         .collect();
+    let mut existing: std::collections::HashSet<(u32, u32)> = Default::default();
+    for f in faces.iter() {
+        for k in 0..f.len() {
+            existing.insert((f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])));
+        }
+    }
     let mut triangles: Vec<[u32; 3]> = Vec::new();
     let mut loops = 0;
     for mut l in border_loops(faces) {
@@ -1744,7 +1883,17 @@ fn fill_small_loops(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(
             continue;
         }
         l.reverse();
-        triangles.extend(triangulate(positions, &outward, &l));
+        let filler = triangulate(positions, &outward, &l);
+        // A chord that is already an edge of the mesh would be used three times: leave that loop to the fill.
+        let ring: std::collections::HashSet<(u32, u32)> = (0..l.len()).map(|k| (l[k].min(l[(k + 1) % l.len()]), l[k].max(l[(k + 1) % l.len()]))).collect();
+        let doubled = filler.iter().flat_map(|t| (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))).any(|e| !ring.contains(&e) && existing.contains(&e));
+        if doubled {
+            continue;
+        }
+        if std::env::var_os("NOISER_QUAD_LOOPS").is_some() {
+            eprintln!("  small loop {:?} -> triangles {:?}", l, filler);
+        }
+        triangles.extend(filler);
         loops += 1;
     }
     let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles };
@@ -1763,6 +1912,26 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let snap: f64 = std::env::var("NOISER_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
         let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, reach * settings.edge, snap * settings.edge);
         eprintln!("  seams: {joined} corners merged or inserted");
+        // The little holes the cut corners leave are closed on their own, before the fill groups loops that face each other.
+        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let small = fill_small_loops(&welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, most);
+        eprintln!("  {small} small loops closed");
+        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            let mut u: HashMap<(u32, u32), u32> = HashMap::new();
+            for f in &welded.faces {
+                for k in 0..f.len() {
+                    let (x, y) = (f[k], f[(k + 1) % f.len()]);
+                    *u.entry((x.min(y), x.max(y))).or_default() += 1;
+                }
+            }
+            let bad: Vec<_> = u.iter().filter(|(_, n)| **n > 2).map(|(k, _)| *k).collect();
+            eprintln!("  after the small loops: {} edges used 3+ times", bad.len());
+            for (x, y) in bad.iter().take(5) {
+                let (a, b) = (welded.positions[*x as usize], welded.positions[*y as usize]);
+                let users: Vec<usize> = welded.faces.iter().filter(|f| (0..f.len()).any(|k| { let (p, q) = (f[k], f[(k + 1) % f.len()]); (p.min(q), p.max(q)) == (*x, *y) })).map(|f| f.len()).collect();
+                eprintln!("    edge at {:.3?} -> {:.3?} used by faces of {:?} corners", a, b, users);
+            }
+        }
         welded.owner = vec![0; welded.faces.len()];
         trimmed = welded;
         &trimmed
@@ -2012,7 +2181,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         if consumed[a] || consumed[b] {
             continue;
         }
-        if let Some(faces) = loop_strip(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
+        if let Some(faces) = strip_between(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
             if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
                 eprintln!("  loop strip between loops of {} and {} points: {} faces", loops[a].len(), loops[b].len(), faces.len());
             }
@@ -2053,7 +2222,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     for key in pairs {
         let members = gaps[&key].clone();
         let (a, b) = (members[0], members[1]);
-        if let Some(faces) = loop_strip(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
+        if let Some(faces) = strip_between(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
             strip_faces.extend(faces);
             report.strips += 1;
             gaps.remove(&key);
@@ -2155,7 +2324,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         let mut any = false;
         for part in &parts {
             if part.len() == 2
-                && let Some(faces) = loop_strip(&mut positions, &loops[part[0]], &loops[part[1]], &total, step, settings.edge)
+                && let Some(faces) = strip_between(&mut positions, &loops[part[0]], &loops[part[1]], &total, step, settings.edge)
             {
                 strip_faces.extend(faces);
                 report.strips += 1;
