@@ -140,3 +140,5 @@ position solve; reprojection is onto the SDF instead of a BVH.
 
 
 - M0 done: source notes above.
+- M1 done: hierarchy, colouring, orientation field with constraints in `src/quadfield.rs`. Unit tests: plane 0
+  singularities, cylinder at most 4, sphere index sum 8 over at most 16 faces, constrained plane within 1 degree.

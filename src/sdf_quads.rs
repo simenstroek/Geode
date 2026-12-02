@@ -54,7 +54,7 @@ fn to_world(shape: &Primitive, local: V3) -> V3 {
 }
 
 /// The gradient of `distance` by central differences.
-fn gradient(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
+pub(crate) fn gradient(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
     let mut g = [0.0; 3];
     for a in 0..3 {
         let (mut hi, mut lo) = (p, p);
@@ -67,7 +67,7 @@ fn gradient(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
 
 /// Moves `p` onto the nearest surface in small steps: each step is the distance read at the point, along the unit gradient (the
 /// plain Newton step divides by the gradient's length, which is not 1 in a blend and can overshoot to the next surface over).
-fn project_safe(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
+pub(crate) fn project_safe(distance: &dyn Fn(V3) -> Option<f64>, p: V3, step: f64) -> V3 {
     let mut p = p;
     for _ in 0..60 {
         let Some(d) = distance(p) else { break };
@@ -2112,7 +2112,7 @@ fn auto() -> bool {
 }
 
 /// The run was cancelled (the Mesh graph's Stop button): the long loops give up and the caller discards what is left.
-fn stop() -> bool {
+pub(crate) fn stop() -> bool {
     crate::meshgraph::CANCEL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -2913,7 +2913,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
 
 /// Makes the faces agree about which side is outside: neighbours across an edge run along it in opposite directions, and
 /// each connected piece faces the way most of its faces face by the surface's gradient. Returns how many faces it turned.
-fn orient_consistently(positions: &[V3], faces: &mut [Vec<u32>], outward: &dyn Fn(V3) -> V3) -> usize {
+pub(crate) fn orient_consistently(positions: &[V3], faces: &mut [Vec<u32>], outward: &dyn Fn(V3) -> V3) -> usize {
     // The faces on each edge, over edges with exactly two faces (the rest do not pass orientation on).
     let mut on_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (n, face) in faces.iter().enumerate() {
