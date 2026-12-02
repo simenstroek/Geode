@@ -257,6 +257,8 @@ pub struct MeshCache {
     /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
     grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
     grids_used: std::collections::BTreeSet<u64>,
+    /// The compiled field shaders of the last builds: an edit that changes only a value builds the same source again.
+    shaders: crate::meshexport::ShaderCache,
     /// What the last run made at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
     /// Shared on its own: a run holds the cache, and the labels are read while it goes.
     pub summaries: std::sync::Arc<std::sync::Mutex<BTreeMap<(NodeId, usize), String>>>,
@@ -537,7 +539,7 @@ impl Runner<'_> {
         } else {
             Default::default()
         };
-        let mut ev = MeshEvaluator::new_graph(self.device, self.queue, &g, self.seed, graph_meshes, !live, &grid_nodes)?;
+        let mut ev = MeshEvaluator::new_graph_cached(&mut self.cache.shaders, self.device, self.queue, &g, self.seed, graph_meshes, !live, &grid_nodes)?;
         // Scatter on Surface: the copies are placed once here, so the shader looks them up instead of stepping onto the
         // surface for every sample. The surface and the mask get evaluators of their own.
         for (id, slot) in ev.surface_scatters() {

@@ -729,3 +729,22 @@ fn time_the_field_view() {
         eprintln!("frame {k}: {:.2} s, {} pixels hit", t.elapsed().as_secs_f32(), px.iter().filter(|p| p[3] > 0.5).count());
     }
 }
+
+/// Meshes a mesh graph file into a temporary folder: `NOISER_MESH_GRAPH=path cargo test --release mesh_the_graph --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn mesh_the_graph() {
+    let Ok(path) = std::env::var("NOISER_MESH_GRAPH") else { return eprintln!("set NOISER_MESH_GRAPH") };
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let path = std::path::PathBuf::from(path);
+    let g = crate::graph::Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let base = std::env::temp_dir().join("noiser-mesh-the-graph");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, Some(path.parent().unwrap()));
+    let mut cache = MeshCache::default();
+    let mut log = |s: &str| eprintln!("{s}");
+    let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: base.clone(), seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+    eprintln!("wrote {written:?}");
+}

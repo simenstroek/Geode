@@ -18,6 +18,7 @@ mod meshmask;
 mod meshexport;
 mod meshquality;
 mod remesh;
+mod decimate;
 mod uvgen;
 mod bake;
 mod meshgraph;

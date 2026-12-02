@@ -1453,6 +1453,26 @@ mod mesh_export_tests {
     }
 
     #[test]
+    fn evaluators_of_one_shader_share_it_and_keep_their_own_parameters() {
+        let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+        let flat = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let constant = |v: f32| {
+            let mut g = Graph::default();
+            let f = g.add(NodeKind::Float(v), [0.0; 2]);
+            let o = g.add(NodeKind::OutDensity, [0.0; 2]);
+            g.connect(f, o, 0);
+            g
+        };
+        let mut shaders = crate::meshexport::ShaderCache::default();
+        let mut make = |v: f32| MeshEvaluator::new_graph_cached(&mut shaders, &gpu.device, &gpu.queue, &constant(v), 0, Vec::new(), true, &Default::default()).unwrap();
+        let (one, two) = (make(0.25), make(0.5));
+        assert!(one.shares_shader_with(&two), "the same graph with another value is the same shader");
+        let p = [[0.0, 0.0, 1.5]];
+        let (a, b) = (one.points(flat, &p, 0.02)[0][0], two.points(flat, &p, 0.02)[0][0]);
+        assert!((a - 0.25).abs() < 1e-5 && (b - 0.5).abs() < 1e-5, "each keeps its own value: {a} and {b}");
+    }
+
+    #[test]
     fn the_point_evaluator_gives_distance_and_gradient_and_scores_an_export() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
         // No displacement: the field is the sphere's own distance, and its gradient points outwards.

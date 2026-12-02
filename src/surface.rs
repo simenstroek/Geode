@@ -243,7 +243,10 @@ pub fn dual_contour(mesh: &mut RawMesh, hermite: &Hermite, points: &[V3], normal
     }
     // On a field that is not smooth (noise) the planes can pull a vertex across its neighbours: a triangle that
     // turns away from its corners' normals puts its corners back where surface nets had them.
+    // The test looks at each quad cut along its better diagonal: along the default one a quad bent around a crease
+    // gives slivers that point any way, and putting back their corners tears the crease.
     for _ in 0..DC_FOLD_ROUNDS {
+        split_along_better_diagonals(mesh);
         let mut back: Vec<u32> = Vec::new();
         for t in &mesh.triangles {
             let (a, b, c) = (mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]);
@@ -266,25 +269,29 @@ pub fn dual_contour(mesh: &mut RawMesh, hermite: &Hermite, points: &[V3], normal
             mesh.positions[v as usize] = nets[v as usize];
         }
     }
-    // Surface nets writes each quad as two triangles in a row: [q0, q1, q2], [q0, q2, q3].
-    let pos = |v: u32| mesh.positions[v as usize];
+    split_along_better_diagonals(mesh);
+}
+
+/// Cuts each quad along the diagonal that folds it least. Surface nets writes a quad as two triangles in a row,
+/// [q0, q1, q2] and [q0, q2, q3]; the other cut is [q0, q1, q3] and [q1, q2, q3]. Either layout is read back.
+fn split_along_better_diagonals(mesh: &mut RawMesh) {
+    let positions = &mesh.positions;
     let face = |t: [u32; 3]| {
-        let (a, b, c) = (pos(t[0]), pos(t[1]), pos(t[2]));
+        let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
         unit(cross3(sub3(b, a), sub3(c, a)))
     };
     let agreement = |t: [u32; 3], u: [u32; 3]| {
         let (n, m) = (face(t), face(u));
         n[0] * m[0] + n[1] * m[1] + n[2] * m[2]
     };
-    let mut triangles = mesh.triangles.clone();
-    for pair in triangles.chunks_exact_mut(2) {
-        let (q0, q1, q2, q3) = (pair[0][0], pair[0][1], pair[0][2], pair[1][2]);
-        let other = [[q0, q1, q3], [q1, q2, q3]];
-        if agreement(other[0], other[1]) > agreement(pair[0], pair[1]) + 1e-6 {
-            pair.copy_from_slice(&other);
-        }
+    for pair in mesh.triangles.chunks_exact_mut(2) {
+        let other_cut = pair[0][2] == pair[1][2];
+        let (q0, q1, q2, q3) = if other_cut { (pair[0][0], pair[0][1], pair[1][1], pair[0][2]) } else { (pair[0][0], pair[0][1], pair[0][2], pair[1][2]) };
+        let default_cut = [[q0, q1, q2], [q0, q2, q3]];
+        let better_cut = [[q0, q1, q3], [q1, q2, q3]];
+        let cut = if agreement(better_cut[0], better_cut[1]) > agreement(default_cut[0], default_cut[1]) + 1e-6 { better_cut } else { default_cut };
+        pair.copy_from_slice(&cut);
     }
-    mesh.triangles = triangles;
 }
 
 /// Rounds of putting back the vertices of triangles that dual contouring turned over.
@@ -678,6 +685,47 @@ mod tests {
         let off = mesh.positions.iter().map(|&p| field(p).abs()).fold(0.0f32, f32::max);
         assert!(off < 1e-3, "a vertex is {off} off the surface");
         assert_eq!(mesh.triangles.len(), nets.triangles.len());
+    }
+
+    /// The rim of a tube: dual contouring keeps its circular edges on the field instead of putting some of their vertices
+    /// back to the rounded surface nets positions.
+    #[test]
+    fn dual_contouring_keeps_a_tubes_rim_sharp() {
+        let centre = [12.3f32, 11.7];
+        let (outer, inner, half_height, middle) = (7.2f32, 3.9f32, 5.3f32, 11.6f32);
+        let field = |p: V3| {
+            let radius = ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)).sqrt();
+            (radius - outer).max(inner - radius).max((p[2] - middle).abs() - half_height)
+        };
+        let n = 24;
+        let layer = |k: usize| (0..n * n).map(|ij| field([(ij % n) as f32, (ij / n) as f32, k as f32])).collect::<Vec<_>>();
+        let (mut mesh, hermite) = surface_nets_hermite(n, n, n, layer);
+        let mut points = Vec::new();
+        let mut normals = Vec::new();
+        for c in &hermite.crossings {
+            let (mut a, mut b) = (c.a, c.b);
+            for _ in 0..40 {
+                let m: V3 = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+                if (field(m) < 0.0) == (c.fa < 0.0) {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            let p: V3 = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+            let e = 1e-3;
+            let g: V3 = std::array::from_fn(|i| {
+                let (mut lo, mut hi) = (p, p);
+                lo[i] -= e;
+                hi[i] += e;
+                field(hi) - field(lo)
+            });
+            points.push(p);
+            normals.push(unit(g));
+        }
+        dual_contour(&mut mesh, &hermite, &points, &normals);
+        let off = mesh.positions.iter().map(|&p| field(p).abs()).fold(0.0f32, f32::max);
+        assert!(off < 0.1, "a vertex is {off} cells off the tube");
     }
 
     /// A sphere's signed distance sampled on a grid of `n`³ samples over [-1.25, 1.25]³, extracted.

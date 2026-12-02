@@ -156,10 +156,12 @@ fn march(@builtin(global_invocation_id) id: vec3u) {
         colour = vec4f(o + d * t, 1.0);
     } else if (hit) {
         let p = o + d * t;
-        let g = vec3f(
-            field_at(p + vec3f(e, 0.0, 0.0)) - field_at(p - vec3f(e, 0.0, 0.0)),
-            field_at(p + vec3f(0.0, e, 0.0)) - field_at(p - vec3f(0.0, e, 0.0)),
-            field_at(p + vec3f(0.0, 0.0, e)) - field_at(p - vec3f(0.0, 0.0, e)));
+        // Four samples at the corners of a tetrahedron, not six: the shader compiler inlines each call, and the field is big.
+        let ka = vec3f(1.0, -1.0, -1.0);
+        let kb = vec3f(-1.0, -1.0, 1.0);
+        let kc = vec3f(-1.0, 1.0, -1.0);
+        let kd = vec3f(1.0, 1.0, 1.0);
+        let g = ka * field_at(p + ka * e) + kb * field_at(p + kb * e) + kc * field_at(p + kc * e) + kd * field_at(p + kd * e);
         let n = normalize(g + vec3f(1e-9));
         let k = 0.2 + 0.8 * max(dot(n, light), 0.0);
         colour = select(vec4f(0.804 * k, 0.765 * k, 0.686 * k, 1.0), vec4f(n, 1.0), pts[5].w > 1.5);
@@ -209,22 +211,51 @@ impl Grid {
     }
 }
 
+/// The compiled form of one generated shader, shared by every evaluator of the same source (see `shared_shader`): editing a
+/// parameter of the graph changes the parameter buffer, not the source, and compiling the field is the slow part of a build.
+pub struct Shader {
+    /// Compiled on first use: only meshing reads it, the views do not.
+    pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+    layers_layout: wgpu::PipelineLayout,
+    bgl: wgpu::BindGroupLayout,
+    /// The `points` and `march` pipelines are built the first time they are used: most evaluators only ever ask for
+    /// distances, and each pipeline is a full compile of the field.
+    module: wgpu::ShaderModule,
+    points_layout: wgpu::PipelineLayout,
+    points_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+    points_bgl: wgpu::BindGroupLayout,
+    march_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+}
+
+/// The last few shaders built, by source. It belongs to whoever owns the device (a cache of one device's shaders), so it
+/// is kept by the caller, not globally.
+#[derive(Default)]
+pub struct ShaderCache(Vec<(String, std::sync::Arc<Shader>)>);
+
+const SHADERS_KEPT: usize = 4;
+
+impl ShaderCache {
+    fn shared(&mut self, src: &str, make: impl FnOnce() -> Shader) -> std::sync::Arc<Shader> {
+        if let Some(at) = self.0.iter().position(|(s, _)| s == src) {
+            let hit = self.0.remove(at);
+            let shader = hit.1.clone();
+            self.0.push(hit);
+            return shader;
+        }
+        let shader = std::sync::Arc::new(make());
+        if self.0.len() >= SHADERS_KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((src.to_string(), shader.clone()));
+        shader
+    }
+}
+
 /// Evaluates the displaced field on the GPU.
 pub struct MeshEvaluator {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::ComputePipeline,
-    bgl: wgpu::BindGroupLayout,
-    /// The shader and layout the `points` and `march` pipelines are made from. Those two are built the first time
-    /// they are used: most evaluators only ever ask for distances, and each pipeline is a full compile of the field.
-    module: wgpu::ShaderModule,
-    points_layout: wgpu::PipelineLayout,
-    // Used by the remesher and the baker (see docs/game-mesh-plan.md); only tests call `points` so far.
-    #[allow(dead_code)]
-    points_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
-    #[allow(dead_code)]
-    points_bgl: wgpu::BindGroupLayout,
-    march_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+    shader: std::sync::Arc<Shader>,
     uniforms: wgpu::Buffer,
     params: wgpu::Buffer,
     blue: wgpu::Buffer,
@@ -396,7 +427,7 @@ impl MeshEvaluator {
         // The kernels come after the field function, which the classic displaced-mesh field defines here.
         let src = format!("{NOISE_LIB}\n{}\n{}\n{EVAL_BINDINGS}\n{CLASSIC_FIELD_WGSL}\n{MESH_EVAL_WGSL}", codegen::mesh_mask_lib(mask), c.wgsl);
         let info = [[origin[0], origin[1], origin[2], voxel, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]; MAX_GRAPH_MESHES];
-        Ok(Self::build(device, queue, &src, &c.params, seed, mesh, origin, voxel, bounds, Vec::new(), info))
+        Ok(Self::build(&mut ShaderCache::default(), device, queue, &src, &c.params, seed, mesh, origin, voxel, bounds, Vec::new(), info))
     }
 
     /// An evaluator for a mesh graph's field: `graph` is the lowered graph (see `meshgraph::lowered_mesh`) with the
@@ -404,7 +435,15 @@ impl MeshEvaluator {
     /// `Compiled::mesh_slots`. The field is in the units of the mesh files.
     /// With `baked`, Surface Measure nodes read grids the caller bakes (`measures`, `bake_grid`) instead of measuring live;
     /// the nodes in `grids` read grids too (`grids`), cached values instead of their upstream graph.
-    pub fn new_graph(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, mut meshes: Vec<GraphMesh>, baked: bool, grids: &std::collections::BTreeSet<crate::graph::NodeId>) -> Result<Self, String> {
+#[cfg(test)]
+        pub fn new_graph(device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, meshes: Vec<GraphMesh>, baked: bool, grids: &std::collections::BTreeSet<crate::graph::NodeId>) -> Result<Self, String> {
+        Self::new_graph_cached(&mut ShaderCache::default(), device, queue, graph, seed, meshes, baked, grids)
+    }
+
+    /// `new_graph`, taking the shader from `shaders` when an evaluator of the same source was built before (a change of a
+    /// parameter leaves the source as it was, and compiling the field is the slow part).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_graph_cached(shaders: &mut ShaderCache, device: &wgpu::Device, queue: &wgpu::Queue, graph: &Graph, seed: u32, mut meshes: Vec<GraphMesh>, baked: bool, grids: &std::collections::BTreeSet<crate::graph::NodeId>) -> Result<Self, String> {
         // The Normal node steps over half a voxel of the finest loaded mesh, in the units of the mesh files.
         let eps = meshes.iter().map(|m| 0.5 * m.voxel * m.scale.abs()).fold(f32::MAX, f32::min);
         let eps = if eps.is_finite() && eps > 0.0 && eps < f32::MAX { eps } else { codegen::NORMAL_EPS };
@@ -436,7 +475,7 @@ impl MeshEvaluator {
         let mut views = meshes.into_iter().map(|m| (m.view, m.origin, m.voxel));
         let (first, origin, voxel) = views.next().unwrap();
         let extra = views.map(|(v, _, _)| v).collect();
-        let mut ev = Self::build(device, queue, &src, &c.params, seed, first, origin, voxel, ([0.0; 3], [0.0; 3]), extra, info);
+        let mut ev = Self::build(shaders, device, queue, &src, &c.params, seed, first, origin, voxel, ([0.0; 3], [0.0; 3]), extra, info);
         ev.surface_scatters = c.surface_scatters;
         ev.measures = c.measures;
         ev.grids = c.grids;
@@ -445,8 +484,9 @@ impl MeshEvaluator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(device: &wgpu::Device, queue: &wgpu::Queue, src: &str, params: &[f32], seed: u32, mesh: wgpu::TextureView, origin: V3, voxel: f32, bounds: (V3, V3), mut extra: Vec<wgpu::TextureView>, info: [[f32; 16]; MAX_GRAPH_MESHES]) -> Self {
+    fn build(shaders: &mut ShaderCache, device: &wgpu::Device, queue: &wgpu::Queue, src: &str, params: &[f32], seed: u32, mesh: wgpu::TextureView, origin: V3, voxel: f32, bounds: (V3, V3), mut extra: Vec<wgpu::TextureView>, info: [[f32; 16]; MAX_GRAPH_MESHES]) -> Self {
         use wgpu::util::DeviceExt;
+        let make_shader = || {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh export"), source: wgpu::ShaderSource::Wgsl(src.to_string().into()) });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -494,14 +534,9 @@ impl MeshEvaluator {
         });
         let points_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&points_bgl)], immediate_size: 0 });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("mesh export"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        Shader { pipeline: Default::default(), layers_layout: layout, bgl, module, points_layout, points_pipeline: Default::default(), points_bgl, march_pipeline: Default::default() }
+        };
+        let shader = shaders.shared(src, make_shader);
         let init = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
         while extra.len() < MAX_GRAPH_MESHES - 1 {
             extra.push(mesh.clone());
@@ -509,13 +544,7 @@ impl MeshEvaluator {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            pipeline,
-            bgl,
-            module,
-            points_layout,
-            points_pipeline: Default::default(),
-            points_bgl,
-            march_pipeline: Default::default(),
+            shader,
             uniforms: init(bytemuck::bytes_of(&[seed, 0, 0, 0]), wgpu::BufferUsages::UNIFORM),
             params: init(bytemuck::cast_slice(params), wgpu::BufferUsages::STORAGE),
             blue: init(bytemuck::cast_slice(&crate::bluenoise::tables()), wgpu::BufferUsages::STORAGE),
@@ -531,6 +560,11 @@ impl MeshEvaluator {
             grids: Vec::new(),
             slots: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn shares_shader_with(&self, other: &MeshEvaluator) -> bool {
+        std::sync::Arc::ptr_eq(&self.shader, &other.shader)
     }
 
     /// The Scatter on Surface nodes of the graph and where their parameters start.
@@ -580,6 +614,7 @@ impl MeshEvaluator {
 
     /// The field at layers `z0..z0 + count` of the grid: `nx * ny` values per layer, x fastest.
     pub fn layers(&self, grid: &Grid, d: Displace, band: f32, z0: usize, count: usize) -> Vec<f32> {
+        self.compile_for_meshing();
         use wgpu::util::DeviceExt;
         let dev = &self.device;
         let [nx, ny, _] = grid.dims;
@@ -611,7 +646,7 @@ impl MeshEvaluator {
         }
         let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.bgl,
+            layout: &self.shader.bgl,
             entries: &[
                 entry(0, &self.uniforms),
                 entry(1, &self.params),
@@ -628,7 +663,7 @@ impl MeshEvaluator {
         let mut enc = dev.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.layers_pipeline());
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups((nx as u32).div_ceil(4), (ny as u32).div_ceil(4), (count as u32).div_ceil(4));
         }
@@ -648,13 +683,39 @@ impl MeshEvaluator {
     }
 
     /// The displaced field's distance alone at each point (see `points`).
+    /// The pipeline that fills slabs of the field (`layers`), compiled on first use.
+    fn layers_pipeline(&self) -> &wgpu::ComputePipeline {
+        self.shader.pipeline.get_or_init(|| {
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("mesh export"),
+                layout: Some(&self.shader.layers_layout),
+                module: &self.shader.module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+    }
+
+    /// Compiles the two pipelines a mesher needs (the slabs and the points) at the same time: each is a compile of the whole
+    /// field, and the shader compiler is slow, so one after the other takes the sum.
+    fn compile_for_meshing(&self) {
+        if self.shader.pipeline.get().is_some() && self.shader.points_pipeline.get().is_some() {
+            return;
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| _ = self.layers_pipeline());
+            _ = self.lazy_pipeline(&self.shader.points_pipeline, "points");
+        });
+    }
+
     /// The pipeline for `entry`, compiled on first use.
     fn lazy_pipeline<'a>(&self, cell: &'a std::sync::OnceLock<wgpu::ComputePipeline>, entry: &str) -> &'a wgpu::ComputePipeline {
         cell.get_or_init(|| {
             self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&self.points_layout),
-                module: &self.module,
+                layout: Some(&self.shader.points_layout),
+                module: &self.shader.module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
@@ -707,7 +768,7 @@ impl MeshEvaluator {
         }
         let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.points_bgl,
+            layout: &self.shader.points_bgl,
             entries: &[
                 entry(0, &self.uniforms),
                 entry(1, &self.params),
@@ -725,7 +786,7 @@ impl MeshEvaluator {
         let mut enc = dev.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(self.lazy_pipeline(&self.march_pipeline, "march"));
+            pass.set_pipeline(self.lazy_pipeline(&self.shader.march_pipeline, "march"));
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
@@ -773,7 +834,7 @@ impl MeshEvaluator {
             }
             let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &self.points_bgl,
+                layout: &self.shader.points_bgl,
                 entries: &[
                     entry(0, &self.uniforms),
                     entry(1, &self.params),
@@ -791,7 +852,7 @@ impl MeshEvaluator {
             let mut enc = dev.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(self.lazy_pipeline(&self.points_pipeline, "points"));
+                pass.set_pipeline(self.lazy_pipeline(&self.shader.points_pipeline, "points"));
                 pass.set_bind_group(0, &bind, &[]);
                 pass.dispatch_workgroups((chunk.len() as u32).div_ceil(64), 1, 1);
             }
@@ -896,6 +957,16 @@ impl MeshEvaluator {
 /// What `RawMesh::complexity` gives for a sphere meshed by `Job::complexity_probe` (measured with the surface nets mesh of a
 /// sphere at the probe's resolution, where the facets of the grid mesh count as bends).
 const PROBE_SPHERE: f32 = 1.7;
+
+/// How many times the requested triangles dual contouring is meshed with before it is simplified to the request.
+const DC_OVERSAMPLE: f32 = 16.0;
+
+/// The grid sizes, relative to the first, that dual contouring is meshed again at while its mesh has an edge of more than two
+/// triangles.
+const DC_RETRY_SCALES: [f32; 4] = [0.95, 1.05, 0.9, 1.1];
+
+/// The most triangles dual contouring is meshed with before the simplification.
+const DC_MAX_FINE_TRIANGLES: f32 = 1_500_000.0;
 
 /// False position steps that move dual contouring's edge crossings from the grid's linear guess onto the field.
 const DC_CROSSING_STEPS: usize = 3;
@@ -1056,7 +1127,10 @@ impl Job<'_> {
                 let grid = coarse.grid();
                 let longest = (0..3).map(|a| grid.dims[a] as f32 * grid.h).fold(0.0, f32::max);
                 let target = target.max(100) as f32;
-                let mut res = (longest / (2.0 * area / target).sqrt()).clamp(10.0, 800.0);
+                // Dual contouring places sharp edges within a cell, but a step or groove narrower than a cell still comes
+                // out ragged. It is meshed finer instead and simplified back by quadric error, which keeps the edges.
+                let fine_target = if mesher == Mesher::DualContouring { (target * DC_OVERSAMPLE).clamp(target, DC_MAX_FINE_TRIANGLES.max(target)) } else { target };
+                let mut res = (longest / (2.0 * area / fine_target).sqrt()).clamp(10.0, 800.0);
                 // The real surface is rougher than the coarse one, so the first try overshoots: a second grid is sized
                 // from the count the first gave (a count goes with the square of the resolution).
                 let mut mesh = RawMesh::default();
@@ -1065,12 +1139,24 @@ impl Job<'_> {
                     mesh.remove_small_parts(self.settings.cull);
                     let got = mesh.triangles.len().max(1) as f32;
                     if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
-                        eprintln!("grid mesher: res {res:.1} gave {got} triangles (target {target})");
+                        eprintln!("grid mesher: res {res:.1} gave {got} triangles (target {fine_target})");
                     }
-                    if (got / target - 1.0).abs() < 0.1 {
+                    if (got / fine_target - 1.0).abs() < 0.1 {
                         break;
                     }
-                    res = (res * (target / got).sqrt()).clamp(10.0, 800.0);
+                    res = (res * (fine_target / got).sqrt()).clamp(10.0, 800.0);
+                }
+                if fine_target > target {
+                    // Where the surface is thinner than a cell, dual contouring gives an edge to four triangles; whether it
+                    // does depends on how the grid falls, so a slightly different grid is tried.
+                    for scale in DC_RETRY_SCALES {
+                        if !crate::decimate::has_shared_edges(&mesh) {
+                            break;
+                        }
+                        mesh = self.with_res((res * scale).clamp(10.0, 800.0) as u32).extract_with(progress, mesher);
+                        mesh.remove_small_parts(self.settings.cull);
+                    }
+                    mesh = crate::decimate::decimate(&mesh, target as usize);
                 }
                 mesh
             }
