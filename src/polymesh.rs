@@ -14,7 +14,7 @@ pub struct PolyMesh {
 }
 
 /// How square the quad `a, b, c, d` is, 1 for a square, at most 0 when it is bent, concave or degenerate.
-fn quad_quality(p: [[f32; 3]; 4]) -> f32 {
+pub(crate) fn quad_quality(p: [[f32; 3]; 4]) -> f32 {
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

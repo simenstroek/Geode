@@ -964,7 +964,7 @@ fn subdivide(mesh: &mut Polygons) {
 /// Evens the corners (each toward the mean of its neighbours, twice) and puts them on the surface.
 fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) {
     // A corner next to a crease goes onto it, and is then evened along it only.
-    let lines: Vec<Option<crease::Line>> = mesh
+    let mut lines: Vec<Option<crease::Line>> = mesh
         .positions
         .par_iter()
         .map(|&p| {
@@ -976,9 +976,20 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
             (len(sub(d, mul(along, dot(along, d)))) < SNAP_REACH * scale).then_some((x, along))
         })
         .collect();
+    let before = mesh.positions.clone();
     for (p, line) in mesh.positions.iter_mut().zip(&lines) {
         if let &Some((x, along)) = line {
             *p = project_safe(distance, add(x, mul(along, dot(along, sub(*p, x)))), scale * 1e-3);
+        }
+    }
+    // Not where it bends a quad so far that the Mesh output would write it as two triangles.
+    let pairs = |p: &[V3], f: &[u32]| crate::polymesh::quad_quality(std::array::from_fn(|k| p[f[k] as usize].map(|v| v as f32))) > 0.0;
+    for f in mesh.faces.iter().filter(|f| f.len() == 4) {
+        if !pairs(&mesh.positions, f) && pairs(&before, f) {
+            for &v in f {
+                mesh.positions[v as usize] = before[v as usize];
+                lines[v as usize] = None;
+            }
         }
     }
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
