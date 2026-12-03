@@ -219,3 +219,51 @@ position solve; reprojection is onto the SDF instead of a BVH.
   the shortest edge (Vase02 0.005 dominant had 30% irregular vertices and 455 turned faces; shortest is 0.0075, pure
   0.0037); an edge so long that no face is left says so. In the app, Vase02 0.02: field-aligned 13406 faces, 95.5% quads,
   0 open / 0 non-manifold / 0 inconsistent edges, 2.8 s, no red; patches 13569 faces, 89.1%, 679 / 123 / 418, 15.3 s.
+- M5 (a) pins: **tried, left out.** Crease lines (found on the distance itself, `quadfield/crease.rs`) as position and
+  orientation constraints, first child's line on coarse levels (the reference averages them and projects with `cq - v`).
+  Vase02 0.02, snap alone / snap with pins: irregular 7.6 / 8.7%, mean sag 0.017 / 0.023 edges, alignment 5.6 / 6.2,
+  9.4 s against 3.2 s; a narrower, weaker pin (reach 0.25, weight 0.3) 8.5% / 0.023 / 6.1. Corners on the top rim were
+  no better. Pictures looked slightly smoother on the far top lip with full pins. The version with pins is only in the
+  night's scratchpad (m5/quadfield-with-pins.rs), not in git.
+- M5 (a) kept instead: **output corners next to a crease are put onto it** and evened along it. Vase02 0.02 dominant,
+  before -> after: face-middle sag max 0.46 -> 0.24 edges, mean 0.027 -> 0.017, angle on curves 7.22 -> 6.56.
+- M5 (b): folded faces are eased (corners to the middle of their neighbours, 3 rounds). Turned faces, dominant: Vase02
+  0.02 2 -> 0, 0.04 3 -> 4, StoneLantern 4 -> 1; pure: Rook 0.15 6 -> 0, StoneLantern 5 -> 2. Triangle clusters are
+  **not** cleaned: 13381 extracted faces on Vase02 0.02 leave OutMesh with 678 triangles, of which about 126 are bent
+  quads it will not re-pair; the rest are the field's own triangles.
+- M5 (c): dense-grid blocks far from the surface are not sampled. Byte-identical meshes on every library and example
+  file under the quad limit (edge 0.06) and the test set. Vase02: 0.02 3.3 -> 1.9 s, 0.01 14.8 -> 7.1 s.
+
+## Morning report
+
+**Works.** The Quad Mesh node has `method` (Field-aligned, default; Patches) and "quads only". Vase02 0.02 in the app:
+field-aligned 0 open / non-manifold / inconsistent edges, 95.0% quads, about 2 s, no red; patches 679 / 123 / 418, 89.1%,
+15 s, red bands. All test shapes are closed and manifold in both modes, mean edge 0.96 to 1.01 of asked, at least 89.6%
+quads dominant (StoneLantern 0.15; Vase02 0.04 90.2%). Progress, Stop (under 0.2 s) and limit messages work.
+
+Final numbers, dominant, guided (quads %, irregular %, turned, alignment degrees, on curves, sag max / mean in edges, s):
+
+| shape, edge | quads | irr | turned | align | curves | sag | s |
+|---|---|---|---|---|---|---|---|
+| Vase02 0.02 | 95.1 | 7.6 | 0 | 5.65 | 6.56 | 0.24 / 0.017 | 1.9 |
+| Vase02 0.04 | 90.2 | 14.8 | 4 | 7.91 | 8.72 | 0.25 / 0.037 | 0.5 |
+| Vase 0.075 | 96.4 | 6.1 | 0 | 3.60 | 2.50 | 0.28 / 0.019 | 0.5 |
+| Rook 0.075 | 96.8 | 5.4 | 0 | 4.06 | 3.58 | 0.29 / 0.023 | 0.4 |
+| Mug 0.075 | 98.0 | 3.5 | 0 | 3.20 | 3.67 | 0.34 / 0.023 | 0.3 |
+| Cube 0.04 | 99.9 | 0.2 | 0 | 0.32 | - | 0.43 / 0.014 | 0.2 |
+| StoneLantern 0.15 | 89.6 | 16.0 | 1 | 8.95 | 8.39 | 0.39 / 0.043 | 0.6 |
+| Bearing 0.04 | 92.6 | 12.3 | 0 | 6.72 | 10.76 | 0.35 / 0.035 | 0.2 |
+
+**Fails or is weak.**
+- **Vase02's top lip is still scalloped at the back, and window rims are still uneven.** Better than before, not solved.
+  Snapping only moves corners that are already near the crease; where the loop drifts half an edge off, it stays off.
+  The lip also has creases about one edge apart (y 0.934 and 0.943 at edge 0.02). Even at 0.01 the far outer rim is
+  slightly wavy. A real fix needs a loop that is forced along the rim through extraction, which the position pins did
+  not achieve. Symmetry of the lip was judged by eye only.
+- Loop alignment gate: still only partly met (M3).
+- StoneLantern 0.15 dominant is just under the 90% quads gate: 89.6% (90.5% before corners were put onto creases).
+- Triangle clusters at window corners remain.
+- Bearing at 0.15 (edge longer than its features) still fails the quad gate; not re-measured since M3.
+- Edges under 0.4% of the shape's longest side are refused in dominant mode (500-sample grid).
+- The block skip assumes the field changes at most twice as fast as a true distance.
+- The panel was exercised by the test harness but not looked at in the app (no node was selected in the screenshots).

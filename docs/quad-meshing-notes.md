@@ -320,6 +320,8 @@ the carved surface). The legs have 189 thin triangles. The simple files and Vase
 
 ### In the app (2026-12-02)
 
+Since 2026-12-03 this is the node's `Patches` method; the default is field-aligned (`docs/field-aligned-quads-plan.md`).
+
 A **Quad Mesh** node in the Mesh graph's add menu (`NodeKind::QuadMesh`, `sdf_quads::QuadMeshParams`): no inputs, a mesh output.
 Its panel has the `.sdf` file (Browse), the layer (when the file has several) and the **edge length** of the quads in the file's
 units. Every visible layer (or the one picked) is meshed with the automatic mode (`sdf_quads::mesh_file`) in its assembly's frame
