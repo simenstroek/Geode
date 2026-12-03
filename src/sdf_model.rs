@@ -141,6 +141,40 @@ impl Mode {
     }
 }
 
+/// `accumulate`, with the tree path of the node the result follows most: the one a blend of colours would show. It is
+/// whichever side of each join the joined distance is more sensitive to, so it holds for every mode.
+#[cfg(test)]
+fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
+    let mut total: Option<(f64, Vec<usize>)> = None;
+    for (index, item) in items.iter().enumerate() {
+        let found = match item {
+            Item::Group(group) => {
+                let local = into_frame(&group.rotation, sub(p, group.position));
+                let local = local.map(|v| v / group.scale);
+                accumulate_owner(&group.children, local).map(|(d, path)| (d * group.scale.abs(), path))
+            }
+            _ => item.distance(p).map(|d| (d, Vec::new())),
+        };
+        let Some((d, mut path)) = found else { continue };
+        path.insert(0, index);
+        let at = item.placement();
+        total = Some(match total {
+            None => (d, path),
+            Some((so_far, owner)) => {
+                let join = |a, b| combine(at.mode, a, b, at.blend, at.strength, at.chamfer);
+                let e = 1e-7;
+                let new = (join(d + e, so_far) - join(d - e, so_far)).abs() > (join(d, so_far + e) - join(d, so_far - e)).abs();
+                // A node that moves the surface by next to nothing (near-coincident surfaces) does not take it over,
+                // else ownership flickers there.
+                static TIE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("NOISER_LAYOUT_TIE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.005));
+                let joined = join(d, so_far);
+                (joined, if new && (joined - so_far).abs() > *TIE { path } else { owner })
+            }
+        });
+    }
+    total
+}
+
 fn union_smooth(a: f64, b: f64, k: f64) -> f64 {
     if k <= 0.0 {
         return a.min(b);
@@ -829,6 +863,12 @@ impl LayerField {
         accumulate(&self.items, local).map(|d| d * self.scale[0].abs())
     }
 
+    /// The tree path of the node that shapes the surface at `p`, in the assembly's frame.
+    #[cfg(test)]
+    pub fn owner(&self, p: V3) -> Option<Vec<usize>> {
+        accumulate_owner(&self.items, p).map(|(_, path)| path)
+    }
+
     /// The distance of one node alone (its subtree, for a group) at `p` in the assembly's frame, group frames along
     /// `path` applied. `path` indexes the file's tree; `None` for a hidden or unsupported node.
     pub fn node_distance(&self, path: &[usize], p: V3) -> Option<f64> {
@@ -1252,6 +1292,7 @@ impl Flattener<'_> {
     /// segments joined by plain unions.
     fn emit_spline(&mut self, spline: &Spline, down: Down, up: Up, selected: bool) {
         let mirror_bits = (spline.mirror[0] as u32) | ((spline.mirror[1] as u32) << 1) | ((spline.mirror[2] as u32) << 2);
+        let first = self.scene.shape_count as f32;
         for (k, segment) in spline.segments.iter().enumerate() {
             let index = self.scene.shape_count;
             self.scene.shape_count += 1;
@@ -1262,7 +1303,8 @@ impl Flattener<'_> {
                 row_vec4(down.m[1], down.c[1]),
                 row_vec4(down.m[2], down.c[2]),
                 [centre[0] as f32, centre[1] as f32, centre[2] as f32, reach as f32],
-                [0.0; 4],
+                // The spline's first record, so its segments can be told to be one shape.
+                [first, 0.0, 0.0, 0.0],
                 [0.0; 4],
                 [SPLINE_GPU_KIND, mirror_bits as f32, spline.mirror_blend as f32, 0.0],
                 row(segment[0]),

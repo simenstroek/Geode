@@ -2120,7 +2120,7 @@ pub(crate) fn stop() -> bool {
 const MOST_QUADS: f64 = 250_000.0;
 
 /// Set by `mesh_file`: the automatic mode without the environment variable.
-static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How the Quad Mesh node makes its quads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2145,11 +2145,13 @@ pub struct QuadMeshParams {
     pub method: QuadMethod,
     /// Field-aligned only: split every face into quads, instead of leaving the odd triangle.
     pub pure: bool,
+    /// Field-aligned only: where the patch method has a quad, the loops take its direction.
+    pub patch_directions: bool,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true }
     }
 }
 
@@ -2199,6 +2201,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     });
     ui.add_enabled_ui(p.method == QuadMethod::FieldAligned, |ui| {
         crate::setting(ui, "pure", &mut p.pure, d.pure, |ui, v| _ = ui.checkbox(v, "quads only").on_hover_text("Off: mostly quads, with some triangles; loops follow the shapes a little better. On: every face is split into quads (fewer irregular vertices); a quad that is too bent is still written as two triangles."));
+        crate::setting(ui, "patch_directions", &mut p.patch_directions, d.patch_directions, |ui, v| _ = ui.checkbox(v, "follow patch grids").on_hover_text("Where the patch method would lay a grid on a shape, the loops take its direction. Cleaner at short edges; at long edges it can add irregular vertices. Takes longer."));
     });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }

@@ -59,6 +59,32 @@ pub struct GpuMesh {
     pub key: u64,
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
+    /// The edges to draw as a wireframe, made when first asked for.
+    lines: std::sync::OnceLock<Vec<u32>>,
+}
+
+impl GpuMesh {
+    pub fn new(key: u64, vertices: Vec<f32>, indices: Vec<u32>) -> GpuMesh {
+        GpuMesh { key, vertices, indices, lines: Default::default() }
+    }
+
+    /// Pairs of vertex indices, each edge once. `quads`: of the faces the triangles pair back into (as OutMesh writes
+    /// quads), so a quad's diagonal is not drawn.
+    fn lines(&self, quads: bool) -> &[u32] {
+        self.lines.get_or_init(|| {
+            let faces: Vec<Vec<u32>> = if quads {
+                let positions: Vec<[f32; 3]> = self.vertices.chunks_exact(FLOATS_PER_VERTEX).map(|v| [v[0], v[1], v[2]]).collect();
+                let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles: self.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() };
+                crate::polymesh::PolyMesh::from_triangles(&raw).faces
+            } else {
+                self.indices.chunks_exact(3).map(<[u32]>::to_vec).collect()
+            };
+            let mut edges: Vec<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+            edges.sort_unstable();
+            edges.dedup();
+            edges.into_iter().flat_map(|(a, b)| [a, b]).collect()
+        })
+    }
 }
 
 struct Targets {
@@ -75,11 +101,14 @@ struct Uploaded {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// The wireframe's index buffer and its length.
+    lines: Option<(wgpu::Buffer, u32)>,
 }
 
 /// The pipelines, the uniforms, the uploaded mesh and the offscreen picture, kept in egui's callback resources.
 pub struct MeshGpu {
     mesh_pipeline: wgpu::RenderPipeline,
+    wire_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     mesh_group: wgpu::BindGroup,
     blit_layout: wgpu::BindGroupLayout,
@@ -126,6 +155,22 @@ impl MeshGpu {
             multiview_mask: None,
             cache: None,
         });
+        let wire_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh view wireframe"),
+            layout: Some(&pipeline_layout("mesh view wireframe", &mesh_layout)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("wire_vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: (FLOATS_PER_VERTEX * 4) as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attributes[..1] })],
+            },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("wire_fs"), compilation_options: Default::default(), targets: &[Some(PICTURE_FORMAT.into())] }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh view picture"),
             layout: Some(&pipeline_layout("mesh view picture", &blit_layout)),
@@ -145,7 +190,7 @@ impl MeshGpu {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mesh view"), size: std::mem::size_of::<MeshUniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mesh_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("mesh view"), layout: &mesh_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }] });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        MeshGpu { mesh_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+        MeshGpu { mesh_pipeline, wire_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
     }
 
     fn upload(&mut self, device: &wgpu::Device, mesh: &GpuMesh) {
@@ -154,7 +199,19 @@ impl MeshGpu {
         }
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX });
-        self.uploaded = Some(Uploaded { key: mesh.key, vertices, indices, count: mesh.indices.len() as u32 });
+        self.uploaded = Some(Uploaded { key: mesh.key, vertices, indices, count: mesh.indices.len() as u32, lines: None });
+    }
+
+    fn upload_lines(&mut self, device: &wgpu::Device, mesh: &GpuMesh, quads: bool) {
+        if let Some(u) = &mut self.uploaded
+            && u.lines.is_none()
+        {
+            let lines = mesh.lines(quads);
+            if !lines.is_empty() {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view edges"), contents: bytemuck::cast_slice(lines), usage: wgpu::BufferUsages::INDEX });
+                u.lines = Some((buffer, lines.len() as u32));
+            }
+        }
     }
 
     fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -179,7 +236,7 @@ impl MeshGpu {
     }
 
     /// Draws the uploaded mesh into the offscreen picture.
-    fn draw_mesh(&self, encoder: &mut wgpu::CommandEncoder) {
+    fn draw_mesh(&self, encoder: &mut wgpu::CommandEncoder, wire: bool) {
         let (Some(targets), Some(uploaded)) = (&self.targets, &self.uploaded) else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mesh view"),
@@ -194,6 +251,11 @@ impl MeshGpu {
         pass.set_vertex_buffer(0, uploaded.vertices.slice(..));
         pass.set_index_buffer(uploaded.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..uploaded.count, 0, 0..1);
+        if wire && let Some((lines, count)) = &uploaded.lines {
+            pass.set_pipeline(&self.wire_pipeline);
+            pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count, 0, 0..1);
+        }
     }
 
     fn draw_picture(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -211,6 +273,8 @@ pub struct MeshCallback {
     pub format: wgpu::TextureFormat,
     /// The view's size in points.
     pub size: egui::Vec2,
+    /// Draw the edges over the surface: `Some(true)` as quads (no diagonals), `Some(false)` every triangle.
+    pub wire: Option<bool>,
 }
 
 impl egui_wgpu::CallbackTrait for MeshCallback {
@@ -220,10 +284,13 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
         }
         let gpu: &mut MeshGpu = resources.get_mut().expect("just inserted");
         gpu.upload(device, &self.mesh);
+        if let Some(quads) = self.wire {
+            gpu.upload_lines(device, &self.mesh, quads);
+        }
         let side = |points: f32| ((points * screen.pixels_per_point * 2.0).round() as u32).clamp(1, MAX_SIDE);
         gpu.resize(device, [side(self.size.x), side(self.size.y)]);
         queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&self.uniforms));
-        gpu.draw_mesh(encoder);
+        gpu.draw_mesh(encoder, self.wire.is_some());
         Vec::new()
     }
 
@@ -236,7 +303,7 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
 
 /// Renders the mesh into a `width` x `height` RGBA picture over a transparent background (for tests).
 #[cfg(test)]
-pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32)) -> Vec<[u8; 4]> {
+pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32), wire: bool) -> Vec<[u8; 4]> {
     let mut gpu = MeshGpu::new(device, PICTURE_FORMAT);
     gpu.upload(device, mesh);
     gpu.resize(device, [width, height]);
@@ -244,7 +311,8 @@ pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, 
     let row = (4 * width).div_ceil(256) * 256;
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     let mut encoder = device.create_command_encoder(&Default::default());
-    gpu.draw_mesh(&mut encoder);
+    gpu.upload_lines(device, mesh, true);
+    gpu.draw_mesh(&mut encoder, wire);
     let targets = gpu.targets.as_ref().expect("just resized");
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo { texture: &targets.picture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -270,7 +338,7 @@ mod tests {
         let ball = crate::mesh::shapes::icosphere(1.0, detail);
         let vertices = ball.positions.iter().flat_map(|p| [p[0], p[1], p[2], p[0], p[1], p[2]]).collect();
         let indices = ball.triangles.iter().flat_map(|t| if flip { [t[0], t[2], t[1]] } else { *t }).collect();
-        GpuMesh { key: 1, vertices, indices }
+        GpuMesh::new(1, vertices, indices)
     }
 
     fn uniforms(size: u32) -> MeshUniforms {
@@ -282,7 +350,7 @@ mod tests {
     fn a_ball_is_lit_in_the_middle_and_empty_outside() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
         let size = 96u32;
-        let pixels = render_image(&gpu.device, &gpu.queue, &ball(false, 3), &uniforms(size), (size, size));
+        let pixels = render_image(&gpu.device, &gpu.queue, &ball(false, 3), &uniforms(size), (size, size), false);
         let at = |x: u32, y: u32| pixels[(y * size + x) as usize];
         let middle = at(size / 2, size / 2);
         assert_eq!(middle[3], 255);
@@ -296,10 +364,23 @@ mod tests {
     }
 
     #[test]
+    fn the_wireframe_draws_dark_edges_and_no_quad_diagonals() {
+        // A flat quad as two triangles: four edges as a quad, five as triangles.
+        let square = || GpuMesh::new(1, [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].iter().flat_map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0]).collect(), vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(square().lines(true).len(), 8);
+        assert_eq!(square().lines(false).len(), 10);
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let size = 96u32;
+        let dark = |wire| render_image(&gpu.device, &gpu.queue, &square(), &uniforms(size), (size, size), wire).iter().filter(|p| p[3] == 255 && p[0] < 20).count();
+        assert_eq!(dark(false), 0);
+        assert!(dark(true) > 100);
+    }
+
+    #[test]
     fn faces_turned_away_are_dark_red() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
         let size = 64u32;
-        let pixels = render_image(&gpu.device, &gpu.queue, &ball(true, 2), &uniforms(size), (size, size));
+        let pixels = render_image(&gpu.device, &gpu.queue, &ball(true, 2), &uniforms(size), (size, size), false);
         let middle = pixels[(size * size / 2 + size / 2) as usize];
         assert_eq!(middle, [110, 25, 25, 255]);
     }
@@ -310,7 +391,7 @@ mod tests {
         let size = 128u32;
         let mesh = ball(false, 9);
         assert!(mesh.indices.len() / 3 > 1_000_000, "{}", mesh.indices.len() / 3);
-        let pixels = render_image(&gpu.device, &gpu.queue, &mesh, &uniforms(size), (size, size));
+        let pixels = render_image(&gpu.device, &gpu.queue, &mesh, &uniforms(size), (size, size), false);
         assert_eq!(pixels[(size * size / 2 + size / 2) as usize][3], 255);
     }
 }

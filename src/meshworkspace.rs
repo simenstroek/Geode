@@ -403,6 +403,8 @@ pub struct MeshWorkspace {
     /// The ray-marched view of the field beside the software view, its worker, last picture, last error, and what was
     /// last requested (graph key, view, size) with when the graph key last changed.
     pub field_view: bool,
+    /// Draw the mesh's edges over it.
+    pub wireframe: bool,
     /// The mesh view's surface: 0 baked normal and occlusion lit (default), 1 smooth grey, 2 and up map k - 2 unlit.
     surface: usize,
     surface_tex: Option<egui::TextureHandle>,
@@ -466,7 +468,7 @@ fn smooth_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3
 fn gpu_mesh(positions: &[[f32; 3]], normals: &[[f32; 3]], triangles: &[[u32; 3]]) -> Arc<crate::mesh_gpu::GpuMesh> {
     static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let vertices = positions.iter().zip(normals).flat_map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
-    Arc::new(crate::mesh_gpu::GpuMesh { key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed), vertices, indices: triangles.iter().flatten().copied().collect() })
+    Arc::new(crate::mesh_gpu::GpuMesh::new(NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed), vertices, triangles.iter().flatten().copied().collect()))
 }
 
 /// A mesh to look at: positions centred and scaled to a unit radius, with triangles.
@@ -695,7 +697,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, wireframe: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1163,6 +1165,7 @@ impl crate::App {
         let (can_undo, can_redo) = (self.mesh_ws.history.can_undo(), self.mesh_ws.history.can_redo());
         let mut file = None;
         let mut undo = None;
+        let mut wireframe = self.mesh_ws.wireframe;
         let (pv, mesh_ws) = (&mut self.pv, &mut self.mesh_ws);
         crate::toolbar::bar(ui, "mesh toolbar", |ui| {
             file = crate::toolbar::file_buttons(ui, "mesh graph");
@@ -1171,7 +1174,16 @@ impl crate::App {
             ui.separator();
             crate::tone::label(ui, &mesh_ws.status);
             mesh_ws.activity(ui);
-        }, |ui| crate::props::look_button(ui, pv));
+        }, |ui| {
+            crate::props::look_button(ui, pv);
+            if crate::icons::button(ui, "wireframe", "Wireframe", Some(wireframe), true)
+                .on_hover_text("Wireframe: the mesh's edges over it, in grey shading. A graph with a Quad Mesh node or quad output shows quads without their diagonals.")
+                .clicked()
+            {
+                wireframe = !wireframe;
+            }
+        });
+        self.mesh_ws.wireframe = wireframe;
         match file {
             Some(crate::toolbar::FileAction::New) => self.new_mesh_graph(),
             Some(crate::toolbar::FileAction::Open) => self.open_mesh_graph(),
@@ -1613,7 +1625,7 @@ impl crate::App {
                     } else {
                         let ws = &mut self.mesh_ws;
                         let side = (view_rect.width().min(view_rect.height()) as usize).clamp(64, 800);
-                        let textured = ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
+                        let textured = !ws.wireframe && ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
                         let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up, shading);
                         if textured {
                             if (ws.surface_key != Some(key) || ws.surface_tex.is_none())
@@ -1631,7 +1643,10 @@ impl crate::App {
                             let turned = turn(ws.yaw, ws.pitch);
                             let rotate = |q: [f32; 3]| turned(view_space(q, z_up));
                             let uniforms = crate::mesh_gpu::MeshUniforms::new(&rotate, turned(shading.sun()), turned([0.0, 1.0, 0.0]), ws.zoom, (view_rect.width(), view_rect.height()), &shading, self.pv.color, self.rs.target_format.is_srgb());
-                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
+                            // A graph that makes quads shows them as quads; any other shows its triangles.
+                            let quads = ws.graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::QuadMesh(_)) || matches!(&n.kind, NodeKind::OutMesh(o) if o.quads));
+                            let wire = ws.wireframe.then_some(quads);
+                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };

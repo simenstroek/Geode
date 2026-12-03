@@ -85,6 +85,121 @@ fn selected_distance(p: vec3f) -> f32 {
     return best;
 }
 
+// ---- patch view: which part of which shape the surface is, as quad_field's layout test cuts it ----
+
+// The shape's own coordinates at `point`, after mirror and repeat folding, and a number for the copy `point` is in.
+fn shape_local(index: u32, point: vec3f) -> vec4f {
+    let base = index * STRIDE;
+    var p = affine(base, point);
+    let head = shapes[base + 6u];
+    let mirror = u32(head.y);
+    var copy = 0u;
+    if ((mirror & 1u) != 0u) { if (p.x < 0.0) { copy |= 1u; } p.x = smooth_abs(p.x, head.z); }
+    if ((mirror & 2u) != 0u) { if (p.y < 0.0) { copy |= 2u; } p.y = smooth_abs(p.y, head.z); }
+    if ((mirror & 4u) != 0u) { if (p.z < 0.0) { copy |= 4u; } p.z = smooth_abs(p.z, head.z); }
+    let local = affine(base + 3u, p);
+    let repeat = u32(head.w);
+    if (repeat == 1u) {
+        let steps = shapes[base + 9u].xyz;
+        let last = shapes[base + 10u].xyz - vec3f(1.0);
+        let shifted = local + 0.5 * steps * last;
+        let id = clamp(round(shifted / steps), vec3f(0.0), last);
+        var cell = shifted - steps * id;
+        let odd = vec3<i32>(id) & vec3<i32>(1);
+        cell = select(cell, -cell, odd == vec3<i32>(1));
+        return vec4f(cell, f32(copy + 8u * u32(id.x + 31.0 * id.y + 961.0 * id.z)));
+    }
+    if (repeat == 2u) {
+        let a = shapes[base + 9u];
+        let axis = u32(a.z);
+        var r = local.zy;
+        if (axis == 1u) { r = local.zx; }
+        if (axis == 2u) { r = local.yx; }
+        let angle_step = TAU / a.y;
+        let id = floor(atan2(r.y, r.x) / angle_step);
+        var best = 1e30;
+        var out = vec4f(0.0);
+        for (var k = 0; k < 2; k++) {
+            let angle = angle_step * (id + f32(k));
+            let turned = vec2f(cos(angle) * r.x + sin(angle) * r.y, -sin(angle) * r.x + cos(angle) * r.y);
+            var q = vec3f(local.x, turned.y, turned.x - a.x);
+            if (axis == 1u) { q = vec3f(turned.y, local.y, turned.x - a.x); }
+            if (axis == 2u) { q = vec3f(turned.y, turned.x - a.x, local.z); }
+            let d = brush_distance(u32(head.x), shapes[base + 7u].xyz, shapes[base + 8u], q);
+            if (d < best) {
+                best = d;
+                out = vec4f(q, f32(copy + 8u * u32((id + f32(k) + 2.0 * a.y) % a.y)));
+            }
+        }
+        return out;
+    }
+    return vec4f(local, f32(copy));
+}
+
+// The shape that shapes the surface at `p`: of each join, the side its result is more sensitive to.
+fn owner_shape(p: vec3f) -> u32 {
+    var stack: array<f32, 32>;
+    var owners: array<u32, 32>;
+    var top = 0;
+    let e = 1e-4;
+    for (var i = 0u; i < sdf_op_count(); i++) {
+        let op = ops[i];
+        let kind = u32(op.x);
+        if (kind == 0u) {
+            stack[top] = shape_distance(u32(op.y), p);
+            owners[top] = u32(op.y);
+            top++;
+        } else if (kind == 3u) {
+            stack[top - 1] = stack[top - 1] * op.y;
+        } else {
+            let a = stack[top - 1];
+            let b = stack[top - 2];
+            let mode = u32(op.y);
+            let chamfer = kind == 2u;
+            let by_a = abs(combine(mode, a + e, b, op.z, op.w, chamfer) - combine(mode, a - e, b, op.z, op.w, chamfer));
+            let by_b = abs(combine(mode, a, b + e, op.z, op.w, chamfer) - combine(mode, a, b - e, op.z, op.w, chamfer));
+            top--;
+            stack[top - 1] = combine(mode, a, b, op.z, op.w, chamfer);
+            if (by_a > by_b) { owners[top - 1] = owners[top]; }
+        }
+    }
+    return owners[0];
+}
+
+// One colour per patch: the owning shape, its copy, the face of a box or cylinder, and the side of each of its axis planes.
+fn patch_color(p: vec3f) -> vec3f {
+    var index = owner_shape(p);
+    let kind = u32(shapes[index * STRIDE + 6u].x);
+    var key = 0u;
+    if (kind == 5u) {
+        // A spline's segments are one patch.
+        index = u32(shapes[index * STRIDE + 4u].x);
+    } else {
+        let local = shape_local(index, p);
+        let q = local.xyz;
+        let h = shapes[index * STRIDE + 7u].xyz;
+        var face = 0u;
+        var across = 3u;
+        if (kind == 1u) {
+            let d = abs(q) - h;
+            across = 0u;
+            if (d.y > d.x) { across = 1u; }
+            if (d.z > max(d.x, d.y)) { across = 2u; }
+            face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0);
+        } else if (kind == 2u && length(q.xz) - h.x < abs(q.y) - h.y) {
+            across = 1u;
+            face = 1u + select(0u, 1u, q.y > 0.0);
+        }
+        var sides = 0u;
+        for (var k = 0u; k < 3u; k++) {
+            if (k != across && q[k] > 0.0) { sides |= 1u << k; }
+        }
+        key = u32(local.w) * 64u + face * 8u + sides;
+    }
+    var h = (index * 7919u + key + 1u) * 2654435761u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    return 0.15 + 0.8 * vec3f(f32(h >> 24u), f32((h >> 16u) & 255u), f32((h >> 8u) & 255u)) / 255.0;
+}
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
@@ -163,6 +278,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     var albedo = u.look[0].xyz;
     if (u.counts.w == 1u) {
         albedo = pow(surface_color(p), vec3f(2.2));
+    }
+    if (u.counts.w == 2u) {
+        albedo = pow(patch_color(p), vec3f(2.2));
     }
     if (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t)) {
         albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));

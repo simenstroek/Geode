@@ -1055,7 +1055,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     let tick = move |v| progress.store(v, std::sync::atomic::Ordering::Relaxed);
                     let edge = p.edge as f64;
                     match p.method {
-                        crate::sdf_quads::QuadMethod::FieldAligned => crate::quadfield::mesh_file(&file, edge, &p.layer, p.pure, true, &|q| q, self.log, &tick)?,
+                        crate::sdf_quads::QuadMethod::FieldAligned => crate::quadfield::mesh_file(&file, edge, &p.layer, p.pure, true, p.patch_directions, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
                     }
                 };

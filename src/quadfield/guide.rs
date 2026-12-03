@@ -115,7 +115,7 @@ impl Guides {
 }
 
 /// A plain box, cylinder or ellipsoid distance, to tell the copies of one shape apart.
-fn rough_distance(shape: &Primitive, p: V3) -> f64 {
+pub(super) fn rough_distance(shape: &Primitive, p: V3) -> f64 {
     let q = into_frame(&shape.frame, sub(p, shape.centre));
     let h = shape.half;
     match shape.kind {

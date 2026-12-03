@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 mod crease;
 mod guide;
+#[cfg(test)]
+mod fill;
 use guide::Guides;
 
 type V3 = [f64; 3];
@@ -92,6 +94,20 @@ pub struct Level {
     /// Orientation constraint direction and its weight (0 = free, 1 = fixed).
     pub cq: Vec<V3>,
     pub cqw: Vec<f64>,
+    /// Lattice spacing per vertex, as factors of the edge: a direction, the factor along it and the factor across it.
+    /// Empty: square everywhere.
+    pub stretch: Vec<(V3, f64, f64)>,
+}
+
+impl Level {
+    /// The lattice spacing of vertex `i` along `q` (one of its cross's directions) and across it.
+    fn spacing(&self, i: usize, q: V3, scale: f64) -> [f64; 2] {
+        match self.stretch.get(i) {
+            Some(&(d, along, across)) if dot(q, d) * dot(q, d) >= 0.5 * dot(q, q) => [scale * along, scale * across],
+            Some(&(_, along, across)) => [scale * across, scale * along],
+            None => [scale; 2],
+        }
+    }
 }
 
 fn colour(adj: &[Vec<(u32, f64)>], rng: &mut Rng) -> Vec<Vec<u32>> {
@@ -403,20 +419,20 @@ fn middle_point(p0: V3, n0: V3, p1: V3, n1: V3) -> V3 {
     sub(mul(add(p0, p1), 0.5), mul(add(mul(n0, l0), mul(n1, l1)), 0.25))
 }
 
-/// A vertex of a field: position, normal, orientation, lattice point.
-type Site = (V3, V3, V3, V3);
+/// A vertex of a field: position, normal, orientation, lattice point, lattice spacing along the orientation and across.
+type Site = (V3, V3, V3, V3, [f64; 2]);
 
 /// The two lattice points, one of each lattice, nearest each other around the middle of the two vertices: their integer
 /// coordinates, the points themselves and their squared distance.
-fn compat_position(a: Site, b: Site, scale: f64) -> ([[i64; 2]; 2], [V3; 2], f64) {
+fn compat_position(a: Site, b: Site) -> ([[i64; 2]; 2], [V3; 2], f64) {
     let middle = middle_point(a.0, a.1, b.0, b.1);
-    let corners = |(_, n, q, o): Site| {
+    let corners = |(_, n, q, o, [su, sv]): Site| {
         let t = cross(n, q);
         let d = sub(middle, o);
-        let base = [(dot(q, d) / scale).floor() as i64, (dot(t, d) / scale).floor() as i64];
+        let base = [(dot(q, d) / su).floor() as i64, (dot(t, d) / sv).floor() as i64];
         std::array::from_fn::<([i64; 2], V3), 4, _>(|k| {
             let c = [base[0] + (k & 1) as i64, base[1] + (k >> 1) as i64];
-            (c, add(o, mul(add(mul(q, c[0] as f64), mul(t, c[1] as f64)), scale)))
+            (c, add(o, add(mul(q, c[0] as f64 * su), mul(t, c[1] as f64 * sv))))
         })
     };
     let (ca, cb) = (corners(a), corners(b));
@@ -435,10 +451,11 @@ fn compat_position(a: Site, b: Site, scale: f64) -> ([[i64; 2]; 2], [V3; 2], f64
 fn smooth_position(level: &Level, i: usize, scale: f64) -> V3 {
     let (v, n, q) = (level.v[i], level.n[i], level.q[i]);
     let mut sum = level.o[i];
+    let mine = level.spacing(i, q, scale);
     let mut total = 0.0;
     for &(j, w) in &level.adj[i] {
         let j = j as usize;
-        let (_, [a, b], _) = compat_position((v, n, q, sum), (level.v[j], level.n[j], level.q[j], level.o[j]), scale);
+        let (_, [a, b], _) = compat_position((v, n, q, sum, mine), (level.v[j], level.n[j], level.q[j], level.o[j], level.spacing(j, level.q[j], scale)));
         sum = mul(add(mul(a, total), mul(b, w)), 1.0 / (total + w));
         total += w;
         sum = sub(sum, mul(n, dot(n, sub(sum, v))));
@@ -448,7 +465,7 @@ fn smooth_position(level: &Level, i: usize, scale: f64) -> V3 {
     }
     let t = cross(n, q);
     let d = sub(v, sum);
-    add(sum, mul(add(mul(q, (dot(q, d) / scale).round()), mul(t, (dot(t, d) / scale).round())), scale))
+    add(sum, add(mul(q, (dot(q, d) / mine[0]).round() * mine[0]), mul(t, (dot(t, d) / mine[1]).round() * mine[1])))
 }
 
 // ---- extraction --------------------------------------------------------------------------------------------------
@@ -482,7 +499,7 @@ fn unlink(adj: &mut [Vec<u32>], a: u32, b: u32) {
 
 /// The output graph of the fields: vertices that share a lattice point collapse into one, one lattice step is an edge.
 fn extract_graph(level: &Level, scale: f64) -> (Vec<V3>, Vec<V3>, Vec<Vec<u32>>) {
-    let site = |i: usize, q: V3| (level.v[i], level.n[i], q, level.o[i]);
+    let site = |i: usize, q: V3| (level.v[i], level.n[i], q, level.o[i], level.spacing(i, q, scale));
     // Every link once: Some(error) to collapse, None for an edge of the output.
     let classified: Vec<(u32, u32, Option<f64>)> = (0..level.v.len())
         .into_par_iter()
@@ -490,7 +507,7 @@ fn extract_graph(level: &Level, scale: f64) -> (Vec<V3>, Vec<V3>, Vec<Vec<u32>>)
             level.adj[i].iter().filter(move |l| l.0 as usize > i).filter_map(move |&(j, _)| {
                 let j = j as usize;
                 let (qa, qb) = compat_orientation(level.q[i], level.n[i], level.q[j], level.n[j]);
-                let ([a, b], _, error) = compat_position(site(i, qa), site(j, qb), scale);
+                let ([a, b], _, error) = compat_position(site(i, qa), site(j, qb));
                 let (du, dv) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
                 // Longer links and diagonals are not edges of a quad lattice.
                 if du > 1 || dv > 1 || (du == 1 && dv == 1) {
@@ -1151,6 +1168,14 @@ const MOST_QUADS: f64 = 250_000.0;
 
 /// The surface of one SDF (negative inside, within `bounds`) as polygons with edges of about `edge`.
 pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, constraint: &Constraint, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<Polygons, String> {
+    mesh_stretched(distance, bounds, edge, pure, constraint, &|_| None, log, progress)
+}
+
+/// A point's lattice spacing (`Level::stretch`), where it is not square.
+type Stretch<'a> = dyn Fn(V3) -> Option<(V3, f64, f64)> + Sync + 'a;
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_stretched(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, constraint: &Constraint, stretch: &Stretch<'_>, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<Polygons, String> {
     let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
     // A stage's share of the bar, in thousandths.
     let stage = |from: f64, to: f64| move |part: f64| progress((from + (to - from) * part) as u32);
@@ -1229,6 +1254,12 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
         }
     }
     hierarchy.propagate_constraints();
+    for level in &mut hierarchy.levels {
+        let found: Vec<Option<(V3, f64, f64)>> = level.v.par_iter().map(|&p| stretch(p)).collect();
+        if found.iter().any(Option::is_some) {
+            level.stretch = found.into_iter().map(|f| f.unwrap_or(([1.0, 0.0, 0.0], 1.0, 1.0))).collect();
+        }
+    }
     // Pure quads come from splitting every polygon once, so they are solved at twice the edge.
     let scale = if pure { 2.0 * edge } else { edge };
     cancelled()?;
@@ -1298,11 +1329,99 @@ fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
     }
 }
 
+/// A layer with round shapes (cylinders, spheres) on one shared line, in assembly coordinates.
+struct Revolved<'a> {
+    field: &'a crate::sdf_model::LayerField,
+    shapes: Vec<crate::sdf_model::Primitive>,
+    centre: V3,
+    axis: V3,
+    /// The radius at which a quad is one edge wide: the mean of the added round shapes'.
+    radius: f64,
+}
+
+impl<'a> Revolved<'a> {
+    fn of(fields: &'a [crate::sdf_model::LayerField]) -> Vec<Revolved<'a>> {
+        use crate::sdf_model::{Mode, PrimitiveKind};
+        fields
+            .iter()
+            .filter_map(|field| {
+                let shapes = field.primitives();
+                let round: Vec<_> = shapes.iter().filter(|p| matches!(p.kind, PrimitiveKind::Cylinder | PrimitiveKind::Sphere) && p.mode == Mode::Add && !p.complicated).collect();
+                let first = round.first()?;
+                let axis = unit([first.frame[0][1], first.frame[1][1], first.frame[2][1]]);
+                let centre = first.centre;
+                // shortcut: one axis per layer, and only when every added round shape shares it.
+                let shared = round.iter().all(|p| {
+                    let d = sub(p.centre, centre);
+                    len(sub(d, mul(axis, dot(d, axis)))) < 1e-3 && dot([p.frame[0][1], p.frame[1][1], p.frame[2][1]], axis).abs() > 0.999
+                });
+                let radius = round.iter().map(|p| p.half[0]).sum::<f64>() / round.len() as f64;
+                shared.then_some(Revolved { field, shapes, centre, axis, radius })
+            })
+            .collect()
+    }
+
+    /// The direction round the axis at `p` (file coordinates) and how wide a quad is there, in edges. None off the sides:
+    /// on flat ends, and on other added shapes (a handle).
+    fn at(&self, p: V3, edge: f64) -> Option<(V3, f64)> {
+        use crate::sdf_model::{Mode, PrimitiveKind};
+        let a = self.field.to_assembly(p);
+        let edge = edge / self.field.layer_scale().max(1e-9);
+        let (_, owner) = self.shapes.iter().filter(|s| s.mode == Mode::Add).filter_map(|s| self.field.node_distance(&s.path, a).map(|d| (d.abs(), s))).min_by(|x, y| x.0.total_cmp(&y.0))?;
+        if !matches!(owner.kind, PrimitiveKind::Cylinder | PrimitiveKind::Sphere) {
+            return None;
+        }
+        let d = sub(a, self.centre);
+        let out = sub(d, mul(self.axis, dot(d, self.axis)));
+        let normal = unit(crate::sdf_quads::gradient(&|p| self.field.assembly_distance(p), a, edge * 1e-3));
+        if len(out) < 2.0 * edge || dot(normal, self.axis).abs() > 0.7 {
+            return None;
+        }
+        let around = unit(cross(self.axis, out));
+        Some((unit(sub(self.field.to_file(around), self.field.to_file([0.0; 3]))), len(out) / self.radius))
+    }
+}
+
+type Directions = HashMap<[i64; 3], Vec<(V3, V3)>>;
+
+/// The middle and one edge direction of every patch quad (`sdf_quads::patches`), in file coordinates, by cell of `edge`.
+fn patch_directions(fields: &[crate::sdf_model::LayerField], edge: f64) -> Directions {
+    crate::sdf_quads::FORCE_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut grid = Directions::new();
+    for field in fields {
+        let settings = crate::sdf_quads::QuadSettings { edge: edge / field.layer_scale().max(1e-9), tolerance: 0.05 };
+        let found = crate::sdf_quads::patches(field, &field.primitives(), settings);
+        for face in &found.faces {
+            let c: Vec<V3> = face.iter().map(|&i| field.to_file(found.positions[i as usize])).collect();
+            if c.len() != 4 {
+                continue;
+            }
+            let middle = mul(c.iter().fold([0.0; 3], |s, &v| add(s, v)), 0.25);
+            let direction = unit(add(sub(c[1], c[0]), sub(c[2], c[3])));
+            grid.entry(middle.map(|x| (x / edge).floor() as i64)).or_default().push((middle, direction));
+        }
+    }
+    grid
+}
+
+/// The direction of the patch quad whose middle is nearest `p`, if one is within 0.7 of an edge.
+fn nearest_direction(grid: &Directions, p: V3, edge: f64) -> Option<V3> {
+    let cell = p.map(|x| (x / edge).floor() as i64);
+    (0..27)
+        .filter_map(|k| grid.get(&[cell[0] + k % 3 - 1, cell[1] + k / 3 % 3 - 1, cell[2] + k / 9 - 1]))
+        .flatten()
+        .map(|&(m, d)| (len(sub(m, p)), d))
+        .filter(|&(far, _)| far < 0.7 * edge)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, d)| d)
+}
+
 /// An SDF file as field-aligned quads with edges of about `edge` (in the file's units): one surface around the union of
 /// the visible layers (or of the layer named `layer`), `place` applied to every point. The arguments are those of
-/// `sdf_quads::mesh_file`; `pure` asks for quads only, `guided` for loops that follow the shapes.
+/// `sdf_quads::mesh_file`; `pure` asks for quads only, `guided` for loops that follow the shapes, `patches` for the directions
+/// of the patch method's grids, held firm where it has a quad.
 #[allow(clippy::too_many_arguments)]
-pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
+pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: bool, patches: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
     let edge = edge.max(1e-4);
     let area = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64;
     let expected = area / (edge * edge);
@@ -1317,11 +1436,33 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: boo
     let nothing = || "this .sdf file has nothing to draw: no visible shapes".to_string();
     let bounds = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| (std::array::from_fn(|i| a.0[i].min(b.0[i])), std::array::from_fn(|i| a.1[i].max(b.1[i])))).ok_or_else(nothing)?;
     let guides = Guides::new(file, layer);
+    let grid = patches.then(|| patch_directions(&fields, edge));
     let constraint = |p: V3| {
-        let guide = guided.then(|| guides.at(p, edge)).flatten()?;
+        let guide = guided.then(|| guides.at(p, edge)).flatten();
+        // Intersection curves keep their say: the patches' own grids do not run along them.
+        if !guide.as_ref().is_some_and(|g| g.curve)
+            && let Some(direction) = grid.as_ref().and_then(|g| nearest_direction(g, p, edge))
+        {
+            return Some((direction, 1.0));
+        }
+        let guide = guide?;
         Some((guide.direction, guide.strength * if guide.curve { CURVE_WEIGHT } else { SURFACE_WEIGHT }))
     };
-    let mut mesh = mesh_distance(&distance, bounds, edge, pure, &constraint, log, progress)?;
+    // shortcut: experiment, off unless NOISER_QUAD_STRETCH gives the most a side may differ from the edge (1.5 = 0.67 to
+    // 1.5 edges); make it a setting if it stays.
+    let most: Option<f64> = std::env::var("NOISER_QUAD_STRETCH").ok().and_then(|v| v.parse().ok()).filter(|&m| m > 1.0);
+    let axes = most.map(|_| Revolved::of(&fields)).unwrap_or_default();
+    let stretch = |p: V3| {
+        let (around, k) = axes.iter().find_map(|a| a.at(p, edge))?;
+        let most = most?;
+        Some((around, k.clamp(1.0 / most, most), 1.0))
+    };
+    // Widths mean nothing unless the loops go round: where they are set, so is the direction (curves still win).
+    let held = |p: V3| match stretch(p) {
+        Some((around, ..)) if !guided || !guides.at(p, edge).is_some_and(|g| g.curve) => Some((around, 1.0)),
+        _ => constraint(p),
+    };
+    let mut mesh = mesh_stretched(&distance, bounds, edge, pure, &held, &stretch, log, progress)?;
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| place(*p).map(|v| v as f32)).collect();

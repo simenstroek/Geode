@@ -62,6 +62,18 @@ fn mesh_fs(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     return vec4f(shade(normalize(in.normal), vec3f(0.0, 0.0, -1.0)), 1.0);
 }
 
+// Edges over the surface: pulled a little toward the camera so the surface does not swallow them.
+@vertex
+fn wire_vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    let v = u.axis_x.xyz * p.x + u.axis_y.xyz * p.y + u.axis_z.xyz * p.z;
+    return vec4f(v.x * u.scale.x, v.y * u.scale.y, 0.5 - v.z * 0.25 - 0.001, 1.0);
+}
+
+@fragment
+fn wire_fs() -> @location(0) vec4f {
+    return vec4f(0.03, 0.03, 0.03, 1.0);
+}
+
 struct BlitOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,

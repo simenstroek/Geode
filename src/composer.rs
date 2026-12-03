@@ -406,6 +406,7 @@ pub struct Composer {
     snap: bool,
     /// Draw the shapes in the colours stored in the file.
     show_colors: bool,
+    show_patches: bool,
     fields: Option<Arc<Vec<LayerField>>>,
     /// Further selected nodes, in the order they were added; `selection` is the first one and holds the gizmo.
     also: Vec<Vec<usize>>,
@@ -458,6 +459,7 @@ impl Default for Composer {
             space: Space::Local,
             snap: false,
             show_colors: true,
+            show_patches: false,
             fields: None,
             also: Vec::new(),
             scene_cache: None,
@@ -2554,7 +2556,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_steps(self.max_steps).with_shading(self.shading);
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading);
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let look = {
                 use std::hash::{Hash, Hasher};
@@ -2869,6 +2871,9 @@ impl Composer {
             }
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
                 self.show_colors = !self.show_colors;
+            }
+            if crate::icons::button(ui, "patches", "Patches", Some(self.show_patches), true).on_hover_text("Colour each patch of the surface: one per shape, box or cylinder face, and side of the shape's axis planes").clicked() {
+                self.show_patches = !self.show_patches;
             }
             ui.separator();
             if crate::icons::button(ui, "frame", "Frame", None, true).on_hover_text("Fit the view to the scene (F)").clicked() {

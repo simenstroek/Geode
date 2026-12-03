@@ -89,6 +89,8 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "up" => include_bytes!("../assets/ui_icons/up.svg"),
         "view_3d" => include_bytes!("../assets/ui_icons/view_3d.svg"),
         "wire_values" => include_bytes!("../assets/ui_icons/wire_values.svg"),
+        "patches" => include_bytes!("../assets/ui_icons/patches.svg"),
+        "wireframe" => include_bytes!("../assets/ui_icons/wireframe.svg"),
         _ => return None,
     };
     Some(egui::ImageSource::Bytes { uri: format!("bytes://icons/{name}.svg").into(), bytes: egui::load::Bytes::Static(bytes) })

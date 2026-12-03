@@ -52,6 +52,14 @@ impl Uniforms {
         self
     }
 
+    /// Whether each patch of the surface is drawn in a colour of its own, over `with_colors`.
+    pub fn with_patches(mut self, on: bool) -> Uniforms {
+        if on {
+            self.counts[3] = 2;
+        }
+        self
+    }
+
     /// The viewport's Material and Lighting settings (else the defaults).
     pub fn with_shading(mut self, shading: crate::Shading) -> Uniforms {
         (self.lighting, self.look) = (shading.light, shading.look);
@@ -665,6 +673,26 @@ mod file_tests {
     use super::*;
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, layer_fields};
+
+    /// NOISER_SDF, NOISER_QUAD_PNG: the file as the Composer's patch view draws it.
+    #[test]
+    #[ignore = "reads a file named by NOISER_SDF"]
+    fn picture_of_the_patch_view() {
+        let (Ok(path), Ok(out)) = (std::env::var("NOISER_SDF"), std::env::var("NOISER_QUAD_PNG")) else { return };
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let scene = file_scene(&layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()), None);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.8, target };
+        let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_patches(true);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, [1200, 1200]);
+        gpu.queue.submit([encoder.finish()]);
+        let ([w, h], pixels) = view.read_picture(&gpu.device, &gpu.queue);
+        image::RgbaImage::from_raw(w, h, pixels).unwrap().save(out).unwrap();
+    }
 
     /// A whole file (every layer, with its placement, united) on the GPU matches the CPU's union of the layers.
     #[test]
