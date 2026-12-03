@@ -1062,6 +1062,9 @@ const CREASE_RADIUS: f64 = 0.6;
 const SNAP_REACH: f64 = 0.35;
 /// Rounds of easing folded faces.
 const UNTANGLE_ROUNDS: usize = 3;
+/// Samples per side of a block that may be skipped, and how many half diagonals away from the surface its middle must be.
+const BLOCK: usize = 8;
+const FAR_BLOCK: f64 = 2.0;
 /// The most samples along the longest side of the dense grid.
 const MOST_CELLS: f64 = 500.0;
 /// Under this many dense cells per solved edge the mesh falls apart (Vase02 at 1.3: 30% irregular vertices, 455 faces turned
@@ -1094,13 +1097,26 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     let [nx, ny, nz]: [usize; 3] = std::array::from_fn(|a| ((hi[a] - lo[a]) / cell).ceil() as usize + 3);
     let t0 = std::time::Instant::now();
     let sampled = stage(0.0, 300.0);
+    // Only the sign matters away from the surface: a block whose middle is far from it takes the middle's value.
+    // shortcut: trusts the field to change at most FAR_BLOCK times faster than a true distance; raise it if holes show.
+    let blocks: [usize; 3] = [nx, ny, nz].map(|n| n.div_ceil(BLOCK));
+    let far: Vec<Option<f32>> = (0..blocks[0] * blocks[1] * blocks[2])
+        .into_par_iter()
+        .map(|b| {
+            let at = [b % blocks[0], b / blocks[0] % blocks[1], b / blocks[0] / blocks[1]];
+            let middle = std::array::from_fn(|a| lo[a] + (at[a] * BLOCK) as f64 * cell + (BLOCK - 1) as f64 * 0.5 * cell);
+            let reach = FAR_BLOCK * (BLOCK as f64 * 0.5 * cell) * 3f64.sqrt();
+            distance(middle).filter(|d| !stop() && d.abs() > reach).map(|d| d as f32)
+        })
+        .collect();
     let raw = surface_nets(nx, ny, nz, |k| {
         sampled(k as f64 / nz as f64);
         let mut values = vec![1.0f32; nx * ny];
         if !stop() {
             values.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
                 for (i, value) in row.iter_mut().enumerate() {
-                    *value = distance([lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell]).unwrap_or(1.0) as f32;
+                    let block = i / BLOCK + blocks[0] * (j / BLOCK + blocks[1] * (k / BLOCK));
+                    *value = far[block].unwrap_or_else(|| distance([lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell]).unwrap_or(1.0) as f32);
                 }
             });
         }
