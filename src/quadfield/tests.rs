@@ -1229,7 +1229,25 @@ fn patch_layout_of_a_file() {
         shapes.push(sides);
         ids.push(id);
     }
-    let (mut quads, filled) = fill::fill(&v, &arcs, &shapes, target, &on_surface);
+    // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
+    // wall.
+    let own: Vec<Vec<usize>> = ids.iter().map(|id| members[id].clone()).collect();
+    let current = std::cell::Cell::new(usize::MAX);
+    let to_patch = |p: V3| {
+        let there = on_surface(p);
+        // A short way to the surface cannot have crossed a wall worth the search.
+        let Some(faces) = own.get(current.get()).filter(|_| len(sub(there, p)) > 0.1 * target) else { return there };
+        let near = faces.iter().map(|&i| {
+            let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+            on_triangle(p, a, b, c)
+        }).min_by(|x, y| len(sub(*x, p)).total_cmp(&len(sub(*y, p)))).unwrap_or(p);
+        let snapped = on_surface(near);
+        if len(sub(snapped, near)) < 0.2 * target { snapped } else { near }
+    };
+    // NOISER_LAYOUT_TRIS: how unequal opposite sides may be, as a share of the shorter, to end the surplus in triangles
+    // instead of bending lines; 0 is all quads.
+    let tris: f64 = std::env::var("NOISER_LAYOUT_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+    let (mut quads, filled) = fill::fill(&v, &arcs, &shapes, target, tris, &to_patch, &|p| current.set(p));
     // A border is real where the owning shape or its face changes; the others are only our own cuts, and the quads
     // may be smoothed straight across them.
     let real: Vec<bool> = arcs.iter().map(|arc| arc.windows(2).any(|w| {
@@ -1260,7 +1278,10 @@ fn patch_layout_of_a_file() {
     let (off, bad) = angles(&quads);
     eprintln!("  before smoothing: {off:.1} degrees from square on average, {bad:.1}% bad quads");
     let rounds = std::env::var("NOISER_LAYOUT_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
-    quads.smooth(&pinned, rounds);
+    // NOISER_LAYOUT_FIX=1: fewer bad quads for less straight loops (docs/shape-quads-plan.md, M3 log).
+    let fix = std::env::var("NOISER_LAYOUT_FIX").is_ok_and(|v| v == "1");
+    let rails: Vec<usize> = (0..arcs.len()).filter(|&a| real[a]).collect();
+    quads.smooth(&pinned, &rails, rounds, fix, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target);
     let (off, bad) = angles(&quads);
     eprintln!("  after {rounds} rounds: {off:.1} degrees from square on average, {bad:.1}% bad quads");
     let done: HashSet<u32> = ids.iter().zip(&filled).filter(|(_, f)| **f).map(|(&p, _)| p).collect();
@@ -1272,33 +1293,37 @@ fn patch_layout_of_a_file() {
     });
     let covered = patch.iter().filter(|p| done.contains(p)).count();
     eprintln!("  filled {} of {} patches ({:.1}% of triangles) with {} quads; filled/all by sides {by_sides:?}; {} arcs", done.len(), members.len(), 100.0 * covered as f64 / patch.len() as f64, quads.quads.len(), arcs.len());
-    let twice = quads.quads.iter().filter(|q| (0..4).any(|k| q[k + 1..].contains(&q[k]))).count();
-    let same: BTreeSet<[u32; 4]> = quads.quads.iter().map(|q| {
-        let mut q = *q;
+    let every = || quads.quads.iter().map(|q| q.to_vec()).chain(quads.triangles.iter().map(|t| t.to_vec()));
+    let twice = every().filter(|q| (0..q.len()).any(|k| q[k + 1..].contains(&q[k]))).count();
+    let same: BTreeSet<Vec<u32>> = every().map(|mut q| {
         q.sort();
         q
     }).collect();
-    eprintln!("  {twice} quads with a point twice, {} quads doubled", quads.quads.len() - same.len());
+    eprintln!("  {twice} faces with a point twice, {} faces doubled", every().count() - same.len());
     // The scoreboard line (tools/shape_quads_scoreboard.py), all measured on the quad mesh itself.
-    let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).collect();
+    let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).chain(quads.triangles.iter().map(|t| t.to_vec())).collect();
     let (open, many, one_way) = edge_defects(&faces);
     eprintln!("  {one_way} edges walked twice the same way");
     let (flipped, irregular, dist_mean, dist_max) = quad_scores(&quads.positions, &faces, &distance, target);
+    let bends = bends(&quads.positions, &faces);
+    let turned = bends.iter().map(|b| b.1).sum::<f64>() / bends.len().max(1) as f64;
+    let wobbly = 100.0 * bends.iter().filter(|b| b.1 > 20.0).count() as f64 / bends.len().max(1) as f64;
+    let share = 100.0 * faces.iter().filter(|f| f.len() == 3).count() as f64 / faces.len().max(1) as f64;
     eprintln!(
-        "SCORE filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
+        "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
         done.len(), members.len(), faces.len()
     );
     if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
         // The quads with their edges, and what is left unfilled as red triangles.
         let mut positions = quads.positions.clone();
-        let mut faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).collect();
+        let mut faces: Vec<Vec<u32>> = every().collect();
         let base = positions.len() as u32;
         positions.extend(&v);
         faces.extend(triangles.iter().zip(&patch).filter(|(_, p)| !done.contains(p)).map(|(t, _)| t.map(|i| i + base).to_vec()));
-        let count = quads.quads.len();
-        let lines: HashSet<(u32, u32)> = quads.quads.iter().flat_map(|q| (0..4).map(move |k| (q[k].min(q[(k + 1) % 4]), q[k].max(q[(k + 1) % 4])))).collect();
+        let (count, all) = (quads.quads.len(), quads.quads.len() + quads.triangles.len());
+        let lines: HashSet<(u32, u32)> = every().flat_map(|q| (0..q.len()).map(move |k| (q[k].min(q[(k + 1) % q.len()]), q[k].max(q[(k + 1) % q.len()])))).collect();
         let mesh = PolyMesh { positions: positions.iter().map(|p| p.map(|x| x as f32)).collect(), faces, ..Default::default() };
-        let paint = |i: usize| if i < count { [0.85, 0.85, 0.85] } else { [0.85, 0.15, 0.1] };
+        let paint = |i: usize| if i < count { [0.85, 0.85, 0.85] } else if i < all { [0.95, 0.65, 0.1] } else { [0.85, 0.15, 0.1] };
         for (n, yaw) in [0.45f32, 2.0].into_iter().enumerate() {
             painted(&mesh, &format!("{out}q{n}.png"), yaw, Some(&paint), &lines);
         }
@@ -1321,6 +1346,69 @@ fn patch_layout_of_a_file() {
             painted(&mesh, &format!("{out}{n}.png"), yaw, Some(&paint), &HashSet::default());
         }
     }
+}
+
+/// The point of the triangle nearest `p`.
+fn on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
+    let normal = unit(cross(sub(b, a), sub(c, a)));
+    let flat = sub(p, mul(normal, dot(sub(p, a), normal)));
+    let sides = [(a, b), (b, c), (c, a)];
+    if sides.iter().all(|&(x, y)| dot(cross(sub(y, x), sub(flat, x)), normal) >= 0.0) {
+        return flat;
+    }
+    sides.map(|(x, y)| {
+        let along = sub(y, x);
+        add(x, mul(along, (dot(sub(p, x), along) / dot(along, along).max(1e-30)).clamp(0.0, 1.0)))
+    }).into_iter().min_by(|x, y| len(sub(*x, p)).total_cmp(&len(sub(*y, p)))).unwrap()
+}
+
+#[test]
+fn the_nearest_point_of_a_triangle() {
+    let [a, b, c] = [[0.0; 3], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+    assert_eq!(on_triangle([0.5, 0.5, 3.0], a, b, c), [0.5, 0.5, 0.0]);
+    assert_eq!(on_triangle([1.0, -1.0, 0.0], a, b, c), [1.0, 0.0, 0.0]);
+    assert_eq!(on_triangle([-1.0, -1.0, 0.0], a, b, c), a);
+}
+
+/// At every point with four edges and four faces, how many degrees each of its two lines turns there, seen in the
+/// surface's own plane: (the point, the turn).
+fn bends(positions: &[V3], faces: &[Vec<u32>]) -> Vec<(u32, f64)> {
+    let mut around: BTreeMap<u32, Vec<&Vec<u32>>> = BTreeMap::new();
+    faces.iter().for_each(|f| f.iter().for_each(|&a| around.entry(a).or_default().push(f)));
+    let mut out = Vec::new();
+    for (&a, faces) in &around {
+        let near: BTreeSet<u32> = faces.iter().flat_map(|f| {
+            let k = f.iter().position(|&b| b == a).unwrap();
+            [f[(k + 1) % f.len()], f[(k + f.len() - 1) % f.len()]]
+        }).collect();
+        if near.len() != 4 || faces.len() != 4 {
+            continue;
+        }
+        let at = |i: u32| positions[i as usize];
+        let normal = unit(faces.iter().fold([0.0; 3], |n, f| add(n, unit((0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(f[k]), at(f[(k + 1) % f.len()]))))))));
+        let flat = |b: u32| {
+            let d = sub(at(b), at(a));
+            unit(sub(d, mul(normal, dot(d, normal))))
+        };
+        let near: Vec<u32> = near.into_iter().collect();
+        // Opposite: no quad has both.
+        for (i, &b) in near.iter().enumerate() {
+            for &c in near[i + 1..].iter().filter(|&&c| !faces.iter().any(|f| f.contains(&b) && f.contains(&c))) {
+                out.push((a, 180.0 - dot(flat(b), flat(c)).clamp(-1.0, 1.0).acos().to_degrees()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_lines_of_a_grid_bend_only_where_it_is_pushed() {
+    let mut positions: Vec<V3> = (0..9).map(|i| [(i % 3) as f64, (i / 3) as f64, 0.0]).collect();
+    let faces: Vec<Vec<u32>> = [0, 1, 3, 4].map(|a| vec![a, a + 1, a + 4, a + 3]).to_vec();
+    assert!(bends(&positions, &faces).iter().all(|b| b.1 < 1e-5) && bends(&positions, &faces).len() == 2);
+    positions[4] = [2.0, 1.0, 0.0];
+    positions[3] = [0.0, 0.0, 0.0];
+    assert!(bends(&positions, &faces).iter().any(|b| b.1 > 20.0));
 }
 
 /// Quads whose normal goes against the distance's gradient, points without exactly 4 edges, and the mean and largest

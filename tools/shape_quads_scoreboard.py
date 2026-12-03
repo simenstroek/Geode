@@ -20,7 +20,7 @@ SIMPLE = ROOT / "tests" / "shape_quads"
 FILES = {name: LIBRARY / f"{name}.sdf" for name in ["Vase02", "StoneLantern", "Rocket", "Bearing", "HexNutComplex", "Mushroom", "Arch"]}
 FILES.update({name: SIMPLE / f"{name}.sdf" for name in ["box", "boxcyl", "blend"]})
 TEST = "quadfield::tests::patch_layout_of_a_file"
-HEAD = ["file", "filled", "quads", "open", "3+ edges", "flipped", "corner err", "bad %", "irregular", "dist mean", "dist max", "time s"]
+HEAD = ["file", "filled", "quads", "open", "3+ edges", "flipped", "corner err", "bad %", "irregular", "dist mean", "dist max", "time s", "bend deg", "bent %", "tri %"]
 
 
 def score(log):
@@ -35,7 +35,8 @@ assert score("noise\nSCORE filled=1 patches=2\n") == {"filled": "1", "patches": 
 def row(name, values, seconds):
     v = values
     return [name, f"{v['filled']}/{v['patches']}", v["quads"], v["open"], v["multi"], v["flipped"], v["corner"], v["bad"],
-            v["irregular"], v["dist_mean"], v["dist_max"], f"{seconds:.1f}"]
+            v["irregular"], v["dist_mean"], v["dist_max"], f"{seconds:.1f}",
+            v.get("bend", ""), v.get("bent", ""), v.get("tris", "")]
 
 
 def table(rows):

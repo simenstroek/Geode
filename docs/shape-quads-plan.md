@@ -13,6 +13,15 @@ Spike in `src/quadfield/tests.rs` (`patch_layout_of_a_file`) and `src/quadfield/
 | Mean corner error from 90 deg | 18.6 | 19.0 |
 | Bad quads (corner < 30 or > 150) | 9.8% | 9.4% |
 
+## New direction (2026-12-03, during M3, from the user)
+"Im not entirely sure how we get from perfectly square patches (rocket for example) to wobbly loops. I suspect its
+because of the edge matching in multiple directions to preserve loop count across the entire model. I dont want to fully
+triangulate and merge verts on all corners, but preserving straightness in loops is pretty important. Maybe we can allow
+triangulation by some measure. Not everywhere, but where it prevents having to break a uniform grid."
+
+So "all quads" becomes: quads, with a few triangles where they keep a grid uniform. Straight loops come first. The
+targets for bad and flipped stay.
+
 ## Milestones, in order
 Targets in M2 and M3 are goals, not promises.
 
@@ -95,6 +104,126 @@ doubled, none wound against its neighbour. Same command as the baseline:
 - Tried and removed, for M3: repairing the segment counts by chains across strips after annealing. Almost no patch then
   needs transition rows and irregular points drop (box 112 to 32), but strips of unlike width get one count: box corner
   error 2.75 to 5.18, 14 % more quads.
+
+## M3 log
+Single files run with the test's defaults; numbers are flipped / corner err / bad % / dist max. Baseline is the M2 table.
+
+Diagnosis (temporary counters and a picture with bad quads red, flipped blue):
+- Flipped is real: of Vase02's 572 only 5 have 3 corner gradients agreeing with the quad. Not a measuring artefact.
+- Most flips and bad quads exist before smoothing (Vase02 749 flipped, 16.2 % bad), smoothing removed only a part.
+- Flipped quads sit in thin features (Rocket's fins), where a grid point projects to the other wall.
+- Bad quads sit on pinned borders (Vase02: 19 % of quads with two pinned points, 8 % of free ones), in narrow bands and
+  grooves, at points where many patches meet, and in 3-corner patches (22 %). Fill path is not the cause: grids and
+  split-from-middle patches hold nearly all of them; transition rows are bad on Vase02 only (48 %, 549 quads).
+
+Experiments:
+- E1, guarded smoothing (in place, a move refused if the point's quads get further from square; border points slide
+  along their arc's own line): Rocket 94 / 11.50 / 4.95 / 1.85, HexNut 26 / 8.77 / 1.38 / 3.17, Vase02 432 / 14.15 /
+  7.00 / 4.09, box 0 / 2.63 / 0.04 / 0.058. Large gain in angles; dist max much worse, so not kept as is.
+
+- E2, same with a guard on the height of quad centres and side middles over the surface: Vase02 444 / 14.50 / 7.31 /
+  0.31, Rocket 98 / 11.53 / 5.00 / 1.18, HexNut 29 / 9.65 / 1.38 / 2.33 (that maximum is already there before smoothing).
+- E3 (limit per quad) as good as E2; E4 (settled points skipped) cut Vase02's time from about 3 min to 74 s (baseline 55)
+  for 0.3 degrees; E5 (a point counts as settled below 0.5 % of its spacing, not 2 %) kept: E3's angles at E4's speed.
+- Sweeps, no use: 15 or 80 smoothing rounds instead of 30 (within 0.1 degree of each other); more slack for evening
+  moves (HexNut flipped 28 to 32); a weaker barrier beyond 45 degrees (HexNut bad 1.47 to 1.99 %).
+- E8, while a patch is filled its points go to its own triangles first (not to the far side of a thin wall), kept:
+  Rocket 60 / 11.41 / 4.31 / 1.28, HexNut 23 / 9.72 / 1.47 / 2.32, Vase02 355 / 14.44 / 7.14 / 0.32, but Vase02 now 92 s.
+
+Straight loops (after the new direction). New columns: bend deg = mean turn of a line at a point with four edges and
+four faces, in the surface's plane; bent % = share over 20 deg; tri % = triangles among faces. Points where a line ends
+are not measured (nor are irregular points of all-quad meshes), and real borders that turn on purpose count as bends.
+
+- E8 turned out to bend loops more than M2's plain smoothing: bend / bent % M2 -> E8: Rocket 7.74 / 9.92 -> 9.47 / 14.35,
+  HexNut 3.21 / 1.72 -> 6.46 / 8.39. Part of E1's angle gain was bought with wobble.
+- Diagnosis, Rocket (box):
+  - Counts: arcs are off their own length by 1.88 segments on average, 17.8 at most (box 1.06 / 4.9); only rounding,
+    with the annealing switched off: 0.82 / 2.0. 106 of 473 arcs are shorter than one quad.
+  - Opposite points of grid sides are out of step by 0.79 segments on average, 49 % by over half (box 0.18, 12 %);
+    without the annealing 0.38 and 23 % (box 0.05, 2 %). So the compromised counts slant the grid lines.
+  - Without annealing but all quads, 108 of 129 four-sided patches need transition rows instead and loops get no
+    straighter (9.47 -> 9.77). Matching has to be given up together with the 3:1 rows.
+  - Not the cause: chunk cuts (chunking off: 9.34 / 13.51). Real borders bend most (mean 20 deg, 33 % over 20, partly
+    intended), inside patches 8 deg; smoothing took the inside from 6.4 to 8.2 deg.
+- Smoother, Rocket and HexNut (bend / bent / bad %): averaging unchecked = M2 (7.67 / 9.60 / 10.0; 3.25 / 1.82 / 1.25);
+  averaging first, then moves refused only for corners beyond 45 deg off square (kept): 9.81 / 13.00 / 4.44 and
+  3.59 / 2.33 / 0.58, HexNut distance max 0.84 (M2 0.87, E8 2.32). The same without the first phase: 9.68 / 13.59 and
+  5.11 / 5.41. Tried, no better: a small all-angle term (10.43), no search steps for good points above cost 0.5 / 1 / 4
+  (bad up to 8 %, bend the same), search steps that must gain, no sliding on real borders (9.94), no height guard.
+  Open: on Rocket fixing the bad quads still costs 2 deg of bend; leaving them (M2 level) keeps lines as straight as M2.
+- Triangles (NOISER_LAYOUT_TRIS=t, default 0.25, 0 = all quads): a four-sided patch whose opposite sides differ by at
+  most t times the shorter takes the whole difference in one row of quads and triangles; the count solver charges such a
+  difference 0.3 per line instead of forbidding it. Counts stay even, other patches stay all quads.
+  Rocket by t (bend / bent / tri / flipped / bad): 0: 9.81 / 13.00 / 0 / 76 / 4.44; 0.25: 8.12 / 10.68 / 1.13 / 59 /
+  3.34; 0.5: 9.08 / 12.17 / 2.33 / 69 / 3.53; 1: 8.77 / 11.55 / 3.23 / 56 / 3.24. Box: bent 0.60 -> 0.42, corner 2.77 ->
+  2.27 at 0.57 % triangles. 0.25 taken.
+- Not tried: odd arc counts (needs triangles in 3-, 5- and 6-sided patches, or counts odd only between four-sided ones),
+  triangles anywhere but four-sided patches, chunking, corner detection.
+
+- Default settled on straight loops: smoothing is plain averaging again (in place, settled points skipped), and the
+  search that repairs bad quads is a switch, NOISER_LAYOUT_FIX=1. Rocket / Vase02 at TRIS 0.25: without it bent 8.12 /
+  8.26 % and bad 7.65 / 9.04 %; with it bent 10.68 / 12.01 % and bad 3.34 / 4.74 % (M2: 9.92 / 8.52 and 10.18 / 11.11).
+- Time: the triangle search for E8 only when the straight projection moves over 0.1 quad (4 s of Vase02's 99), normals
+  every tenth round (8 s); 15 rounds instead of 30 was another 18 s with the same quality (not taken: without FIX the
+  default is already under 60 s).
+- Triangles can raise the quad count (Rocket 6446 -> 7593, box 21106 -> 24748): equal-count compromises had made some
+  meshes coarser than asked (rounding alone gives box 24984), but Rocket's own rounding gives 5966, so there the solver
+  also lengthens arcs until a difference is small enough for triangles. At TRIS 1 Rocket has 6123 faces, 3.2 %
+  triangles, bent 11.55 % with FIX.
+
+M3 result (defaults: TRIS 0.25, FIX off; same command as the baseline). Closed and filled on all ten:
+
+| file          | filled  | quads | open | 3+ edges | flipped | corner err | bad % | irregular | dist mean | dist max | time s | bend deg | bent % | tri % |
+| ---           | ---     | ---   | ---  | ---      | ---     | ---        | ---   | ---       | ---       | ---      | ---    | ---      | ---    | ---   |
+| Vase02        | 504/504 | 20178 | 0    | 0        | 426     | 18.24      | 9.46  | 526       | 0.0130    | 0.5187   | 58.4   | 7.59     | 8.13   | 0.90  |
+| StoneLantern  | 514/514 | 24533 | 0    | 0        | 248     | 18.74      | 9.07  | 628       | 0.0117    | 0.5413   | 54.6   | 7.47     | 8.30   | 1.28  |
+| Rocket        | 176/176 | 7593  | 0    | 0        | 77      | 14.32      | 8.09  | 164       | 0.0145    | 1.3144   | 9.6    | 6.74     | 8.04   | 1.13  |
+| Bearing       | 327/327 | 20723 | 0    | 0        | 61      | 13.55      | 5.25  | 280       | 0.0113    | 0.2838   | 62.1   | 4.54     | 4.56   | 0.82  |
+| HexNutComplex | 219/219 | 15944 | 0    | 0        | 23      | 10.29      | 0.84  | 314       | 0.0127    | 0.8458   | 23.7   | 3.26     | 1.64   | 1.08  |
+| Mushroom      | 452/452 | 17567 | 0    | 0        | 15      | 13.36      | 3.47  | 567       | 0.0089    | 0.6479   | 46.8   | 5.51     | 5.51   | 1.13  |
+| Arch          | 189/189 | 16250 | 0    | 0        | 4       | 7.01       | 0.28  | 206       | 0.0067    | 0.1294   | 16.3   | 2.05     | 1.40   | 1.11  |
+| box           | 384/384 | 24748 | 0    | 0        | 0       | 2.30       | 0.13  | 148       | 0.0001    | 0.0577   | 15.9   | 0.83     | 0.35   | 0.57  |
+| boxcyl        | 386/386 | 25776 | 0    | 0        | 2       | 4.05       | 0.16  | 240       | 0.0010    | 0.1335   | 18.3   | 1.37     | 0.80   | 0.87  |
+| blend         | 384/384 | 25490 | 0    | 0        | 1       | 4.36       | 0.15  | 228       | 0.0009    | 0.0906   | 17.4   | 1.36     | 0.81   | 0.83  |
+
+The M2 build measured with the new columns, for comparison:
+
+| file          | bend deg | bent % |
+| ---           | ---      | ---    |
+| Vase02        | 7.96     | 8.52   |
+| StoneLantern  | 7.97     | 9.26   |
+| Rocket        | 7.74     | 9.92   |
+| Bearing       | 4.65     | 5.03   |
+| HexNutComplex | 3.21     | 1.72   |
+| Mushroom      | 5.32     | 5.62   |
+| Arch          | 1.99     | 1.74   |
+| box           | 0.77     | 0.56   |
+| boxcyl        | 1.49     | 1.19   |
+| blend         | 1.50     | 1.23   |
+
+With NOISER_LAYOUT_FIX=1 (run before the two speed changes; same quality within 0.2 deg, times now lower):
+
+| file          | filled  | quads | open | 3+ edges | flipped | corner err | bad % | irregular | dist mean | dist max | time s | bend deg | bent % | tri % |
+| ---           | ---     | ---   | ---  | ---      | ---     | ---        | ---   | ---       | ---       | ---      | ---    | ---      | ---    | ---   |
+| Vase02        | 504/504 | 20178 | 0    | 0        | 317     | 16.31      | 4.74  | 526       | 0.0131    | 0.5115   | 99.3   | 10.04    | 12.01  | 0.90  |
+| StoneLantern  | 514/514 | 24533 | 0    | 0        | 171     | 16.89      | 3.72  | 628       | 0.0115    | 0.5020   | 117.8  | 8.81     | 11.15  | 1.28  |
+| Rocket        | 176/176 | 7593  | 0    | 0        | 59      | 12.88      | 3.34  | 164       | 0.0143    | 1.3144   | 17.3   | 8.12     | 10.68  | 1.13  |
+| Bearing       | 327/327 | 20723 | 0    | 0        | 33      | 11.97      | 1.90  | 280       | 0.0115    | 0.2786   | 92.5   | 5.26     | 6.06   | 0.82  |
+| HexNutComplex | 219/219 | 15944 | 0    | 0        | 15      | 9.38       | 0.36  | 314       | 0.0122    | 0.8112   | 33.1   | 3.43     | 1.94   | 1.08  |
+| Mushroom      | 452/452 | 17567 | 0    | 0        | 18      | 12.42      | 0.87  | 567       | 0.0090    | 0.6474   | 72.5   | 5.85     | 6.46   | 1.13  |
+| Arch          | 189/189 | 16250 | 0    | 0        | 2       | 6.69       | 0.10  | 206       | 0.0067    | 0.1178   | 21.8   | 1.98     | 1.36   | 1.11  |
+| box           | 384/384 | 24748 | 0    | 0        | 0       | 2.27       | 0.04  | 148       | 0.0001    | 0.0672   | 20.9   | 0.84     | 0.42   | 0.57  |
+| boxcyl        | 386/386 | 25776 | 0    | 0        | 0       | 3.97       | 0.05  | 240       | 0.0010    | 0.1335   | 25.3   | 1.35     | 0.85   | 0.87  |
+| blend         | 384/384 | 25490 | 0    | 0        | 0       | 4.34       | 0.07  | 228       | 0.0009    | 0.0912   | 24.8   | 1.38     | 0.91   | 0.83  |
+
+Targets not met: bad under 3 % (Vase02, StoneLantern, Rocket, Bearing, Mushroom) and corner under 12 deg (Vase02,
+StoneLantern, Rocket, Bearing, Mushroom) by default, and flipped is 0 on box only.
+
+Regressions against M2 at the defaults, with TRIS 0 runs to attribute them: flipped Arch 0 -> 4 (TRIS 0: 0, so the
+triangle rows), boxcyl 1 -> 2, blend 0 -> 1 (not checked); distance max Vase02 0.436 -> 0.519 (TRIS 0: 0.426, triangles),
+Bearing 0.278 -> 0.284 (not checked). Irregular points rise where triangles end lines (Rocket 107 -> 164, boxcyl 112 ->
+240). Face counts differ from M2 by up to about half, so the angle and straightness comparisons are not like for like.
+A repeat run of box gives the same SCORE line.
 
 ## Manager rules (read again after any compaction)
 - The session manages; agents do the work. One writing agent at a time (the files overlap). Read-only reviewers may run

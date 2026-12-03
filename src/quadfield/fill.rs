@@ -3,7 +3,7 @@
 //! opposite sides get rows where three segments become one; whatever is left is one grid with corners moved along the
 //! border; more than six sides are cut in two first. So every disk with an even number of border segments is filled.
 
-use super::{V3, add, len, mul, sub};
+use super::{V3, add, cross, dot, len, mul, sub};
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
@@ -40,9 +40,20 @@ fn penalty(s: &[i64]) -> f64 {
     }
 }
 
+/// A triangle line costs this much against an arc's count straying from its length, so equal counts win when free.
+const TRI_COST: f64 = 0.3;
+
+/// Whether four sides of `s` segments are filled as a grid whose surplus lines end in triangles: unequal opposite sides,
+/// each pair differing by at most the share `tris` of the shorter one, and height enough. `tris` 0: never.
+fn takes_triangles(s: [usize; 4], tris: f64) -> bool {
+    let fits = |a: usize, b: usize| a.abs_diff(b) as f64 <= tris * a.min(b) as f64;
+    tris > 0.0 && (s[0] != s[2] || s[1] != s[3]) && fits(s[0], s[2]) && fits(s[1], s[3]) && s.iter().sum::<usize>() % 2 == 0
+        && transitions(s, true).is_some()
+}
+
 /// Half the segment count of each arc: near `target`, and fillable in as many patches as it finds (annealing). Counts
 /// are even, so every patch's total is.
-fn solve(target: &[f64], patches: &[Patch]) -> Vec<i64> {
+fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
     let mut m: Vec<i64> = target.iter().map(|t| (t.round() as i64).max(1)).collect();
     let mut of = vec![Vec::new(); target.len()];
     for (p, patch) in patches.iter().enumerate() {
@@ -53,7 +64,12 @@ fn solve(target: &[f64], patches: &[Patch]) -> Vec<i64> {
         }
     }
     let sides = |m: &[i64], p: usize| patches[p].iter().map(|side| side.iter().map(|&(a, _)| 2 * m[a]).sum()).collect::<Vec<i64>>();
-    let energy = |m: &[i64], a: usize, w: f64| w * of[a].iter().map(|&p| penalty(&sides(m, p))).sum::<f64>() + (m[a] as f64 - target[a]).powi(2) / target[a].max(1.0);
+    let cost = |s: &[i64], w: f64| if s.len() == 4 && takes_triangles([0, 1, 2, 3].map(|k| s[k] as usize), tris) {
+        TRI_COST * penalty(s)
+    } else {
+        w * penalty(s)
+    };
+    let energy = |m: &[i64], a: usize, w: f64| of[a].iter().map(|&p| cost(&sides(m, p), w)).sum::<f64>() + (m[a] as f64 - target[a]).powi(2) / target[a].max(1.0);
     let mut seed = 0x9e3779b97f4a7c15u64;
     let mut random = move || {
         seed ^= seed << 13;
@@ -92,7 +108,8 @@ fn narrowing(mut a: usize, c: usize) -> Vec<usize> {
 /// How to fill four sides of `s` segments (opposite sides differing by even numbers) with transition rows: the quarter
 /// turns that bring the longer of an unequal pair to the bottom, and the rows there. None when there is too little
 /// height for them.
-fn transitions(s: [usize; 4]) -> Option<(usize, Vec<usize>)> {
+/// With `triangles` one row takes up the whole difference of a pair.
+fn transitions(s: [usize; 4], triangles: bool) -> Option<(usize, Vec<usize>)> {
     if s[0] == s[2] && s[1] == s[3] {
         return Some((0, Vec::new()));
     }
@@ -101,9 +118,9 @@ fn transitions(s: [usize; 4]) -> Option<(usize, Vec<usize>)> {
         if a <= c || (a - c) % 2 != 0 {
             return None;
         }
-        let rows = narrowing(a, c);
+        let rows = if triangles { vec![c] } else { narrowing(a, c) };
         let k = rows.len();
-        let fits = if b == d { k <= b } else { k < b.min(d) && transitions([c, b - k, c, d - k]).is_some() };
+        let fits = if b == d { k <= b } else { k < b.min(d) && transitions([c, b - k, c, d - k], triangles).is_some() };
         fits.then_some((turns, rows))
     })
 }
@@ -126,25 +143,68 @@ fn along(line: &[V3], t: f64) -> V3 {
     line[line.len() - 1]
 }
 
+/// How much worse (in `cost`) a point's quads may get for a move that evens out the spacing.
+const SLACK: f64 = 0.02;
+/// A move shorter than this share of the way to the neighbours counts as none.
+const STILL: f64 = 0.005;
+/// The distance from the surface, in quads, a move may always take a quad to.
+const OFF: f64 = 0.1;
+/// A point whose quads cost more than this each searches for something better.
+const POOR: f64 = 0.05;
+
+/// How bad a face is, seen against `normal`: for a quad, what each corner is more than 45 degrees off square (signed, so
+/// a turned corner counts as far more), squared. A triangle only counts when a corner gets under 20 degrees: making it
+/// equilateral would bend the lines about it.
+fn cost(p: &[V3], normal: V3) -> f64 {
+    let n = p.len();
+    (0..n).map(|k| {
+        let [at, next, last] = [k, k + 1, k + n - 1].map(|j| p[j % n]);
+        let (a, b) = (sub(next, at), sub(last, at));
+        let turn = cross(a, b);
+        let angle = len(turn).atan2(dot(a, b));
+        let angle = if dot(turn, normal) < 0.0 { -angle } else { angle };
+        let off = if n == 4 { (angle - std::f64::consts::FRAC_PI_2).abs() } else { 3.0 * (0.35 - angle).max(0.0) };
+        // Only beyond 45 degrees: evening out good quads is left to the averaging, which keeps lines straight.
+        8.0 * (off - 0.8).max(0.0).powi(2)
+    }).sum()
+}
+
 pub struct Quads<'a> {
     pub positions: Vec<V3>,
     pub quads: Vec<[u32; 4]>,
+    /// Where a line of a grid ends; none unless `tris` is above 0.
+    pub triangles: Vec<[u32; 3]>,
+    /// The largest difference of opposite sides, as a share of the shorter, that ends in triangles.
+    tris: f64,
+    /// Set while the patch being filled takes triangles.
+    ending: bool,
     /// The points along each arc, ends included.
     pub arcs: Vec<Vec<u32>>,
+    /// The line each arc was laid along.
+    pub lines: Vec<Vec<V3>>,
     project: &'a dyn Fn(V3) -> V3,
 }
 
 impl Quads<'_> {
-    /// Moves every point that is not `pinned` towards its neighbours and back onto the surface, so that lines run
-    /// straight through patch borders. Points on the open outline stay too.
-    pub fn smooth(&mut self, pinned: &[bool], rounds: usize) {
-        let mut near = vec![Vec::new(); self.positions.len()];
+    /// Moves every point that is not `pinned` towards its neighbours and back onto the surface, `rounds` times, so that
+    /// lines run straight through patch borders; points on the open outline stay.
+    ///
+    /// With `fix`, as many rounds again repair bad faces at some cost to straightness: a point whose faces are bad
+    /// (`cost`, seen against the surface `normal`) tries small steps to its neighbours and away, and no move may make
+    /// faces worse, or take a centre or side middle further `off` the surface than `OFF` or than it already was.
+    /// Points inside the arcs `rails` move along their arc's line only, in every round.
+    pub fn smooth(&mut self, pinned: &[bool], rails: &[usize], rounds: usize, fix: bool, normal: &dyn Fn(V3) -> V3, off: &dyn Fn(V3) -> f64) {
+        let n = self.positions.len();
+        let mut near = vec![Vec::new(); n];
+        let mut around = vec![Vec::new(); n];
         // Ordered: the order of each point's neighbours reaches the last bits of its mean.
         let mut sides = std::collections::BTreeMap::new();
-        for q in &self.quads {
-            for k in 0..4 {
-                let (a, b) = (q[k], q[(k + 1) % 4]);
+        let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).chain(self.triangles.iter().map(|t| &t[..])).collect();
+        for (i, q) in faces.iter().enumerate() {
+            for k in 0..q.len() {
+                let (a, b) = (q[k], q[(k + 1) % q.len()]);
                 *sides.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                around[a as usize].push(i);
             }
         }
         let mut held = pinned.to_vec();
@@ -156,18 +216,113 @@ impl Quads<'_> {
                 held[b as usize] = true;
             }
         }
-        for _ in 0..rounds {
-            self.positions = (0..self.positions.len()).map(|i| {
+        // For a point inside a rail: its arc and its place in it; and its share of the way along the line.
+        let mut rail = vec![None; n];
+        let mut share = vec![0.0; n];
+        for &a in rails {
+            let arc = &self.arcs[a];
+            for k in 1..arc.len() - 1 {
+                rail[arc[k] as usize] = Some((a, k));
+                share[arc[k] as usize] = k as f64 / (arc.len() - 1) as f64;
+            }
+        }
+        // Only points that moved, or have a neighbour that did, are looked at again.
+        let mut stirred = vec![true; n];
+        let mut facing: Vec<V3> = vec![[0.0; 3]; faces.len()];
+        for round in 0..rounds * (1 + fix as usize) {
+            let free = round < rounds;
+            if round == rounds {
+                stirred.fill(true);
+            }
+            let was = std::mem::replace(&mut stirred, vec![false; n]);
+            // Only the guarded rounds judge faces, and their normals hardly change from round to round.
+            if !free && (round - rounds) % 10 == 0 {
+                facing = faces.iter().map(|q| normal(mul(q.iter().fold([0.0; 3], |s, &i| add(s, self.positions[i as usize])), 1.0 / q.len() as f64))).collect();
+            }
+            for i in 0..n {
                 let (p, near) = (self.positions[i], &near[i]);
-                if held[i] || near.is_empty() {
-                    return p;
+                if near.is_empty() || (held[i] && rail[i].is_none()) || !(was[i] || stirred[i]) {
+                    continue;
                 }
-                let mean = near.iter().fold([0.0; 3], |s, &j| add(s, mul(self.positions[j], 1.0 / near.len() as f64)));
-                let reach = near.iter().map(|&j| len(sub(self.positions[j], p))).sum::<f64>() / near.len() as f64;
-                let to = (self.project)(add(p, mul(sub(mean, p), 0.5)));
+                let positions = &self.positions;
+                // A face's corners with the point at `to`, and how many of the four slots it uses.
+                let moved = |f: usize, to: V3| {
+                    let mut p = [[0.0; 3]; 4];
+                    for (slot, &j) in p.iter_mut().zip(faces[f]) {
+                        *slot = if j as usize == i { to } else { positions[j as usize] };
+                    }
+                    (p, faces[f].len())
+                };
+                let judge = |to: V3| around[i].iter().map(|&f| {
+                    let (p, n) = moved(f, to);
+                    cost(&p[..n], facing[f])
+                }).sum::<f64>();
+                // How far each quad about the point is from the surface when the point is at `to`.
+                let height = |f: usize, to: V3| {
+                    let (q, n) = moved(f, to);
+                    let k = faces[f].iter().position(|&j| j as usize == i).unwrap();
+                    let centre = off(mul(q[..n].iter().fold([0.0; 3], |s, &x| add(s, x)), 1.0 / n as f64));
+                    [1, n - 1].iter().fold(centre, |w, &d| w.max(off(mul(add(q[k], q[(k + d) % n]), 0.5))))
+                };
+                let near_enough = |to: V3| around[i].iter().all(|&f| {
+                    let high = height(f, to);
+                    high <= OFF || high <= height(f, p)
+                });
+                let now = judge(p);
+                let poor = !free && now > POOR * around[i].len() as f64;
+                let reach = near.iter().map(|&j| len(sub(positions[j], p))).sum::<f64>() / near.len() as f64;
+                let mut best = (now + SLACK, p);
+                if let Some((a, k)) = rail[i] {
+                    let (arc, line) = (&self.arcs[a], &self.lines[a]);
+                    let at = |k: usize| if k == 0 { 0.0 } else if k + 1 == arc.len() { 1.0 } else { share[arc[k] as usize] };
+                    let (low, was, high) = (at(k - 1), share[i], at(k + 1));
+                    let gap = high - low;
+                    let mut to_share = was;
+                    for (step, t) in [was + 0.5 * ((low + high) / 2.0 - was), was - 0.1 * gap, was + 0.1 * gap].into_iter().enumerate() {
+                        if step > 0 && !poor {
+                            break;
+                        }
+                        // Never past, or onto, the points either side.
+                        let t = t.max(low + 0.2 * gap).min(high - 0.2 * gap);
+                        let to = (self.project)(along(line, t));
+                        let c = judge(to);
+                        if len(sub(to, p)) < reach && (free && step == 0 || c < best.0 && near_enough(to)) {
+                            (best, to_share) = ((c, to), t);
+                        }
+                    }
+                    share[i] = to_share;
+                    if len(sub(best.1, p)) > STILL * reach {
+                        stirred[i] = true;
+                        near.iter().for_each(|&j| stirred[j] = true);
+                    }
+                    self.positions[i] = best.1;
+                    continue;
+                }
+                let mean = near.iter().fold([0.0; 3], |s, &j| add(s, mul(positions[j], 1.0 / near.len() as f64)));
                 // A projection that ran off to another surface is not taken.
-                if len(sub(to, p)) < reach { to } else { p }
-            }).collect();
+                let attempt = |aim: V3, best: &mut (f64, V3)| {
+                    let to = (self.project)(aim);
+                    if len(sub(to, p)) < reach {
+                        let c = judge(to);
+                        if free || c < best.0 && near_enough(to) {
+                            *best = (c, to);
+                        }
+                    }
+                };
+                attempt(add(p, mul(sub(mean, p), 0.5)), &mut best);
+                if poor {
+                    for &j in near {
+                        for step in [0.2, -0.2] {
+                            attempt(add(p, mul(sub(positions[j], p), step)), &mut best);
+                        }
+                    }
+                }
+                if len(sub(best.1, p)) > STILL * reach {
+                    stirred[i] = true;
+                    near.iter().for_each(|&j| stirred[j] = true);
+                }
+                self.positions[i] = best.1;
+            }
         }
     }
 
@@ -217,6 +372,21 @@ impl Quads<'_> {
     /// meet one of it around two points in between.
     fn row(&mut self, lower: &[u32], upper: &[u32]) {
         let m = upper.len() - 1;
+        if self.ending {
+            // Quads, and where `upper` has a segment less, a triangle, spread evenly.
+            let a = lower.len() - 1;
+            let surplus = a - m;
+            let mut j = 0;
+            for i in 0..a {
+                if ((i + 1) * surplus + a / 2) / a > (i * surplus + a / 2) / a {
+                    self.triangles.push([lower[i], lower[i + 1], upper[j]]);
+                } else {
+                    self.quads.push([lower[i], lower[i + 1], upper[j + 1], upper[j]]);
+                    j += 1;
+                }
+            }
+            return;
+        }
         let units = (lower.len() - 1 - m) / 2;
         let mut i = 0;
         for j in 0..m {
@@ -270,7 +440,7 @@ impl Quads<'_> {
         }
         let k = rows.len();
         let rest = [lower.len() - 1, right.len() - 1 - k, top.len() - 1, left.len() - 1 - k];
-        let (turns, rows) = transitions(rest).expect("checked by transitions");
+        let (turns, rows) = transitions(rest, self.ending).expect("checked by transitions");
         self.four([lower, right[k..].to_vec(), top, left[k..].to_vec()], turns, &rows);
     }
 
@@ -289,7 +459,9 @@ impl Quads<'_> {
             return Some(2);
         }
         if n == 4 {
-            if let Some((turns, rows)) = transitions([0, 1, 2, 3].map(|k| s[k] as usize)) {
+            let four = [0, 1, 2, 3].map(|k| s[k] as usize);
+            self.ending = takes_triangles(four, self.tris);
+            if let Some((turns, rows)) = transitions(four, self.ending) {
                 self.four([sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])], turns, &rows);
                 return Some(!rows.is_empty() as usize);
             }
@@ -368,11 +540,11 @@ impl Quads<'_> {
 
 /// Quads for every patch; `arcs` are polylines of indices into `v`, `target` the wanted
 /// segment length. Also returns which patches were filled.
-pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, project: &'a dyn Fn(V3) -> V3) -> (Quads<'a>, Vec<bool>) {
+pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, entering: &dyn Fn(usize)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / (2.0 * target)).collect();
-    let m = solve(&wanted, patches);
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), arcs: Vec::new(), project };
+    let m = solve(&wanted, patches, tris);
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, arcs: Vec::new(), lines: Vec::new(), project };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = 2 * m[a] as usize;
@@ -386,7 +558,8 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, pro
         ids
     }).collect();
     let mut ways = [0; 3];
-    let filled = patches.iter().map(|patch| {
+    let filled = patches.iter().enumerate().map(|(p, patch)| {
+        entering(p);
         let sides: Vec<Vec<u32>> = patch.iter().map(|side| {
             let mut ids: Vec<u32> = Vec::new();
             for &(a, back) in side {
@@ -403,8 +576,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, pro
         way.inspect(|&w| ways[w] += 1);
         way.is_some()
     }).collect();
+    entering(usize::MAX);
     eprintln!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}", ways[0], ways[1], ways[2]);
     out.arcs = points;
+    out.lines = lines;
     (out, filled)
 }
 
@@ -419,15 +594,37 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, arcs: Vec::new(), project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
-        out.smooth(&pinned, 40);
+        let up = |_| [0.0, 0.0, 1.0];
+        let level = |p: V3| p[2].abs();
+        out.smooth(&pinned, &[], 40, false, &up, &level);
         assert_eq!(out.positions, before);
-        out.smooth(&[false; 9], 40);
-        assert!(len(sub(out.positions[4], [1.0, 1.0, 0.0])) < 1e-6);
+        out.smooth(&[false; 9], &[], 40, false, &up, &level);
+        // Settling stops at STILL of the spacing.
+        assert!(len(sub(out.positions[4], [1.0, 1.0, 0.0])) < 0.02);
         assert!((0..9).all(|i| i == 4 || out.positions[i] == before[i]));
+    }
+
+    #[test]
+    fn fixing_untangles_and_slides_along_rails() {
+        let flat = |p: V3| [p[0], p[1], 0.0];
+        let up = |_| [0.0, 0.0, 1.0];
+        // The middle point of two by two quads far outside them, and an uneven point on the straight bottom side.
+        let positions = (0..9).map(|i| match i {
+            4 => [2.6, 2.4, 0.0],
+            1 => [1.7, 0.0, 0.0],
+            _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
+        }).collect();
+        let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat };
+        let mut pinned = [false; 9];
+        pinned[..3].fill(true);
+        out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs());
+        assert!(out.positions[1][1] == 0.0 && (out.positions[1][0] - 1.0).abs() < 0.05, "{:?}", out.positions[1]);
+        assert!(len(sub(out.positions[4], [1.0, 1.0, 0.0])) < 0.05, "{:?}", out.positions[4]);
     }
 
     #[test]
@@ -442,9 +639,9 @@ mod tests {
 
     /// A flat patch with sides of these segment counts, filled: manifold, no quad with a point twice, and open exactly
     /// along the border segments, each once.
-    fn check_patch(counts: &[usize]) {
+    fn check_patch(counts: &[usize], tris: f64) -> usize {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), arcs: Vec::new(), project: &flat };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| {
             let a = k as f64 / n as f64 * std::f64::consts::TAU;
@@ -471,10 +668,10 @@ mod tests {
             }
         }
         let mut walked: HashMap<(u32, u32), i32> = HashMap::new();
-        for q in &out.quads {
-            for k in 0..4 {
+        for q in out.quads.iter().map(|q| &q[..]).chain(out.triangles.iter().map(|t| &t[..])) {
+            for k in 0..q.len() {
                 assert!(!q[k + 1..].contains(&q[k]), "{counts:?}: {q:?}");
-                *walked.entry((q[k], q[(k + 1) % 4])).or_default() += 1;
+                *walked.entry((q[k], q[(k + 1) % q.len()])).or_default() += 1;
             }
         }
         assert!(walked.values().all(|&n| n == 1), "{counts:?}");
@@ -482,6 +679,7 @@ mod tests {
         open.sort();
         let border: Vec<(u32, u32)> = (0..total as u32).map(|i| (i, (i + 1) % total as u32)).collect();
         assert_eq!(open, border, "{counts:?}");
+        out.triangles.len()
     }
 
     #[test]
@@ -492,17 +690,21 @@ mod tests {
                 for c in 1..=12 {
                     for d in 1..=12 {
                         if (a + b + c + d) % 2 == 0 {
-                            check_patch(&[a, b, c, d]);
+                            check_patch(&[a, b, c, d], 0.0);
+                        check_patch(&[a, b, c, d], 1.0);
                         }
                     }
                 }
             }
         }
         // Transitions, both ways at once, and shapes too flat for them or for the split from the middle.
-        assert!(transitions([12, 8, 4, 4]).is_some() && transitions([40, 2, 2, 2]).is_none());
+        assert!(transitions([12, 8, 4, 4], false).is_some() && transitions([40, 2, 2, 2], false).is_none());
         for counts in [vec![4, 4, 46, 6, 28, 14, 36], vec![3, 1, 3, 1, 3, 1, 2], vec![40, 2, 2, 2], vec![2, 2, 20], vec![2, 30, 2, 2, 2], vec![4, 6], vec![8], vec![2, 2, 2, 2, 2, 2, 2], vec![4, 6, 8]] {
-            check_patch(&counts);
+            check_patch(&counts, 0.0);
+            check_patch(&counts, 1.0);
         }
+        // A surplus line each way ends in one triangle each; too large a difference, or none allowed, stays all quads.
+        assert_eq!([check_patch(&[8, 6, 6, 6], 0.5), check_patch(&[8, 8, 6, 6], 0.5), check_patch(&[20, 6, 6, 6], 0.5), check_patch(&[8, 6, 6, 6], 0.0)], [2, 4, 0, 0]);
     }
 
     #[test]
@@ -515,7 +717,7 @@ mod tests {
             let arcs: Vec<Vec<u32>> = (0..corners as u32).map(|k| vec![k, (k + 1) % corners as u32]).collect();
             let patch: Patch = (0..corners).map(|k| vec![(k, false)]).collect();
             let same = |p| p;
-            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, &same);
+            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, &|_| {});
             assert_eq!(filled, [true], "{corners}");
             let mut sides: HashMap<(u32, u32), i32> = HashMap::new();
             for q in &out.quads {
