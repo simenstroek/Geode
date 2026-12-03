@@ -440,6 +440,8 @@ fn shapes_stamp(g: &Graph) -> u64 {
         NodeKind::LoadSdf(p) => Some(p.file.as_str()),
         NodeKind::Scatter(p) => Some(p.file.as_str()),
         NodeKind::ScatterSurface(p) => Some(p.file.as_str()),
+        // Its panel reads the file too: left out here, that first read looked like a change and previewed again.
+        NodeKind::QuadMesh(p) => Some(p.file.as_str()),
         _ => None,
     }))
 }

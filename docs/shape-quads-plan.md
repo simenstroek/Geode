@@ -291,3 +291,10 @@ QuadWild integration, changes to the Field-aligned method, releases.
 (one line per accepted or abandoned step)
 - M1 accepted. The decimate.rs valence limit (box export 348 s -> 9.5 s) was left out: it changes the app's mesh export. Ask the user.
 - M2 accepted: ten of ten filled and closed (box, Vase02, HexNutComplex rerun by the manager). Vase02/StoneLantern quality slightly worse; left to M3.
+- M4 accepted: "Shape patches" on the Quad Mesh node (`src/quadfield/patches.rs`, also what the scoreboard runs). Vase02
+  headless 49.5 s at edge 0.0215 (diagonal/100): 20841 quads, 202 triangles, closed. Cancel within 0.75 s.
+  Known limits: the 60 s margin on Vase02 is about 10 s; the default edge 0.1 is coarse for Vase02 (22 % bad); a
+  full Run's wireframe re-pairs the reloaded OBJ's triangles; faces reach only an OutMesh wired to the node.
+  Of the 14 other library files, at diagonal/100, five fail with a message: WindowTriple01, bla and asdasdasdasd leave
+  patches unfilled; altar01 and test have borders through places where the dense mesh pinches (edges on four triangles,
+  touching or thin parts; altar01 fails the same at three edge values).

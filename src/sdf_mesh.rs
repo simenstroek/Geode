@@ -30,11 +30,11 @@ pub fn mesh_from_file(file: &SdfFile, resolution: usize) -> Result<Mesh, String>
 /// The same mesh with its normals, ready to be written as OBJ or PLY.
 pub fn raw_mesh_from_file(file: &SdfFile, resolution: usize) -> Result<RawMesh, String> {
     let fields: Vec<_> = layer_fields(file).into_iter().filter(|field| !field.hidden).collect();
-    raw_mesh_from_fields(&fields, resolution)
+    raw_mesh_from_fields(&fields, resolution, &|| false)
 }
 
-/// The same of these layers, hidden or not.
-pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution: usize) -> Result<RawMesh, String> {
+/// The same of these layers, hidden or not. Once `give_up` says so the rest is not sampled and the mesh is useless.
+pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool) -> Result<RawMesh, String> {
     let mut bounds: Option<([f64; 3], [f64; 3])> = None;
     for field in fields {
         if let Some((lo, hi)) = field.world_bounds() {
@@ -59,6 +59,9 @@ pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution:
     let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
     let raw = surface_nets(nx, ny, nz, |k| {
         let mut values = vec![0.0f32; nx * ny];
+        if give_up() {
+            return values;
+        }
         values.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
             for (i, value) in row.iter_mut().enumerate() {
                 let p = [lo[0] + i as f64 * step, lo[1] + j as f64 * step, lo[2] + k as f64 * step];

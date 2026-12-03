@@ -456,7 +456,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     progress(0);
     let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).collect();
-    let raw = crate::sdf_mesh::raw_mesh_from_fields(&fields, o.resolution)?;
+    let raw = crate::sdf_mesh::raw_mesh_from_fields(&fields, o.resolution, &stop)?;
+    cancelled()?;
     // Fewer triangles that keep the sharp edges, for the export experiment.
     let raw = match o.decimate {
         Some(target) => crate::decimate::decimate(&raw, target),
@@ -863,6 +864,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let snapped = on_surface(near);
         if len(sub(snapped, near)) < 0.2 * target { snapped } else { near }
     };
+    // The dense mesh pinches where parts touch or are thinner than its cells (edges on four triangles), and a patch
+    // border through such a place does not walk round.
+    if arcs.iter().any(|arc| arc.windows(2).any(|w| !edges.contains_key(&(w[0].min(w[1]), w[0].max(w[1]))))) {
+        return Err("shape patches cannot trace the borders between patches on this shape: parts of it touch, or are too thin for the sampling. Use Field-aligned, or thicken or separate those parts (another edge value is unlikely to help)".into());
+    }
     if arcs.is_empty() {
         return Err("shape patches found no borders between patches on this shape".into());
     }
@@ -928,10 +934,11 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn 
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
-        return Err(format!("an edge of {edge} makes about {expected:.0} quads (the limit is {MOST_QUADS:.0}): use a longer edge"));
+        return Err(format!("an edge of {edge} is too short for this shape (over {MOST_QUADS:.0} quads): use a longer edge"));
     }
     // "meshing" is what makes the progress bar follow `progress`.
-    log(&format!("meshing shape patch quads, edge {edge:.4}, about {expected:.0} quads"));
+    // No count: area over edge squared is off by 2 times at 20k quads and by 14 at a coarse edge.
+    log(&format!("meshing shape patch quads, edge {edge:.4}"));
     let options = Options { edge: Some(edge), ..Default::default() };
     // shortcut: the pipeline is a spike that indexes and unwraps freely; a shape it cannot take is reported, not fixed.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
