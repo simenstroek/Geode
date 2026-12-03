@@ -66,6 +66,36 @@ root with nothing else running (about 6 minutes; table.md, logs and pictures lan
   on flat faces one point swallowed its neighbours into a huge fan. src/decimate.rs now limits a merged point to 16
   edges: 348 s to 10 s. This also applies to the app's mesh export decimation.
 
+## M2 result
+2026-12-03. All ten files: every patch filled, 0 open edges, 0 edges on 3+ faces, no quad with a repeated point, none
+doubled, none wound against its neighbour. Same command as the baseline:
+
+| file          | filled  | quads | open | 3+ edges | flipped | corner err | bad % | irregular | dist mean | dist max | time s |
+| ---           | ---     | ---   | ---  | ---      | ---     | ---        | ---   | ---       | ---       | ---      | ---    |
+| Vase02        | 504/504 | 19247 | 0    | 0        | 572     | 20.38      | 11.11 | 368       | 0.0135    | 0.4359   | 55.0   |
+| StoneLantern  | 514/514 | 21148 | 0    | 0        | 249     | 19.93      | 10.33 | 362       | 0.0141    | 0.7261   | 49.8   |
+| Rocket        | 176/176 | 6446  | 0    | 0        | 121     | 15.96      | 10.18 | 107       | 0.0186    | 1.4231   | 8.5    |
+| Bearing       | 327/327 | 18726 | 0    | 0        | 196     | 14.44      | 6.34  | 110       | 0.0120    | 0.2775   | 58.5   |
+| HexNutComplex | 219/219 | 13160 | 0    | 0        | 29      | 10.17      | 1.34  | 141       | 0.0150    | 0.8652   | 18.8   |
+| Mushroom      | 452/452 | 16998 | 0    | 0        | 23      | 14.13      | 3.89  | 401       | 0.0096    | 0.8413   | 44.6   |
+| Arch          | 189/189 | 13930 | 0    | 0        | 0       | 8.95       | 1.21  | 94        | 0.0078    | 0.2320   | 14.4   |
+| box           | 384/384 | 21106 | 0    | 0        | 0       | 2.75       | 0.17  | 112       | 0.0001    | 0.0577   | 15.2   |
+| boxcyl        | 386/386 | 17294 | 0    | 0        | 1       | 5.26       | 0.31  | 112       | 0.0014    | 0.1335   | 17.3   |
+| blend         | 384/384 | 17614 | 0    | 0        | 0       | 5.90       | 0.30  | 108       | 0.0013    | 0.0979   | 15.7   |
+
+- The cause: unequal four-sided patches, plus one seven-sided patch in HexNutComplex (it was skipped before filling).
+- Fill, in order: grid or split from the middle as before; unequal four sides get rows where three segments become one;
+  more than six sides are cut in two along a line between corners; anything left is one grid with its corners moved
+  along the border (always possible for an even border; on the ten only one half of that seven-sided patch gets it).
+- Quality against the baseline: HexNutComplex and Rocket better; Vase02 (bad 10.10 to 11.11 %, flipped 520 to 572,
+  corner 19.65 to 20.38) and StoneLantern (bad 10.04 to 10.33 %) a little worse with the formerly missing patches now in;
+  the others at most 0.15 degrees and 0.03 % of bad worse, or better.
+  The Vase02 difference is the new patches: about 250 of the 549 added quads are bad. Fewer irregular points everywhere except Bearing
+  (same), mostly because points on open outlines counted as irregular.
+- Tried and removed, for M3: repairing the segment counts by chains across strips after annealing. Almost no patch then
+  needs transition rows and irregular points drop (box 112 to 32), but strips of unlike width get one count: box corner
+  error 2.75 to 5.18, 14 % more quads.
+
 ## Manager rules (read again after any compaction)
 - The session manages; agents do the work. One writing agent at a time (the files overlap). Read-only reviewers may run
   beside it.
@@ -84,3 +114,4 @@ QuadWild integration, changes to the Field-aligned method, releases.
 ## Log
 (one line per accepted or abandoned step)
 - M1 accepted. The decimate.rs valence limit (box export 348 s -> 9.5 s) was left out: it changes the app's mesh export. Ask the user.
+- M2 accepted: ten of ten filled and closed (box, Vase02, HexNutComplex rerun by the manager). Vase02/StoneLantern quality slightly worse; left to M3.

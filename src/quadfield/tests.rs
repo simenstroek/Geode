@@ -1200,7 +1200,8 @@ fn patch_layout_of_a_file() {
     let node = |a: u32| layout.around[a as usize].iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3;
     let (mut arcs, mut arc_of, mut shapes, mut ids) = (Vec::<Vec<u32>>::new(), HashMap::default(), Vec::new(), Vec::new());
     for (&id, faces) in &members {
-        let Some(corners) = layout.corner_points(&patch, faces).filter(|c| (3..=6).contains(&c.len())) else { continue };
+        // Any disk with a corner can be filled; three to six is what comes out well.
+        let Some(corners) = layout.corner_points(&patch, faces).filter(|c| !c.is_empty()) else { continue };
         let mut border = layout.loops(&patch, faces).remove(0);
         let start = border.iter().position(|a| corners.contains(a)).unwrap();
         border.rotate_left(start);
@@ -1271,9 +1272,17 @@ fn patch_layout_of_a_file() {
     });
     let covered = patch.iter().filter(|p| done.contains(p)).count();
     eprintln!("  filled {} of {} patches ({:.1}% of triangles) with {} quads; filled/all by sides {by_sides:?}; {} arcs", done.len(), members.len(), 100.0 * covered as f64 / patch.len() as f64, quads.quads.len(), arcs.len());
+    let twice = quads.quads.iter().filter(|q| (0..4).any(|k| q[k + 1..].contains(&q[k]))).count();
+    let same: BTreeSet<[u32; 4]> = quads.quads.iter().map(|q| {
+        let mut q = *q;
+        q.sort();
+        q
+    }).collect();
+    eprintln!("  {twice} quads with a point twice, {} quads doubled", quads.quads.len() - same.len());
     // The scoreboard line (tools/shape_quads_scoreboard.py), all measured on the quad mesh itself.
     let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).collect();
-    let (open, many, _) = edge_defects(&faces);
+    let (open, many, one_way) = edge_defects(&faces);
+    eprintln!("  {one_way} edges walked twice the same way");
     let (flipped, irregular, dist_mean, dist_max) = quad_scores(&quads.positions, &faces, &distance, target);
     eprintln!(
         "SCORE filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
