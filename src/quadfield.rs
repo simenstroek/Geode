@@ -1021,7 +1021,8 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
 }
 
 /// Faces facing into the shape (a viewer paints them red): their corners move to the middle of their neighbours, on the
-/// surface, for a few rounds. Returns how many were turned to begin with.
+/// surface, for a few rounds. Kept only if fewer are turned
+/// afterwards. Returns how many were turned to begin with.
 fn untangle(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) -> usize {
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
     for f in &mesh.faces {
@@ -1030,10 +1031,11 @@ fn untangle(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), 
         }
     }
     let step = scale * 1e-3;
-    let mut first = None;
+    let find_turned = |mesh: &Polygons| (0..mesh.faces.len()).into_par_iter().filter(|&i| is_turned(mesh, &mesh.faces[i], distance, step)).collect::<Vec<usize>>();
+    let before = mesh.positions.clone();
+    let first = find_turned(mesh).len();
     for _ in 0..UNTANGLE_ROUNDS {
-        let turned: Vec<usize> = (0..mesh.faces.len()).into_par_iter().filter(|&i| is_turned(mesh, &mesh.faces[i], distance, step)).collect();
-        first.get_or_insert(turned.len());
+        let turned = find_turned(mesh);
         if turned.is_empty() || stop() {
             break;
         }
@@ -1047,7 +1049,11 @@ fn untangle(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), 
             }
         }
     }
-    first.unwrap_or(0)
+    // Where the faces are longer than the shape's features, easing only spreads the damage: then nothing moves.
+    if find_turned(mesh).len() >= first {
+        mesh.positions = before;
+    }
+    first
 }
 
 /// The face as a whole, or either triangle it will be written as (`triangulate` cuts the shorter diagonal).
@@ -1182,7 +1188,7 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     progress(980);
     orient_consistently(&mesh.positions, &mut mesh.faces, &|p| gradient(&|p| distance(p), p, edge * 1e-3));
     let eased = untangle(&mut mesh, distance, edge);
-    log(&format!("  {eased} folded faces eased"));
+    log(&format!("  {eased} folded faces found"));
     log(&format!("  extraction: {} faces, {:.1} s", mesh.faces.len(), t0.elapsed().as_secs_f32()));
     Ok(mesh)
 }
