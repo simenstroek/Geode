@@ -48,7 +48,7 @@ fn singularities(level: &Level, triangles: &[[u32; 3]]) -> Vec<i32> {
 fn the_field_of_a_plane_has_no_singularity() {
     let (v, n, triangles) = plane();
     let mut h = Hierarchy::new(v, n, &triangles);
-    h.solve_orientation();
+    h.solve_orientation(&|_| {});
     assert_eq!(singularities(&h.levels[0], &triangles), Vec::<i32>::new());
 }
 
@@ -59,7 +59,7 @@ fn the_field_of_a_cylinder_has_few_singularities() {
         ([c, v * 4.0, -s], [c, 0.0, -s])
     });
     let mut h = Hierarchy::new(v, n, &triangles);
-    h.solve_orientation();
+    h.solve_orientation(&|_| {});
     let found = singularities(&h.levels[0], &triangles);
     assert!(found.len() <= 4, "{found:?}");
 }
@@ -83,7 +83,7 @@ fn the_field_of_a_sphere_turns_eight_quarters() {
     let v: Vec<V3> = raw.positions.iter().map(|p| p.map(|x| x as f64 * cell - 1.2)).collect();
     let n = v.iter().map(|&p| unit(p)).collect();
     let mut h = Hierarchy::new(v, n, &raw.triangles);
-    h.solve_orientation();
+    h.solve_orientation(&|_| {});
     let found = singularities(&h.levels[0], &raw.triangles);
     assert_eq!(found.iter().sum::<i32>().abs(), 8, "{found:?}");
     assert!(found.len() <= 16, "{found:?}");
@@ -98,7 +98,7 @@ fn a_constrained_plane_follows_its_constraint_on_every_level() {
     h.levels[0].cqw.fill(1.0);
     h.propagate_constraints();
     assert!(h.levels.iter().all(|l| l.cqw.iter().all(|&w| w > 0.99)));
-    h.solve_orientation();
+    h.solve_orientation(&|_| {});
     for &q in &h.levels[0].q {
         let c = dot(q, along).abs().max(dot(q, cross([0.0, 0.0, 1.0], along)).abs());
         assert!(c > 1.0_f64.to_radians().cos(), "{q:?}");
@@ -128,7 +128,7 @@ fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
 
 fn check_closed(distance: &(dyn Fn(V3) -> Option<f64> + Sync), pure: bool) {
     let edge = 0.15;
-    let mesh = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}).unwrap();
+    let mesh = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}, &|_| {}).unwrap();
     assert_eq!(edge_defects(&mesh.faces), (0, 0, 0), "pure {pure}");
     // And what ships: triangles, paired back into quads.
     let mut shipped = Polygons { positions: mesh.positions.clone(), faces: mesh.faces.clone() };
@@ -143,7 +143,7 @@ fn check_closed(distance: &(dyn Fn(V3) -> Option<f64> + Sync), pure: bool) {
     assert!(quads * 10 >= mesh.faces.len() * 9, "{quads} quads of {}", mesh.faces.len());
     assert!(!pure || quads == mesh.faces.len());
     // The same input gives the same mesh.
-    let again = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}).unwrap();
+    let again = mesh_distance(distance, ([-1.0; 3], [1.0; 3]), edge, pure, &|_| None, &mut |_| {}, &|_| {}).unwrap();
     assert!(mesh.faces == again.faces && mesh.positions == again.positions);
 }
 
@@ -299,7 +299,7 @@ fn field_picture_of_a_file() {
     let v: Vec<V3> = raw.positions.iter().map(|&p| back(p)).collect();
     let n: Vec<V3> = raw.normals.iter().map(|&p| unit(back(p))).collect();
     let mut h = Hierarchy::new(v, n, &raw.triangles);
-    h.solve_orientation();
+    h.solve_orientation(&|_| {});
     let level = &h.levels[0];
     let size = mean_edge(&level.v, &raw.triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
     let mut mesh = PolyMesh::default();
@@ -378,4 +378,30 @@ fn the_guide_of_a_turned_box_follows_its_axes_through_a_turned_layer() {
     let axis = [0.7f64.cos(), 0.7f64.sin(), 0.0];
     let c = dot(guide.direction, axis).abs().max(dot(guide.direction, cross([0.0, 0.0, 1.0], axis)).abs());
     assert!(c > 0.9999 && !guide.curve, "{guide:?}");
+}
+
+/// Ignored: `CANCEL` is shared by the whole process, so it must run alone. A flag raised as extraction starts stops the
+/// run there, not only between the solves. NOISER_SDF, NOISER_QUAD_EDGE.
+#[test]
+#[ignore = "sets the process-wide cancel flag"]
+fn cancel_stops_at_every_stage() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Ok(path) = std::env::var("NOISER_SDF") else { return };
+    let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+    let edge: f64 = std::env::var("NOISER_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.02);
+    for at in [0, 330, 450, 600, 800, 900] {
+        let hit = std::sync::Mutex::new(None);
+        let last = std::sync::atomic::AtomicU32::new(0);
+        let result = mesh_file(&file, edge, "", false, true, &|p| p, &mut |_| {}, &|v| {
+            assert!(v >= last.swap(v, Relaxed), "progress went back");
+            if v >= at && hit.lock().unwrap().is_none() {
+                *hit.lock().unwrap() = Some(std::time::Instant::now());
+                crate::meshgraph::CANCEL.store(true, Relaxed);
+            }
+        });
+        let took = hit.lock().unwrap().unwrap().elapsed();
+        crate::meshgraph::CANCEL.store(false, Relaxed);
+        eprintln!("cancel at {at}: returned after {took:?}");
+        assert_eq!(result.err().as_deref(), Some("cancelled"), "at {at}");
+    }
 }

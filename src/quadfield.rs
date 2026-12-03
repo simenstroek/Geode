@@ -5,9 +5,6 @@
 //! Copyright (c) 2015 Wenzel Jakob, Daniele Panozzo, Marco Tarini, and Olga Sorkine-Hornung. All rights reserved.
 //! BSD-style license: see THIRD-PARTY.md.
 
-// Nothing calls this until the Quad Mesh node gets its `method` choice (milestone 4 of docs/field-aligned-quads-plan.md).
-#![allow(dead_code)]
-
 use crate::sdf_file::SdfFile;
 use crate::sdf_quads::{gradient, orient_consistently, project_safe, stop};
 use crate::surface::{RawMesh, surface_nets};
@@ -219,7 +216,7 @@ impl Hierarchy {
         let mut rng = Rng(1);
         let phases = colour(&adj, &mut rng);
         let mut levels = vec![Level { v, n, area, adj, phases, ..Default::default() }];
-        while levels.len() <= MAX_DEPTH && levels.last().unwrap().v.len() > 1 {
+        while levels.len() <= MAX_DEPTH && levels.last().unwrap().v.len() > 1 && !stop() {
             let Some(mut next) = downsample(levels.last().unwrap()) else { break };
             next.phases = colour(&next.adj, &mut rng);
             levels.push(next);
@@ -267,7 +264,8 @@ impl Hierarchy {
     }
 
     /// The orientation field, coarsest level first.
-    pub fn solve_orientation(&mut self) {
+    pub fn solve_orientation(&mut self, tick: &dyn Fn(f64)) {
+        let (all, mut done) = (self.levels.iter().map(|l| l.v.len()).sum::<usize>() as f64, 0);
         for l in (0..self.levels.len()).rev() {
             let level = &mut self.levels[l];
             for _ in 0..ITERATIONS {
@@ -281,6 +279,8 @@ impl Hierarchy {
                     }
                 }
             }
+            done += level.v.len();
+            tick(done as f64 / all);
             if l > 0 {
                 let (fine, coarse) = self.levels.split_at_mut(l);
                 let (fine, coarse) = (&mut fine[l - 1], &coarse[0]);
@@ -294,7 +294,8 @@ impl Hierarchy {
     }
 
     /// The position field for a lattice of spacing `scale`, coarsest level first. Needs the orientation field.
-    pub fn solve_position(&mut self, scale: f64) {
+    pub fn solve_position(&mut self, scale: f64, tick: &dyn Fn(f64)) {
+        let (all, mut done) = (self.levels.iter().map(|l| l.v.len()).sum::<usize>() as f64, 0);
         // The orientation field of the coarse levels is the finer one averaged, so that both agree.
         for l in 1..self.levels.len() {
             let (fine, coarse) = self.levels.split_at_mut(l);
@@ -333,6 +334,8 @@ impl Hierarchy {
                     }
                 }
             }
+            done += level.v.len();
+            tick(done as f64 / all);
             if l > 0 {
                 let (fine, coarse) = self.levels.split_at_mut(l);
                 let (fine, coarse) = (&mut fine[l - 1], &coarse[0]);
@@ -508,7 +511,10 @@ fn extract_graph(level: &Level, scale: f64) -> (Vec<V3>, Vec<V3>, Vec<Vec<u32>>)
     let mut parent: Vec<u32> = (0..level.v.len() as u32).collect();
     let mut collapses = vec![0u32; level.v.len()];
     let mut merged = Vec::new();
-    for (_, i, j) in collapse {
+    for (n, (_, i, j)) in collapse.into_iter().enumerate() {
+        if n % 4096 == 0 && stop() {
+            break;
+        }
         let (a, b) = (find(&mut parent, i), find(&mut parent, j));
         if a == b || adj[a as usize].iter().any(|&x| find(&mut parent, x) == b) {
             continue;
@@ -595,6 +601,9 @@ fn clean_graph(p: &mut [V3], n: &mut [V3], adj: &mut [Vec<u32>], scale: f64) {
     for _ in 0..20 {
         let mut changed = false;
         for _ in 0..20 {
+            if stop() {
+                return;
+            }
             let mut candidates = Vec::new();
             for i in 0..adj.len() as u32 {
                 for &j in &adj[i as usize] {
@@ -714,6 +723,9 @@ fn trace_faces(p: &[V3], n: &[V3], adj: &mut [Vec<u32>]) -> Vec<Vec<u32>> {
     // 0 stands for any size.
     for size in [4usize, 3, 5, 6, 7, 8, 0] {
         for start in 0..adj.len() {
+            if start % 1024 == 0 && stop() {
+                return faces;
+            }
             for first in 0..adj[start].len() {
                 let (mut at, mut k) = (start, first);
                 let mut walk: Vec<(usize, usize)> = Vec::new();
@@ -863,6 +875,9 @@ pub fn extract(level: &Level, scale: f64, pure: bool) -> Polygons {
         edges.extend(links.iter().map(|&j| ((i as u32).min(j), (i as u32).max(j))));
     }
     for ring in traced {
+        if stop() {
+            break;
+        }
         cut_polygon(&mut mesh.positions, ring, &mut edges, &mut mesh.faces);
     }
     for ring in holes(&mesh.faces) {
@@ -882,7 +897,7 @@ pub fn extract(level: &Level, scale: f64, pure: bool) -> Polygons {
 
 /// Two faces around a vertex that no third face uses share two edges: they become one face without it.
 fn remove_doublets(faces: &mut Vec<Vec<u32>>) {
-    loop {
+    while !stop() {
         let mut around: HashMap<u32, Vec<usize>> = HashMap::new();
         for (n, f) in faces.iter().enumerate() {
             for &v in f {
@@ -955,6 +970,9 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
     }
     let step = scale * 1e-3;
     for _ in 0..2 {
+        if stop() {
+            return;
+        }
         mesh.positions = (0..mesh.positions.len())
             .into_par_iter()
             .map(|i| {
@@ -972,16 +990,28 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
 
 /// The most samples along the longest side of the dense grid.
 const MOST_CELLS: f64 = 500.0;
+/// Under this many dense cells per solved edge the mesh falls apart (Vase02 at 1.3: 30% irregular vertices, 455 faces turned
+/// in; at 2.1 it is clean).
+const FEWEST_CELLS_PER_EDGE: f64 = 2.0;
 /// The most quads taken on, as the patch mesher does.
 const MOST_QUADS: f64 = 250_000.0;
 
 /// The surface of one SDF (negative inside, within `bounds`) as polygons with edges of about `edge`.
-pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, constraint: &Constraint, log: &mut dyn FnMut(&str)) -> Result<Polygons, String> {
+pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3, V3), edge: f64, pure: bool, constraint: &Constraint, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<Polygons, String> {
+    let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
+    // A stage's share of the bar, in thousandths.
+    let stage = |from: f64, to: f64| move |part: f64| progress((from + (to - from) * part) as u32);
     let (mut lo, hi) = bounds;
     let longest = (0..3).map(|a| hi[a] - lo[a]).fold(1e-6, f64::max);
     let mut cell = edge / 3.0;
     if longest / cell > MOST_CELLS {
         cell = longest / MOST_CELLS;
+        // Pure quads are solved at twice the edge, so they get by with half the dense resolution.
+        let spacing = if pure { 2.0 * edge } else { edge };
+        if spacing < FEWEST_CELLS_PER_EDGE * cell {
+            let shortest = FEWEST_CELLS_PER_EDGE * cell * edge / spacing;
+            return Err(format!("an edge of {edge:.4} is too short for a shape {longest:.2} long (the dense grid stops at {MOST_CELLS:.0} samples): use {shortest:.4} or longer, or mesh one layer"));
+        }
         log(&format!("  the dense grid is capped at {MOST_CELLS:.0} samples: cell {cell:.4}, {:.1} per edge", edge / cell));
     }
     for v in &mut lo {
@@ -989,7 +1019,9 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     }
     let [nx, ny, nz]: [usize; 3] = std::array::from_fn(|a| ((hi[a] - lo[a]) / cell).ceil() as usize + 3);
     let t0 = std::time::Instant::now();
+    let sampled = stage(0.0, 300.0);
     let raw = surface_nets(nx, ny, nz, |k| {
+        sampled(k as f64 / nz as f64);
         let mut values = vec![1.0f32; nx * ny];
         if !stop() {
             values.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
@@ -1000,9 +1032,7 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
         }
         values
     });
-    if stop() {
-        return Err("cancelled".into());
-    }
+    cancelled()?;
     if raw.triangles.is_empty() {
         return Ok(Polygons::default());
     }
@@ -1017,9 +1047,12 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
         .collect();
     log(&format!("  dense mesh: {} vertices, {:.1} s", v.len(), t0.elapsed().as_secs_f32()));
     let t0 = std::time::Instant::now();
+    cancelled()?;
+    progress(330);
     let mut hierarchy = Hierarchy::new(v, n, &raw.triangles);
+    progress(380);
     let level = &mut hierarchy.levels[0];
-    let found: Vec<Option<(V3, f64)>> = level.v.par_iter().map(|&p| constraint(p)).collect();
+    let found: Vec<Option<(V3, f64)>> = level.v.par_iter().map(|&p| if stop() { None } else { constraint(p) }).collect();
     for (i, found) in found.into_iter().enumerate() {
         if let Some((direction, weight)) = found {
             let direction = unit(tangent(direction, level.n[i]));
@@ -1032,18 +1065,20 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     hierarchy.propagate_constraints();
     // Pure quads come from splitting every polygon once, so they are solved at twice the edge.
     let scale = if pure { 2.0 * edge } else { edge };
-    hierarchy.solve_orientation();
-    if stop() {
-        return Err("cancelled".into());
-    }
-    hierarchy.solve_position(scale);
-    if stop() {
-        return Err("cancelled".into());
-    }
+    cancelled()?;
+    progress(450);
+    hierarchy.solve_orientation(&stage(450.0, 600.0));
+    cancelled()?;
+    hierarchy.solve_position(scale, &stage(600.0, 800.0));
+    cancelled()?;
     log(&format!("  fields: {} levels, {:.1} s", hierarchy.levels.len(), t0.elapsed().as_secs_f32()));
     let t0 = std::time::Instant::now();
     let mut mesh = extract(&hierarchy.levels[0], scale, pure);
+    cancelled()?;
+    progress(900);
     smooth_on_surface(&mut mesh, distance, edge);
+    cancelled()?;
+    progress(980);
     orient_consistently(&mesh.positions, &mut mesh.faces, &|p| gradient(&|p| distance(p), p, edge * 1e-3));
     log(&format!("  extraction: {} faces, {:.1} s", mesh.faces.len(), t0.elapsed().as_secs_f32()));
     Ok(mesh)
@@ -1107,13 +1142,14 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: boo
         let guide = guided.then(|| guides.at(p, edge)).flatten()?;
         Some((guide.direction, guide.strength * if guide.curve { CURVE_WEIGHT } else { SURFACE_WEIGHT }))
     };
-    let mut mesh = mesh_distance(&distance, bounds, edge, pure, &constraint, log)?;
+    let mut mesh = mesh_distance(&distance, bounds, edge, pure, &constraint, log, progress)?;
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| place(*p).map(|v| v as f32)).collect();
     if out.triangles.is_empty() {
-        return Err(nothing());
+        return Err(format!("an edge of {edge} leaves no faces: it is too long for this shape, use a shorter one"));
     }
+    progress(1000);
     out.recompute_normals();
     Ok(out)
 }

@@ -2122,6 +2122,16 @@ const MOST_QUADS: f64 = 250_000.0;
 /// Set by `mesh_file`: the automatic mode without the environment variable.
 static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How the Quad Mesh node makes its quads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum QuadMethod {
+    /// A dense mesh of the whole surface, then Instant Meshes' fields guided by the shapes (`crate::quadfield`): closed.
+    #[default]
+    FieldAligned,
+    /// A grid of quads on every shape, the gaps between closed (this module).
+    Patches,
+}
+
 /// The Quad Mesh node of the Mesh graph: an SDF file as quads that follow its shapes.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -2131,18 +2141,26 @@ pub struct QuadMeshParams {
     pub layer: String,
     /// The edge length of the quads, in the units of the file.
     pub edge: f32,
+    /// A graph saved before there was a choice loads as the default.
+    pub method: QuadMethod,
+    /// Field-aligned only: split every face into quads, instead of leaving the odd triangle.
+    pub pure: bool,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1 }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false }
     }
 }
 
 /// The panel of the Quad Mesh node.
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     use eframe::egui;
-    ui.weak("An SDF Composer file as quads that follow its shapes: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. No field goes in: the file is read here. Shapes with repeats or mirrors have no grid of their own.");
+    ui.weak("An SDF Composer file as quads that follow its shapes. No field goes in: the file is read here.");
+    ui.weak(match p.method {
+        QuadMethod::FieldAligned => "Field-aligned: the whole surface is covered, closed, with loops that turn with the boxes, cylinders, spheres, splines and the curves where they meet. Creases and rims are followed only approximately.",
+        QuadMethod::Patches => "Patches: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. Exact grids, but holes can stay, and shapes with repeats or mirrors have no grid of their own.",
+    });
     crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut p.file).hint_text("a .sdf file").desired_width(150.0).id_salt("quad mesh path"));
         if ui.button("Browse…").clicked() {
@@ -2171,6 +2189,17 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
         }));
     }
     let d = QuadMeshParams::default();
+    crate::setting(ui, "method", &mut p.method, d.method, |ui, v| {
+        egui::ComboBox::from_label("method")
+            .selected_text(if *v == QuadMethod::Patches { "Patches" } else { "Field-aligned" })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(v, QuadMethod::FieldAligned, "Field-aligned");
+                ui.selectable_value(v, QuadMethod::Patches, "Patches");
+            });
+    });
+    ui.add_enabled_ui(p.method == QuadMethod::FieldAligned, |ui| {
+        crate::setting(ui, "pure", &mut p.pure, d.pure, |ui, v| _ = ui.checkbox(v, "quads only").on_hover_text("Off: mostly quads, with some triangles; loops follow the shapes a little better. On: every face is split into quads (fewer irregular vertices); a quad that is too bent is still written as two triangles."));
+    });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }
 

@@ -209,3 +209,13 @@ position solve; reprojection is onto the SDF instead of a BVH.
   RotBox 94, BoxCyl 93, Cube 100, Rook 95-97, StoneLantern 76, Mug 98, Pawn 93, Vase 83, Vase02 48-49, Sphere 76,
   Bearing 34%. Putting loops on rims (Vase02 pockets) needs position pins (M5); direction constraints cannot.
   Bearing at 0.15 still fails the quad gate (62 / 40% quads, 46 / 65 turned): edge longer than the part's features.
+- M4 done: `method` (FieldAligned, the default, or Patches) and `pure` (default false) on `QuadMeshParams`. **Old graphs and
+  `examples/Specs/Quad-vase.spec.json` have no `method`, so they now mesh field-aligned.** Dominant is the default: the
+  recorded numbers split (pure has fewer irregular vertices and more quads; dominant aligns better, e.g. Vase02 0.02 5.8
+  against 7.1 degrees, and turns fewer faces in, which the viewer paints red). Panel and agent_cli describe both. The
+  cache key already hashes the whole node as JSON. Progress per stage, level and grid slice; Stop returns within 30 ms in
+  the solves and extraction and 160 ms while sampling the grid (ignored test `cancel_stops_at_every_stage`, Vase02 0.02).
+  Limits: 250 000 expected quads; where the 500-sample grid leaves under 2 cells per solved edge it is now an error naming
+  the shortest edge (Vase02 0.005 dominant had 30% irregular vertices and 455 turned faces; shortest is 0.0075, pure
+  0.0037); an edge so long that no face is left says so. In the app, Vase02 0.02: field-aligned 13406 faces, 95.5% quads,
+  0 open / 0 non-manifold / 0 inconsistent edges, 2.8 s, no red; patches 13569 faces, 89.1%, 679 / 123 / 418, 15.3 s.
