@@ -3,6 +3,11 @@ use super::crease;
 use crate::polymesh::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
 
+// Fixed hash keys: iteration order reaches the patch numbering, so the same file must walk the same way every run.
+type Fixed = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+type HashMap<K, V> = std::collections::HashMap<K, V, Fixed>;
+type HashSet<K> = std::collections::HashSet<K, Fixed>;
+
 /// An `nu` x `nv` sheet of `at(u, v)`, with normals `normal(u, v)`; `wrap` closes it along u.
 fn sheet(nu: usize, nv: usize, wrap: bool, at: impl Fn(f64, f64) -> (V3, V3)) -> (Vec<V3>, Vec<V3>, Vec<[u32; 3]>) {
     let columns = if wrap { nu } else { nu + 1 };
@@ -109,7 +114,7 @@ fn a_constrained_plane_follows_its_constraint_on_every_level() {
 
 /// Open, non-manifold and doubly-run edges.
 fn edge_defects(faces: &[Vec<u32>]) -> (usize, usize, usize) {
-    let mut edges: HashMap<(u32, u32), (usize, usize)> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), (usize, usize)> = HashMap::default();
     for f in faces {
         for k in 0..f.len() {
             let (a, b) = (f[k], f[(k + 1) % f.len()]);
@@ -166,7 +171,7 @@ fn a_walk_through_a_vertex_twice_splits() {
 
 /// A flat-shaded picture with the edges drawn, seen a little from the side and above (file axes, y up).
 fn picture(mesh: &PolyMesh, path: &str) {
-    painted(mesh, path, 0.45, None, &HashSet::new());
+    painted(mesh, path, 0.45, None, &HashSet::default());
 }
 
 /// `picture` from a chosen side; with `paint`, faces take its colours and no edges are drawn.
@@ -256,7 +261,7 @@ fn field_spike_a_file() {
     let poly = PolyMesh::from_triangles(&raw);
     let positions: Vec<V3> = poly.positions.iter().map(|p| p.map(|x| x as f64)).collect();
     let (open, many, twice) = edge_defects(&poly.faces);
-    let mut valence: HashMap<u32, usize> = HashMap::new();
+    let mut valence: HashMap<u32, usize> = HashMap::default();
     for (a, b) in poly.faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect::<HashSet<_>>() {
         *valence.entry(a).or_default() += 1;
         *valence.entry(b).or_default() += 1;
@@ -440,7 +445,7 @@ fn spacing_that_follows_a_waist_leaves_fewer_loops_ending() {
         let stretch = |p: V3| (taper && p[1].abs() < 0.95).then(|| (unit(around(p)), radius(p[1]) / 0.55, 1.0));
         let mesh = mesh_stretched(&distance, ([-1.0; 3], [1.0; 3]), edge, false, &constraint, &stretch, &mut |_| {}, &|_| {}).unwrap();
         let mut valence = vec![0usize; mesh.positions.len()];
-        let edges: std::collections::HashSet<(u32, u32)> = mesh.faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+        let edges: HashSet<(u32, u32)> = mesh.faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
         for (a, b) in edges {
             valence[a as usize] += 1;
             valence[b as usize] += 1;
@@ -494,7 +499,7 @@ fn around_tube(s: &crate::sdf_model::Primitive, p: V3) -> u32 {
 
 /// The triangles at each side.
 fn edges_of(triangles: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<usize>> {
-    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
     for (i, t) in triangles.iter().enumerate() {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -543,7 +548,7 @@ impl<'a> Layout<'a> {
     /// The border loops of the triangles `faces`, all of one patch.
     fn loops(&self, patch: &[u32], faces: &[usize]) -> Vec<Vec<u32>> {
         let id = patch[faces[0]];
-        let mut next: HashMap<u32, u32> = HashMap::new();
+        let mut next: HashMap<u32, u32> = HashMap::default();
         for &i in faces {
             let t = self.triangles[i];
             for k in 0..3 {
@@ -619,7 +624,7 @@ impl<'a> Layout<'a> {
 
     /// The connected runs of `faces` that lie on one side.
     fn components(&self, faces: &[usize], side: &HashMap<usize, bool>) -> Vec<Vec<usize>> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut out = Vec::new();
         for &first in faces {
             if !seen.insert(first) {
@@ -735,7 +740,7 @@ fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, 
             break;
         }
         // New points where those planes cross the patch's own sides; every triangle on such a side is split.
-        let mut split: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut split: HashMap<(u32, u32), u32> = HashMap::default();
         for &(id, point, across) in &cuts {
             for &i in &members[&id] {
                 for k in 0..3 {
@@ -820,7 +825,7 @@ fn patch_layout_of_a_file() {
         None => raw,
     };
     // Weld, and go back from Z up to the file's axes.
-    let (mut v, mut ids) = (Vec::new(), HashMap::new());
+    let (mut v, mut ids) = (Vec::new(), HashMap::default());
     let weld: Vec<u32> = raw.positions.iter().map(|&p| *ids.entry(p.map(f32::to_bits)).or_insert_with(|| {
         v.push([p[0] as f64, p[2] as f64, -p[1] as f64]);
         v.len() as u32 - 1
@@ -889,7 +894,7 @@ fn patch_layout_of_a_file() {
     let layout = Layout::new(&v, &triangles, &edges, 0.0);
     let centre_of = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
     let whole = runs(&edges, &labels);
-    let mut members: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
     whole.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
     // (layer, host) -> the cutting shapes' tree paths
     let mut flagged: BTreeMap<(usize, usize), BTreeSet<Vec<usize>>> = BTreeMap::new();
@@ -1062,8 +1067,8 @@ fn patch_layout_of_a_file() {
     let mut folded = 0;
     loop {
         // Per patch: area, and the length of border shared with each neighbour.
-        let mut area: HashMap<u32, f64> = HashMap::new();
-        let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::new();
+        let mut area: HashMap<u32, f64> = HashMap::default();
+        let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
         for (i, t) in triangles.iter().enumerate() {
             let [a, b, c] = t.map(|k| v[k as usize]);
             *area.entry(patch[i]).or_default() += len(cross(sub(b, a), sub(c, a))) / 2.0;
@@ -1088,7 +1093,7 @@ fn patch_layout_of_a_file() {
         patch.iter_mut().for_each(|p| *p = into.get(p).copied().unwrap_or(*p));
     }
     let report = |patch: &[u32], what: &str| {
-        let mut members: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         let (mut good, mut area, mut not_disk, mut wrong) = (0, 0, 0, BTreeMap::<usize, usize>::new());
         for faces in members.values() {
@@ -1193,7 +1198,7 @@ fn patch_layout_of_a_file() {
     let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
     let node = |a: u32| layout.around[a as usize].iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3;
-    let (mut arcs, mut arc_of, mut shapes, mut ids) = (Vec::<Vec<u32>>::new(), HashMap::new(), Vec::new(), Vec::new());
+    let (mut arcs, mut arc_of, mut shapes, mut ids) = (Vec::<Vec<u32>>::new(), HashMap::default(), Vec::new(), Vec::new());
     for (&id, faces) in &members {
         let Some(corners) = layout.corner_points(&patch, faces).filter(|c| (3..=6).contains(&c.len())) else { continue };
         let mut border = layout.loops(&patch, faces).remove(0);
@@ -1248,7 +1253,8 @@ fn patch_layout_of_a_file() {
             off += a.iter().map(|x| (x - 90.0).abs()).sum::<f64>() / 4.0;
             bad += a.iter().any(|&x| !(30.0..=150.0).contains(&x)) as usize;
         }
-        (off / q.quads.len() as f64, 100.0 * bad as f64 / q.quads.len() as f64)
+        let count = q.quads.len().max(1) as f64;
+        (off / count, 100.0 * bad as f64 / count)
     };
     let (off, bad) = angles(&quads);
     eprintln!("  before smoothing: {off:.1} degrees from square on average, {bad:.1}% bad quads");
@@ -1265,6 +1271,14 @@ fn patch_layout_of_a_file() {
     });
     let covered = patch.iter().filter(|p| done.contains(p)).count();
     eprintln!("  filled {} of {} patches ({:.1}% of triangles) with {} quads; filled/all by sides {by_sides:?}; {} arcs", done.len(), members.len(), 100.0 * covered as f64 / patch.len() as f64, quads.quads.len(), arcs.len());
+    // The scoreboard line (tools/shape_quads_scoreboard.py), all measured on the quad mesh itself.
+    let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).collect();
+    let (open, many, _) = edge_defects(&faces);
+    let (flipped, irregular, dist_mean, dist_max) = quad_scores(&quads.positions, &faces, &distance, target);
+    eprintln!(
+        "SCORE filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
+        done.len(), members.len(), faces.len()
+    );
     if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
         // The quads with their edges, and what is left unfilled as red triangles.
         let mut positions = quads.positions.clone();
@@ -1282,7 +1296,7 @@ fn patch_layout_of_a_file() {
     }
     if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
         let mesh = PolyMesh { positions: v.iter().map(|p| p.map(|x| x as f32)).collect(), faces: triangles.iter().map(|t| t.to_vec()).collect(), ..Default::default() };
-        let mut members: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         let bad: HashSet<u32> = members.iter().filter(|(_, f)| !layout.corners(&patch, f).is_some_and(|c| (3..=6).contains(&c))).map(|(&p, _)| p).collect();
         let show_bad = std::env::var_os("NOISER_LAYOUT_SHOW_BAD").is_some();
@@ -1295,9 +1309,40 @@ fn patch_layout_of_a_file() {
             [0, 1, 2].map(|c| 0.35 + 0.65 * h[c] as f32 / 255.0)
         };
         for (n, yaw) in [0.45f32, 2.0].into_iter().enumerate() {
-            painted(&mesh, &format!("{out}{n}.png"), yaw, Some(&paint), &HashSet::new());
+            painted(&mesh, &format!("{out}{n}.png"), yaw, Some(&paint), &HashSet::default());
         }
     }
+}
+
+/// Quads whose normal goes against the distance's gradient, points without exactly 4 edges, and the mean and largest
+/// distance to the surface of face centres and edge middles, in quads of side `size`.
+fn quad_scores(positions: &[V3], faces: &[Vec<u32>], distance: &dyn Fn(V3) -> Option<f64>, size: f64) -> (usize, usize, f64, f64) {
+    let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+    let mut valence: BTreeMap<u32, usize> = BTreeMap::new();
+    edges.iter().for_each(|&(a, b)| [a, b].iter().for_each(|&v| *valence.entry(v).or_default() += 1));
+    let mut off: Vec<V3> = edges.iter().map(|&(a, b)| mul(add(positions[a as usize], positions[b as usize]), 0.5)).collect();
+    let mut flipped = 0;
+    for f in faces {
+        let at = |k: usize| positions[f[k % f.len()] as usize];
+        let normal = (0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+        let middle = mul((0..f.len()).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / f.len() as f64);
+        flipped += (dot(normal, gradient(distance, middle, size * 1e-3)) < 0.0) as usize;
+        off.push(middle);
+    }
+    let off: Vec<f64> = off.into_iter().map(|p| distance(p).map_or(0.0, f64::abs) / size).collect();
+    let mean = off.iter().sum::<f64>() / off.len().max(1) as f64;
+    (flipped, valence.values().filter(|&&n| n != 4).count(), mean, off.into_iter().fold(0.0, f64::max))
+}
+
+#[test]
+fn a_flat_square_of_quads_scores_its_turned_one_and_its_height() {
+    // Two by two quads in the z = 0 plane, lifted by 0.5, the last one wound the other way.
+    let positions: Vec<V3> = (0..9).map(|i| [(i % 3) as f64, (i / 3) as f64, 0.5]).collect();
+    let mut faces: Vec<Vec<u32>> = [0, 1, 3, 4].map(|a| vec![a, a + 1, a + 4, a + 3]).to_vec();
+    faces[3].reverse();
+    let (flipped, irregular, mean, max) = quad_scores(&positions, &faces, &|p| Some(p[2]), 1.0);
+    assert_eq!((flipped, irregular), (1, 8));
+    assert!((mean - 0.5).abs() < 1e-9 && (max - 0.5).abs() < 1e-9);
 }
 
 #[test]
@@ -1316,14 +1361,14 @@ fn picture_of_an_obj() {
             _ => {}
         }
     }
-    let mut sides: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut sides: HashMap<(u32, u32), usize> = HashMap::default();
     for f in &faces {
         for k in 0..f.len() {
             let (a, b) = (f[k], f[(k + 1) % f.len()]);
             *sides.entry((a.min(b), a.max(b))).or_default() += 1;
         }
     }
-    let mut valence: HashMap<u32, usize> = HashMap::new();
+    let mut valence: HashMap<u32, usize> = HashMap::default();
     sides.keys().for_each(|&(a, b)| [a, b].iter().for_each(|&v| *valence.entry(v).or_default() += 1));
     let count = |n: usize| sides.values().filter(|&&c| c == n).count();
     eprintln!("{} faces, {} of them quads; open sides {}, sides on 3+ faces {}; irregular points {}", faces.len(), faces.iter().filter(|f| f.len() == 4).count(), count(1), sides.values().filter(|&&c| c > 2).count(), valence.values().filter(|&&n| n != 4).count());

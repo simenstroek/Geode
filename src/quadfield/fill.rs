@@ -101,7 +101,8 @@ impl Quads<'_> {
     /// straight through patch borders. Points on the open outline stay too.
     pub fn smooth(&mut self, pinned: &[bool], rounds: usize) {
         let mut near = vec![Vec::new(); self.positions.len()];
-        let mut sides = std::collections::HashMap::new();
+        // Ordered: the order of each point's neighbours reaches the last bits of its mean.
+        let mut sides = std::collections::BTreeMap::new();
         for q in &self.quads {
             for k in 0..4 {
                 let (a, b) = (q[k], q[(k + 1) % 4]);
