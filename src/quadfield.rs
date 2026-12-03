@@ -11,6 +11,7 @@ use crate::surface::{RawMesh, surface_nets};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
+mod crease;
 mod guide;
 use guide::Guides;
 
@@ -962,6 +963,24 @@ fn subdivide(mesh: &mut Polygons) {
 
 /// Evens the corners (each toward the mean of its neighbours, twice) and puts them on the surface.
 fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) {
+    // A corner next to a crease goes onto it, and is then evened along it only.
+    let lines: Vec<Option<crease::Line>> = mesh
+        .positions
+        .par_iter()
+        .map(|&p| {
+            if stop() {
+                return None;
+            }
+            let (x, along) = crease::find(distance, p, CREASE_RADIUS * scale)?;
+            let d = sub(p, x);
+            (len(sub(d, mul(along, dot(along, d)))) < SNAP_REACH * scale).then_some((x, along))
+        })
+        .collect();
+    for (p, line) in mesh.positions.iter_mut().zip(&lines) {
+        if let &Some((x, along)) = line {
+            *p = project_safe(distance, add(x, mul(along, dot(along, sub(*p, x)))), scale * 1e-3);
+        }
+    }
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
     for f in &mesh.faces {
         for k in 0..f.len() {
@@ -978,6 +997,10 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
             .map(|i| {
                 let here = mesh.positions[i];
                 let mean = mul(adj[i].iter().fold([0.0; 3], |s, &j| add(s, mesh.positions[j as usize])), 1.0 / adj[i].len().max(1) as f64);
+                if let Some((_, along)) = lines[i] {
+                    let on = project_safe(distance, add(here, mul(along, dot(along, sub(mean, here)))), step);
+                    return if len(sub(on, here)) < 0.5 * scale { on } else { here };
+                }
                 let there = project_safe(distance, mean, step);
                 // A projection that jumps to another sheet is not an improvement.
                 if !adj[i].is_empty() && len(sub(there, mean)) < 0.5 * scale && dot(gradient(&|p| distance(p), there, step), gradient(&|p| distance(p), here, step)) > 0.0 { there } else { project_safe(distance, here, step) }
@@ -986,8 +1009,59 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
     }
 }
 
+/// Faces facing into the shape (a viewer paints them red): their corners move to the middle of their neighbours, on the
+/// surface, for a few rounds. Returns how many were turned to begin with.
+fn untangle(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) -> usize {
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
+    for f in &mesh.faces {
+        for k in 0..f.len() {
+            link(&mut adj, f[k], f[(k + 1) % f.len()]);
+        }
+    }
+    let step = scale * 1e-3;
+    let mut first = None;
+    for _ in 0..UNTANGLE_ROUNDS {
+        let turned: Vec<usize> = (0..mesh.faces.len()).into_par_iter().filter(|&i| is_turned(mesh, &mesh.faces[i], distance, step)).collect();
+        first.get_or_insert(turned.len());
+        if turned.is_empty() || stop() {
+            break;
+        }
+        let corners: std::collections::BTreeSet<u32> = turned.iter().flat_map(|&i| mesh.faces[i].iter().copied()).collect();
+        for v in corners {
+            let around = &adj[v as usize];
+            let mean = mul(around.iter().fold([0.0; 3], |s, &j| add(s, mesh.positions[j as usize])), 1.0 / around.len().max(1) as f64);
+            let there = project_safe(distance, mean, step);
+            if len(sub(there, mesh.positions[v as usize])) < scale {
+                mesh.positions[v as usize] = there;
+            }
+        }
+    }
+    first.unwrap_or(0)
+}
+
+/// The face as a whole, or either triangle it will be written as (`triangulate` cuts the shorter diagonal).
+fn is_turned(mesh: &Polygons, f: &[u32], distance: &(dyn Fn(V3) -> Option<f64> + Sync), step: f64) -> bool {
+    let turned = |corners: &[u32]| {
+        let at = |k: usize| mesh.positions[corners[k % corners.len()] as usize];
+        let normal = (0..corners.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+        let middle = mul((0..corners.len()).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / corners.len() as f64);
+        dot(normal, gradient(&|p| distance(p), middle, step)) < 0.0
+    };
+    if f.len() != 4 {
+        return turned(f);
+    }
+    let d = |a: usize, b: usize| len(sub(mesh.positions[f[a] as usize], mesh.positions[f[b] as usize]));
+    let halves = if d(0, 2) <= d(1, 3) { [[f[0], f[1], f[2]], [f[0], f[2], f[3]]] } else { [[f[1], f[2], f[3]], [f[1], f[3], f[0]]] };
+    turned(f) || halves.iter().any(|t| turned(t))
+}
+
 // ---- the entry point ---------------------------------------------------------------------------------------------
 
+/// Creases are looked for within this many edges of an output corner, and corners this close to one are put on it.
+const CREASE_RADIUS: f64 = 0.6;
+const SNAP_REACH: f64 = 0.35;
+/// Rounds of easing folded faces.
+const UNTANGLE_ROUNDS: usize = 3;
 /// The most samples along the longest side of the dense grid.
 const MOST_CELLS: f64 = 500.0;
 /// Under this many dense cells per solved edge the mesh falls apart (Vase02 at 1.3: 30% irregular vertices, 455 faces turned
@@ -1080,6 +1154,8 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     cancelled()?;
     progress(980);
     orient_consistently(&mesh.positions, &mut mesh.faces, &|p| gradient(&|p| distance(p), p, edge * 1e-3));
+    let eased = untangle(&mut mesh, distance, edge);
+    log(&format!("  {eased} folded faces eased"));
     log(&format!("  extraction: {} faces, {:.1} s", mesh.faces.len(), t0.elapsed().as_secs_f32()));
     Ok(mesh)
 }

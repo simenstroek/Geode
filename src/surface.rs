@@ -306,7 +306,7 @@ fn cross3(a: V3, b: V3) -> V3 {
 }
 
 /// Eigenvalues and eigenvectors (the columns) of a symmetric 3 × 3 matrix, by Jacobi rotations.
-fn symmetric_eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+pub(crate) fn symmetric_eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..32 {
         let off = a[0][1].abs() + a[0][2].abs() + a[1][2].abs();

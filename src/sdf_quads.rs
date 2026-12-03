@@ -2158,7 +2158,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     use eframe::egui;
     ui.weak("An SDF Composer file as quads that follow its shapes. No field goes in: the file is read here.");
     ui.weak(match p.method {
-        QuadMethod::FieldAligned => "Field-aligned: the whole surface is covered, closed, with loops that turn with the boxes, cylinders, spheres, splines and the curves where they meet. Creases and rims are followed only approximately.",
+        QuadMethod::FieldAligned => "Field-aligned: the whole surface is covered, closed, with loops that turn with the boxes, cylinders, spheres, splines and the curves where they meet. Corners next to a crease or rim are put onto it; the loops themselves do not always run along it.",
         QuadMethod::Patches => "Patches: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. Exact grids, but holes can stay, and shapes with repeats or mirrors have no grid of their own.",
     });
     crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
