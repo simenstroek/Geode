@@ -248,6 +248,9 @@ pub struct LoadedMesh {
 
 #[derive(Default)]
 pub struct MeshCache {
+    /// The faces behind the triangles of a Quad Mesh node that knows them (Shape patches), and those of the last preview.
+    faces: BTreeMap<NodeId, std::sync::Arc<[Vec<u32>]>>,
+    pub preview_faces: Option<std::sync::Arc<[Vec<u32>]>>,
     /// The terrain chunk a run is making, (column, row).
     chunk: Option<(u32, u32)>,
     /// Where that chunk is: (x0, y0, size) in the field's units, for planar UVs.
@@ -876,6 +879,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         self.begin_grids();
         let value = self.value(graph, &lowered, at, &mut memo, &mut fields)?;
         self.end_grids();
+        self.cache.preview_faces = self.cache.faces.get(&at).filter(|_| matches!(graph.nodes[&at].kind, NodeKind::QuadMesh(_))).cloned();
         match value {
             Value::Mesh(m) => Ok(m),
             _ => Err("no Remesh node found upstream of the Mesh output".into()),
@@ -956,7 +960,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
                     let quads = o.quads && !o.glb && !o.ply;
                     if quads {
-                        let poly = crate::polymesh::PolyMesh::from_triangles(&mesh);
+                        // Straight from a node that knows its faces, those are written; else triangles are paired up.
+                        let poly = match self.cache.faces.get(&src).filter(|_| matches!(graph.nodes[&src].kind, NodeKind::QuadMesh(_))) {
+                            Some(faces) => crate::polymesh::PolyMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), faces: faces.to_vec() },
+                            None => crate::polymesh::PolyMesh::from_triangles(&mesh),
+                        };
                         (self.log)(&format!("{} quads and {} triangles", poly.quad_count(), poly.faces.len() - poly.quad_count()));
                         poly.write_obj(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     } else {
@@ -1050,6 +1058,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let found = crate::sdf_node::resolve(&p.file);
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
+                self.cache.faces.remove(&id);
                 let mut mesh = {
                     let progress = self.progress.clone();
                     let tick = move |v| progress.store(v, std::sync::atomic::Ordering::Relaxed);
@@ -1057,6 +1066,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     match p.method {
                         crate::sdf_quads::QuadMethod::FieldAligned => crate::quadfield::mesh_file(&file, edge, &p.layer, p.pure, true, p.patch_directions, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
+                        crate::sdf_quads::QuadMethod::ShapePatches => {
+                            let (mesh, faces) = crate::quadfield::shape_patches_file(&file, edge, &p.layer, self.log, &tick)?;
+                            self.cache.faces.insert(id, faces.into());
+                            mesh
+                        }
                     }
                 };
                 mesh.recompute_normals();
@@ -1467,6 +1481,33 @@ pub(crate) mod mask_tests {
 #[cfg(test)]
 mod wire_range_tests {
     use super::*;
+
+    #[test]
+    fn shape_patches_write_their_own_faces_closed() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("noiser-shape-patches");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::default();
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, method: crate::sdf_quads::QuadMethod::ShapePatches, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "box".into(), quads: true, ..Default::default() }), [0.0; 2]);
+        g.connect(quads, out, 0);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        let text = std::fs::read_to_string(&written[0]).unwrap();
+        let faces: Vec<Vec<&str>> = text.lines().filter_map(|l| l.strip_prefix("f ")).map(|l| l.split_whitespace().collect()).collect();
+        // Every edge once each way, no point twice in a face, and mostly quads.
+        let mut walked = std::collections::HashMap::new();
+        for f in &faces {
+            for k in 0..f.len() {
+                assert!(!f[k + 1..].contains(&f[k]));
+                *walked.entry((f[k], f[(k + 1) % f.len()])).or_insert(0) += 1;
+            }
+        }
+        assert!(walked.iter().all(|(&(a, b), &n)| n == 1 && walked.contains_key(&(b, a))));
+        assert!(faces.iter().filter(|f| f.len() == 4).count() * 10 > faces.len() * 9);
+    }
 
     /// `NOISER_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
     /// background workers do with a graph that has a Quad Mesh node (the wire labels, the preview), and how long they take.

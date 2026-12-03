@@ -13,8 +13,9 @@ use std::collections::{HashMap, HashSet};
 
 mod crease;
 mod guide;
-#[cfg(test)]
 mod fill;
+mod patches;
+pub use patches::shape_patches_file;
 use guide::Guides;
 
 type V3 = [f64; 3];

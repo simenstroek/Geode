@@ -68,6 +68,11 @@ impl GpuMesh {
         GpuMesh { key, vertices, indices, lines: Default::default() }
     }
 
+    /// The wireframe of these faces instead of one found from the triangles.
+    pub fn set_faces(&self, faces: &[Vec<u32>]) {
+        let _ = self.lines.set(edge_pairs(faces));
+    }
+
     /// Pairs of vertex indices, each edge once. `quads`: of the faces the triangles pair back into (as OutMesh writes
     /// quads), so a quad's diagonal is not drawn.
     fn lines(&self, quads: bool) -> &[u32] {
@@ -79,12 +84,16 @@ impl GpuMesh {
             } else {
                 self.indices.chunks_exact(3).map(<[u32]>::to_vec).collect()
             };
-            let mut edges: Vec<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
-            edges.sort_unstable();
-            edges.dedup();
-            edges.into_iter().flat_map(|(a, b)| [a, b]).collect()
+            edge_pairs(&faces)
         })
     }
+}
+
+fn edge_pairs(faces: &[Vec<u32>]) -> Vec<u32> {
+    let mut edges: Vec<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges.into_iter().flat_map(|(a, b)| [a, b]).collect()
 }
 
 struct Targets {

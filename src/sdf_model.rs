@@ -143,7 +143,6 @@ impl Mode {
 
 /// `accumulate`, with the tree path of the node the result follows most: the one a blend of colours would show. It is
 /// whichever side of each join the joined distance is more sensitive to, so it holds for every mode.
-#[cfg(test)]
 fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
     let mut total: Option<(f64, Vec<usize>)> = None;
     for (index, item) in items.iter().enumerate() {
@@ -864,7 +863,6 @@ impl LayerField {
     }
 
     /// The tree path of the node that shapes the surface at `p`, in the assembly's frame.
-    #[cfg(test)]
     pub fn owner(&self, p: V3) -> Option<Vec<usize>> {
         accumulate_owner(&self.items, p).map(|(_, path)| path)
     }

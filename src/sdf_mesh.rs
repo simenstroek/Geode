@@ -30,8 +30,13 @@ pub fn mesh_from_file(file: &SdfFile, resolution: usize) -> Result<Mesh, String>
 /// The same mesh with its normals, ready to be written as OBJ or PLY.
 pub fn raw_mesh_from_file(file: &SdfFile, resolution: usize) -> Result<RawMesh, String> {
     let fields: Vec<_> = layer_fields(file).into_iter().filter(|field| !field.hidden).collect();
+    raw_mesh_from_fields(&fields, resolution)
+}
+
+/// The same of these layers, hidden or not.
+pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution: usize) -> Result<RawMesh, String> {
     let mut bounds: Option<([f64; 3], [f64; 3])> = None;
-    for field in &fields {
+    for field in fields {
         if let Some((lo, hi)) = field.world_bounds() {
             let (min, max) = bounds.get_or_insert((lo, hi));
             for axis in 0..3 {

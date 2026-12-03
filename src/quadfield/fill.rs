@@ -1,4 +1,4 @@
-//! Spike: fills a patch layout with quads. Neighbouring patches share their border points, so the result is conforming.
+//! Fills a patch layout with quads. Neighbouring patches share their border points, so the result is conforming.
 //! Four sides become one grid; three, five and six sides are split from the middle into one grid per corner. Unequal
 //! opposite sides get rows where three segments become one; whatever is left is one grid with corners moved along the
 //! border; more than six sides are cut in two first. So every disk with an even number of border segments is filled.
@@ -79,6 +79,9 @@ fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
     };
     let steps = 4000 * m.len();
     for step in 0..steps {
+        if step % 4096 == 0 && crate::sdf_quads::stop() {
+            break;
+        }
         let through = step as f64 / steps as f64;
         let (heat, w) = (4.0 * (0.005f64).powf(through), 4.0 + 40.0 * through);
         let a = (random() % m.len() as u64) as usize;
@@ -230,6 +233,9 @@ impl Quads<'_> {
         let mut stirred = vec![true; n];
         let mut facing: Vec<V3> = vec![[0.0; 3]; faces.len()];
         for round in 0..rounds * (1 + fix as usize) {
+            if crate::sdf_quads::stop() {
+                break;
+            }
             let free = round < rounds;
             if round == rounds {
                 stirred.fill(true);
@@ -540,7 +546,7 @@ impl Quads<'_> {
 
 /// Quads for every patch; `arcs` are polylines of indices into `v`, `target` the wanted
 /// segment length. Also returns which patches were filled.
-pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, entering: &dyn Fn(usize)) -> (Quads<'a>, Vec<bool>) {
+pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, entering: &dyn Fn(usize), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / (2.0 * target)).collect();
     let m = solve(&wanted, patches, tris);
@@ -559,6 +565,9 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     }).collect();
     let mut ways = [0; 3];
     let filled = patches.iter().enumerate().map(|(p, patch)| {
+        if crate::sdf_quads::stop() {
+            return false;
+        }
         entering(p);
         let sides: Vec<Vec<u32>> = patch.iter().map(|side| {
             let mut ids: Vec<u32> = Vec::new();
@@ -577,7 +586,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         way.is_some()
     }).collect();
     entering(usize::MAX);
-    eprintln!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}", ways[0], ways[1], ways[2]);
+    note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}", ways[0], ways[1], ways[2]));
     out.arcs = points;
     out.lines = lines;
     (out, filled)
@@ -717,7 +726,7 @@ mod tests {
             let arcs: Vec<Vec<u32>> = (0..corners as u32).map(|k| vec![k, (k + 1) % corners as u32]).collect();
             let patch: Patch = (0..corners).map(|k| vec![(k, false)]).collect();
             let same = |p| p;
-            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, &|_| {});
+            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, &|_| {}, &|_| {});
             assert_eq!(filled, [true], "{corners}");
             let mut sides: HashMap<(u32, u32), i32> = HashMap::new();
             for q in &out.quads {

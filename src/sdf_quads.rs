@@ -2130,6 +2130,8 @@ pub enum QuadMethod {
     FieldAligned,
     /// A grid of quads on every shape, the gaps between closed (this module).
     Patches,
+    /// The surface cut into patches by the shapes' faces, each filled with quads (`crate::quadfield`): closed.
+    ShapePatches,
 }
 
 /// The Quad Mesh node of the Mesh graph: an SDF file as quads that follow its shapes.
@@ -2161,6 +2163,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     ui.weak("An SDF Composer file as quads that follow its shapes. No field goes in: the file is read here.");
     ui.weak(match p.method {
         QuadMethod::FieldAligned => "Field-aligned: the whole surface is covered, closed, with loops that turn with the boxes, cylinders, spheres, splines and the curves where they meet. Corners next to a crease or rim are put onto it; the loops themselves do not always run along it.",
+        QuadMethod::ShapePatches => "Shape patches: the surface is cut where one shape or face ends and the next begins, and every piece is filled with a grid, so loops follow the shapes' own edges. Closed, quads with a few triangles where they keep a grid straight. Takes up to a minute; fails with a message on a shape it cannot close.",
         QuadMethod::Patches => "Patches: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. Exact grids, but holes can stay, and shapes with repeats or mirrors have no grid of their own.",
     });
     crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
@@ -2193,10 +2196,15 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     let d = QuadMeshParams::default();
     crate::setting(ui, "method", &mut p.method, d.method, |ui, v| {
         egui::ComboBox::from_label("method")
-            .selected_text(if *v == QuadMethod::Patches { "Patches" } else { "Field-aligned" })
+            .selected_text(match v {
+                QuadMethod::FieldAligned => "Field-aligned",
+                QuadMethod::Patches => "Patches",
+                QuadMethod::ShapePatches => "Shape patches",
+            })
             .show_ui(ui, |ui| {
                 ui.selectable_value(v, QuadMethod::FieldAligned, "Field-aligned");
                 ui.selectable_value(v, QuadMethod::Patches, "Patches");
+                ui.selectable_value(v, QuadMethod::ShapePatches, "Shape patches");
             });
     });
     ui.add_enabled_ui(p.method == QuadMethod::FieldAligned, |ui| {

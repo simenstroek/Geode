@@ -926,7 +926,11 @@ impl MeshWorkspace {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // `Some` keeps a terrain whole instead of cutting it into chunks; the largest count is no limit.
                 let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&graph, step)?;
-                *slot.lock().unwrap() = Some(Preview::from_raw(&mesh, "preview"));
+                let shown = Preview::from_raw(&mesh, "preview");
+                if let Some(faces) = &cache.preview_faces {
+                    shown.gpu.set_faces(faces);
+                }
+                *slot.lock().unwrap() = Some(shown);
                 Ok(vec![std::env::temp_dir().join("noiser-mesh-preview.obj")])
             }));
             let _ = tx.send(result.unwrap_or_else(|_| Err("the preview crashed".into())));
