@@ -274,6 +274,13 @@ fn field_spike_a_file() {
         })
         .count();
     eprintln!("  faces turned in {turned}");
+    // Squashed faces: a corner within 0.2 edge of a side it is not on, or less than 0.2 edge squared of area.
+    let squashed = poly.faces.iter().filter(|f| {
+        let corners: Vec<V3> = f.iter().map(|&v| positions[v as usize]).collect();
+        let (height, area) = shape(&corners);
+        height < 0.2 * edge || area < 0.2 * edge * edge
+    });
+    eprintln!("  collapsed {}", squashed.count());
     let (angle, coverage, curves) = alignment(&Guides::new(&file, ""), &union, &positions, &poly.faces, edge);
     eprintln!("  guided {guided}: alignment {angle:.2} degrees (random 22.5) over {coverage:.0}% of edges; on intersection curves {curves:.2}");
     eprintln!(

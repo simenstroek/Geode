@@ -961,11 +961,9 @@ fn subdivide(mesh: &mut Polygons) {
     mesh.faces = faces;
 }
 
-/// Evens the corners (each toward the mean of its neighbours, twice) and puts them on the surface.
-fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) {
-    // A corner next to a crease goes onto it, and is then evened along it only.
-    let mut lines: Vec<Option<crease::Line>> = mesh
-        .positions
+/// The corners that lie next to a crease.
+fn creases(mesh: &Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) -> Vec<Option<crease::Line>> {
+    mesh.positions
         .par_iter()
         .map(|&p| {
             if stop() {
@@ -975,39 +973,76 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
             let d = sub(p, x);
             (len(sub(d, mul(along, dot(along, d)))) < SNAP_REACH * scale).then_some((x, along))
         })
-        .collect();
-    let before = mesh.positions.clone();
-    for (p, line) in mesh.positions.iter_mut().zip(&lines) {
-        if let &Some((x, along)) = line {
-            *p = project_safe(distance, add(x, mul(along, dot(along, sub(*p, x)))), scale * 1e-3);
+        .collect()
+}
+
+/// Wherever the creases left a face squashed, turned or no longer one quad for the Mesh output, compared with `plain` (the
+/// same mesh finished without them), the corner that strayed furthest goes back there, until no face is the worse.
+fn keep_shapes(mesh: &mut Polygons, plain: &[V3], distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64) {
+    let step = scale * 1e-3;
+    let quad = |p: &[V3], f: &[u32]| f.len() != 4 || crate::polymesh::quad_quality(std::array::from_fn(|k| p[f[k] as usize].map(|v| v as f32))) > 0.0;
+    let measure = |p: &[V3], f: &[u32]| shape(&f.iter().map(|&v| p[v as usize]).collect::<Vec<_>>());
+    // Under the limit: much less than it was, or newly under what counts as collapsed.
+    let lost = |now: f64, was: f64, low: f64, collapsed: f64| now < (KEEP_SHAPE * was).min(low) || now < collapsed && was >= collapsed;
+    let plainly = Polygons { positions: plain.to_vec(), faces: Vec::new() };
+    let worse = |mesh: &Polygons, f: &[u32]| {
+        if f.iter().all(|&v| mesh.positions[v as usize] == plain[v as usize]) {
+            return false;
         }
-    }
-    // Not where it bends a quad so far that the Mesh output would write it as two triangles.
-    let pairs = |p: &[V3], f: &[u32]| crate::polymesh::quad_quality(std::array::from_fn(|k| p[f[k] as usize].map(|v| v as f32))) > 0.0;
-    for f in mesh.faces.iter().filter(|f| f.len() == 4) {
-        if !pairs(&mesh.positions, f) && pairs(&before, f) {
-            for &v in f {
-                mesh.positions[v as usize] = before[v as usize];
-                lines[v as usize] = None;
+        let ((height, area), (was_height, was_area)) = (measure(&mesh.positions, f), measure(plain, f));
+        lost(height, was_height, LOW * scale, COLLAPSED * scale)
+            || lost(area, was_area, SMALL * scale * scale, COLLAPSED * scale * scale)
+            || !quad(&mesh.positions, f) && quad(plain, f)
+            // A bent quad is written as two triangles, so the halves count too.
+            || f.len() == 4 && [[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]].iter().any(|h| {
+                let half = h.map(|k| f[k]);
+                lost(measure(&mesh.positions, &half).1, measure(plain, &half).1, 0.0, COLLAPSED * scale * scale)
+            })
+            || is_turned(mesh, f, distance, step) && !is_turned(&plainly, f, distance, step)
+    };
+    // Every pass that goes on has put a corner back, and with all of them back nothing is worse.
+    while !stop() {
+        let bad: Vec<usize> = (0..mesh.faces.len()).into_par_iter().filter(|&i| worse(mesh, &mesh.faces[i])).collect();
+        let mut changed = false;
+        for i in bad {
+            while worse(mesh, &mesh.faces[i]) {
+                let strayed = |v: u32| len(sub(mesh.positions[v as usize], plain[v as usize]));
+                let Some(v) = mesh.faces[i].iter().copied().filter(|&v| strayed(v) > 0.0).max_by(|&a, &b| strayed(a).total_cmp(&strayed(b))) else { break };
+                mesh.positions[v as usize] = plain[v as usize];
+                changed = true;
             }
         }
+        if !changed {
+            return;
+        }
     }
-    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
+}
+
+/// Moves the corners with a line onto it, then evens all of them twice (each toward the mean of its neighbours, those
+/// with a line only along it) and puts them on the surface.
+fn relax(mesh: &Polygons, distance: &(dyn Fn(V3) -> Option<f64> + Sync), scale: f64, lines: &[Option<crease::Line>]) -> Vec<V3> {
+    let step = scale * 1e-3;
+    let mut positions = mesh.positions.clone();
+    for (p, line) in positions.iter_mut().zip(lines) {
+        if let &Some((x, along)) = line {
+            *p = project_safe(distance, add(x, mul(along, dot(along, sub(*p, x)))), step);
+        }
+    }
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); positions.len()];
     for f in &mesh.faces {
         for k in 0..f.len() {
             link(&mut adj, f[k], f[(k + 1) % f.len()]);
         }
     }
-    let step = scale * 1e-3;
     for _ in 0..2 {
         if stop() {
-            return;
+            break;
         }
-        mesh.positions = (0..mesh.positions.len())
+        positions = (0..positions.len())
             .into_par_iter()
             .map(|i| {
-                let here = mesh.positions[i];
-                let mean = mul(adj[i].iter().fold([0.0; 3], |s, &j| add(s, mesh.positions[j as usize])), 1.0 / adj[i].len().max(1) as f64);
+                let here = positions[i];
+                let mean = mul(adj[i].iter().fold([0.0; 3], |s, &j| add(s, positions[j as usize])), 1.0 / adj[i].len().max(1) as f64);
                 if let Some((_, along)) = lines[i] {
                     let on = project_safe(distance, add(here, mul(along, dot(along, sub(mean, here)))), step);
                     return if len(sub(on, here)) < 0.5 * scale { on } else { here };
@@ -1018,6 +1053,23 @@ fn smooth_on_surface(mesh: &mut Polygons, distance: &(dyn Fn(V3) -> Option<f64> 
             })
             .collect();
     }
+    positions
+}
+
+/// A face's smallest height (a corner to a side it is not on) and its area.
+fn shape(corners: &[V3]) -> (f64, f64) {
+    let n = corners.len();
+    let mut height = f64::INFINITY;
+    for k in 0..n {
+        let (a, ab) = (corners[k], sub(corners[(k + 1) % n], corners[k]));
+        for j in 2..n {
+            let ap = sub(corners[(k + j) % n], a);
+            let t = (dot(ap, ab) / dot(ab, ab).max(1e-300)).clamp(0.0, 1.0);
+            height = height.min(len(sub(ap, mul(ab, t))));
+        }
+    }
+    let twice = (0..n).fold([0.0; 3], |s, k| add(s, cross(sub(corners[k], corners[0]), sub(corners[(k + 1) % n], corners[0]))));
+    (height, 0.5 * len(twice))
 }
 
 /// Faces facing into the shape (a viewer paints them red): their corners move to the middle of their neighbours, on the
@@ -1077,6 +1129,13 @@ fn is_turned(mesh: &Polygons, f: &[u32], distance: &(dyn Fn(V3) -> Option<f64> +
 /// Creases are looked for within this many edges of an output corner, and corners this close to one are put on it.
 const CREASE_RADIUS: f64 = 0.6;
 const SNAP_REACH: f64 = 0.35;
+/// A crease may not leave a face under this share of its height or area without it, once that is under `LOW` edges or
+/// `SMALL` edges squared.
+const KEEP_SHAPE: f64 = 0.75;
+const LOW: f64 = 0.4;
+const SMALL: f64 = 0.4;
+/// A face under this height (in edges) or area (edges squared) counts as collapsed.
+const COLLAPSED: f64 = 0.2;
 /// Rounds of easing folded faces.
 const UNTANGLE_ROUNDS: usize = 3;
 /// Samples per side of a block that may be skipped, and how many half diagonals away from the surface its middle must be.
@@ -1183,11 +1242,22 @@ pub fn mesh_distance(distance: &(dyn Fn(V3) -> Option<f64> + Sync), bounds: (V3,
     let mut mesh = extract(&hierarchy.levels[0], scale, pure);
     cancelled()?;
     progress(900);
-    smooth_on_surface(&mut mesh, distance, edge);
+    // Finished twice, without and with the creases: the second may not squash what the first leaves whole.
+    let lines = creases(&mesh, distance, edge);
+    let finish = |mesh: &mut Polygons, lines: &[Option<crease::Line>]| {
+        mesh.positions = relax(mesh, distance, edge, lines);
+        orient_consistently(&mesh.positions, &mut mesh.faces, &|p| gradient(&|p| distance(p), p, edge * 1e-3));
+        untangle(mesh, distance, edge)
+    };
+    let mut plain = Polygons { positions: mesh.positions.clone(), faces: mesh.faces.clone() };
+    finish(&mut plain, &vec![None; lines.len()]);
+    cancelled()?;
+    progress(940);
+    let eased = finish(&mut mesh, &lines);
+    mesh.faces.clone_from(&plain.faces);
+    keep_shapes(&mut mesh, &plain.positions, distance, edge);
     cancelled()?;
     progress(980);
-    orient_consistently(&mesh.positions, &mut mesh.faces, &|p| gradient(&|p| distance(p), p, edge * 1e-3));
-    let eased = untangle(&mut mesh, distance, edge);
     log(&format!("  {eased} folded faces found"));
     log(&format!("  extraction: {} faces, {:.1} s", mesh.faces.len(), t0.elapsed().as_secs_f32()));
     Ok(mesh)
