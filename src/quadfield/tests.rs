@@ -652,9 +652,13 @@ type Label = (usize, usize, u8, u32);
 /// sides, side middles or where a neighbour's border already ends. `quad` is the quad size, `chunk` the side wanted.
 fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, mut patch: Vec<u32>, size: f64, quad: f64, chunk: f64, distance: &(dyn Fn(V3) -> Option<f64> + Sync), on_surface: &dyn Fn(V3) -> V3) -> (Vec<V3>, Vec<[u32; 3]>, Vec<Label>, Vec<u32>) {
     let mut next = patch.iter().copied().max().map_or(0, |m| m + 1);
+    // The neighbours of the triangles as the last round left them: finding them is most of a round's time.
+    let mut kept: Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> = None;
     for round in 0..8 {
-        let edges = edges_of(&triangles);
-        let layout = Layout::new(&v, &triangles, &edges, size);
+        let layout = match kept.take() {
+            Some((beside, around)) => Layout { v: &v, triangles: &triangles, beside, around, size },
+            None => Layout::new(&v, &triangles, &edges_of(&triangles), size),
+        };
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         // (patch, a point of the cutting plane, its normal)
@@ -803,6 +807,7 @@ fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, 
             }
         }
         eprintln!("  chunk round {round}: {done} of {} cuts taken", cuts.len());
+        kept = Some((layout.beside, layout.around));
         if done == 0 {
             break;
         }

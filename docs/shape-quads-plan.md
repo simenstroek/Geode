@@ -225,6 +225,53 @@ Bearing 0.278 -> 0.284 (not checked). Irregular points rise where triangles end 
 240). Face counts differ from M2 by up to about half, so the angle and straightness comparisons are not like for like.
 A repeat run of box gives the same SCORE line.
 
+Second round (face count, triangles beside 3-, 5- and 6-sided patches, time). Defaults unchanged (TRIS 0.25, FIX off).
+
+**Round 2 rejected (manager):** loops bend more on 9 of 10 files, triangles triple, and a long column of triangles runs
+down Rocket. DRIFT and the uneven split are taken out again (the filler is that of commit 3d5bd40); only the chunking
+speed-up stays. "Kept" and the tables below describe the rejected state.
+
+- Correction to the round above: most of its straightness gain on Rocket was the finer mesh, not the triangles. All
+  quads at 7643 faces (QUADS 108.5) bends 8.30 %; M3 at 7593 faces 8.04 %. Triangles did lower bad and flipped there.
+- "Rounding alone" (every arc at its own length): Rocket about 5950 faces, HexNut 15300, box 24880, Vase02 14560. So
+  M2 and M3 were far from the size asked for in both directions (M2 coarser on box, M3 +28 % on Rocket, +39 % on Vase02).
+- Tried, Rocket faces / bent % / bad %: M3 7593 / 8.04 / 8.09. Penalty only for lengthening: 5671 / 9.74 / 8.23
+  (HexNut shrank to 10748 faces). Any difference of up to 2 segments always taken as triangles: 5988 / 9.87 / 7.70,
+  4.9-6.1 % triangles, HexNut bent 2.34-2.99; not kept. Triangle cost 1 instead of 0.3, TRIS 0.5: no better.
+- Kept: with triangles on, an arc pays 3 per squared half count off its rounded length (DRIFT); a 3-, 5- or 6-sided
+  patch that no split from the middle fits is split anyway and each of its grids takes its mismatch as triangles, up to
+  a shortfall of 8 segments (SHORTFALL) or TRIS of its shortest side. Rocket 6699 faces / 8.25 / 6.59, 3.25 %
+  triangles; at matched size (QUADS 106.5, 7883 faces) 7.28 / 5.55. Vase02 at matched size (QUADS 110, 19509 faces)
+  8.67 / 10.28 against M3's 20178 / 8.13 / 9.46: slightly worse there.
+- Time: chunking keeps the triangle neighbours from one round to the next (same SCORE lines): Bearing 57 -> 52 s,
+  Vase02 57 -> 51 s. Smoothing is only about 11 s of Bearing's time; chunk rounds 4-7 take 12 s for 28 cuts.
+- Not done: the Arch flips from triangle rows (4 -> 3 by the above, not looked into).
+
+DRIFT alone, without the uneven split (faces / bent % / bad %): Rocket 6828 / 8.39 / 7.02, HexNut 15196 / 1.76 /
+1.26, Vase02 16307 / 9.53 / 11.09 (flipped 472, distance max 0.48). With the split: 6699 / 8.25 / 6.59, 14928 / 2.06 /
+0.91, 16628 / 9.36 / 10.60 (338, 0.38). Kept, although HexNut bends 0.3 % more: everything else gains. The split does
+not end the forcing: on Vase02 34 three-, 11 five- and 49 six-sided patches still fit neither way and get moved corners.
+On Rocket a column of triangles runs down one long border of the body (from DRIFT, not the split): TRIS caps the
+difference only as a share of the shorter side. An absolute cap is the next thing to try.
+
+Final table of this state (repeats the earlier run's numbers exactly, times aside):
+| file          | filled  | quads | open | 3+ edges | flipped | corner err | bad % | irregular | dist mean | dist max | time s | bend deg | bent % | tri % |
+| ---           | ---     | ---   | ---  | ---      | ---     | ---        | ---   | ---       | ---       | ---      | ---    | ---      | ---    | ---   |
+| Vase02        | 504/504 | 16628 | 0    | 0        | 338     | 19.13      | 10.60 | 898       | 0.0149    | 0.3810   | 54.5   | 8.32     | 9.36   | 3.03  |
+| StoneLantern  | 514/514 | 19763 | 0    | 0        | 192     | 18.60      | 9.50  | 988       | 0.0135    | 0.8784   | 50.5   | 8.19     | 9.46   | 2.81  |
+| Rocket        | 176/176 | 6699  | 0    | 0        | 79      | 13.23      | 6.59  | 334       | 0.0160    | 1.3308   | 9.2    | 6.90     | 8.25   | 3.25  |
+| Bearing       | 327/327 | 17540 | 0    | 0        | 19      | 11.95      | 4.01  | 564       | 0.0148    | 0.2604   | 55.1   | 4.58     | 4.44   | 2.58  |
+| HexNutComplex | 219/219 | 14928 | 0    | 0        | 19      | 9.89       | 0.91  | 542       | 0.0127    | 0.7144   | 21.6   | 3.53     | 2.06   | 2.75  |
+| Mushroom      | 452/452 | 13985 | 0    | 0        | 15      | 13.48      | 3.47  | 864       | 0.0117    | 0.8487   | 43.5   | 6.34     | 6.86   | 2.83  |
+| Arch          | 189/189 | 14056 | 0    | 0        | 3       | 7.24       | 0.27  | 290       | 0.0077    | 0.2014   | 13.5   | 2.43     | 1.64   | 1.62  |
+| box           | 384/384 | 24880 | 0    | 0        | 0       | 2.21       | 0.12  | 216       | 0.0001    | 0.0577   | 13.9   | 0.93     | 0.39   | 0.84  |
+| boxcyl        | 386/386 | 17164 | 0    | 0        | 1       | 4.84       | 0.21  | 310       | 0.0014    | 0.1335   | 15.6   | 1.78     | 1.15   | 0.78  |
+| blend         | 384/384 | 17147 | 0    | 0        | 1       | 5.24       | 0.25  | 302       | 0.0013    | 0.0966   | 15.4   | 1.74     | 1.09   | 0.78  |
+
+Against M3: faces down on all files but box (up 0.5 %), by up to a third; bent % up on most files, as the meshes
+are coarser; irregular points up by up to 70 % (more places where a line ends); distance max worse on StoneLantern
+(0.54 -> 0.88), Mushroom (0.65 -> 0.85), Arch (0.13 -> 0.20), better on Vase02 (0.52 -> 0.38).
+
 ## Manager rules (read again after any compaction)
 - The session manages; agents do the work. One writing agent at a time (the files overlap). Read-only reviewers may run
   beside it.
