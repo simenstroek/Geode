@@ -226,7 +226,7 @@ position solve; reprojection is onto the SDF instead of a BVH.
   no better. Pictures looked slightly smoother on the far top lip with full pins. The version with pins is only in the
   night's scratchpad (m5/quadfield-with-pins.rs), not in git.
 - M5 (a) kept instead: **output corners next to a crease are put onto it** and evened along it. Vase02 0.02 dominant,
-  before -> after: face-middle sag max 0.46 -> 0.24 edges, mean 0.027 -> 0.017, angle on curves 7.22 -> 6.56.
+  before -> after: face-middle sag max 0.46 -> 0.24 edges, mean 0.027 -> 0.017, angle on curves 7.22 -> 6.56 (6.64 after the follow-up below).
 - M5 (b): folded faces are eased (corners to the middle of their neighbours, 3 rounds). Turned faces, dominant: Vase02
   0.02 2 -> 0, 0.04 3 -> 4, StoneLantern 4 -> 1; pure: Rook 0.15 6 -> 0, StoneLantern 5 -> 2. Triangle clusters are
   **not** cleaned: 13381 extracted faces on Vase02 0.02 leave OutMesh with 678 triangles, of which about 126 are bent
@@ -234,25 +234,31 @@ position solve; reprojection is onto the SDF instead of a BVH.
 - M5 (c): dense-grid blocks far from the surface are not sampled. Byte-identical meshes on every library and example
   file under the quad limit (edge 0.06) and the test set. Vase02: 0.02 3.3 -> 1.9 s, 0.01 14.8 -> 7.1 s.
 
+- M5 follow-up. Snapping alone had cost quads (StoneLantern 0.15 dominant 90.5 -> 89.6%, under the gate; Vase02 irregular
+  up 0.3 to 0.5 points): a corner now stays off its crease where the move would make OutMesh split a quad (90.0%).
+  Easing had made Bearing 0.15 worse (turned 30 -> 63): it is now kept only when fewer faces are turned afterwards.
+- M5 (b), tried and reverted: a triangle, quad, triangle row merged into two quads. Dominant gained at most 0.5 points of
+  quads, with more turned faces (Vase02 0.02 0 -> 3, StoneLantern 1 -> 4); pure got worse (Vase 0.075 turned 0 -> 13).
+
 ## Morning report
 
 **Works.** The Quad Mesh node has `method` (Field-aligned, default; Patches) and "quads only". Vase02 0.02 in the app:
-field-aligned 0 open / non-manifold / inconsistent edges, 95.0% quads, about 2 s, no red; patches 679 / 123 / 418, 89.1%,
-15 s, red bands. All test shapes are closed and manifold in both modes, mean edge 0.96 to 1.01 of asked, at least 89.6%
-quads dominant (StoneLantern 0.15; Vase02 0.04 90.2%). Progress, Stop (under 0.2 s) and limit messages work.
+field-aligned 0 open / non-manifold / inconsistent edges, 95.2% quads, about 2 s, no red; patches 679 / 123 / 418, 89.1%,
+15 s, red bands. All test shapes are closed and manifold in both modes, mean edge 0.96 to 1.01 of asked, at least 90.0%
+quads dominant on the test table (StoneLantern 0.15, exactly on the gate; Bearing 0.15 fails, below). Progress, Stop (under 0.2 s) and limit messages work.
 
 Final numbers, dominant, guided (quads %, irregular %, turned, alignment degrees, on curves, sag max / mean in edges, s):
 
 | shape, edge | quads | irr | turned | align | curves | sag | s |
 |---|---|---|---|---|---|---|---|
-| Vase02 0.02 | 95.1 | 7.6 | 0 | 5.65 | 6.56 | 0.24 / 0.017 | 1.9 |
-| Vase02 0.04 | 90.2 | 14.8 | 4 | 7.91 | 8.72 | 0.25 / 0.037 | 0.5 |
+| Vase02 0.02 | 95.3 | 7.4 | 0 | 5.64 | 6.64 | 0.24 / 0.017 | 2.0 |
+| Vase02 0.04 | 90.5 | 14.5 | 5 | 7.89 | 8.68 | 0.25 / 0.038 | 0.5 |
 | Vase 0.075 | 96.4 | 6.1 | 0 | 3.60 | 2.50 | 0.28 / 0.019 | 0.5 |
 | Rook 0.075 | 96.8 | 5.4 | 0 | 4.06 | 3.58 | 0.29 / 0.023 | 0.4 |
 | Mug 0.075 | 98.0 | 3.5 | 0 | 3.20 | 3.67 | 0.34 / 0.023 | 0.3 |
 | Cube 0.04 | 99.9 | 0.2 | 0 | 0.32 | - | 0.43 / 0.014 | 0.2 |
-| StoneLantern 0.15 | 89.6 | 16.0 | 1 | 8.95 | 8.39 | 0.39 / 0.043 | 0.6 |
-| Bearing 0.04 | 92.6 | 12.3 | 0 | 6.72 | 10.76 | 0.35 / 0.035 | 0.2 |
+| StoneLantern 0.15 | 90.0 | 15.8 | 1 | 8.91 | 8.32 | 0.39 / 0.043 | 0.6 |
+| Bearing 0.04 | 93.0 | 12.0 | 0 | 6.70 | 10.70 | 0.35 / 0.036 | 0.2 |
 
 **Fails or is weak.**
 - **Vase02's top lip is still scalloped at the back, and window rims are still uneven.** Better than before, not solved.
@@ -261,9 +267,11 @@ Final numbers, dominant, guided (quads %, irregular %, turned, alignment degrees
   slightly wavy. A real fix needs a loop that is forced along the rim through extraction, which the position pins did
   not achieve. Symmetry of the lip was judged by eye only.
 - Loop alignment gate: still only partly met (M3).
-- StoneLantern 0.15 dominant is just under the 90% quads gate: 89.6% (90.5% before corners were put onto creases).
 - Triangle clusters at window corners remain.
-- Bearing at 0.15 (edge longer than its features) still fails the quad gate; not re-measured since M3.
+- Bearing at 0.15 (edge longer than its features) still fails: dominant 58.8% quads, 37 turned; pure 38.0%, 68 (before
+  M5: 60.7%, 30 and 36.4%, 73). Closed and manifold.
+- Against before M5, Vase02 keeps slightly more irregular vertices (0.02: 7.3 -> 7.4; 0.04: 14.3 -> 14.5) and 0.04 has
+  5 turned faces against 3.
 - Edges under 0.4% of the shape's longest side are refused in dominant mode (500-sample grid).
 - The block skip assumes the field changes at most twice as fast as a true distance.
 - The panel was exercised by the test harness but not looked at in the app (no node was selected in the screenshots).
