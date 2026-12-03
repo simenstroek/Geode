@@ -1,4 +1,4 @@
-//! Crash recovery. Each running Noiser owns a session folder holding a `lock` file it keeps
+//! Crash recovery. Each running Geode owns a session folder holding a `lock` file it keeps
 //! exclusively locked, plus rolling backups of the graph. A clean exit deletes the folder. A crash
 //! leaves it behind with the lock released by the OS, so the next start can tell crashed sessions
 //! (lock takeable) from other running instances (lock held) and offer the latest backup.
@@ -32,7 +32,7 @@ pub struct Session {
 
 /// Where session folders live.
 pub fn root() -> Option<PathBuf> {
-    eframe::storage_dir("Noiser").map(|d| d.join("sessions"))
+    eframe::storage_dir("Geode").map(|d| d.join("sessions"))
 }
 
 fn unix_now() -> u64 {

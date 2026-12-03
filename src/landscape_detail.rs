@@ -83,7 +83,7 @@ fn f16_to_f32(h: u16) -> f32 {
 }
 
 pub fn read_tensors(bytes: &[u8]) -> Result<Tensors, String> {
-    let bad = || "not a Noiser model file".to_string();
+    let bad = || "not a Geode model file".to_string();
     let len = u32::from_le_bytes(bytes.get(..4).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
     let header: serde_json::Value = serde_json::from_slice(bytes.get(4..4 + len).ok_or_else(bad)?).map_err(|e| e.to_string())?;
     let data = &bytes[4 + len..];
@@ -103,9 +103,9 @@ pub fn read_tensors(bytes: &[u8]) -> Result<Tensors, String> {
     Ok(Tensors { meta: header["meta"].clone(), t })
 }
 
-/// Where the weight files are: the folder in NOISER_DETAIL_WEIGHTS, else `ml` next to the program.
+/// Where the weight files are: the folder in GEODE_DETAIL_WEIGHTS, else `ml` next to the program.
 fn weights_path(name: &str) -> PathBuf {
-    if let Some(dir) = std::env::var_os("NOISER_DETAIL_WEIGHTS") {
+    if let Some(dir) = std::env::var_os("GEODE_DETAIL_WEIGHTS") {
         return PathBuf::from(dir).join(name);
     }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -120,10 +120,10 @@ fn load_weights(name: &str) -> Result<Arc<Tensors>, String> {
         return Ok(t.clone());
     }
     let path = weights_path(name);
-    let bytes = std::fs::read(&path).map_err(|e| format!("Detail needs its model files in the ml folder next to noiser.exe (the release zip has them): {} ({e})", path.display()))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Detail needs its model files in the ml folder next to geode.exe (the release zip has them): {} ({e})", path.display()))?;
     let t = Arc::new(read_tensors(&bytes)?);
     if t.meta["types"].as_array().is_none_or(|a| a.iter().map(|v| v.as_str()).ne(TYPES.iter().map(|s| Some(*s)))) {
-        return Err(format!("{} is for another version of Noiser (its terrain types differ); use the ml folder from this release", path.display()));
+        return Err(format!("{} is for another version of Geode (its terrain types differ); use the ml folder from this release", path.display()));
     }
     cache.lock().map_err(|_| "weights cache unusable")?.insert(name.to_string(), t.clone());
     Ok(t)
@@ -1362,7 +1362,7 @@ mod tests {
         let run = |e: &Erosion| detail(&gpu.device, &gpu.queue, &heights, n, 1.0, e, 7, &Progress::default()).unwrap().heights;
         assert_eq!(run(&stages(off, off)), heights, "both stages off keep the input");
         if load_weights(STAGE2).is_err() {
-            return eprintln!("no detail weights (NOISER_DETAIL_WEIGHTS); skipping the rest");
+            return eprintln!("no detail weights (GEODE_DETAIL_WEIGHTS); skipping the rest");
         }
         // The fine stage alone at amount 0 is the smooth upsample of the 4x block means; at 1 it adds detail.
         let c = n / 4;
@@ -1424,7 +1424,7 @@ mod tests {
     #[test]
     fn network_and_sampler_match_the_python_reference() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let Ok(w) = load_weights(STAGE2) else { return eprintln!("no detail weights (NOISER_DETAIL_WEIGHTS); skipping") };
+        let Ok(w) = load_weights(STAGE2) else { return eprintln!("no detail weights (GEODE_DETAIL_WEIGHTS); skipping") };
         let f = fixture();
         let tile = f.meta["tile"].as_u64().unwrap() as usize;
         let mut net = Net::new(&gpu.device, &gpu.queue, w.clone(), tile).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
     #[test]
     fn adherence_matches_the_python_reference() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let Ok(w) = load_weights(STAGE1) else { return eprintln!("no detail weights (NOISER_DETAIL_WEIGHTS); skipping") };
+        let Ok(w) = load_weights(STAGE1) else { return eprintln!("no detail weights (GEODE_DETAIL_WEIGHTS); skipping") };
         if !w.lam() {
             return eprintln!("stage-1 weights without adherence; skipping");
         }
@@ -1474,7 +1474,7 @@ mod tests {
     #[test]
     fn generator_matches_the_python_reference() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let Ok(w) = load_weights(GENERATOR) else { return eprintln!("no generator weights (NOISER_DETAIL_WEIGHTS); skipping") };
+        let Ok(w) = load_weights(GENERATOR) else { return eprintln!("no generator weights (GEODE_DETAIL_WEIGHTS); skipping") };
         let f = read_tensors(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gen_fixture.nmlw")).unwrap()).unwrap();
         let (h, x0, g, cell) = (f.get("h").unwrap(), f.get("x0").unwrap(), f.meta_f32("guidance").unwrap(), f.meta_f32("gen_cell").unwrap());
         // One network call: a 1-channel input (no features).
@@ -1502,7 +1502,7 @@ mod tests {
     #[test]
     fn sharpen_matches_the_python_reference() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let Ok(w) = load_weights(SHARPEN) else { return eprintln!("no sharpen weights (NOISER_DETAIL_WEIGHTS); skipping") };
+        let Ok(w) = load_weights(SHARPEN) else { return eprintln!("no sharpen weights (GEODE_DETAIL_WEIGHTS); skipping") };
         let f = read_tensors(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sharpen_fixture.nmlw")).unwrap()).unwrap();
         let soft = f.get("soft").unwrap();
         let out = enhance(&gpu.device, &gpu.queue, w, soft, 128, 128, 0, 1.0, 3, f.meta_f32("guidance").unwrap(), 0.0, 0, Some(f.get("x0").unwrap()), 64, 16, &|_| ()).unwrap();

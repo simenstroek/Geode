@@ -1,6 +1,6 @@
-//! `noiser --headless graph.noisegraph --batch-out DIR (--batch-file F ... | --batch-dir SRC) [options]`:
+//! `geode --headless graph.noisegraph --batch-out DIR (--batch-file F ... | --batch-dir SRC) [options]`:
 //! displaces meshes with a graph without opening a window, for scripts and render farms.
-//! Progress goes to the console (when started from one) and to `noiser-batch.log` in the output folder.
+//! Progress goes to the console (when started from one) and to `geode-batch.log` in the output folder.
 
 use crate::graph::Graph;
 use eframe::wgpu;
@@ -9,10 +9,10 @@ use crate::meshmask::{MaskKind, MaskSettings, MaskTerm};
 use std::io::Write;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: noiser --headless --landscape-export P.landscape OUT.png [--erode]   (writes a landscape project's heightmap and its .json)
-   or: noiser --headless --mesh-graph FILE.meshgraph [--seed N] noiser --headless --mesh-graph FILE.meshgraph [--seed N] [--timings] [--batch-dir SRC | --batch-file F ...]   (runs a mesh graph, once per mesh file for a batch: Load Mesh paths of {batch} and output names with {name})
-   or: noiser --headless GRAPH.noisegraph --batch-out DIR (--batch-file F.obj ... | --batch-dir SRC)
-  [--export-noiser OUT.noiser] [--export-shader OUT.hlsl|glsl|wgsl] [--manifest meshes.json] [--param name=value ...] [--set 3.scale=8 ...] [--amount 0.25] [--amount-var 0.2] [--tile 1.0] [--size 1.0] [--seed 0] [--seed-mode same|increment|random]
+pub const USAGE: &str = "usage: geode --headless --landscape-export P.landscape OUT.png [--erode]   (writes a landscape project's heightmap and its .json)
+   or: geode --headless --mesh-graph FILE.meshgraph [--seed N] geode --headless --mesh-graph FILE.meshgraph [--seed N] [--timings] [--batch-dir SRC | --batch-file F ...]   (runs a mesh graph, once per mesh file for a batch: Load Mesh paths of {batch} and output names with {name})
+   or: geode --headless GRAPH.noisegraph --batch-out DIR (--batch-file F.obj ... | --batch-dir SRC)
+  [--export-geode OUT.geode] [--export-shader OUT.hlsl|glsl|wgsl] [--manifest meshes.json] [--param name=value ...] [--set 3.scale=8 ...] [--amount 0.25] [--amount-var 0.2] [--tile 1.0] [--size 1.0] [--seed 0] [--seed-mode same|increment|random]
   [--res 256] [--grid-res 128] [--format obj|ply] [--cull 0.01] [--mask KIND ...]
   [--combine union|intersect|smooth-union|smooth-intersect] [--combine-smooth 0.1] [--object-units] [--report] [--remesh TRIANGLES] [--uv] [--uv-res 2048] [--uv-cost 4] [--uv-smooth 10] [--uv-merge 3]
   [--bake normal,occlusion,curvature,depth,thickness,position|all] [--bake-size 2048] [--bake-pad 8] [--green-up]";
@@ -65,8 +65,8 @@ struct Options {
     seed: u32,
     mode: SeedMode,
     amount_var: f32,
-    /// `--export-noiser FILE`: write the graph as a .noiser math function instead of displacing meshes.
-    export_noiser: Option<PathBuf>,
+    /// `--export-geode FILE`: write the graph as a .geode math function instead of displacing meshes.
+    export_geode: Option<PathBuf>,
     /// `--export-shader FILE.hlsl|glsl|wgsl`: write the graph as shader code instead of displacing meshes.
     export_shader: Option<PathBuf>,
     /// `--param name=value`: overrides of the graph's exposed parameters.
@@ -93,7 +93,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         seed: 0,
         mode: SeedMode::Same,
         amount_var: 0.0,
-        export_noiser: None,
+        export_geode: None,
         export_shader: None,
         params: Vec::new(),
         sets: Vec::new(),
@@ -127,7 +127,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--tile" => o.tile = float(value("a number")?)?,
             "--size" => o.size = float(value("a number")?)?,
             "--export-shader" => o.export_shader = Some(value("a file")?.into()),
-            "--export-noiser" => o.export_noiser = Some(value("a file")?.into()),
+            "--export-geode" => o.export_geode = Some(value("a file")?.into()),
             "--param" => {
                 let spec = value("name=value")?;
                 let (name, v) = spec.split_once('=').ok_or(format!("--param {spec}: expected name=value"))?;
@@ -200,7 +200,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if o.graph.as_os_str().is_empty() {
         return Err("no graph file given".into());
     }
-    if o.export_noiser.is_some() || o.export_shader.is_some() {
+    if o.export_geode.is_some() || o.export_shader.is_some() {
         return Ok(o);
     }
     if o.out.as_os_str().is_empty() {
@@ -284,7 +284,7 @@ pub fn try_run() -> Option<i32> {
     Some(code)
 }
 
-/// `noiser --headless --mesh-graph FILE.meshgraph [--seed N]`: runs a mesh graph (see meshgraph.rs).
+/// `geode --headless --mesh-graph FILE.meshgraph [--seed N]`: runs a mesh graph (see meshgraph.rs).
 fn run_mesh_graph(args: &[String], log: &mut Log) -> Result<usize, String> {
     let at = args.iter().position(|a| a == "--mesh-graph").unwrap();
     let file = PathBuf::from(args.get(at + 1).ok_or("--mesh-graph needs a file")?);
@@ -374,18 +374,18 @@ fn run(args: &[String], log: &mut Log) -> Result<usize, String> {
         log.line(&format!("wrote {}", path.display()));
         return Ok(0);
     }
-    if let Some(path) = &o.export_noiser {
+    if let Some(path) = &o.export_geode {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no GPU adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("no GPU device: {e}"))?;
         let ev = crate::export::Evaluator::new(&device, &queue, &graph, o.seed)?;
-        let text = crate::noiser_file::file(&graph, o.seed, |pts| ev.eval_points(pts))?;
+        let text = crate::geode_file::file(&graph, o.seed, |pts| ev.eval_points(pts))?;
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         log.line(&format!("wrote {}", path.display()));
         return Ok(0);
     }
     std::fs::create_dir_all(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
-    log.file = std::fs::OpenOptions::new().create(true).append(true).open(o.out.join("noiser-batch.log")).ok();
+    log.file = std::fs::OpenOptions::new().create(true).append(true).open(o.out.join("geode-batch.log")).ok();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no GPU adapter: {e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("no GPU device: {e}"))?;
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_manifest_gives_each_mesh_its_own_settings() {
-        let dir = std::env::temp_dir().join("noiser-manifest-test");
+        let dir = std::env::temp_dir().join("geode-manifest-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.json");
         std::fs::write(&path, r#"{"meshes": [{"file": "a.obj", "amount": 0.4, "seed": 9, "mask": ["thickness"], "params": {"size": 6}}, {"file": "sub/b.obj"}]}"#).unwrap();

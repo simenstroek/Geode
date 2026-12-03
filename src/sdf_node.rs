@@ -445,7 +445,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reload_changes_the_stamp_so_cached_views_draw_again() {
-        let path = temp_sphere("noiser_stamp_ball.sdf");
+        let path = temp_sphere("geode_stamp_ball.sdf");
         let before = stamp([path.as_str()]);
         assert_eq!(stamp([path.as_str()]), before, "an unchanged file keeps its stamp");
         reload(&path);
@@ -464,17 +464,17 @@ pub(crate) mod tests {
 
     #[test]
     fn the_file_cache_reads_a_file_and_reports_a_missing_one() {
-        let path = temp_sphere("noiser_sdf_node_cache.sdf");
+        let path = temp_sphere("geode_sdf_node_cache.sdf");
         let loaded = load(&path);
         let data = loaded.as_ref().as_ref().unwrap();
         assert_eq!(data.scene.shape_count, 1);
-        let missing = load(&std::env::temp_dir().join("noiser_no_such_file.sdf").to_string_lossy());
+        let missing = load(&std::env::temp_dir().join("geode_no_such_file.sdf").to_string_lossy());
         assert!(missing.as_ref().is_err());
     }
 
     #[test]
     fn a_relative_path_is_found_in_the_graph_folder() {
-        let dir = std::env::temp_dir().join("noiser_sdf_relative");
+        let dir = std::env::temp_dir().join("geode_sdf_relative");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ball.sdf"), SPHERE).unwrap();
         set_base(NOISE_GRAPH_BASE, Some(&dir));
@@ -488,7 +488,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_field_bounds_follow_the_fit() {
-        let path = temp_sphere("noiser_sdf_node_bounds.sdf");
+        let path = temp_sphere("geode_sdf_node_bounds.sdf");
         let loose = LoadSdfParams { file: path.clone(), fit: false, ..Default::default() }.field_bounds().unwrap();
         for a in 0..3 {
             assert!((loose.0[a] + 1.0).abs() < 0.05 && (loose.1[a] - 1.0).abs() < 0.05, "a sphere of size 2: {loose:?}");
@@ -501,7 +501,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fitting_puts_the_shape_in_the_tile() {
-        let path = temp_sphere("noiser_sdf_node_fit.sdf");
+        let path = temp_sphere("geode_sdf_node_fit.sdf");
         let loaded = load(&path);
         let data = loaded.as_ref().as_ref().unwrap();
         let params = LoadSdfParams::default().shader_params(Some(data));
@@ -527,7 +527,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_graph_with_a_load_sdf_node_compiles_to_valid_wgsl() {
-        let path = temp_sphere("noiser_sdf_node_wgsl.sdf");
+        let path = temp_sphere("geode_sdf_node_wgsl.sdf");
         let g = graph_with_sphere(&path, LoadSdfParams::default());
         let compiled = crate::codegen::compile(&g).unwrap();
         assert!(compiled.wgsl.contains("sdf1_map(") && compiled.wgsl.contains("var<private> sdf1_shapes"), "{}", &compiled.wgsl[..compiled.wgsl.len().min(400)]);
@@ -549,7 +549,7 @@ pub(crate) mod tests {
 
     #[test]
     fn editing_size_or_offset_does_not_change_the_shader() {
-        let path = temp_sphere("noiser_sdf_node_params.sdf");
+        let path = temp_sphere("geode_sdf_node_params.sdf");
         let a = crate::codegen::compile(&graph_with_sphere(&path, LoadSdfParams::default())).unwrap();
         let b = crate::codegen::compile(&graph_with_sphere(&path, LoadSdfParams { size: 0.5, offset: [0.2, 0.3, 0.4], ..Default::default() })).unwrap();
         assert_eq!(a.wgsl, b.wgsl);
@@ -559,7 +559,7 @@ pub(crate) mod tests {
     /// The box the surface fills is found by sampling: it is inside the loose sphere bounds and about the shape's real size.
     #[test]
     fn the_tight_bounds_hug_the_surface() {
-        let path = temp_sphere("noiser_sdf_node_tight.sdf");
+        let path = temp_sphere("geode_sdf_node_tight.sdf");
         let loaded = load(&path);
         let data = loaded.as_ref().as_ref().unwrap();
         let (tlo, thi) = data.tight.unwrap();
@@ -577,7 +577,7 @@ pub(crate) mod tests {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let path = temp_sphere("noiser_sdf_node_stamp.sdf");
+        let path = temp_sphere("geode_sdf_node_stamp.sdf");
         let g = graph_with_sphere(&path, LoadSdfParams { stamp: true, ..Default::default() });
         // Fitted: a sphere 0.8 across centred in the tile, so its top is at 0.9 over the middle and lower away from it.
         let v = crate::gpu_tests::eval(&gpu, &g, &[[0.5, 0.5, 0.0], [0.5, 0.7, 0.0], [0.05, 0.05, 0.0]]);
@@ -600,7 +600,7 @@ pub(crate) mod tests {
         let end = red[start..].find(r#""repeat_axis":"x"}"#).unwrap() + start + r#""repeat_axis":"x"}"#.len();
         let blue = red[start..end].replace(r#""position":[-1,0,0]"#, r#""position":[1,0,0]"#).replace(r#""color":[1,0,0]"#, r#""color":[0,0,1]"#);
         let both = format!("{},{}{}", &red[..end], blue, &red[end..]);
-        let path = std::env::temp_dir().join("noiser_sdf_colour.sdf");
+        let path = std::env::temp_dir().join("geode_sdf_colour.sdf");
         std::fs::write(&path, both).unwrap();
         let mut g = Graph::default();
         let shape = g.add(NodeKind::LoadSdf(LoadSdfParams { file: path.to_string_lossy().into_owned(), fit: false, ..Default::default() }), [0.0; 2]);
@@ -624,7 +624,7 @@ pub(crate) mod tests {
         let layer = |name: &str, x: i32| format!(r#"{{"name":"{name}","assembly":0,"hidden":false,"position":[{x},0,0],"rotation":[0,0,0],"scale":[1,1,1]}}"#);
         let start = SPHERE.find(r#""layers":["#).unwrap();
         let two = format!(r#"{}"layers":[{},{}]}}"#, &SPHERE[..start], layer("A", -1), layer("B", 1));
-        let path = std::env::temp_dir().join("noiser_sdf_layers.sdf").to_string_lossy().into_owned();
+        let path = std::env::temp_dir().join("geode_sdf_layers.sdf").to_string_lossy().into_owned();
         std::fs::write(&path, two).unwrap();
         reload(&path);
         let all = LoadSdfParams { file: path.clone(), ..Default::default() };
@@ -651,7 +651,7 @@ pub(crate) mod tests {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let path = temp_sphere("noiser_sdf_node_gpu.sdf");
+        let path = temp_sphere("geode_sdf_node_gpu.sdf");
         let params = LoadSdfParams::default();
         let g = graph_with_sphere(&path, params.clone());
         let loaded = load(&path);
@@ -668,21 +668,21 @@ pub(crate) mod tests {
         }
     }
 
-    /// Writes a graph with a Load SDF node, for looking at it in the app: `NOISER_WRITE_SDF_GRAPH=out.noisegraph NOISER_SDF=file.sdf`.
+    /// Writes a graph with a Load SDF node, for looking at it in the app: `GEODE_WRITE_SDF_GRAPH=out.noisegraph GEODE_SDF=file.sdf`.
     #[test]
     #[ignore]
     fn write_a_demo_graph() {
-        let (Ok(out), Ok(sdf)) = (std::env::var("NOISER_WRITE_SDF_GRAPH"), std::env::var("NOISER_SDF")) else { return };
+        let (Ok(out), Ok(sdf)) = (std::env::var("GEODE_WRITE_SDF_GRAPH"), std::env::var("GEODE_SDF")) else { return };
         std::fs::write(out, graph_with_sphere(&sdf, LoadSdfParams::default()).to_json()).unwrap();
     }
 
     /// Writes a noise graph and a mesh graph that roughens a `.sdf` shape with it, for screenshots:
-    /// `NOISER_DEMO_DIR=dir cargo test write_demo_graphs -- --ignored` (the folder is the library's Mesh Graphs folder, next to SDFs and Noises).
+    /// `GEODE_DEMO_DIR=dir cargo test write_demo_graphs -- --ignored` (the folder is the library's Mesh Graphs folder, next to SDFs and Noises).
     #[test]
     #[ignore]
     fn write_demo_graphs() {
         use crate::graph::{Graph, MathOp, NodeKind};
-        let Ok(dir) = std::env::var("NOISER_DEMO_DIR") else { return };
+        let Ok(dir) = std::env::var("GEODE_DEMO_DIR") else { return };
         let dir = std::path::PathBuf::from(dir);
         let noise_json = Graph::template("Warped cells").to_json();
         // Paths are relative to the graph's own folder, so the files can be shared together.
@@ -709,7 +709,7 @@ pub(crate) mod tests {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let dir = std::env::temp_dir().join("noiser-loadsdf-meshgraph");
+        let dir = std::env::temp_dir().join("geode-loadsdf-meshgraph");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);

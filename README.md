@@ -1,6 +1,6 @@
-# Noiser
+# Geode
 
-Noiser is a toolkit for math-based 3D content production, built around **signed distance fields (SDFs) and density fields**. In it, a shape, a noise, a terrain and a mesh are all the same thing: a function from a point in space to a value. You build those functions as graphs and compositions, combine them (add, blend, displace, warp), and only turn them into triangles, UVs and texture maps at the very end, at whatever resolution you ask for. Resolution never limits detail, because the field stays a function and exports sample it.
+Geode is a toolkit for math-based 3D content production, built around **signed distance fields (SDFs) and density fields**. In it, a shape, a noise, a terrain and a mesh are all the same thing: a function from a point in space to a value. You build those functions as graphs and compositions, combine them (add, blend, displace, warp), and only turn them into triangles, UVs and texture maps at the very end, at whatever resolution you ask for. Resolution never limits detail, because the field stays a function and exports sample it.
 
 Everything is evaluated on the GPU (Rust, egui, wgpu). The name comes from where it started, a node editor for tiling 3D noise; the noise graph is still one of its parts, but it is now one field source among several. The name may change.
 
@@ -20,7 +20,7 @@ Four workspaces, switched from the menu bar (the mesh export panel lives inside 
 A node graph that produces a density field. Noises (Perlin, Simplex, Worley, blue/white), patterns (grid, bricks, checker, stripes, dimples, gyroid, fractals, Truchet, honeycomb), math, remap, mix, curves, position and warp nodes, and a **Load SDF** node that brings a `.sdf` shape in as a field. It is shown as a raymarched 3D view and a 2D slice.
 
 - Tiling by construction: one tile is the unit cube, and every node is checked and flagged when it breaks tiling.
-- Exports: 2D/3D image grids (PNG 8/16 bit, EXR), OpenVDB, raw floats, shader code (`noiser_density(p)` as HLSL, GLSL or WGSL), a portable `.noiser` math-function file, and a Blender extension that builds Geometry Nodes groups from it.
+- Exports: 2D/3D image grids (PNG 8/16 bit, EXR), OpenVDB, raw floats, shader code (`geode_density(p)` as HLSL, GLSL or WGSL), a portable `.geode` math-function file, and a Blender extension that builds Geometry Nodes groups from it.
 - The graph can also displace a mesh file directly (the Mesh panel, single files or batches), see [Batch displacement](#batch-displacement).
 
 ![The Noise graph tab with a Warped cells graph](docs/screenshots/noise-graph.png)
@@ -40,7 +40,7 @@ A second node graph for the whole game-mesh pipeline, where the nodes pass field
 
 Design notes and measurements: [`docs/game-mesh-plan.md`](docs/game-mesh-plan.md).
 
-![A low-poly rock and the same rock displaced by a Noiser graph](docs/mesh-example.png)
+![A low-poly rock and the same rock displaced by a Geode graph](docs/mesh-example.png)
 
 ### Mesh panel (displace a mesh file)
 
@@ -69,11 +69,11 @@ field  ->  mesh  ->  UVs  ->  maps  ->  engine
 2. **Mesh.** Remesh extracts an adaptive triangle mesh from the field, at a triangle count you choose.
 3. **UVs.** Generated (Auto UVs) or transferred from a source mesh, with levels of detail sharing a layout.
 4. **Maps.** Normal, occlusion, curvature and others are baked from the field itself.
-5. **Engine.** OBJ/PLY/GLB, 16-bit PNG maps, UDIM tilesets, Unreal heightmaps and Nanite chunks. For shaders, Blender and other tools, the field itself can be exported as code or as a `.noiser` file instead.
+5. **Engine.** OBJ/PLY/GLB, 16-bit PNG maps, UDIM tilesets, Unreal heightmaps and Nanite chunks. For shaders, Blender and other tools, the field itself can be exported as code or as a `.geode` file instead.
 
 ## Running it
 
-Download `noiser-windows-x64.zip` from the latest release, unzip it and run `noiser.exe`. To open a graph straight away: `noiser.exe SimpleTestGraph.noisegraph` (an example is in the zip); `.meshgraph` files open the same way. Keep the `ml` folder next to `noiser.exe`: it holds the model files the Learned Terrain and Learned Detail nodes read (`gen_terrain.nmlw`, `detail_16m_4m.nmlw`, `detail_4m_1m.nmlw`, `detail_sharpen.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include them).
+Download `geode-windows-x64.zip` from the latest release, unzip it and run `geode.exe`. To open a graph straight away: `geode.exe SimpleTestGraph.noisegraph` (an example is in the zip); `.meshgraph` files open the same way. Keep the `ml` folder next to `geode.exe`: it holds the model files the Learned Terrain and Learned Detail nodes read (`gen_terrain.nmlw`, `detail_16m_4m.nmlw`, `detail_4m_1m.nmlw`, `detail_sharpen.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include them).
 
 The `examples` folder in the repository is a ready-made library: ten shapes for the SDF Composer (`SDFs`), ten noise graphs (`Noises`) and a mesh graph that roughens a vase with one of them (`Mesh Graphs`), each with the picture the library drawer shows. Point Preferences > File paths at it (or copy it) and press Tab. The mesh graph's paths are relative, so keep the three folders together.
 
@@ -81,12 +81,12 @@ The `examples` folder in the repository is a ready-made library: ten shapes for 
 
 ## Headless and batch
 
-`noiser.exe` is a windowed program that shells do not wait for. `tools/noiser-batch.cmd` (shipped as `noiser-batch.cmd`) runs `noiser.exe --headless`, waits and returns its exit code. Progress goes to the console and to a log file in the output folder; the exit code is 1 if anything failed. Without the .cmd, use `Start-Process -Wait -PassThru` in PowerShell.
+`geode.exe` is a windowed program that shells do not wait for. `tools/geode-batch.cmd` (shipped as `geode-batch.cmd`) runs `geode.exe --headless`, waits and returns its exit code. Progress goes to the console and to a log file in the output folder; the exit code is 1 if anything failed. Without the .cmd, use `Start-Process -Wait -PassThru` in PowerShell.
 
 ### Batch displacement
 
 ```
-noiser-batch.cmd graph.noisegraph --batch-out DIR --batch-dir SRC
+geode-batch.cmd graph.noisegraph --batch-out DIR --batch-dir SRC
 ```
 
 Options include `--amount`, `--amount-var`, `--tile`, `--size`, `--seed`, `--seed-mode same|increment|random`, `--res`, `--grid-res`, `--format obj|ply`, `--cull`, `--mask KIND`, `--combine MODE`, `--object-units`, `--manifest meshes.json` for per-mesh settings, `--set 3.scale=8` to override a node setting, and `--param name=value` for settings exposed in Edit > Exposed parameters. Game-mesh steps from the command line: `--remesh 20000 --uv --bake normal,occlusion --bake-size 2048`, and `--report` prints triangle quality, distance from the true surface and UV coverage. Nothing is overwritten.
@@ -94,7 +94,7 @@ Options include `--amount`, `--amount-var`, `--tile`, `--size`, `--seed`, `--see
 ### Mesh graph runs
 
 ```
-noiser.exe --headless --mesh-graph file.meshgraph
+geode.exe --headless --mesh-graph file.meshgraph
 ```
 
 Add `--batch-dir SRC` (or `--batch-file`) to run the graph once per mesh file: a Load Mesh node whose path is `{batch}` reads that file, and `{name}` in an output node's name becomes the file's name. `--timings` puts the elapsed time on each log line, to see which stage is slow.
@@ -111,14 +111,14 @@ Add `--batch-dir SRC` (or `--batch-file`) to run the graph once per mesh file: a
 | `.meshgraph` | Mesh graph (embeds a copy of each noise graph it uses) |
 | `.landscape` | Landscape project (graph, settings, masks) |
 | `.sdf` | SDF Composer shape, SDF Modeler compatible |
-| `.noiser` | A graph as a portable math function with test vectors, specified in [`docs/noiser-format.md`](docs/noiser-format.md); [`tools/noiser_reference.py`](tools/noiser_reference.py) is a reference sampler |
+| `.geode` | A graph as a portable math function with test vectors, specified in [`docs/geode-format.md`](docs/geode-format.md); [`tools/geode_reference.py`](tools/geode_reference.py) is a reference sampler |
 | Mesh in | OBJ, PLY, STL, glTF, FBX, and `.sdf` |
 | Mesh out | OBJ, PLY, GLB |
 | Images | PNG (8/16 bit), EXR (32 bit) |
 | Volumes | OpenVDB, raw 32-bit floats |
 | Shaders | HLSL, GLSL, WGSL |
 
-A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a `.noiser` file (a subset of nodes so far; unsupported ones are reported).
+A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a `.geode` file (a subset of nodes so far; unsupported ones are reported).
 
 ## Controls
 
@@ -133,7 +133,7 @@ A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a
 | SDF Composer | Drag orbits, Shift-drag or right-drag pans, scroll zooms; W / E / R pick move, rotate, scale; F frames everything, C the selection; Ctrl+D duplicates, Ctrl+G groups |
 | Library | Tab opens the drawer; drag a card into the view; double-click opens it |
 
-Help > Keyboard shortcuts lists the rest. Edit > Preferences holds the interface scale, keybinds, performance defaults, file paths and style. Setting a library folder under Preferences > File paths makes Open/Save dialogs and bake/export output start in matching subfolders. While you drag (orbit, a slider, a gizmo) and the picture changes, the Noise graph preview and the Composer viewport draw at half resolution and sharpen when you stop; Preferences > Performance turns this off. Help > Profiler shows where each frame's time goes on the UI thread (`--profile` opens it at start; `--bench SECONDS FILE` writes the same table to a file after a run and closes, with `--bench-busy` to redraw continuously and `--bench-warmup SECONDS` to skip start-up). Rolling backups are kept, and a panic is written to `crash.log` in `%APPDATA%\Noiser\data`; please attach it to bug reports.
+Help > Keyboard shortcuts lists the rest. Edit > Preferences holds the interface scale, keybinds, performance defaults, file paths and style. Setting a library folder under Preferences > File paths makes Open/Save dialogs and bake/export output start in matching subfolders. While you drag (orbit, a slider, a gizmo) and the picture changes, the Noise graph preview and the Composer viewport draw at half resolution and sharpen when you stop; Preferences > Performance turns this off. Help > Profiler shows where each frame's time goes on the UI thread (`--profile` opens it at start; `--bench SECONDS FILE` writes the same table to a file after a run and closes, with `--bench-busy` to redraw continuously and `--bench-warmup SECONDS` to skip start-up). Rolling backups are kept, and a panic is written to `crash.log` in `%APPDATA%\Geode\data`; please attach it to bug reports.
 
 ## Building from source
 
@@ -149,7 +149,7 @@ cargo test          # unit tests, plus GPU tests that skip when there is no adap
 - [`PLAN.md`](PLAN.md): architecture, decisions, measurements and the roadmap.
 - [`docs/landscape-plan.md`](docs/landscape-plan.md): the Landscape workspace, erosion, chunks, what is still open.
 - [`docs/game-mesh-plan.md`](docs/game-mesh-plan.md): remesh, UVs and baking.
-- [`docs/noiser-format.md`](docs/noiser-format.md): the `.noiser` file format.
+- [`docs/geode-format.md`](docs/geode-format.md): the `.geode` file format.
 - [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md): how SDF Modeler's `.sdf` files map to distance fields.
 - [`docs/pattern-nodes-plan.md`](docs/pattern-nodes-plan.md): the plan for more pattern nodes.
 
@@ -157,6 +157,6 @@ Ideas: colours in the Load SDF node and exported meshes, a Load Landscape node a
 
 ## For scripts and agents
 
-Everything runs from the command line without the app: `noiser --schema` (node kinds and settings), `--build spec.json out.meshgraph`
+Everything runs from the command line without the app: `geode --schema` (node kinds and settings), `--build spec.json out.meshgraph`
 (a graph from a short name-based spec), `--validate`, `--describe`, `--headless --mesh-graph` (run) and `--preview` (a PNG of a noise
 graph, `.sdf` or mesh). See [AGENTS.md](AGENTS.md), the specs in `examples/Specs/`, and the MCP server in `tools/mcp/`.

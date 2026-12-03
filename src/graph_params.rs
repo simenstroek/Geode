@@ -426,7 +426,7 @@ impl PatternKind {
         }
     }
 
-    /// The name the `.noiser` format uses.
+    /// The name the `.geode` format uses.
     pub fn file_name(self) -> &'static str {
         match self {
             PatternKind::Bricks => "bricks",

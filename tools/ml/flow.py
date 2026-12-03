@@ -1,9 +1,9 @@
 """Small conditional flow-matching model for terrain detail: samples one plausible 4x detail field instead of predicting the
 average (an earlier L1/spectrum/GAN model did that, and looked like blur plus noise).
 
-    NOISER_ML_CELL=1 python tools/ml/flow.py train --data E:/_NoiserML/lidar    --out E:/_NoiserML/runs/flow1_v4       --steps 24000 --chs 40 80 120 160  (4 m -> 1 m)
-    NOISER_ML_CELL=4 python tools/ml/flow.py train --data E:/_NoiserML/lidar_4m --out E:/_NoiserML/runs/flow_stage1_v4 --steps 24000 --chs 40 80 120 160  (16 m -> 4 m)
-    NOISER_ML_CELL=1 python tools/ml/flow.py train --data E:/_NoiserML/lidar    --out E:/_NoiserML/runs/sharpen1     --steps 24000 --chs 40 80 120 160 --sharpen  (prototype: adds the finest grain at 1 m)
+    GEODE_ML_CELL=1 python tools/ml/flow.py train --data E:/_NoiserML/lidar    --out E:/_NoiserML/runs/flow1_v4       --steps 24000 --chs 40 80 120 160  (4 m -> 1 m)
+    GEODE_ML_CELL=4 python tools/ml/flow.py train --data E:/_NoiserML/lidar_4m --out E:/_NoiserML/runs/flow_stage1_v4 --steps 24000 --chs 40 80 120 160  (16 m -> 4 m)
+    GEODE_ML_CELL=1 python tools/ml/flow.py train --data E:/_NoiserML/lidar    --out E:/_NoiserML/runs/sharpen1     --steps 24000 --chs 40 80 120 160 --sharpen  (prototype: adds the finest grain at 1 m)
 
 Inputs and residual come from terrain_ml (smooth base, features, zero mean over every coarse cell). The network is a small
 U-Net (4.7 M parameters at the channels above) that predicts the velocity from noise to the residual; sampling is a few Euler steps from pure noise.

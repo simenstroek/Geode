@@ -3,8 +3,8 @@
 
 use std::sync::OnceLock;
 
-const API: &str = "https://api.github.com/repos/simenstroek/Noiser/releases/latest";
-pub const PAGE: &str = "https://github.com/simenstroek/Noiser/releases/latest";
+const API: &str = "https://api.github.com/repos/simenstroek/Geode/releases/latest";
+pub const PAGE: &str = "https://github.com/simenstroek/Geode/releases/latest";
 
 /// The latest release's version (its tag without the `v`), once known.
 static LATEST: OnceLock<String> = OnceLock::new();
@@ -16,7 +16,7 @@ pub fn newer(ctx: &eframe::egui::Context) -> Option<bool> {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new("curl");
-            cmd.args(["-sf", "-m", "10", "-H", "User-Agent: Noiser", API]);
+            cmd.args(["-sf", "-m", "10", "-H", "User-Agent: Geode", API]);
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no console window
             let Ok(out) = cmd.output() else { return };

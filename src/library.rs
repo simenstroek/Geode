@@ -456,7 +456,7 @@ mod tests {
                 screenshot.pixels[y * 800 + x] = egui::Color32::from_rgb(200, 0, 0);
             }
         }
-        let dir = std::env::temp_dir().join("noiser_library_test");
+        let dir = std::env::temp_dir().join("geode_library_test");
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("view.sdf.png");
         // At 2 pixels per point the points (50,50)-(150,100) are the pixels (100,100)-(300,200): all red.
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn saving_inside_the_library_asks_for_a_thumbnail_and_outside_does_not() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join("noiser_library_root");
+        let root = std::env::temp_dir().join("geode_library_root");
         create_folders(&root).unwrap();
         set_root(Some(root.clone()));
         set_thumbnails(true);
@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn the_scan_finds_files_of_the_right_kind_and_their_pictures() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join("noiser_library_scan");
+        let root = std::env::temp_dir().join("geode_library_scan");
         create_folders(&root).unwrap();
         std::fs::write(root.join("SDFs").join("one.sdf"), "{}").unwrap();
         std::fs::write(root.join("SDFs").join("one.sdf.png"), "").unwrap();
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn the_drawer_lists_what_is_in_the_library() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join("noiser_library_drawer");
+        let root = std::env::temp_dir().join("geode_library_drawer");
         create_folders(&root).unwrap();
         std::fs::write(root.join("SDFs").join("arrow.sdf"), "{}").unwrap();
         set_root(Some(root));

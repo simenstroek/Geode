@@ -1,5 +1,5 @@
 //! The SDF Composer tab: build a shape from SDF primitives the way SDF Modeler does, and save it as a `.sdf` file that
-//! the Noise graph and the Mesh graph can load. The document is an `SdfFile`, so what Noiser does not edit is kept.
+//! the Noise graph and the Mesh graph can load. The document is an `SdfFile`, so what Geode does not edit is kept.
 
 use crate::composer_gpu::{DEFAULT_STEPS, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
 use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
@@ -2147,7 +2147,7 @@ impl Composer {
             }
         });
         if with_unsupported.get(self.layer).copied().unwrap_or(false) {
-            ui.colored_label(crate::tone::WARNING, "This layer has nodes Noiser cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
+            ui.colored_label(crate::tone::WARNING, "This layer has nodes Geode cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
         let mut renamed = false;
         if let Some(layer) = self.file.layers.get_mut(self.layer) {
@@ -4004,7 +4004,7 @@ mod ui_tests {
     #[test]
     fn saving_into_the_library_asks_for_a_picture() {
         let _turn = crate::library::TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join("noiser_composer_library");
+        let root = std::env::temp_dir().join("geode_composer_library");
         crate::library::create_folders(&root).unwrap();
         crate::library::set_root(Some(root.clone()));
         crate::library::set_thumbnails(true);
@@ -4144,7 +4144,7 @@ mod ui_tests {
 
     #[test]
     fn inserting_a_file_adds_a_group_per_layer_with_its_placement() {
-        let path = std::env::temp_dir().join("noiser_insert_test.sdf");
+        let path = std::env::temp_dir().join("geode_insert_test.sdf");
         let mut file = blank_file();
         file.assemblies[0].shapes.push(new_shape("sphere"));
         file.layers[0].name = "First".into();
@@ -4157,7 +4157,7 @@ mod ui_tests {
         c.insert_file(&path).unwrap();
         let outer = &c.shapes()[0];
         assert_eq!(outer.kind, "group");
-        assert_eq!(outer.name, "noiser_insert_test");
+        assert_eq!(outer.name, "geode_insert_test");
         let layers = outer.children();
         assert_eq!(layers.len(), 2);
         assert_eq!((layers[0].name.as_str(), layers[0].position), ("First", [0.0; 3]));

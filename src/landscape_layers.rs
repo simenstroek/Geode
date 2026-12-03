@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn weightmaps_are_written_beside_the_heightmap() {
-        let dir = std::env::temp_dir().join(format!("noiser_layers_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("geode_layers_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut layers = [layer("a b", &[1.0, 0.0, 0.5, 0.25]), layer("c", &[0.0, 1.0, 0.5, 0.75])];
         layers[0].name = file_name(&layers[0].name);

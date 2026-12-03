@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn copies_stand_on_the_surface_only_where_the_mask_lets_them() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface.sdf");
+        let sdf = crate::sdf_node::tests::temp_sphere("geode_scatter_surface.sdf");
         let (g, _, _) = barnacled_ball(&sdf);
         // Points 0.04 above the ball (radius 0.5), the middle height of a copy 0.08 across standing on it.
         let n = 3000;
@@ -416,7 +416,7 @@ mod tests {
     fn placed_copies_match_the_copies_the_shader_places() {
         use crate::meshexport::{Displace, MeshEvaluator};
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface_table.sdf");
+        let sdf = crate::sdf_node::tests::temp_sphere("geode_scatter_surface_table.sdf");
         let (g, rock, top) = barnacled_ball(&sdf);
         let only = |src: crate::graph::NodeId| {
             let mut h = g.clone();
@@ -452,7 +452,7 @@ mod tests {
     fn tall_copies_are_whole() {
         use crate::meshexport::{Displace, MeshEvaluator};
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let sdf = crate::sdf_node::tests::temp_sphere("noiser_scatter_surface_tall.sdf");
+        let sdf = crate::sdf_node::tests::temp_sphere("geode_scatter_surface_tall.sdf");
         let mut g = Graph::default();
         let rock = g.add(NodeKind::LoadSdf(crate::sdf_node::LoadSdfParams { file: sdf.clone(), size: 1.0, offset: [0.0; 3], ..Default::default() }), [0.0; 2]);
         let params = ScatterSurfaceParams { file: sdf, cell: 0.15, density: 0.5, size: [0.25, 0.25], sink: 0.0, blend: 0.0, ..Default::default() };

@@ -73,8 +73,8 @@ Each phase is usable on its own and tested before the next.
 |---|---|---|
 | 0 | `TerrainMaps`: per-map offset and side, binding check, the shared sampler; painted masks moved onto it; Mask shows as "Map" with a grouped menu | small to medium |
 | 1 | **Erosion node**: the grid boundary and lowering, a cached run per node, the badge and auto-run, outputs height/flow/deposition/wear (flow as its own small pass: the hydraulic shader already uses 7 of the 8 default storage bindings); the panel goes, old projects get the node; presets move onto the node | medium to large |
-| 2 | **Select and Layer nodes**, the weightmap export (8-bit PNG per layer next to the heightmap, listed in the sidecar), the 3D view in layer colours; checked against Unreal in `D:\UnrealProjects\NoiserTesting` before the format is fixed | medium |
-| 3 | **Heightmap node**: PNG 8/16-bit or EXR, Noiser heightmaps back in metres via their sidecar, sides up to 2049, path relative to the project | small |
+| 2 | **Select and Layer nodes**, the weightmap export (8-bit PNG per layer next to the heightmap, listed in the sidecar), the 3D view in layer colours; checked against Unreal in `D:\UnrealProjects\GeodeTesting` before the format is fixed | medium |
+| 3 | **Heightmap node**: PNG 8/16-bit or EXR, Geode heightmaps back in metres via their sidecar, sides up to 2049, path relative to the project | small |
 | 4 | **Stamp node**: an `.sdf` baked to its top surface (traced along the shape's −Y, since `.sdf` is Y-up and terrain Z-up; size = widest side in metres, plus a height factor), placed with the shared sampler's transform; add, max or cut | medium |
 | 5 | **Wind** and more erosion kinds: a setting or sibling node of Erosion, each kind its own pass and bind group within the binding limit; chaining nodes is the "stack" | medium |
 | 6 | **Into the Mesh graph**: maps travel beside the heightmap (as more layers of the terrain's height texture, so no new bindings), Scatter density by a map, Bake writes layer weights per chunk | medium |
@@ -100,7 +100,7 @@ Each phase is usable on its own and tested before the next.
 - **Phase 2:** done. *Select* (range with soft edges: height, slope in degrees, or a map) and *Layer* (output; name and
   colour) nodes. `export_terrain` writes the heightmap and one 8-bit weightmap per layer (`<heightmap>_<layer>.png`,
   normalised, adding up to 255 per cell), listed under `layers` in the sidecar. The 3D view paints the layers' colours.
-  `noiser --build spec.json out.landscape` (with an optional `"settings"` object) and `--preview X.landscape OUT.png`
+  `geode --build spec.json out.landscape` (with an optional `"settings"` object) and `--preview X.landscape OUT.png`
   (map and 3D view side by side) work from the command line. Weightmap import into Unreal is checked in the end-to-end
   run (UE 5.8 is at `C:\UnrealEngine\UE_5.8` on this machine, not `E:`).
 - **Phase 3:** done. *Heightmap* node (PNG exported by the tab with its sidecar returns in metres; other 8/16-bit PNGs
@@ -116,6 +116,6 @@ Each phase is usable on its own and tested before the next.
   (Mesh graph node, `TerrainLayer { name }`) reads one at a position: wire it to a Bake node's extra inputs for per-chunk
   layer weights. Scatter has `density_map`, a layer that scales its density.
 - **Landscape-plan leftovers done so far:** Terrace and Craters nodes; hydraulic erosion with eight pipes (the diagonals make
-  gullies less axis-aligned); `noiser --build/--describe/--preview` for `.landscape`, `--terrain-graph` and the MCP tool of the
+  gullies less axis-aligned); `geode --build/--describe/--preview` for `.landscape`, `--terrain-graph` and the MCP tool of the
   same name; paint layers baked per chunk as an RGBA `terrain_splat` map, named in the chunk manifest (`layers`), blended by
   the Unreal import script's material; validation of paint layer names and landscape files; a warning when *fit* is on.

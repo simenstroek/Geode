@@ -317,11 +317,11 @@ mod tests {
         }, kind)
     }
 
-    /// `NOISER_PANEL_SDF=file.sdf cargo test --release quad_mesh_panel -- --ignored --nocapture`: the Quad Mesh panel with a file, for some frames.
+    /// `GEODE_PANEL_SDF=file.sdf cargo test --release quad_mesh_panel -- --ignored --nocapture`: the Quad Mesh panel with a file, for some frames.
     #[test]
-    #[ignore = "reads a file named by NOISER_PANEL_SDF"]
+    #[ignore = "reads a file named by GEODE_PANEL_SDF"]
     fn quad_mesh_panel_with_a_file_stays_quick() {
-        let Ok(file) = std::env::var("NOISER_PANEL_SDF") else { return };
+        let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
         let mut h = harness(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, ..Default::default() }));
         let start = std::time::Instant::now();
         for _ in 0..30 {

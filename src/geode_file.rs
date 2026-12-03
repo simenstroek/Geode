@@ -1,5 +1,5 @@
-//! The `.noiser` math-function export: the graph as a flat, ordered op list plus test vectors.
-//! The format is specified in docs/noiser-format.md; samplers (blender/noiser) implement it.
+//! The `.geode` math-function export: the graph as a flat, ordered op list plus test vectors.
+//! The format is specified in docs/geode-format.md; samplers (blender/geode) implement it.
 
 use crate::graph::{Graph, MathOp, NodeId, NodeKind, NoiseKind, WorleyFeature};
 use serde_json::{Value, json};
@@ -37,19 +37,19 @@ pub fn ops(g: &Graph, seed: u32) -> Result<Value, String> {
         }
     }
     if order.iter().any(|id| matches!(g.nodes[id].kind, NodeKind::Radial(_))) {
-        return Err("a Radial Position node has no .noiser form".into());
+        return Err("a Radial Position node has no .geode form".into());
     }
     if order.iter().any(|id| matches!(g.nodes[id].kind, NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_))) {
-        return Err("a Mask or Slope node (Landscape tab) has no .noiser form".into());
+        return Err("a Mask or Slope node (Landscape tab) has no .geode form".into());
     }
     if order.iter().any(|id| matches!(g.nodes[id].kind, NodeKind::Random { .. })) {
-        return Err("a Random node has no .noiser form".into());
+        return Err("a Random node has no .geode form".into());
     }
     if order.iter().any(|id| matches!(g.nodes[id].kind, NodeKind::Position { scale } if scale != [1.0; 3]) || (matches!(g.nodes[id].kind, NodeKind::Position { .. }) && (0..3).any(|p| g.input(*id, p).is_some()))) {
-        return Err("a scaled Position node has no .noiser form".into());
+        return Err("a scaled Position node has no .geode form".into());
     }
     if order.iter().any(|id| g.pin_wired(*id, None)) {
-        return Err("a wired parameter pin (frequency, count, ...) has no .noiser form".into());
+        return Err("a wired parameter pin (frequency, count, ...) has no .geode form".into());
     }
     let input = |id: NodeId, port: usize| reference(id, port).map_or(Value::Null, |s| json!(s));
     let ops: Vec<Value> = order
@@ -73,7 +73,7 @@ pub fn ops(g: &Graph, seed: u32) -> Result<Value, String> {
             let mut op = match &g.nodes[&id].kind {
                 NodeKind::Position { .. } => json!({"op": "position"}), // a scaled one is refused above
                 NodeKind::Radial(_) | NodeKind::Random { .. } | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) => unreachable!("refused above"),
-                NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => json!({"op": "value", "value": 0.0}), // mesh graph nodes have no .noiser form
+                NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => json!({"op": "value", "value": 0.0}), // mesh graph nodes have no .geode form
                 // A passthrough, written as adding zero.
                 NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } => unreachable!("readers look through named reroutes"),
                 NodeKind::Reroute => json!({"op": "math", "fn": "add", "a": input(id, 0), "b": 0.0}),
@@ -184,7 +184,7 @@ pub fn ops(g: &Graph, seed: u32) -> Result<Value, String> {
             op => vec![op],
         })
         .collect();
-    Ok(json!({"format": "noiser", "version": VERSION, "ops": ops, "outputs": {"density": density, "normal": normal}}))
+    Ok(json!({"format": "geode", "version": VERSION, "ops": ops, "outputs": {"density": density, "normal": normal}}))
 }
 
 fn topo(g: &Graph, id: NodeId, seen: &mut BTreeSet<NodeId>, visiting: &mut BTreeSet<NodeId>, order: &mut Vec<NodeId>) -> Result<(), String> {
@@ -263,7 +263,7 @@ mod tests {
     /// Every op the writer emits for random graphs is a documented op, with unique ids and inputs defined earlier.
     #[test]
     fn random_graphs_export_documented_ops_in_order() {
-        let doc = include_str!("../docs/noiser-format.md");
+        let doc = include_str!("../docs/geode-format.md");
         let mut state = 0x1234_5678_9ABC_DEF1u64;
         let mut rnd = move |n: usize| {
             state ^= state << 13;

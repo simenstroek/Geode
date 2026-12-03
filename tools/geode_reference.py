@@ -1,6 +1,6 @@
-"""Reference implementations of the white, blue, worley and simplex noises, written only from docs/noiser-format.md.
+"""Reference implementations of the white, blue, worley and simplex noises, written only from docs/geode-format.md.
 
-Usage: python tools/noiser_reference.py file.noiser [...]
+Usage: python tools/geode_reference.py file.geode [...]
 Each file must be a graph of one noise node (whole scale and lacunarity); the script evaluates the noise
 at the file's test points and prints the largest difference from the GPU values stored in the file. It is meant as
 starting point and cross-check for ports to other hosts (Houdini VEX, shaders): the same arithmetic, in Python.

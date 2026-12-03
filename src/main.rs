@@ -59,7 +59,7 @@ mod meshformats;
 mod meshsdf;
 mod shaderexport;
 mod surface;
-mod noiser_file;
+mod geode_file;
 mod profile;
 mod props;
 mod toolbar;
@@ -366,8 +366,8 @@ struct ExportJob {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        // `noiser path.noisegraph` opens that graph.
-        // `noiser [graph.noisegraph] [--mesh file.obj] [--open-mesh-export] [--batch-out DIR --batch-file FILE ...] [--mask KIND ...]`
+        // `geode path.noisegraph` opens that graph.
+        // `geode [graph.noisegraph] [--mesh file.obj] [--open-mesh-export] [--batch-out DIR --batch-file FILE ...] [--mask KIND ...]`
         let mut args = std::env::args().skip(1);
         let (mut graph_arg, mut mesh_arg, mut open_mesh_export) = (None, None, false);
         let mut mesh_tab = false;
@@ -534,7 +534,7 @@ impl App {
         let session = root.and_then(|r| backup::Session::start(&r).ok());
         let saved_for_history = graph.clone();
         let mut app = Self {
-            rs: cc.wgpu_render_state.clone().expect("Noiser needs the wgpu renderer"),
+            rs: cc.wgpu_render_state.clone().expect("Geode needs the wgpu renderer"),
             saved: graph.clone(),
             graph,
             editor,
@@ -820,17 +820,17 @@ impl App {
         self.export_job = Some(ExportJob { progress, done: rx });
     }
 
-    /// Writes the `.noiser` math-function file. Its test vectors come from the GPU, so this runs
+    /// Writes the `.geode` math-function file. Its test vectors come from the GPU, so this runs
     /// on a worker thread like texture export.
     fn export_function(&mut self) {
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("noise".into(), |n| n.to_string_lossy().into_owned());
-        let Some(path) = rfd::FileDialog::new().add_filter("Noiser math function", &["noiser"]).set_file_name(format!("{name}.noiser")).save_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("Geode math function", &["geode"]).set_file_name(format!("{name}.geode")).save_file() else { return };
         let (graph, seed) = (self.graph.clone(), self.pv.seed);
         let (device, queue) = (self.rs.device.clone(), self.rs.queue.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = export::Evaluator::new(&device, &queue, &graph, seed)
-                .and_then(|ev| noiser_file::file(&graph, seed, |pts| ev.eval_points(pts)))
+                .and_then(|ev| geode_file::file(&graph, seed, |pts| ev.eval_points(pts)))
                 .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()))
                 .map(|()| format!("Exported {}", path.display()));
             let _ = tx.send(r);
@@ -850,7 +850,7 @@ impl App {
         let file = b.path.as_ref().map_or("an unsaved graph".to_string(), |p| p.display().to_string());
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
-            ui.heading("Noiser didn't close properly");
+            ui.heading("Geode didn't close properly");
             ui.label(format!("A backup of {file} from {ago} is available."));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -940,7 +940,7 @@ impl App {
     }
 
     fn file_dialog() -> rfd::FileDialog {
-        library::dialog(library::Kind::Noise, rfd::FileDialog::new().add_filter("Noiser graph", &["noisegraph"]))
+        library::dialog(library::Kind::Noise, rfd::FileDialog::new().add_filter("Geode graph", &["noisegraph"]))
     }
 
     fn open(&mut self) {
@@ -1067,7 +1067,7 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ("Drop a file on the window", "A .noisegraph opens as the graph, an .obj loads as the mesh"),
     ("Drop a lone node on a wire", "Splices the node into the wire (graph editor)"),
     ("Ctrl + right-drag", "Cut the wires the line crosses (graph editor)"),
-    ("Ctrl+C / Ctrl+V", "Copy the selection, paste at the cursor; works between two Noiser windows"),
+    ("Ctrl+C / Ctrl+V", "Copy the selection, paste at the cursor; works between two Geode windows"),
     ("Right-click canvas", "Add node menu; type to search, Enter adds the first match"),
     ("Drag from a pin to empty space", "Add a node already wired up"),
     ("Drag on empty canvas", "Box select (Shift/Ctrl adds)"),
@@ -1238,7 +1238,7 @@ impl App {
                 if icons::menu_item(ui, "export", "Export…", "").clicked() {
                     self.export_open = true;
                 }
-                if icons::menu_item_enabled(ui, "function", "Export Math Function (.noiser)…", "", self.export_job.is_none()).clicked() {
+                if icons::menu_item_enabled(ui, "function", "Export Math Function (.geode)…", "", self.export_job.is_none()).clicked() {
                     self.export_function();
                 }
                 if icons::menu_item(ui, "code", "Export shader code (HLSL, GLSL, WGSL)…", "").clicked() {
@@ -1278,7 +1278,7 @@ impl App {
             }
             ui.visuals_mut().override_text_color = menu_text;
             ui.menu_button("Help", |ui| {
-                if icons::menu_item(ui, "tune", "Profiler", "").on_hover_text("Where each frame's time goes: for finding what makes Noiser slow").clicked() {
+                if icons::menu_item(ui, "tune", "Profiler", "").on_hover_text("Where each frame's time goes: for finding what makes Geode slow").clicked() {
                     self.profiler_open = true;
                     profile::set_enabled(true);
                     ui.close();
@@ -1287,7 +1287,7 @@ impl App {
                     self.shortcuts_open = true;
                     ui.close();
                 }
-                if icons::menu_item(ui, "info", "About Noiser", "").clicked() {
+                if icons::menu_item(ui, "info", "About Geode", "").clicked() {
                     self.about_open = true;
                     ui.close();
                 }
@@ -1302,13 +1302,13 @@ impl App {
         match update::newer(ui.ctx()) {
             Some(true) => {
                 let icon = egui::Image::new(egui::include_image!("../assets/icons/install-desktop.svg")).tint(egui::Color32::from_rgb(245, 145, 40)).fit_to_exact_size(egui::vec2(18.0, 18.0));
-                if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Noiser is out: click to open its release page").clicked() {
+                if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Geode is out: click to open its release page").clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
                 }
             }
             Some(false) => {
                 let icon = egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(egui::Color32::from_gray(120)).fit_to_exact_size(egui::vec2(18.0, 18.0));
-                ui.add(icon).on_hover_text(format!("Noiser {} is the latest release", env!("CARGO_PKG_VERSION")));
+                ui.add(icon).on_hover_text(format!("Geode {} is the latest release", env!("CARGO_PKG_VERSION")));
             }
             None => {}
         }
@@ -1551,7 +1551,7 @@ impl eframe::App for App {
         self.editor.snap = self.prefs.snap_nodes;
         sdf_node::set_base(sdf_node::NOISE_GRAPH_BASE, self.path.as_deref().and_then(|p| p.parent()));
         sdf_node::set_base(sdf_node::MESH_GRAPH_BASE, self.mesh_ws.path.as_deref().and_then(|p| p.parent()));
-        // The first time Noiser runs, the getting-started window opens by itself.
+        // The first time Geode runs, the getting-started window opens by itself.
         if !self.prefs.seen_about {
             self.prefs.seen_about = true;
             self.about_open = true;
@@ -1560,11 +1560,11 @@ impl eframe::App for App {
         let dirty = self.graph != self.saved;
         // The tab shown decides whose file it names.
         let named = |path: &Option<std::path::PathBuf>, d: bool| match (path, d) {
-            (None, false) => "Noiser".to_string(),
-            (p, d) => format!("Noiser - {}{}", p.as_ref().and_then(|p| p.file_name()).map_or("untitled".into(), |n| n.to_string_lossy()), if d { " *" } else { "" }),
+            (None, false) => "Geode".to_string(),
+            (p, d) => format!("Geode - {}{}", p.as_ref().and_then(|p| p.file_name()).map_or("untitled".into(), |n| n.to_string_lossy()), if d { " *" } else { "" }),
         };
         let title = match self.workspace {
-            meshworkspace::Workspace::Composer => format!("Noiser - {}", self.composer.title()),
+            meshworkspace::Workspace::Composer => format!("Geode - {}", self.composer.title()),
             meshworkspace::Workspace::Mesh => named(&self.mesh_ws.path, self.mesh_ws.dirty()),
             meshworkspace::Workspace::Landscape => named(&self.landscape.path, false),
             meshworkspace::Workspace::Noise => named(&self.path, dirty),
@@ -1648,7 +1648,7 @@ impl eframe::App for App {
             }
         }
         egui::Window::new("Exposed parameters").open(&mut self.exposed_open).collapsible(false).show(&ctx, |ui| {
-            ui.weak("Name a node setting so a script can set it: noiser-batch.cmd graph.noisegraph --param name=value. The field is the setting's name in the .noisegraph file (scale, octaves, jitter, weight, value for a Value node...).");
+            ui.weak("Name a node setting so a script can set it: geode-batch.cmd graph.noisegraph --param name=value. The field is the setting's name in the .noisegraph file (scale, octaves, jitter, weight, value for a Value node...).");
             let mut remove = None;
             let ids: Vec<graph::NodeId> = self.graph.nodes.keys().copied().collect();
             for i in 0..self.graph.exposed.len() {
@@ -1679,8 +1679,8 @@ impl eframe::App for App {
                 self.graph.exposed.push(graph::Exposed { name: format!("param{}", self.graph.exposed.len() + 1), node, field: "scale".into() });
             }
         });
-        egui::Window::new("About Noiser").open(&mut self.about_open).collapsible(false).resizable(false).show(&ctx, |ui| {
-            ui.heading(format!("Noiser {}", env!("CARGO_PKG_VERSION")));
+        egui::Window::new("About Geode").open(&mut self.about_open).collapsible(false).resizable(false).show(&ctx, |ui| {
+            ui.heading(format!("Geode {}", env!("CARGO_PKG_VERSION")));
             ui.label("A node editor for tiling 3D noise: build a graph of noises, patterns and math, watch it in 3D and as a slice, export it as textures, a volume, a math function, or use it to displace meshes.");
             ui.separator();
             ui.label("Getting started");
@@ -1688,7 +1688,7 @@ impl eframe::App for App {
             ui.label("• The eye on a node previews it; the cache button bakes everything upstream of it for speed.");
             ui.label("• Orange outline: the node breaks tiling (the details panel says why).");
             ui.label("• File > Import mesh shapes a low-poly OBJ, PLY or STL with the graph; Export displaced mesh writes the high-resolution result.");
-            ui.label("• Help > Keyboard shortcuts lists the keys. Source and releases: github.com/simenstroek/Noiser");
+            ui.label("• Help > Keyboard shortcuts lists the keys. Source and releases: github.com/simenstroek/Geode");
         });
         // Movable, and placed by its top edge: the tab buttons stay put whatever the tab holds.
         let top = ctx.content_rect().center_top() + egui::vec2(0.0, 80.0);
@@ -1868,7 +1868,7 @@ impl eframe::App for App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.failed_build = Some(wgsl.clone());
-                    self.status = "The shader could not be built (details in crash.log in Noiser's data folder); change the graph to try again".into();
+                    self.status = "The shader could not be built (details in crash.log in Geode's data folder); change the graph to try again".into();
                     self.compiling = None;
                 }
             }
@@ -1997,7 +1997,33 @@ value {v:.4} at ({tx:.3}, {ty:.3})");
 }
 
 
-/// Writes panics to `crash.log` in Noiser's data folder (the release build has no console, so they would
+/// The app was called Noiser: its settings, library folders and recovery sessions are copied over on the first start
+/// under the new name. A copy, so the old program still finds its own.
+fn adopt_old_settings() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    let (Some(old), Some(new)) = (eframe::storage_dir("Noiser"), eframe::storage_dir("Geode")) else { return };
+    if old.is_dir() && !new.exists() {
+        // Copied beside it first, so a copy cut short is tried again next start.
+        let part = new.with_extension("part");
+        if copy(&old, &part).is_ok() {
+            let _ = std::fs::rename(part, new);
+        }
+    }
+}
+
+/// Writes panics to `crash.log` in Geode's data folder (the release build has no console, so they would
 /// otherwise vanish), then lets the normal handling run.
 /// The window icon (the same image is the exe's icon, see build.rs).
 fn app_icon() -> egui::IconData {
@@ -2006,14 +2032,14 @@ fn app_icon() -> egui::IconData {
 }
 
 fn install_crash_log() {
-    let Some(dir) = eframe::storage_dir("Noiser") else { return };
+    let Some(dir) = eframe::storage_dir("Geode") else { return };
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         use std::io::Write;
         let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
-            let _ = writeln!(f, "[{when} unix seconds, Noiser {}] {info}
+            let _ = writeln!(f, "[{when} unix seconds, Geode {}] {info}
 {}
 ", env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
         }
@@ -2022,6 +2048,7 @@ fn install_crash_log() {
 }
 
 fn main() -> eframe::Result {
+    adopt_old_settings(); // before anything creates the new data folder
     install_crash_log();
     // `--window 1600x1000` sets the window size (for screenshots).
     let args: Vec<String> = std::env::args().collect();
@@ -2035,10 +2062,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: view::request_timestamps(Default::default()),
-        viewport: egui::ViewportBuilder::default().with_inner_size(window).with_title("Noiser").with_icon(app_icon()),
+        viewport: egui::ViewportBuilder::default().with_inner_size(window).with_title("Geode").with_icon(app_icon()),
         ..Default::default()
     };
-    eframe::run_native("Noiser", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Geode", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
 #[cfg(test)]

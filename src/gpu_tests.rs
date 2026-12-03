@@ -212,8 +212,8 @@ fn noise_contact_sheet() {
 }
 
 /// GPU time of the 3D view (1000×1000 px) and the 512² slice for a graph file, median of 30 frames.
-/// `cargo test --release bench_preview -- --ignored --nocapture` (NOISER_BENCH_GRAPH=path to pick a file,
-/// default SimpleTestGraph.noisegraph in the repo root; NOISER_BENCH_STEP=step safety, default 0.6).
+/// `cargo test --release bench_preview -- --ignored --nocapture` (GEODE_BENCH_GRAPH=path to pick a file,
+/// default SimpleTestGraph.noisegraph in the repo root; GEODE_BENCH_STEP=step safety, default 0.6).
 #[test]
 #[ignore = "benchmark"]
 fn bench_preview() {
@@ -228,13 +228,13 @@ fn bench_preview() {
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
     eprintln!("adapter: {}", adapter.get_info().name);
 
-    let path = std::env::var("NOISER_BENCH_GRAPH")
+    let path = std::env::var("GEODE_BENCH_GRAPH")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/SimpleTestGraph.noisegraph").into());
     let graph = Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let c = codegen::compile(&graph).unwrap();
-    // NOISER_BENCH_BUST=1: a unique dummy function so the driver's shader cache can't be used.
+    // GEODE_BENCH_BUST=1: a unique dummy function so the driver's shader cache can't be used.
     let mut wgsl = c.wgsl.clone();
-    if std::env::var("NOISER_BENCH_BUST").is_ok() {
+    if std::env::var("GEODE_BENCH_BUST").is_ok() {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() % 1_000_000_007;
         wgsl = wgsl.replace("fn graph_density(p: vec3f) -> f32 { return ", &format!("fn graph_density(p: vec3f) -> f32 {{ return {n}e-30 + "));
     }
@@ -243,7 +243,7 @@ fn bench_preview() {
     eprintln!("backend {:?}: pipeline build {:.0} ms", adapter.get_info().backend, t0.elapsed().as_secs_f32() * 1e3);
 
     let size = [1000u32, 1000];
-    let step: f32 = std::env::var("NOISER_BENCH_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.6);
+    let step: f32 = std::env::var("GEODE_BENCH_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.6);
     for (mode, name) in [(0u32, "solid"), (1, "cloud")] {
         // Same camera and preview defaults as the app.
         let (yaw, pitch, dist) = (0.6f32, 0.35f32, 3.5f32);
@@ -418,7 +418,7 @@ fn amount_multiplies_the_output() {
         }
     }
     let g = noise_graph(NoiseParams { amount: 0.01, ..Default::default() });
-    assert!(crate::noiser_file::ops(&g, 1).unwrap().to_string().contains("multiply"));
+    assert!(crate::geode_file::ops(&g, 1).unwrap().to_string().contains("multiply"));
 }
 
 /// Writes `target/blender/hash.json`: hash01 for a spread of cells and seeds, so
@@ -444,9 +444,9 @@ fn hash_vectors_for_blender() {
     assert!(ch.iter().flatten().all(|h| (0.0..=1.0).contains(h)) && (0.35..0.65).contains(&mean), "mean {mean}");
 }
 
-/// Writes `target/blender/*.noiser` through the real export path, for `blender/check_file.py`.
+/// Writes `target/blender/*.geode` through the real export path, for `blender/check_file.py`.
 #[test]
-fn noiser_files_for_blender() {
+fn geode_files_for_blender() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("blender");
     std::fs::create_dir_all(&dir).unwrap();
@@ -471,8 +471,8 @@ fn noiser_files_for_blender() {
     ];
     for (name, g) in cases {
         let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 4).unwrap();
-        let s = crate::noiser_file::file(&g, 4, |pts| ev.eval_points(pts)).unwrap();
-        std::fs::write(dir.join(format!("{name}.noiser")), s).unwrap();
+        let s = crate::geode_file::file(&g, 4, |pts| ev.eval_points(pts)).unwrap();
+        std::fs::write(dir.join(format!("{name}.geode")), s).unwrap();
     }
 }
 
@@ -597,7 +597,7 @@ fn random_graphs_build_and_evaluate_on_the_gpu() {
         (state % n as u64) as usize
     };
     let at = [[0.3, 0.6, 0.9], [0.1, 0.2, 0.3]];
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
     for round in 0..rounds {
         let g = codegen::random_graph(&mut rnd);
         let v = eval(&gpu, &g, &at); // panics if the driver rejects the shader
@@ -640,9 +640,9 @@ fn slice_values_can_be_read_back_for_the_value_readout() {
 }
 
 /// Whenever the tiling analysis says a graph has no broken node, the density must repeat every tile.
-/// `NOISER_FUZZ_SEED=n` runs the property tests on a different sequence of random graphs.
+/// `GEODE_FUZZ_SEED=n` runs the property tests on a different sequence of random graphs.
 fn fuzz_seed() -> u64 {
-    std::env::var("NOISER_FUZZ_SEED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    std::env::var("GEODE_FUZZ_SEED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 #[test]
@@ -655,7 +655,7 @@ fn graphs_the_analysis_accepts_really_tile() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
     let pts = points(300, 77);
     let mut checked = 0;
     for round in 0..rounds {
@@ -697,7 +697,7 @@ fn the_density_range_analysis_is_sound() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
     let pts = points(400, 5);
     let mut checked = 0;
     for round in 0..rounds {
@@ -719,9 +719,9 @@ fn the_density_range_analysis_is_sound() {
     eprintln!("{checked} of {rounds} random graphs had a finite range and kept to it");
 }
 
-/// A small interpreter for the `.noiser` op list (everything except the noise-like ops), written from the
+/// A small interpreter for the `.geode` op list (everything except the noise-like ops), written from the
 /// format document: the GPU must agree with it, so the document is a faithful spec for other hosts.
-mod noiser_interpreter {
+mod geode_interpreter {
     use serde_json::Value;
     use std::collections::BTreeMap;
 
@@ -870,7 +870,7 @@ mod noiser_interpreter {
 
 /// The exported op list, read back with an interpreter written from the format document, gives what the GPU gives.
 #[test]
-fn the_noiser_format_document_matches_the_shader() {
+fn the_geode_format_document_matches_the_shader() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let mut state = 0x5EED_0000_1111_2222u64 ^ fuzz_seed();
     let mut rnd = move |n: usize| {
@@ -879,18 +879,18 @@ fn the_noiser_format_document_matches_the_shader() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let pts = points(60, 9);
     let mut checked = 0;
     for round in 0..rounds {
         let g = codegen::random_graph(&mut rnd);
-        let file = crate::noiser_file::ops(&g, 1).unwrap();
-        if file["outputs"]["density"].is_null() || !noiser_interpreter::supported(&file) {
+        let file = crate::geode_file::ops(&g, 1).unwrap();
+        if file["outputs"]["density"].is_null() || !geode_interpreter::supported(&file) {
             continue;
         }
         let want = eval(&gpu, &g, &pts);
         for (p, w) in pts.iter().zip(&want) {
-            let got = noiser_interpreter::density(&file, *p);
+            let got = geode_interpreter::density(&file, *p);
             if w.is_finite() && got.is_finite() {
                 assert!((got - w).abs() <= 2e-3 * (1.0 + w.abs()), "round {round}: interpreter {got} vs GPU {w} at {p:?}\n{file}");
             }
@@ -900,13 +900,13 @@ fn the_noiser_format_document_matches_the_shader() {
     eprintln!("{checked} of {rounds} random graphs matched the interpreter");
 }
 
-/// Writes random `.noiser` files the Blender add-on can read (for `blender/check_file.py`):
-/// `NOISER_OUT_DIR=dir NOISER_FUZZ_ROUNDS=300 cargo test write_random_noiser_files -- --ignored --nocapture`.
+/// Writes random `.geode` files the Blender add-on can read (for `blender/check_file.py`):
+/// `GEODE_OUT_DIR=dir GEODE_FUZZ_ROUNDS=300 cargo test write_random_geode_files -- --ignored --nocapture`.
 #[test]
 #[ignore = "writes files for the Blender check"]
-fn write_random_noiser_files() {
+fn write_random_geode_files() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::path::PathBuf::from(std::env::var("NOISER_OUT_DIR").expect("NOISER_OUT_DIR"));
+    let dir = std::path::PathBuf::from(std::env::var("GEODE_OUT_DIR").expect("GEODE_OUT_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let mut state = 0xB10D_E7E5_7000_0001u64 ^ fuzz_seed();
     let mut rnd = move |n: usize| {
@@ -915,11 +915,11 @@ fn write_random_noiser_files() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
     let mut written = 0;
     for _ in 0..rounds {
         let g = codegen::random_graph(&mut rnd);
-        let file = crate::noiser_file::ops(&g, 1).unwrap();
+        let file = crate::geode_file::ops(&g, 1).unwrap();
         // Only what the add-on builds: no patterns, normals, non-linear curves, or noise other than Perlin.
         let ok = file["ops"].as_array().unwrap().iter().all(|o| match o["op"].as_str().unwrap() {
             "noise" => o["kind"] == "perlin" || o["kind"] == "white" || o["kind"] == "worley" || o["kind"] == "simplex",
@@ -932,8 +932,8 @@ fn write_random_noiser_files() {
             continue;
         }
         let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 1).unwrap();
-        let text = crate::noiser_file::file(&g, 1, |pts| ev.eval_points(pts)).unwrap();
-        std::fs::write(dir.join(format!("random_{written:03}.noiser")), text).unwrap();
+        let text = crate::geode_file::file(&g, 1, |pts| ev.eval_points(pts)).unwrap();
+        std::fs::write(dir.join(format!("random_{written:03}.geode")), text).unwrap();
         written += 1;
     }
     eprintln!("wrote {written} files to {}", dir.display());
@@ -1015,7 +1015,7 @@ fn random_graphs_give_no_nan_far_from_the_origin() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
     let pts: Vec<[f32; 3]> = vec![[-3.7, 2.2, -0.1], [250.3, -40.5, 17.9], [-1200.25, 0.75, 3000.5], [9.9e3, -9.9e3, 123.4], [0.0, 0.0, 0.0], [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], [0.5, -0.5, 2.5]];
     for round in 0..rounds {
         let g = codegen::random_graph(&mut rnd);
@@ -1509,7 +1509,7 @@ mod mesh_export_tests {
         let mut j = job(&ev, d, 0.0, 64);
         j.hi = [1.0; 3];
         j.norm = Normalization { center: [5.0, 0.0, 0.0], scale: 3.0 };
-        let dir = std::env::temp_dir().join("noiser-mesh-export-test");
+        let dir = std::env::temp_dir().join("geode-mesh-export-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sphere.obj");
         let summary = j.run(&path, &Default::default()).unwrap();
@@ -1652,20 +1652,20 @@ mod mesh_export_tests {
     }
 }
 
-/// Exports a real mesh with a real graph: `NOISER_TEST_MESH=file.obj cargo test export_a_real_mesh -- --ignored --nocapture`.
-/// Optional: NOISER_TEST_GRAPH (default SimpleTestGraph.noisegraph), NOISER_TEST_RES (256),
-/// NOISER_TEST_AMOUNT (0.25), NOISER_TEST_SEED (0). Writes target/<mesh name>_displaced.obj.
+/// Exports a real mesh with a real graph: `GEODE_TEST_MESH=file.obj cargo test export_a_real_mesh -- --ignored --nocapture`.
+/// Optional: GEODE_TEST_GRAPH (default SimpleTestGraph.noisegraph), GEODE_TEST_RES (256),
+/// GEODE_TEST_AMOUNT (0.25), GEODE_TEST_SEED (0). Writes target/<mesh name>_displaced.obj.
 #[test]
-#[ignore = "needs NOISER_TEST_MESH"]
+#[ignore = "needs GEODE_TEST_MESH"]
 fn export_a_real_mesh() {
     use crate::meshexport::{Displace, Format, Job, MeshEvaluator, Settings};
     let env = |k: &str| std::env::var(k).ok();
-    let mesh_path = std::path::PathBuf::from(env("NOISER_TEST_MESH").expect("set NOISER_TEST_MESH"));
+    let mesh_path = std::path::PathBuf::from(env("GEODE_TEST_MESH").expect("set GEODE_TEST_MESH"));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let graph = Graph::from_json(&std::fs::read_to_string(env("NOISER_TEST_GRAPH").map_or(root.join("SimpleTestGraph.noisegraph"), Into::into)).unwrap()).unwrap();
-    let res: u32 = env("NOISER_TEST_RES").map_or(256, |v| v.parse().unwrap());
-    let amount: f32 = env("NOISER_TEST_AMOUNT").map_or(0.25, |v| v.parse().unwrap());
-    let seed: u32 = env("NOISER_TEST_SEED").map_or(0, |v| v.parse().unwrap());
+    let graph = Graph::from_json(&std::fs::read_to_string(env("GEODE_TEST_GRAPH").map_or(root.join("SimpleTestGraph.noisegraph"), Into::into)).unwrap()).unwrap();
+    let res: u32 = env("GEODE_TEST_RES").map_or(256, |v| v.parse().unwrap());
+    let amount: f32 = env("GEODE_TEST_AMOUNT").map_or(0.25, |v| v.parse().unwrap());
+    let seed: u32 = env("GEODE_TEST_SEED").map_or(0, |v| v.parse().unwrap());
     let gpu = gpu().expect("needs a GPU");
     let t = std::time::Instant::now();
     let (mesh, norm) = crate::mesh::Mesh::load_obj(&mesh_path).unwrap().normalized();
@@ -1689,17 +1689,17 @@ fn export_a_real_mesh() {
 }
 
 /// Remeshes a real mesh the way the export does and scores the result, before and after.
-/// `NOISER_TEST_MESH=file.obj NOISER_TEST_TRIS=5000 cargo test --release remesh_a_real_mesh -- --ignored --nocapture`
+/// `GEODE_TEST_MESH=file.obj GEODE_TEST_TRIS=5000 cargo test --release remesh_a_real_mesh -- --ignored --nocapture`
 #[test]
-#[ignore = "needs NOISER_TEST_MESH"]
+#[ignore = "needs GEODE_TEST_MESH"]
 fn remesh_a_real_mesh() {
     use crate::meshexport::{Displace, Format, Job, MeshEvaluator, Settings};
     let env = |k: &str| std::env::var(k).ok();
-    let mesh_path = std::path::PathBuf::from(env("NOISER_TEST_MESH").expect("set NOISER_TEST_MESH"));
+    let mesh_path = std::path::PathBuf::from(env("GEODE_TEST_MESH").expect("set GEODE_TEST_MESH"));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let graph = Graph::from_json(&std::fs::read_to_string(env("NOISER_TEST_GRAPH").map_or(root.join("SimpleTestGraph.noisegraph"), Into::into)).unwrap()).unwrap();
-    let tris: usize = env("NOISER_TEST_TRIS").map_or(5000, |v| v.parse().unwrap());
-    let amount: f32 = env("NOISER_TEST_AMOUNT").map_or(0.2, |v| v.parse().unwrap());
+    let graph = Graph::from_json(&std::fs::read_to_string(env("GEODE_TEST_GRAPH").map_or(root.join("SimpleTestGraph.noisegraph"), Into::into)).unwrap()).unwrap();
+    let tris: usize = env("GEODE_TEST_TRIS").map_or(5000, |v| v.parse().unwrap());
+    let amount: f32 = env("GEODE_TEST_AMOUNT").map_or(0.2, |v| v.parse().unwrap());
     let gpu = gpu().expect("needs a GPU");
     let (mesh, norm) = crate::mesh::Mesh::load_obj(&mesh_path).unwrap().normalized();
     let sdf = crate::meshsdf::MeshSdf::build(&mesh, 128, 0.5, &Default::default());
@@ -1757,7 +1757,7 @@ fn a_mesh_graph_of_two_noise_graphs_matches_the_standalone_graphs() {
 fn a_mesh_graph_runs_from_a_mesh_file_to_files() {
     use crate::graph::MathOp;
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-mesh-graph-test");
+    let dir = std::env::temp_dir().join("geode-mesh-graph-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
@@ -1846,7 +1846,7 @@ format binary_little_endian") && ply.len() > 10_000);
 #[test]
 fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-preview-test");
+    let dir = std::env::temp_dir().join("geode-preview-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 2);
@@ -1871,7 +1871,7 @@ fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
 fn a_mesh_graph_transfers_the_uvs_of_its_mesh_to_the_remeshed_result() {
     use crate::graph::MathOp;
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-transfer-test");
+    let dir = std::env::temp_dir().join("geode-transfer-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
@@ -1932,7 +1932,7 @@ fn the_unit_of_the_mesh_scales_the_noise_graphs_frequency_and_amplitude() {
 #[test]
 fn a_coarser_remesh_takes_the_uvs_of_an_unwrapped_one_through_transfer_uvs() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-lod-test");
+    let dir = std::env::temp_dir().join("geode-lod-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
@@ -1959,15 +1959,15 @@ fn a_coarser_remesh_takes_the_uvs_of_an_unwrapped_one_through_transfer_uvs() {
     assert_eq!(loaded.uvs.len(), loaded.triangles.len(), "the coarser mesh has UVs");
 }
 
-/// Writes a demo mesh graph for a real mesh: `NOISER_TEST_MESH=mesh.obj NOISER_TEST_OUT=dir cargo test write_demo_mesh_graph -- --ignored`.
+/// Writes a demo mesh graph for a real mesh: `GEODE_TEST_MESH=mesh.obj GEODE_TEST_OUT=dir cargo test write_demo_mesh_graph -- --ignored`.
 /// The graph blends two of the repository's noise graphs by how much the surface faces up.
 #[test]
-#[ignore = "writes files; needs NOISER_TEST_MESH and NOISER_TEST_OUT"]
+#[ignore = "writes files; needs GEODE_TEST_MESH and GEODE_TEST_OUT"]
 fn write_demo_mesh_graph() {
     use crate::graph::MathOp;
     let env = |k: &str| std::env::var(k).ok();
-    let mesh = env("NOISER_TEST_MESH").expect("set NOISER_TEST_MESH");
-    let out = std::path::PathBuf::from(env("NOISER_TEST_OUT").expect("set NOISER_TEST_OUT"));
+    let mesh = env("GEODE_TEST_MESH").expect("set GEODE_TEST_MESH");
+    let out = std::path::PathBuf::from(env("GEODE_TEST_OUT").expect("set GEODE_TEST_OUT"));
     std::fs::create_dir_all(&out).unwrap();
     let rough = noise_graph(NoiseParams { kind: NoiseKind::Perlin, scale: 8.0, octaves: 5, roughness: 0.6, seed: Some(2), ..Default::default() });
     let smooth = noise_graph(NoiseParams { kind: NoiseKind::Perlin, scale: 3.0, octaves: 2, seed: Some(5), ..Default::default() });
@@ -2048,7 +2048,7 @@ mod batch_tests {
     #[test]
     fn a_batch_gives_each_mesh_its_own_seed_and_repeats() {
         let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-        let dir = std::env::temp_dir().join("noiser-batch-test");
+        let dir = std::env::temp_dir().join("geode-batch-test");
         std::fs::create_dir_all(&dir).unwrap();
         // Two different meshes (sizes and positions differ; normalization makes the noise match).
         write_sphere_obj(&dir.join("small.obj"), 1.0);
@@ -2553,12 +2553,12 @@ fn worley_legacy(x: vec3f, period: i32, seed: u32, feature: u32) -> f32 {
     }
 }
 
-/// Writes the example graphs used for screenshots: `NOISER_OUT_DIR=dir cargo test write_showcase_graphs -- --ignored`.
+/// Writes the example graphs used for screenshots: `GEODE_OUT_DIR=dir cargo test write_showcase_graphs -- --ignored`.
 #[test]
 #[ignore = "writes example graphs"]
 fn write_showcase_graphs() {
     use crate::graph::{CurveMode, Frame, MathOp, NodeId, PatternKind, PatternOutput, PatternParams, WorleyFeature};
-    let dir = std::path::PathBuf::from(std::env::var("NOISER_OUT_DIR").expect("NOISER_OUT_DIR"));
+    let dir = std::path::PathBuf::from(std::env::var("GEODE_OUT_DIR").expect("GEODE_OUT_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let noise = |kind, scale: f32, octaves, seed: u32| NodeKind::Noise(NoiseParams { kind, scale, octaves, seed: Some(seed), ..Default::default() });
     let math = |op, b: f32| NodeKind::Math { op, a: 0.0, b, c: 0.5 };

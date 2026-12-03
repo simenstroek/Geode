@@ -50,7 +50,7 @@ def build():
                          stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=1200, check=True).stdout
     for line in out.splitlines():
         message = json.loads(line)
-        if message.get("reason") == "compiler-artifact" and message["profile"]["test"] and message.get("executable") and message["target"]["name"] == "noiser":
+        if message.get("reason") == "compiler-artifact" and message["profile"]["test"] and message.get("executable") and message["target"]["name"] == "geode":
             return message["executable"]
     sys.exit("no test executable in cargo's output")
 
@@ -59,8 +59,8 @@ def run(exe, name, path, out, limit):
     if not path.is_file():
         return [name, f"crash: no file {path}"]
     # The test's own defaults, whatever the shell has set.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NOISER_")}
-    env.update(NOISER_SDF=str(path), NOISER_QUAD_PNG=str(out / f"{name}_"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GEODE_") or k == "GEODE_LAYOUT_FILL"}
+    env.update(GEODE_SDF=str(path), GEODE_QUAD_PNG=str(out / f"{name}_"))
     log = out / f"{name}.log"
     for old in out.glob(f"{name}_*.png"):
         old.unlink()

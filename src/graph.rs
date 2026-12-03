@@ -437,7 +437,7 @@ pub struct Frame {
 
 impl Graph {
     /// The graph with every Noise and Pattern `amount` written out as a Multiply node, so codegen, the
-    /// `.noiser` writer and the other hosts never see it. The Multiply takes the node's id (and so its
+    /// `.geode` writer and the other hosts never see it. The Multiply takes the node's id (and so its
     /// cache, eye preview and readers); the noise itself moves to a new id and takes over the position wire.
     /// A muted node is left alone: bypassing it ignores the amount too.
     pub fn lowered(&self) -> Graph {
@@ -1822,11 +1822,11 @@ mod frame_tests {
 mod example_writer {
     use super::*;
 
-    /// Writes the example noise graphs for the library: `NOISER_DEMO_DIR=dir cargo test write_example_noises -- --ignored`.
+    /// Writes the example noise graphs for the library: `GEODE_DEMO_DIR=dir cargo test write_example_noises -- --ignored`.
     #[test]
     #[ignore]
     fn write_example_noises() {
-        let Ok(dir) = std::env::var("NOISER_DEMO_DIR") else { return };
+        let Ok(dir) = std::env::var("GEODE_DEMO_DIR") else { return };
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         for name in Graph::TEMPLATES {

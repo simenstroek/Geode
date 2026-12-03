@@ -103,7 +103,7 @@ fn terrain_chunks_meet_and_follow_the_ground() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-test");
+    let dir = std::env::temp_dir().join("geode-terrain-test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 60.0);
@@ -138,7 +138,7 @@ fn the_graph_the_landscape_tab_sends_runs_as_it_is() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-send");
+    let dir = std::env::temp_dir().join("geode-terrain-send");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 1000.0, 80.0);
@@ -166,7 +166,7 @@ fn the_bare_terrain_is_a_surface_that_ends_at_its_square() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-bare");
+    let dir = std::env::temp_dir().join("geode-terrain-bare");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 30.0);
@@ -187,7 +187,7 @@ fn an_object_on_the_terrain_is_part_of_its_chunk() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-object");
+    let dir = std::env::temp_dir().join("geode-terrain-object");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 40.0);
@@ -216,11 +216,11 @@ fn a_placed_sdf_shape_is_part_of_its_chunk() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-sdf");
+    let dir = std::env::temp_dir().join("geode-terrain-sdf");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 40.0);
-    let sdf = crate::sdf_node::tests::temp_sphere("noiser_terrain_sdf.sdf");
+    let sdf = crate::sdf_node::tests::temp_sphere("geode_terrain_sdf.sdf");
     let mut g = graph(&png, 2, 20000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -243,11 +243,11 @@ fn a_shape_can_stand_on_the_terrain() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-snap");
+    let dir = std::env::temp_dir().join("geode-terrain-snap");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 40.0);
-    let sdf = crate::sdf_node::tests::temp_sphere("noiser_terrain_snap.sdf");
+    let sdf = crate::sdf_node::tests::temp_sphere("geode_terrain_snap.sdf");
     let mut g = graph(&png, 2, 20000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -269,7 +269,7 @@ fn a_cave_scattered_onto_a_slope_hollows_it_out() {
     if gpu().is_none() || !Path::new("H:/My Drive/NoiserLibrary/SDFs/Cave.sdf").exists() {
         return eprintln!("no GPU adapter or no library cave; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-cave");
+    let dir = std::env::temp_dir().join("geode-terrain-cave");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let n = 129;
@@ -296,11 +296,11 @@ fn a_scatter_ring_stands_round_the_middle_of_the_terrain() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-ring");
+    let dir = std::env::temp_dir().join("geode-terrain-ring");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 20.0);
-    let sdf = crate::sdf_node::tests::temp_sphere("noiser_terrain_ring.sdf");
+    let sdf = crate::sdf_node::tests::temp_sphere("geode_terrain_ring.sdf");
     let mut g = graph(&png, 1, 60000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -326,11 +326,11 @@ fn a_scatter_node_plants_shapes_on_the_terrain() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-terrain-scatter");
+    let dir = std::env::temp_dir().join("geode-terrain-scatter");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 129, 640.0, 20.0);
-    let sdf = crate::sdf_node::tests::temp_sphere("noiser_terrain_scatter.sdf");
+    let sdf = crate::sdf_node::tests::temp_sphere("geode_terrain_scatter.sdf");
     let mut g = graph(&png, 1, 40000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -362,12 +362,12 @@ fn the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its
         return eprintln!("no GPU adapter; skipping");
     }
     let gpu = gpu().unwrap();
-    let dir = std::env::temp_dir().join("noiser-terrain-field-view");
+    let dir = std::env::temp_dir().join("geode-terrain-field-view");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // 640 m square, ground under 20 m, a copy 30 to 40 m across in every 80 m cell.
     let png = heightmap(&dir, 129, 640.0, 20.0);
-    let sdf = crate::sdf_node::tests::temp_sphere("noiser_terrain_field_view.sdf");
+    let sdf = crate::sdf_node::tests::temp_sphere("geode_terrain_field_view.sdf");
     let mut g = graph(&png, 1, 40000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -404,18 +404,18 @@ fn the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its
 }
 
 /// Time and size for growing chunks: `cargo test --release terrain_chunk_scaling -- --ignored --nocapture`.
-/// Set `NOISER_SCALE_QUADS` to a comma separated list of quads per side to try others.
+/// Set `GEODE_SCALE_QUADS` to a comma separated list of quads per side to try others.
 #[test]
 #[ignore]
 fn terrain_chunk_scaling() {
     let Some(_) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-terrain-scale");
+    let dir = std::env::temp_dir().join("geode-terrain-scale");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let t = std::time::Instant::now();
     let png = heightmap(&dir, 4033, 2000.0, 250.0);
     eprintln!("heightmap made in {:.1} s", t.elapsed().as_secs_f32());
-    let sizes: Vec<u32> = std::env::var("NOISER_SCALE_QUADS").ok().map_or(vec![100, 200, 350, 500, 707], |s| s.split(',').filter_map(|v| v.trim().parse().ok()).collect());
+    let sizes: Vec<u32> = std::env::var("GEODE_SCALE_QUADS").ok().map_or(vec![100, 200, 350, 500, 707], |s| s.split(',').filter_map(|v| v.trim().parse().ok()).collect());
     for detail in [false, true] {
         for q in &sizes {
             let tris = 2 * q * q;
@@ -429,19 +429,19 @@ fn terrain_chunk_scaling() {
     }
 }
 
-/// One chunk with maps: `cargo test --release terrain_chunk_bake -- --ignored --nocapture`. `NOISER_SCALE_QUADS` and
-/// `NOISER_SCALE_MAP` (texels) pick the size.
+/// One chunk with maps: `cargo test --release terrain_chunk_bake -- --ignored --nocapture`. `GEODE_SCALE_QUADS` and
+/// `GEODE_SCALE_MAP` (texels) pick the size.
 #[test]
 #[ignore]
 fn terrain_chunk_bake() {
     use crate::bake::Channel;
     let Some(_) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-terrain-bake");
+    let dir = std::env::temp_dir().join("geode-terrain-bake");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let png = heightmap(&dir, 1025, 500.0, 120.0);
-    let q: u32 = std::env::var("NOISER_SCALE_QUADS").ok().and_then(|v| v.parse().ok()).unwrap_or(350);
-    let map: u32 = std::env::var("NOISER_SCALE_MAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+    let q: u32 = std::env::var("GEODE_SCALE_QUADS").ok().and_then(|v| v.parse().ok()).unwrap_or(350);
+    let map: u32 = std::env::var("GEODE_SCALE_MAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
     for channels in [vec![Channel::Normal], vec![Channel::Occlusion], vec![Channel::Curvature]] {
         let t = std::time::Instant::now();
         let (_, log) = run(&dir, &graph_with(&png, 1, 2 * q * q, true, Some((map, channels.clone()))));
@@ -463,7 +463,7 @@ fn scratch_demo_compile() {
             NodeKind::LoadMesh(p) => p.chunks = 1,
             NodeKind::Remesh { triangles, .. } => *triangles = 20_000,
             NodeKind::Bake(b) => (b.size, b.samples) = (64, 1),
-            NodeKind::OutMesh(o) | NodeKind::OutImage(o) => o.folder = std::env::temp_dir().join("noiser-scratch-demo").to_string_lossy().into_owned(),
+            NodeKind::OutMesh(o) | NodeKind::OutImage(o) => o.folder = std::env::temp_dir().join("geode-scratch-demo").to_string_lossy().into_owned(),
             _ => {}
         }
     }
@@ -494,7 +494,7 @@ fn add_layers(png: &Path, n: usize, layers: &[(&str, &dyn Fn(usize, usize) -> u8
 fn a_paint_layer_bakes_per_chunk() {
     use crate::bake::{Channel, Settings};
     let Some(_) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-terrain-layers");
+    let dir = std::env::temp_dir().join("geode-terrain-layers");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let n = 129;
@@ -540,7 +540,7 @@ fn a_paint_layer_bakes_per_chunk() {
 #[test]
 fn a_paint_layer_scales_scatter_density() {
     let Some(_) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-terrain-layers-scatter");
+    let dir = std::env::temp_dir().join("geode-terrain-layers-scatter");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let n = 129;
@@ -576,7 +576,7 @@ fn a_positive_noise_graph_amplitude_pushes_the_surface_outward() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-amplitude-sign");
+    let dir = std::env::temp_dir().join("geode-amplitude-sign");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -617,7 +617,7 @@ fn a_positive_noise_graph_amplitude_pushes_the_surface_outward() {
 fn a_batch_without_meshes_makes_one_file_per_seed() {
     use crate::graph::MathOp;
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-seed-batch");
+    let dir = std::env::temp_dir().join("geode-seed-batch");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -660,7 +660,7 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-meshers");
+    let dir = std::env::temp_dir().join("geode-meshers");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -701,12 +701,12 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
     assert!(rough > plain * 3 / 2, "a bumpy shape gets more: {rough} against {plain}");
 }
 
-/// Times one 400 x 400 frame of a mesh graph's field view (the viewport's ray-marched picture): `NOISER_TIME_GRAPH=path
+/// Times one 400 x 400 frame of a mesh graph's field view (the viewport's ray-marched picture): `GEODE_TIME_GRAPH=path
 /// cargo test --release time_the_field_view -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn time_the_field_view() {
-    let Ok(path) = std::env::var("NOISER_TIME_GRAPH") else { return eprintln!("set NOISER_TIME_GRAPH") };
+    let Ok(path) = std::env::var("GEODE_TIME_GRAPH") else { return eprintln!("set GEODE_TIME_GRAPH") };
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let path = std::path::PathBuf::from(path);
     let g = crate::graph::Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -730,16 +730,16 @@ fn time_the_field_view() {
     }
 }
 
-/// Meshes a mesh graph file into a temporary folder: `NOISER_MESH_GRAPH=path cargo test --release mesh_the_graph --
+/// Meshes a mesh graph file into a temporary folder: `GEODE_MESH_GRAPH=path cargo test --release mesh_the_graph --
 /// --ignored --nocapture`.
 #[test]
 #[ignore]
 fn mesh_the_graph() {
-    let Ok(path) = std::env::var("NOISER_MESH_GRAPH") else { return eprintln!("set NOISER_MESH_GRAPH") };
+    let Ok(path) = std::env::var("GEODE_MESH_GRAPH") else { return eprintln!("set GEODE_MESH_GRAPH") };
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let path = std::path::PathBuf::from(path);
     let g = crate::graph::Graph::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let base = std::env::temp_dir().join("noiser-mesh-the-graph");
+    let base = std::env::temp_dir().join("geode-mesh-the-graph");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, Some(path.parent().unwrap()));
@@ -758,7 +758,7 @@ fn subdivide_and_displace_nodes_run_in_a_graph() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-subdivide-displace");
+    let dir = std::env::temp_dir().join("geode-subdivide-displace");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -813,7 +813,7 @@ fn displace_by_noise_roughens_a_subdivided_mesh() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-displace-noise");
+    let dir = std::env::temp_dir().join("geode-displace-noise");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -847,7 +847,7 @@ fn displace_by_noise_roughens_a_subdivided_mesh() {
 fn a_preview_stops_at_the_chosen_step_without_a_triangle_limit() {
     use crate::subdivide::SubdivideParams;
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::env::temp_dir().join("noiser-preview-step");
+    let dir = std::env::temp_dir().join("geode-preview-step");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
@@ -878,7 +878,7 @@ fn dual_contouring_quads_are_written_as_quads() {
     if gpu().is_none() {
         return eprintln!("no GPU adapter; skipping");
     }
-    let dir = std::env::temp_dir().join("noiser-quads-out");
+    let dir = std::env::temp_dir().join("geode-quads-out");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);

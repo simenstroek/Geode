@@ -489,7 +489,7 @@ fn write_image(path: &Path, s: &Settings, img: &[f32], w: u32, h: u32) -> Result
             let channel = |name: &'static str, c: usize, stride: usize| AnyChannel::new(name, FlatSamples::F32(img.iter().skip(c).step_by(stride).copied().collect()));
             let channels: SmallVec<[AnyChannel<FlatSamples>; 4]> =
                 if rgb { SmallVec::from_vec(vec![channel("R", 0, 3), channel("G", 1, 3), channel("B", 2, 3)]) } else { SmallVec::from_vec(vec![channel("Y", 0, 1)]) };
-            let layer = Layer::new((w as usize, h as usize), LayerAttributes::named("noiser"), Encoding::FAST_LOSSLESS, AnyChannels::sort(channels));
+            let layer = Layer::new((w as usize, h as usize), LayerAttributes::named("geode"), Encoding::FAST_LOSSLESS, AnyChannels::sort(channels));
             Image::from_layer(layer).write().to_file(path)?;
         }
     }

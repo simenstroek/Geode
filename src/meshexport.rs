@@ -1069,7 +1069,7 @@ impl Job<'_> {
         let coarse = self.with_res(start_res);
         let mut mesh = coarse.extract_with(progress, Mesher::MarchingTets);
         mesh.remove_small_parts(self.settings.cull);
-        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+        if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
             eprintln!("start mesh:
 {}", crate::meshquality::report(&mesh));
         }
@@ -1138,7 +1138,7 @@ impl Job<'_> {
                     mesh = self.with_res(res as u32).extract_with(progress, mesher);
                     mesh.remove_small_parts(self.settings.cull);
                     let got = mesh.triangles.len().max(1) as f32;
-                    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+                    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
                         eprintln!("grid mesher: res {res:.1} gave {got} triangles (target {fine_target})");
                     }
                     if (got / fine_target - 1.0).abs() < 0.1 {

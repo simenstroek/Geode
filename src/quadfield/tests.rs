@@ -223,18 +223,18 @@ fn face_area(p: &[[f32; 3]], face: &[u32]) -> f32 {
     (1..face.len() - 1).map(|k| len(cross(sub(at(face[k]), at(face[0])), sub(at(face[k + 1]), at(face[0])))) / 2.0).sum::<f64>() as f32
 }
 
-/// NOISER_SDF, NOISER_QUAD_EDGE, NOISER_QUAD_PURE=1, NOISER_QUAD_GUIDED=0, NOISER_QUAD_OUT (OBJ), NOISER_QUAD_PNG. Measures what the OutMesh
+/// GEODE_SDF, GEODE_QUAD_EDGE, GEODE_QUAD_PURE=1, GEODE_QUAD_GUIDED=0, GEODE_QUAD_OUT (OBJ), GEODE_QUAD_PNG. Measures what the OutMesh
 /// node would write.
 #[test]
-#[ignore = "reads a file named by NOISER_SDF"]
+#[ignore = "reads a file named by GEODE_SDF"]
 fn field_spike_a_file() {
-    let Ok(path) = std::env::var("NOISER_SDF") else { return };
+    let Ok(path) = std::env::var("GEODE_SDF") else { return };
     let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
-    let edge: f64 = std::env::var("NOISER_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15);
-    let pure = std::env::var("NOISER_QUAD_PURE").is_ok_and(|v| v == "1");
-    let guided = std::env::var("NOISER_QUAD_GUIDED").is_ok_and(|v| v == "1");
+    let edge: f64 = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15);
+    let pure = std::env::var("GEODE_QUAD_PURE").is_ok_and(|v| v == "1");
+    let guided = std::env::var("GEODE_QUAD_GUIDED").is_ok_and(|v| v == "1");
     let t0 = std::time::Instant::now();
-    let raw = match mesh_file(&file, edge, "", pure, guided, std::env::var("NOISER_QUAD_PATCHDIR").is_ok_and(|v| v == "1"), &|p| p, &mut |line| eprintln!("{line}"), &|_| {}) {
+    let raw = match mesh_file(&file, edge, "", pure, guided, std::env::var("GEODE_QUAD_PATCHDIR").is_ok_and(|v| v == "1"), &|p| p, &mut |line| eprintln!("{line}"), &|_| {}) {
         Ok(raw) => raw,
         Err(error) => panic!("{path}: {error}"),
     };
@@ -285,19 +285,19 @@ fn field_spike_a_file() {
         "  |sdf| in edges: vertices max {:.3} mean {:.4}, face middles max {:.3} mean {:.4}; mean edge {:.4} ({:.2} of asked); {seconds:.1} s",
         at_vertices.0, at_vertices.1, at_middles.0, at_middles.1, mean_edge(&positions, &poly.faces), mean_edge(&positions, &poly.faces) / edge
     );
-    if let Ok(out) = std::env::var("NOISER_QUAD_OUT") {
+    if let Ok(out) = std::env::var("GEODE_QUAD_OUT") {
         poly.write_obj(std::path::Path::new(&out)).unwrap();
     }
-    if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
+    if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         picture(&poly, &out);
     }
 }
 
-/// NOISER_SDF, NOISER_QUAD_PNG: the orientation field of the file as small crosses, its singular triangles in orange.
+/// GEODE_SDF, GEODE_QUAD_PNG: the orientation field of the file as small crosses, its singular triangles in orange.
 #[test]
-#[ignore = "reads a file named by NOISER_SDF"]
+#[ignore = "reads a file named by GEODE_SDF"]
 fn field_picture_of_a_file() {
-    let (Ok(path), Ok(out)) = (std::env::var("NOISER_SDF"), std::env::var("NOISER_QUAD_PNG")) else { return };
+    let (Ok(path), Ok(out)) = (std::env::var("GEODE_SDF"), std::env::var("GEODE_QUAD_PNG")) else { return };
     let raw = crate::sdf_mesh::raw_mesh_from_file(&SdfFile::load(std::path::Path::new(&path)).unwrap(), 200).unwrap();
     // Back from Z up to the file's axes.
     let back = |p: [f32; 3]| [p[0] as f64, p[2] as f64, -p[1] as f64];
@@ -386,14 +386,14 @@ fn the_guide_of_a_turned_box_follows_its_axes_through_a_turned_layer() {
 }
 
 /// Ignored: `CANCEL` is shared by the whole process, so it must run alone. A flag raised as extraction starts stops the
-/// run there, not only between the solves. NOISER_SDF, NOISER_QUAD_EDGE.
+/// run there, not only between the solves. GEODE_SDF, GEODE_QUAD_EDGE.
 #[test]
 #[ignore = "sets the process-wide cancel flag"]
 fn cancel_stops_at_every_stage() {
     use std::sync::atomic::Ordering::Relaxed;
-    let Ok(path) = std::env::var("NOISER_SDF") else { return };
+    let Ok(path) = std::env::var("GEODE_SDF") else { return };
     let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
-    let edge: f64 = std::env::var("NOISER_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.02);
+    let edge: f64 = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.02);
     for at in [0, 330, 450, 600, 800, 900] {
         let hit = std::sync::Mutex::new(None);
         let last = std::sync::atomic::AtomicU32::new(0);
@@ -411,7 +411,7 @@ fn cancel_stops_at_every_stage() {
     }
 }
 
-/// A lattice spacing that narrows with a waist keeps its loops whole (NOISER_QUAD_PNG: pictures, "0" and "1" appended).
+/// A lattice spacing that narrows with a waist keeps its loops whole (GEODE_QUAD_PNG: pictures, "0" and "1" appended).
 #[test]
 fn spacing_that_follows_a_waist_leaves_fewer_loops_ending() {
     // A vase neck: radius 0.4 at the waist, 0.7 at the ends (y = -1 and 1).
@@ -436,7 +436,7 @@ fn spacing_that_follows_a_waist_leaves_fewer_loops_ending() {
         let triangles = mesh.faces.iter().filter(|f| f.len() != 4 && f.iter().all(|&v| mesh.positions[v as usize][1].abs() < 0.8)).count();
         eprintln!("taper {taper}: on the side {} vertices, irregular {irregular}, non-quads {triangles}", side.len());
         found.push(irregular);
-        if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
+        if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
             let mut shipped = Polygons { positions: mesh.positions.clone(), faces: mesh.faces.clone() };
             let mut raw = RawMesh::default();
             triangulate(&mut shipped, &mut raw);
@@ -448,11 +448,11 @@ fn spacing_that_follows_a_waist_leaves_fewer_loops_ending() {
     assert!(found[1] * 2 < found[0], "irregular {found:?}");
 }
 
-/// NOISER_SDF, NOISER_QUAD_PNG (prefix): runs the shape patch pipeline (`patches.rs`) on a file and scores the result.
+/// GEODE_SDF, GEODE_QUAD_PNG (prefix): runs the shape patch pipeline (`patches.rs`) on a file and scores the result.
 #[test]
-#[ignore = "reads a file named by NOISER_SDF"]
+#[ignore = "reads a file named by GEODE_SDF"]
 fn patch_layout_of_a_file() {
-    let Ok(path) = std::env::var("NOISER_SDF") else { return };
+    let Ok(path) = std::env::var("GEODE_SDF") else { return };
     let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
     fn var<T: std::str::FromStr>(name: &str) -> Option<T> {
         std::env::var(name).ok().and_then(|v| v.parse().ok())
@@ -460,33 +460,34 @@ fn patch_layout_of_a_file() {
     let d = Options::default();
     let options = Options {
         // As the node gets it: from an f32.
-        edge: var::<f32>("NOISER_LAYOUT_EDGE").map(f64::from),
-        quads: var("NOISER_LAYOUT_QUADS").unwrap_or(d.quads),
-        resolution: var("NOISER_RES").unwrap_or(d.resolution),
-        decimate: var("NOISER_LAYOUT_DECIMATE"),
-        relax: var("NOISER_LAYOUT_RELAX").unwrap_or(d.relax),
-        thin: var("NOISER_LAYOUT_THIN").unwrap_or(d.thin),
-        chunk: var("NOISER_LAYOUT_CHUNK").unwrap_or(d.chunk),
-        tris: var("NOISER_LAYOUT_TRIS").unwrap_or(d.tris),
-        rounds: var("NOISER_LAYOUT_SMOOTH").unwrap_or(d.rounds),
-        fix: std::env::var("NOISER_LAYOUT_FIX").is_ok_and(|v| v == "1"),
-        primitives: std::env::var_os("NOISER_LAYOUT_PRIMITIVES").is_some(),
-        no_split: std::env::var_os("NOISER_LAYOUT_NO_SPLIT").is_some(),
-        show_bad: std::env::var_os("NOISER_LAYOUT_SHOW_BAD").is_some(),
+        edge: var::<f32>("GEODE_LAYOUT_EDGE").map(f64::from),
+        quads: var("GEODE_LAYOUT_QUADS").unwrap_or(d.quads),
+        resolution: var("GEODE_RES").unwrap_or(d.resolution),
+        decimate: var("GEODE_LAYOUT_DECIMATE"),
+        relax: var("GEODE_LAYOUT_RELAX").unwrap_or(d.relax),
+        thin: var("GEODE_LAYOUT_THIN").unwrap_or(d.thin),
+        chunk: var("GEODE_LAYOUT_CHUNK").unwrap_or(d.chunk),
+        tris: var("GEODE_LAYOUT_TRIS").unwrap_or(d.tris),
+        rounds: var("GEODE_LAYOUT_SMOOTH").unwrap_or(d.rounds),
+        fix: std::env::var("GEODE_LAYOUT_FIX").is_ok_and(|v| v == "1"),
+        primitives: std::env::var_os("GEODE_LAYOUT_PRIMITIVES").is_some(),
+        no_split: std::env::var_os("GEODE_LAYOUT_NO_SPLIT").is_some(),
+        show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
+        simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
     };
     let fields: Vec<_> = crate::sdf_model::layer_fields(&file).into_iter().filter(|f| !f.hidden).collect();
     let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
-    // For QuadWild (NOISER_LAYOUT_EXPORT): a closed, even mesh, and as its feature lines the sides where the owning
+    // For QuadWild (GEODE_LAYOUT_EXPORT): a closed, even mesh, and as its feature lines the sides where the owning
     // primitive or face changes and the surface really turns there (not across a smooth blend).
     let mut export = |v: &[V3], triangles: &[[u32; 3]], labels: &[Label], size: f64| {
-        let Ok(out) = std::env::var("NOISER_LAYOUT_EXPORT") else { return false };
+        let Ok(out) = std::env::var("GEODE_LAYOUT_EXPORT") else { return false };
         let on_surface = |p: V3| project_safe(&distance, p, size * 1e-2);
         let edges = edges_of(triangles);
         use std::fmt::Write;
         let face = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
         let borders: Vec<(u32, u32)> = edges.iter().filter(|(_, f)| f.len() == 2 && face(f[0]) != face(f[1])).map(|(&e, _)| e).collect();
         let sharp: HashSet<(u32, u32)> = borders.par_iter().copied().filter(|&(a, b)| {
-            std::env::var_os("NOISER_LAYOUT_ALL_BORDERS").is_some() || crease::find(&distance, on_surface(mul(add(v[a as usize], v[b as usize]), 0.5)), 2.0 * size).is_some()
+            std::env::var_os("GEODE_LAYOUT_ALL_BORDERS").is_some() || crease::find(&distance, on_surface(mul(add(v[a as usize], v[b as usize]), 0.5)), 2.0 * size).is_some()
         }).collect();
         let (v, triangles, sharp) = collapse_short(v, triangles, sharp, 0.35 * size);
         let mut obj = String::new();
@@ -537,7 +538,7 @@ fn patch_layout_of_a_file() {
         "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
         done.len(), patches, faces.len()
     );
-    if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
+    if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         // The quads with their edges, and what is left unfilled as red triangles.
         let mut positions = positions_of_quads.clone();
         let mut faces = faces.clone();
@@ -552,7 +553,7 @@ fn patch_layout_of_a_file() {
             painted(&mesh, &format!("{out}q{n}.png"), yaw, Some(&paint), &lines);
         }
     }
-    if let Ok(out) = std::env::var("NOISER_QUAD_PNG") {
+    if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         let mesh = PolyMesh { positions: v.iter().map(|p| p.map(|x| x as f32)).collect(), faces: triangles.iter().map(|t| t.to_vec()).collect(), ..Default::default() };
         let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
@@ -655,9 +656,9 @@ fn a_flat_square_of_quads_scores_its_turned_one_and_its_height() {
 }
 
 #[test]
-#[ignore = "reads an OBJ named by NOISER_OBJ"]
+#[ignore = "reads an OBJ named by GEODE_OBJ"]
 fn picture_of_an_obj() {
-    let Ok(path) = std::env::var("NOISER_OBJ") else { return };
+    let Ok(path) = std::env::var("GEODE_OBJ") else { return };
     let (mut positions, mut faces) = (Vec::new(), Vec::<Vec<u32>>::new());
     for line in std::fs::read_to_string(&path).unwrap().lines() {
         let mut words = line.split_whitespace();
@@ -681,8 +682,8 @@ fn picture_of_an_obj() {
     sides.keys().for_each(|&(a, b)| [a, b].iter().for_each(|&v| *valence.entry(v).or_default() += 1));
     let count = |n: usize| sides.values().filter(|&&c| c == n).count();
     eprintln!("{} faces, {} of them quads; open sides {}, sides on 3+ faces {}; irregular points {}", faces.len(), faces.iter().filter(|f| f.len() == 4).count(), count(1), sides.values().filter(|&&c| c > 2).count(), valence.values().filter(|&&n| n != 4).count());
-    // NOISER_SHARP: draw only the feature lines of that file instead of every edge.
-    let lines: HashSet<(u32, u32)> = match std::env::var("NOISER_SHARP") {
+    // GEODE_SHARP: draw only the feature lines of that file instead of every edge.
+    let lines: HashSet<(u32, u32)> = match std::env::var("GEODE_SHARP") {
         Ok(sharp) => std::fs::read_to_string(sharp).unwrap().lines().skip(1).filter_map(|l| {
             let n: Vec<usize> = l.split(',').filter_map(|w| w.parse().ok()).collect();
             (n.len() == 3).then(|| {

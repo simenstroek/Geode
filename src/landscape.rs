@@ -669,7 +669,7 @@ impl LandscapeWorkspace {
     /// The whole project as JSON: the graph, the settings and the masks (16-bit PNGs, base64).
     pub fn to_project(&self) -> String {
         let masks: Vec<_> = self.masks.iter().map(|m| serde_json::json!({ "name": m.name, "png": crate::landscape_masks::base64_encode(&m.to_png()) })).collect();
-        serde_json::json!({ "noiser_landscape": 1, "graph": self.graph.to_json(), "settings": self.settings, "masks": masks }).to_string()
+        serde_json::json!({ "geode_landscape": 1, "graph": self.graph.to_json(), "settings": self.settings, "masks": masks }).to_string()
     }
 
     /// Replaces the project with one written by `to_project`.
@@ -1330,7 +1330,7 @@ impl crate::App {
     }
 }
 
-/// `noiser --preview P.landscape OUT.png`: the terrain (its Erosion nodes run) as a map from above and as a 3D view side
+/// `geode --preview P.landscape OUT.png`: the terrain (its Erosion nodes run) as a map from above and as a 3D view side
 /// by side, painted in the layers' colours when the graph has Layer nodes.
 pub fn preview_project(project: &Path, size: u32) -> Result<image::RgbImage, String> {
     let text = std::fs::read_to_string(project).map_err(|e| format!("{}: {e}", project.display()))?;
@@ -1380,7 +1380,7 @@ pub fn preview_project(project: &Path, size: u32) -> Result<image::RgbImage, Str
     Ok(img)
 }
 
-/// Exports a landscape project's heightmap for Unreal without a window (`noiser --headless --landscape-export P.landscape
+/// Exports a landscape project's heightmap for Unreal without a window (`geode --headless --landscape-export P.landscape
 /// OUT.png [--erode]`): the graph sampled at the Unreal size, its Erosion nodes run first. `erode` also switches on Erosion
 /// nodes that are muted (as projects from before erosion was a node open), so their erosion is applied as it was then.
 pub fn export_headless(project: &Path, out: &Path, erode: bool, log: &mut dyn FnMut(&str)) -> Result<String, String> {
@@ -1541,7 +1541,7 @@ mod tests {
         let n = 33;
         let metres: Vec<f32> = (0..n * n).map(|i| (i % n) as f32 * 10.0).collect();
         let h = encode_unreal(&metres);
-        let path = std::env::temp_dir().join("noiser_landscape_test.png");
+        let path = std::env::temp_dir().join("geode_landscape_test.png");
         write_unreal(&path, n, 1000.0, &h).unwrap();
         let back = image::open(&path).unwrap().to_luma16();
         assert_eq!((back.width(), back.get_pixel(0, 0).0[0], back.get_pixel(32, 5).0[0]), (n as u32, 0, 65535));
@@ -1556,7 +1556,7 @@ mod tests {
         if crate::meshgraph::headless_gpu().is_err() {
             return eprintln!("no GPU adapter; skipping");
         }
-        let dir = std::env::temp_dir().join("noiser_load_landscape");
+        let dir = std::env::temp_dir().join("geode_load_landscape");
         std::fs::create_dir_all(&dir).unwrap();
         let project = dir.join("hill.landscape");
         let mut ls = LandscapeWorkspace::default();

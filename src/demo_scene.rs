@@ -1,11 +1,11 @@
 //! Writes the demo terrain: noise graphs, a layered landscape project and the Mesh graph that puts SDF shapes on it and cuts
 //! it into Nanite chunks. Not part of the app; run by hand:
 //!
-//!   NOISER_DEMO_LIB="H:/My Drive/NoiserLibrary" NOISER_DEMO_OUT="E:/Unreal Projects/FAB_StagingZone/NoiserExport" \
-//!   NOISER_DEMO_TRIS=250000 cargo test --release write_demo_terrain -- --ignored --nocapture
+//!   GEODE_DEMO_LIB="H:/My Drive/NoiserLibrary" GEODE_DEMO_OUT="E:/Unreal Projects/FAB_StagingZone/NoiserExport" \
+//!   GEODE_DEMO_TRIS=250000 cargo test --release write_demo_terrain -- --ignored --nocapture
 //!
 //! It needs the shapes of `tools/demo/make_shapes.py` and the library's Mushroom. The landscape project is made first and its
-//! heightmap exported (with erosion) through the same code as `noiser --headless --landscape-export`; the shapes are placed
+//! heightmap exported (with erosion) through the same code as `geode --headless --landscape-export`; the shapes are placed
 //! on the result by looking at its slopes and heights.
 
 use crate::graph::{Graph, MathOp, NodeId, NodeKind, NoiseKind, NoiseParams};
@@ -225,9 +225,9 @@ fn mesh_graph(png: &Path, lib: &Path, out_dir: &Path, triangles: u32) -> Graph {
 #[test]
 #[ignore]
 fn write_demo_terrain() {
-    let lib = PathBuf::from(std::env::var("NOISER_DEMO_LIB").expect("NOISER_DEMO_LIB"));
-    let out = PathBuf::from(std::env::var("NOISER_DEMO_OUT").expect("NOISER_DEMO_OUT"));
-    let triangles: u32 = std::env::var("NOISER_DEMO_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(250_000);
+    let lib = PathBuf::from(std::env::var("GEODE_DEMO_LIB").expect("GEODE_DEMO_LIB"));
+    let out = PathBuf::from(std::env::var("GEODE_DEMO_OUT").expect("GEODE_DEMO_OUT"));
+    let triangles: u32 = std::env::var("GEODE_DEMO_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(250_000);
     for (name, g) in detail_graphs() {
         std::fs::write(lib.join("Noises").join(format!("{name}.noisegraph")), g.to_json()).unwrap();
     }
@@ -237,7 +237,7 @@ fn write_demo_terrain() {
     let graph = landscape_graph(&embedded(&lib.join("Noises").join("Dunes.noisegraph"), &dunes));
     let settings = crate::landscape::Settings { world_m: 1000.0, height_m: 140.0, fit: true, ..Default::default() };
     let masks: Vec<_> = masks().iter().map(|m| serde_json::json!({ "name": m.name, "png": crate::landscape_masks::base64_encode(&m.to_png()) })).collect();
-    let project = serde_json::json!({ "noiser_landscape": 1, "graph": graph.to_json(), "settings": settings, "masks": masks });
+    let project = serde_json::json!({ "geode_landscape": 1, "graph": graph.to_json(), "settings": settings, "masks": masks });
     let project_path = terrains.join("DemoLandscape.landscape");
     std::fs::write(&project_path, project.to_string()).unwrap();
     let png = terrains.join("DemoHeightmap.png");
@@ -364,10 +364,10 @@ fn eiffel_mesh_graph(png: &Path, lib: &Path, out_dir: &Path, triangles: u32, map
 #[test]
 #[ignore]
 fn write_eiffel_scene() {
-    let lib = PathBuf::from(std::env::var("NOISER_DEMO_LIB").expect("NOISER_DEMO_LIB"));
-    let out = PathBuf::from(std::env::var("NOISER_DEMO_OUT").expect("NOISER_DEMO_OUT"));
-    let triangles: u32 = std::env::var("NOISER_DEMO_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(250_000);
-    let map: u32 = std::env::var("NOISER_DEMO_MAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+    let lib = PathBuf::from(std::env::var("GEODE_DEMO_LIB").expect("GEODE_DEMO_LIB"));
+    let out = PathBuf::from(std::env::var("GEODE_DEMO_OUT").expect("GEODE_DEMO_OUT"));
+    let triangles: u32 = std::env::var("GEODE_DEMO_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(250_000);
+    let map: u32 = std::env::var("GEODE_DEMO_MAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
     for (name, g) in detail_graphs() {
         std::fs::write(lib.join("Noises").join(format!("{name}.noisegraph")), g.to_json()).unwrap();
     }
@@ -376,7 +376,7 @@ fn write_eiffel_scene() {
     let masks: Vec<_> = eiffel_masks().iter().map(|m| serde_json::json!({ "name": m.name, "png": crate::landscape_masks::base64_encode(&m.to_png()) })).collect();
     let mut graph = eiffel_landscape_graph();
     layout(&mut graph);
-    let project = serde_json::json!({ "noiser_landscape": 1, "graph": graph.to_json(), "settings": settings, "masks": masks });
+    let project = serde_json::json!({ "geode_landscape": 1, "graph": graph.to_json(), "settings": settings, "masks": masks });
     let project_path = terrains.join("EiffelLandscape.landscape");
     std::fs::write(&project_path, project.to_string()).unwrap();
     let png = terrains.join("EiffelHeightmap.png");

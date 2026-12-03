@@ -31,11 +31,13 @@ pub(super) struct Options {
     pub primitives: bool,
     pub no_split: bool,
     pub show_bad: bool,
+    /// Prototype fillers (simple.rs): 1 a grid with a stitched band, 2 rows from side to side, 3 searched cuts, 4 the drawn cut rules (cuts.rs); 0 the node's.
+    pub simple: u8,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, show_bad: false }
+        Options { edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, show_bad: false, simple: 0 }
     }
 }
 
@@ -160,8 +162,12 @@ impl<'a> Layout<'a> {
         Layout { v, triangles, beside, around, size }
     }
 
+    pub(super) fn around(&self, a: u32) -> &[usize] {
+        &self.around[a as usize]
+    }
+
     /// The border loops of the triangles `faces`, all of one patch.
-    fn loops(&self, patch: &[u32], faces: &[usize]) -> Vec<Vec<u32>> {
+    pub(super) fn loops(&self, patch: &[u32], faces: &[usize]) -> Vec<Vec<u32>> {
         let id = patch[faces[0]];
         let mut next: HashMap<u32, u32> = HashMap::default();
         for &i in faces {
@@ -238,7 +244,7 @@ impl<'a> Layout<'a> {
     }
 
     /// The connected runs of `faces` that lie on one side.
-    fn components(&self, faces: &[usize], side: &HashMap<usize, bool>) -> Vec<Vec<usize>> {
+    pub(super) fn components(&self, faces: &[usize], side: &Sides) -> Vec<Vec<usize>> {
         let mut seen = HashSet::default();
         let mut out = Vec::new();
         for &first in faces {
@@ -262,6 +268,8 @@ impl<'a> Layout<'a> {
 }
 
 pub(super) type Label = (usize, usize, u8, u32);
+/// Which side of a cut each triangle is on.
+pub(super) type Sides = HashMap<usize, bool>;
 
 /// Cuts patches that are long, large or not four-sided into squarer pieces: a plane through two points on different
 /// sides, side middles or where a neighbour's border already ends. `quad` is the quad size, `chunk` the side wanted.
@@ -797,7 +805,32 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         dot(unit(cross(sub(b, a), sub(c, a))), unit(gradient(&distance, middle, size * 1e-2))) < -0.2
     });
     note(&format!("  {} of {} triangles turned", turned.count(), triangles.len()));
-    // NOISER_LAYOUT_CHUNK: the side wanted, in quads; 0 leaves the patches as they are.
+    if o.simple > 0 {
+        let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
+        let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
+        let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);
+        let list: Vec<_> = edges.iter().map(|(&e, f)| (e, f.clone())).collect::<BTreeMap<_, _>>().into_iter().collect();
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        super::simple::merge(&layout, &labels, &mut patch, &list, &v);
+        report(&patch, "after joining our own cuts");
+        let shape = |l: Label| layers[l.0].1.get(l.1).cloned();
+        let (positions, faces, filled, patch) = super::simple::fill(&v, &triangles, &labels, &patch, size, target, o.simple, &shape, &|l, p| layers[l].0.to_assembly(p), &on_surface, note);
+        let (quads, mut faces_all): (usize, Vec<Vec<u32>>) = (faces.iter().filter(|f| f.len() == 4).count(), faces);
+        faces_all.sort_by_key(|f| f.len() != 4);
+        let (mut off, mut bad) = (0.0, 0);
+        for f in &faces_all[..quads] {
+            let a = [0, 1, 2, 3].map(|k| {
+                let [p, n, b] = [k, k + 1, k + 3].map(|j| positions[f[j % 4] as usize]);
+                dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees()
+            });
+            off += a.iter().map(|x| (x - 90.0).abs()).sum::<f64>() / 4.0;
+            bad += a.iter().any(|&x| !(30.0..=150.0).contains(&x)) as usize;
+        }
+        let patches = patch.iter().collect::<BTreeSet<_>>().len();
+        let (corner, bad) = (off / quads.max(1) as f64, 100.0 * bad as f64 / quads.max(1) as f64);
+        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size }));
+    }
+    // GEODE_LAYOUT_CHUNK: the side wanted, in quads; 0 leaves the patches as they are.
     let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
     let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
     let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);

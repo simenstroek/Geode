@@ -468,17 +468,17 @@ mod tests {
         assert!(shortest > 0.93, "a vertex is {shortest} from the centre");
     }
 
-    /// `NOISER_DECIMATE_OBJ=file.obj NOISER_DECIMATE_TO=20000 cargo test --release decimate_a_file -- --ignored --nocapture`
+    /// `GEODE_DECIMATE_OBJ=file.obj GEODE_DECIMATE_TO=20000 cargo test --release decimate_a_file -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn decimate_a_file() {
-        let Ok(path) = std::env::var("NOISER_DECIMATE_OBJ") else { return eprintln!("set NOISER_DECIMATE_OBJ") };
-        let target: usize = std::env::var("NOISER_DECIMATE_TO").ok().and_then(|v| v.parse().ok()).unwrap_or(20000);
+        let Ok(path) = std::env::var("GEODE_DECIMATE_OBJ") else { return eprintln!("set GEODE_DECIMATE_OBJ") };
+        let target: usize = std::env::var("GEODE_DECIMATE_TO").ok().and_then(|v| v.parse().ok()).unwrap_or(20000);
         let mesh = load(&path);
         let started = std::time::Instant::now();
         let out = decimate(&mesh, target);
         eprintln!("{} -> {} triangles in {:.2} s; defects before {:?}, after {:?}", mesh.triangles.len(), out.triangles.len(), started.elapsed().as_secs_f32(), defects(&mesh), defects(&out));
-        if let Ok(path) = std::env::var("NOISER_DECIMATE_OUT") {
+        if let Ok(path) = std::env::var("GEODE_DECIMATE_OUT") {
             let _ = out.write_obj(std::path::Path::new(&path));
         }
     }

@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn obj_vertex_colours_are_kept_through_welding_and_normalizing() {
-        let dir = std::env::temp_dir().join("noiser-obj-colour-test");
+        let dir = std::env::temp_dir().join("geode-obj-colour-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("c.obj");
         // A quad of two triangles; the shared corners are listed twice (a seam) and welded.
@@ -298,7 +298,7 @@ f 1 2 3
 
     #[test]
     fn an_obj_with_a_broken_or_missing_material_file_still_loads() {
-        let dir = std::env::temp_dir().join("noiser_mtl_test");
+        let dir = std::env::temp_dir().join("geode_mtl_test");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("bad.mtl"), "newmtl a
 Kd not numbers
@@ -327,7 +327,7 @@ f 1 2 3
 
     #[test]
     fn obj_files_load_and_weld() {
-        let dir = std::env::temp_dir().join("noiser-obj-test");
+        let dir = std::env::temp_dir().join("geode-obj-test");
         std::fs::create_dir_all(&dir).unwrap();
         // A quad as two triangles, with a duplicated vertex (as a UV seam would leave).
         let obj = "o quad\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 0\nf 1 2 3\nf 5 3 4\n";

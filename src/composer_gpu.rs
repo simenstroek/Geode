@@ -598,7 +598,7 @@ mod tests {
     fn sample_files() -> Vec<PathBuf> {
         let mut files = Vec::new();
         let mut folders = Vec::new();
-        if let Ok(dir) = std::env::var("NOISER_SDF_DIR") {
+        if let Ok(dir) = std::env::var("GEODE_SDF_DIR") {
             folders.push(PathBuf::from(dir));
         }
         if let Ok(home) = std::env::var("USERPROFILE") {
@@ -674,11 +674,11 @@ mod file_tests {
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, layer_fields};
 
-    /// NOISER_SDF, NOISER_QUAD_PNG: the file as the Composer's patch view draws it.
+    /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it.
     #[test]
-    #[ignore = "reads a file named by NOISER_SDF"]
+    #[ignore = "reads a file named by GEODE_SDF"]
     fn picture_of_the_patch_view() {
-        let (Ok(path), Ok(out)) = (std::env::var("NOISER_SDF"), std::env::var("NOISER_QUAD_PNG")) else { return };
+        let (Ok(path), Ok(out)) = (std::env::var("GEODE_SDF"), std::env::var("GEODE_QUAD_PNG")) else { return };
         let gpu = crate::gpu_tests::gpu().unwrap();
         let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let scene = file_scene(&layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()), None);

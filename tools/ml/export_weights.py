@@ -36,9 +36,9 @@ def main():
     ap.add_argument("cmd", choices=["weights", "fixtures", "gen", "gen-fixtures"])
     ap.add_argument("ckpt")
     ap.add_argument("out")
-    ap.add_argument("--cell", type=float, required=True, help="the cell size in metres the model was trained at (NOISER_ML_CELL)")
+    ap.add_argument("--cell", type=float, required=True, help="the cell size in metres the model was trained at (GEODE_ML_CELL)")
     a = ap.parse_args()
-    os.environ["NOISER_ML_CELL"] = str(a.cell)
+    os.environ["GEODE_ML_CELL"] = str(a.cell)
     import flow
     import terrain_ml as T
 

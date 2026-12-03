@@ -1,8 +1,8 @@
-"""A stdio MCP server over the noiser.exe command line: schema, describe, build, validate, preview, run a mesh graph.
+"""A stdio MCP server over the geode.exe command line: schema, describe, build, validate, preview, run a mesh graph.
 
-    claude mcp add noiser -- python tools/mcp/noiser_mcp.py
+    claude mcp add geode -- python tools/mcp/geode_mcp.py
 
-Needs Python 3 only. NOISER_EXE names the executable (default: target/release/noiser.exe next to this repo).
+Needs Python 3 only. GEODE_EXE names the executable (default: target/release/geode.exe next to this repo).
 """
 
 import json
@@ -11,34 +11,34 @@ import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.environ.get("NOISER_EXE") or os.path.join(ROOT, "target", "release", "noiser.exe" if os.name == "nt" else "noiser")
+EXE = os.environ.get("GEODE_EXE") or os.path.join(ROOT, "target", "release", "geode.exe" if os.name == "nt" else "geode")
 
 TOOLS = {
-    "noiser_schema": ("Every Noiser node kind with default settings, enum values and file formats (JSON). Read this before writing a graph.", {}, lambda a: ["--schema"]),
-    "noiser_describe": ("A .noisegraph/.meshgraph/.landscape as a name-based spec (the format noiser_build takes; a .landscape also shows its settings).", {"file": "path of the graph"}, lambda a: ["--describe", a["file"]]),
-    "noiser_build": (
-        "Build a graph file from a spec: {\"nodes\": {name: node}, \"edges\": [[from, to, input_port, (output_port)]]}. Settings left out keep defaults. Relative file paths in nodes are relative to the output file's folder. The result is validated. For a .landscape output the spec may also have \"settings\": {seed, world_m, height_m, resolution, fit, water_m}; Landscape nodes (Erosion, Stamp, Heightmap, Select, Layer, Terrace, Craters, Map, Slope) are listed by noiser_schema.",
+    "geode_schema": ("Every Geode node kind with default settings, enum values and file formats (JSON). Read this before writing a graph.", {}, lambda a: ["--schema"]),
+    "geode_describe": ("A .noisegraph/.meshgraph/.landscape as a name-based spec (the format geode_build takes; a .landscape also shows its settings).", {"file": "path of the graph"}, lambda a: ["--describe", a["file"]]),
+    "geode_build": (
+        "Build a graph file from a spec: {\"nodes\": {name: node}, \"edges\": [[from, to, input_port, (output_port)]]}. Settings left out keep defaults. Relative file paths in nodes are relative to the output file's folder. The result is validated. For a .landscape output the spec may also have \"settings\": {seed, world_m, height_m, resolution, fit, water_m}; Landscape nodes (Erosion, Stamp, Heightmap, Select, Layer, Terrace, Craters, Map, Slope) are listed by geode_schema.",
         {"spec": "the spec as a JSON object", "output": "path of the .noisegraph or .meshgraph to write"},
         None,
     ),
-    "noiser_validate": ("Check a .noisegraph, .meshgraph, .sdf or .landscape file: errors and warnings.", {"file": "path"}, lambda a: ["--validate", a["file"]]),
-    "noiser_preview": (
+    "geode_validate": ("Check a .noisegraph, .meshgraph, .sdf or .landscape file: errors and warnings.", {"file": "path"}, lambda a: ["--validate", a["file"]]),
+    "geode_preview": (
         "Render a PNG of a .noisegraph (slice), .sdf (front/side/top), mesh (.obj/.ply/.glb) or .landscape (map from above and 3D view side by side, painted in the Layer colours, Erosion nodes run) so you can look at it (read the PNG afterwards).",
         {"file": "input path", "output": "PNG path", "size": "optional pixels per view", "up": "optional: 'y' when the mesh is Y-up (OBJ from the SDF side)"},
         lambda a: ["--preview", a["file"], a["output"]] + (["--size", str(a["size"])] if a.get("size") else []) + (["--up", a["up"]] if a.get("up") else []),
     ),
-    "noiser_terrain_graph": (
-        "Write the Mesh graph that cuts an exported heightmap into Nanite chunks (Load Mesh in cm with the paint layers loaded, Remesh 250k per chunk, planar UVs, normal/occlusion/curvature maps, the layers' weights baked per chunk and packed as terrain_splat). Edit it with noiser_describe / noiser_build, run it with noiser_run_meshgraph.",
-        {"heightmap": "the .png written by noiser_landscape_export (its .json beside it)", "output": "path of the .meshgraph to write"},
+    "geode_terrain_graph": (
+        "Write the Mesh graph that cuts an exported heightmap into Nanite chunks (Load Mesh in cm with the paint layers loaded, Remesh 250k per chunk, planar UVs, normal/occlusion/curvature maps, the layers' weights baked per chunk and packed as terrain_splat). Edit it with geode_describe / geode_build, run it with geode_run_meshgraph.",
+        {"heightmap": "the .png written by geode_landscape_export (its .json beside it)", "output": "path of the .meshgraph to write"},
         lambda a: ["--terrain-graph", a["heightmap"], a["output"]],
     ),
-    "noiser_run_meshgraph": ("Run a .meshgraph headless: writes its meshes and images. Can take minutes for big terrains.", {"file": "path of the .meshgraph"}, lambda a: ["--headless", "--mesh-graph", a["file"]]),
-    "noiser_landscape_export": ("Export a Landscape project's 4033 x 4033 heightmap PNG (with a .json sidecar), and one 8-bit weightmap PNG per Layer node (<name>_<layer>.png, listed in the sidecar), headless. Erosion nodes run first.", {"project": "a .landscape file", "output": "PNG path"}, lambda a: ["--headless", "--landscape-export", a["project"], a["output"]]),
+    "geode_run_meshgraph": ("Run a .meshgraph headless: writes its meshes and images. Can take minutes for big terrains.", {"file": "path of the .meshgraph"}, lambda a: ["--headless", "--mesh-graph", a["file"]]),
+    "geode_landscape_export": ("Export a Landscape project's 4033 x 4033 heightmap PNG (with a .json sidecar), and one 8-bit weightmap PNG per Layer node (<name>_<layer>.png, listed in the sidecar), headless. Erosion nodes run first.", {"project": "a .landscape file", "output": "PNG path"}, lambda a: ["--headless", "--landscape-export", a["project"], a["output"]]),
 }
 
 
 def run(name, args):
-    if name == "noiser_build":
+    if name == "geode_build":
         spec_path = args["output"] + ".spec.tmp.json"
         with open(spec_path, "w", encoding="utf8") as f:
             json.dump(args["spec"], f)
@@ -81,7 +81,7 @@ def main():
         if id_ is None:
             continue  # a notification (initialized, cancelled): nothing to answer
         if method == "initialize":
-            reply(id_, {"protocolVersion": req["params"].get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}}, "serverInfo": {"name": "noiser", "version": "1.0"}})
+            reply(id_, {"protocolVersion": req["params"].get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}}, "serverInfo": {"name": "geode", "version": "1.0"}})
         elif method == "tools/list":
             reply(id_, {"tools": tool_list()})
         elif method == "tools/call":

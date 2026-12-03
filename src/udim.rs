@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn meshes_and_their_maps_are_packed_into_tiles() {
-        let dir = std::env::temp_dir().join("noiser_udim_test");
+        let dir = std::env::temp_dir().join("geode_udim_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Two one-triangle meshes with UVs; "rock_big" starts with "rock_", so its map must not go to "rock".

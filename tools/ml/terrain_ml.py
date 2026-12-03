@@ -18,7 +18,7 @@ import torch.nn.functional as F
 TYPES = ["alpine", "desert", "badlands", "hills", "volcanic", "karst", "coastal", "craters", "fantasy", "rocky", "icelandic"]
 FACTOR = 4  # coarse -> fine
 PATCH = 256  # fine patch side in cells
-CELL = float(os.environ.get("NOISER_ML_CELL", "1"))  # metres per cell of the stored tiles (1 for the lidar, 4 for its first stage)
+CELL = float(os.environ.get("GEODE_ML_CELL", "1"))  # metres per cell of the stored tiles (1 for the lidar, 4 for its first stage)
 
 
 def load_tiles(data_dir, holdout):
@@ -47,7 +47,7 @@ def valid_share(integral, y, x, size):
 
 
 def load_noise(noise_dir):
-    """Noise-made heightmaps (E:/_NoiserML/noisemix/*.npy, made with Noiser) whose shapes are mixed into training inputs."""
+    """Noise-made heightmaps (E:/_NoiserML/noisemix/*.npy, made with Geode) whose shapes are mixed into training inputs."""
     return [np.load(p) for p in sorted(glob.glob(os.path.join(noise_dir, "*.npy")))]
 
 

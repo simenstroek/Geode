@@ -475,7 +475,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     }
     // How far the whole's surface can be from a shape's own at `p`: a blend moves it by up to a quarter of its width and an
     // emboss or deboss by its depth, but only within reach of that shape's surface.
-    let blend_share: f64 = std::env::var("NOISER_QUAD_BLEND_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.26);
+    let blend_share: f64 = std::env::var("GEODE_QUAD_BLEND_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.26);
     let tolerance_at = |p: V3| -> f64 {
         let widest = distinct
             .iter()
@@ -551,7 +551,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
         let shape = &shapes[index];
         let (local, faces) = local_grids(shape.kind, shape.half, settings.edge, poles[index], &shape.segments);
         let on_shape: Vec<V3> = local.iter().map(|p| project(&|q| own(index, q), to_world(shape, *p), step)).collect();
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
             let on_total = on_shape.iter().filter(|p| total(**p).is_some_and(|d| d.abs() <= tolerance_at(**p))).count();
             let moved = local.iter().zip(&on_shape).map(|(a, b)| length(sub(*a, *b))).fold(0.0, f64::max);
             eprintln!("  tube: {} points, {} faces, {on_total} on the surface, moved at most {moved:.3}; first {:?} -> {:?}", local.len(), faces.len(), local.first(), on_shape.first());
@@ -567,7 +567,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
             let valid: Vec<bool> = on_shape.iter().map(|p| total(*p).is_some_and(|d| d.abs() <= tolerance_at(*p))).collect();
             let m: Vec<f64> = on_shape.iter().map(|p| margin(index, *p)).collect();
             let mut inside: Vec<bool> = (0..n).map(|c| valid[c] && m[c] >= 0.0).collect();
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() && shape.kind == PrimitiveKind::Tube {
                 let mut who: std::collections::BTreeMap<usize, usize> = Default::default();
                 for c in 0..n {
                     if m[c] < 0.0 {
@@ -579,7 +579,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                 let c = (0..n).find(|&c| m[c] < 0.0).unwrap();
                 eprintln!("  e.g. corner {:?} margin {} own of the buriers: {:?}", on_shape[c], m[c], who.keys().map(|&j| (j, own(j, on_shape[c]), shapes[j].kind)).collect::<Vec<_>>());
             }
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  shape {index} ({:?}, {:?}): {n} corners, {} off the whole's surface, {} buried, {} faces", shape.kind, shape.mode, valid.iter().filter(|v| !**v).count(), (0..n).filter(|&c| valid[c] && m[c] < 0.0).count(), faces.len());
             }
             // Where the edge from the visible corner `u` to the buried corner `w` meets the curve: how far along, and where.
@@ -645,7 +645,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
                     }
                 }
                 polygon.dedup_by(|x, y| length(sub(*x, *y)) < 1e-9);
-                if std::env::var_os("NOISER_QUAD_RING").is_some() && polygon.iter().any(|p| (p[1] - 0.03).abs() < 0.03 && ((p[0] * p[0] + p[2] * p[2]).sqrt() - 0.455).abs() < 0.03) {
+                if std::env::var_os("GEODE_QUAD_RING").is_some() && polygon.iter().any(|p| (p[1] - 0.03).abs() < 0.03 && ((p[0] * p[0] + p[2] * p[2]).sqrt() - 0.455).abs() < 0.03) {
                     eprintln!("  ring face of shape {index} ({:?}, {:?}), whole {whole}, {} corners, y {:.3?}", shape.kind, shape.mode, polygon.len(), polygon.iter().map(|p| p[1]).collect::<Vec<_>>());
                 }
                 if whole && polygon.len() >= 3 && polygon.first().zip(polygon.last()).is_none_or(|(x, y)| length(sub(*x, *y)) > 1e-9) {
@@ -707,7 +707,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
     // fill: moving it all the way would jump it to another wall (next to a thin shell the surface has two sides).
     let mut stuck = vec![false; pool.positions.len()];
     for (i, p) in pool.positions.iter_mut().enumerate() {
-        if clip && std::env::var_os("NOISER_BOTH").is_some() {
+        if clip && std::env::var_os("GEODE_BOTH").is_some() {
             // Along the shape's own normal, both ways, to the closer surface.
             let index = shape_of[i];
             let g = gradient(&|q| own(index, q), *p, step);
@@ -730,13 +730,13 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
             *p = project(&total_distance, *p, step);
         }
     }
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let mut where_: Vec<V3> = pool.positions.iter().zip(&stuck).filter(|(_, s)| **s).map(|(p, _)| *p).collect();
         where_.sort_by(|a, b| a[1].total_cmp(&b[1]));
         eprintln!("  {} of {} corners could not be moved onto the surface nearby; first {:.3?}", where_.len(), stuck.len(), where_.iter().take(4).collect::<Vec<_>>());
     }
     // A face the move onto the surface folds or crushes is dropped, and the fill takes its place.
-    let edge_stretch: f64 = std::env::var("NOISER_EDGE_STRETCH").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 3.0 } else { 1e9 });
+    let edge_stretch: f64 = std::env::var("GEODE_EDGE_STRETCH").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 3.0 } else { 1e9 });
     let mut kept = Vec::new();
     for (mut face, owner) in std::mem::take(&mut pool.faces).into_iter().zip(std::mem::take(&mut pool.owner)) {
         if face.iter().any(|&i| stuck[i as usize]) {
@@ -750,7 +750,7 @@ pub fn patches(field: &LayerField, shapes: &[Primitive], settings: QuadSettings)
         }
         // A corner that the projection landed closer to another shape's own surface than to this shape's own (a wall corner next
         // to a thin neighbour, thrown onto it) makes the face that neighbour's, not this shape's: the fill covers the place.
-        if clip && std::env::var_os("NOISER_SNAP_DROP").is_some() {
+        if clip && std::env::var_os("GEODE_SNAP_DROP").is_some() {
             let me = owner as usize;
             let snapped = (0..c.len()).any(|k| {
                 length(sub(c[k], was[k])) > 0.3 * settings.edge && {
@@ -974,7 +974,7 @@ fn ring_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], fit_a: &Rin
     let (pa, pb) = (points(&a, positions), points(&b, positions));
     let mean_gap = (0..a.ids.len()).map(|k| length(sub(pa[k], sample_ring(&pb, &b.angles, a.angles[k])))).sum::<f64>() / a.ids.len() as f64;
     let rows = ((1.2 * mean_gap / edge).round() as usize).max(1);
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         eprintln!("  ring strip: {} and {} points, {rows} rows, mean gap {mean_gap:.3}, radii {:.3} and {:.3}, centres {:?} {:?}", a.ids.len(), b.ids.len(), fit_a.radius, _fit_b.radius, fit_a.centre, _fit_b.centre);
     }
     let mut strip = Vec::new();
@@ -1131,7 +1131,7 @@ fn loop_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn
             break;
         }
         if attempt == 1 || turn > -0.7 {
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  loop strip: the loops do not run round together (turn {turn:.2}, {} and {} points)", a_ids.len(), b_ids.len());
             }
             return None;
@@ -1164,7 +1164,7 @@ fn loop_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn
     let gap = (0..pa.len()).map(|k| length(sub(pa[k], sample_loop(&pb, &fb, mapped[k])))).sum::<f64>() / pa.len() as f64;
     let rows = ((1.2 * gap / edge).round() as usize).max(1);
     if rows > 4 {
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             eprintln!("  loop strip: {rows} rows is too many (gap {gap:.3})");
         }
         return None;
@@ -1382,7 +1382,7 @@ fn fill_from_surface(positions: &mut Vec<V3>, covered: &mut Vec<Vec<u32>>, total
         }
         *face = out;
     }
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let placed: usize = inserts.values().map(|v| v.len()).sum();
         eprintln!("  surface fill: {} mesh triangles, {} in the gap, {} gap border corners ({} merged, {placed} put on edges), {} covered border corners", raw.triangles.len(), gap.len(), border.len(), merged.len(), loop_corners.len());
     }
@@ -1459,7 +1459,7 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
             border.insert((y, x));
         }
     };
-    let zip_off: f64 = std::env::var("NOISER_ZIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+    let zip_off: f64 = std::env::var("GEODE_ZIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
     let acceptable = |face: &[u32], uses: &HashMap<(u32, u32), usize>, under: &HashMap<[i64; 3], Vec<(V3, V3, V3)>>| -> bool {
         let c: Vec<V3> = face.iter().map(|&i| positions[i as usize]).collect();
         let n = newell(&c);
@@ -1597,7 +1597,7 @@ fn zip_gaps(positions: &[V3], covered: &[Vec<u32>], total: &dyn Fn(V3) -> Option
             }
         }
         if done == 0 {
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  zipper stopped after {pass} passes with {} border edges left", border.len());
             }
             break;
@@ -1774,8 +1774,8 @@ fn renumber(faces: &mut Vec<Vec<u32>>, map: &[u32]) {
 /// of an edge is put into that edge (the face there gets a corner more). Returns how many corners were merged or inserted.
 fn weld_seams(positions: &mut [V3], faces: &mut Vec<Vec<u32>>, total: &dyn Fn(V3) -> Option<f64>, step: f64, reach: f64, snap: f64) -> usize {
     let mut joined = 0;
-    let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
-    for round in 0..std::env::var("NOISER_WELD_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4) {
+    let debug = std::env::var_os("GEODE_QUAD_DEBUG").is_some();
+    for round in 0..std::env::var("GEODE_WELD_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4) {
         // Move: each border corner halfway to the nearest border edge that faces it.
         let (edges, corners) = border_info(positions, faces, total, step);
         let mut moves: Vec<(u32, V3)> = Vec::new();
@@ -2004,7 +2004,7 @@ fn bridge_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &d
     let longest = lengths.iter().copied().fold(0.0, f64::max);
     let rows = ((mean / edge).round() as usize).clamp(1, 12);
     if mean > 12.0 * edge || longest > 20.0 * edge {
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             eprintln!("  bridge strip: loops of {na} and {nb} points too far apart (mean rung {mean:.3}, longest {longest:.3})");
         }
         return None;
@@ -2046,7 +2046,7 @@ fn bridge_strip(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &d
 
 /// `loop_strip` for loops that run round together, the dynamic-programming bridge for the rest.
 fn strip_between(positions: &mut Vec<V3>, a_ids: &[u32], b_ids: &[u32], total: &dyn Fn(V3) -> Option<f64>, step: f64, edge: f64) -> Option<Vec<Vec<u32>>> {
-    loop_strip(positions, a_ids, b_ids, total, step, edge).or_else(|| if auto() || std::env::var_os("NOISER_QUAD_BRIDGE").is_some() { bridge_strip(positions, a_ids, b_ids, total, step, edge) } else { None })
+    loop_strip(positions, a_ids, b_ids, total, step, edge).or_else(|| if auto() || std::env::var_os("GEODE_QUAD_BRIDGE").is_some() { bridge_strip(positions, a_ids, b_ids, total, step, edge) } else { None })
 }
 
 /// Closes every border loop of at most `most` corners: triangulated by least area facing out and paired into quads. No
@@ -2083,18 +2083,18 @@ fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dy
         let ring: std::collections::HashSet<(u32, u32)> = (0..l.len()).map(|k| (l[k].min(l[(k + 1) % l.len()]), l[k].max(l[(k + 1) % l.len()]))).collect();
         let doubled = filler.iter().flat_map(|t| (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))).any(|e| !ring.contains(&e) && existing.contains(&e));
         if doubled {
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() && l.len() > most / 4 {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() && l.len() > most / 4 {
                 eprintln!("  loop of {} corners not closed: a chord is already an edge", l.len());
             }
             continue;
         }
         if off.is_finite() && filler.iter().any(|t| total(centroid3(positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize])).is_none_or(|d| d.abs() > off)) {
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  loop of {} corners not closed: the fill is off the surface", l.len());
             }
             continue;
         }
-        if std::env::var_os("NOISER_QUAD_LOOPS").is_some() {
+        if std::env::var_os("GEODE_QUAD_LOOPS").is_some() {
             eprintln!("  small loop {:?} -> triangles {:?}", l, filler);
         }
         triangles.extend(filler);
@@ -2105,10 +2105,10 @@ fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dy
     loops
 }
 
-/// `NOISER_QUAD_AUTO=1`: trimmed grids, and of the two ways to close what is left (the usual fill, or paving rows and zipping)
+/// `GEODE_QUAD_AUTO=1`: trimmed grids, and of the two ways to close what is left (the usual fill, or paving rows and zipping)
 /// the one that leaves fewer defects on this file.
 fn auto() -> bool {
-    FORCE_AUTO.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("NOISER_QUAD_AUTO").is_some()
+    FORCE_AUTO.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("GEODE_QUAD_AUTO").is_some()
 }
 
 /// The run was cancelled (the Mesh graph's Stop button): the long loops give up and the caller discards what is left.
@@ -2249,7 +2249,7 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
         }
         let t0 = std::time::Instant::now();
         let covered = patches(field, &shapes, settings);
-        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+        if std::env::var_os("GEODE_QUAD_TIMES").is_some() {
             eprintln!("  patches {:?}", t0.elapsed());
         }
         progress(from + share / 5);
@@ -2291,7 +2291,7 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
                     (Some(o), Some(b)) => o < b,
                     _ => dot(normal, gradient(&total, middle, settings.edge * 1e-3)) < 0.0,
                 };
-                if std::env::var_os("NOISER_QUAD_BAND").is_some() && (middle[1] - 0.84).abs() < 0.03 {
+                if std::env::var_os("GEODE_QUAD_BAND").is_some() && (middle[1] - 0.84).abs() < 0.03 {
                     eprintln!("  band face at r {:.3} y {:.3}: total {:?}, out {:?} back {:?}, turned {inward}, edge {:.3}", (middle[0] * middle[0] + middle[2] * middle[2]).sqrt(), middle[1], total(middle), total(out), total(back), (0..3).map(|k| length(sub(c[(k + 1) % 3], c[k]))).fold(0.0, f64::max));
                 }
                 if inward {
@@ -2302,7 +2302,7 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
             }
         }
         log(&format!("  layer {n}: {} faces, {dropped} triangles floating off the surface left out", hull.faces.len()));
-        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+        if std::env::var_os("GEODE_QUAD_TIMES").is_some() {
             eprintln!("  turned by the field, by height x10: {flipped:?}");
         }
     }
@@ -2314,7 +2314,7 @@ pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place:
 }
 
 fn clip_on() -> bool {
-    auto() || std::env::var_os("NOISER_QUAD_CLIP").is_some()
+    auto() || std::env::var_os("GEODE_QUAD_CLIP").is_some()
 }
 
 /// How much is wrong with a hull: open edges, edges used three times or run the same way twice, faces turned in or hidden, thin
@@ -2324,13 +2324,13 @@ fn defects(m: &HullMeasure) -> f64 {
 }
 
 pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, settings: QuadSettings) -> Hull {
-    let mode = std::env::var("NOISER_QUAD_FILL").unwrap_or_default();
+    let mode = std::env::var("GEODE_QUAD_FILL").unwrap_or_default();
     if auto() && mode.is_empty() {
         let t0 = std::time::Instant::now();
         let usual = close_gaps_as(field, shapes, patches, settings, "");
         let t1 = std::time::Instant::now();
         let paved = close_gaps_as(field, shapes, patches, settings, "pave");
-        if std::env::var_os("NOISER_QUAD_TIMES").is_some() {
+        if std::env::var_os("GEODE_QUAD_TIMES").is_some() {
             eprintln!("  usual fill {:?}, paving {:?}", t1 - t0, t1.elapsed());
         }
         let (a, b) = (defects(&measure_hull(field, &usual, settings.edge)), defects(&measure_hull(field, &paved, settings.edge)));
@@ -2338,7 +2338,7 @@ pub fn close_gaps(field: &LayerField, shapes: &[Primitive], patches: &Patches, s
         let mut best = if b < a { paved } else { usual };
         // What is still open and not too big is closed as it is: a flat fill that lies on the surface.
         let total = |p: V3| field.assembly_distance(p);
-        let leftover_off: f64 = std::env::var("NOISER_LEFTOVER_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.8);
+        let leftover_off: f64 = std::env::var("GEODE_LEFTOVER_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.8);
         let closed = fill_loops_on_surface(&best.positions, &mut best.faces, &total, settings.edge * 1e-3, 80usize.max((2.4 / settings.edge) as usize), leftover_off * settings.edge);
         eprintln!("  {closed} more loops closed as they are");
         return best;
@@ -2353,24 +2353,24 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
     let patches = if clip_on() {
         let total = |p: V3| field.assembly_distance(p);
         let mut welded = Patches { positions: patches.positions.clone(), faces: patches.faces.clone(), owner: Vec::new() };
-        let reach: f64 = std::env::var("NOISER_SEAM_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
-        let snap: f64 = std::env::var("NOISER_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
+        let reach: f64 = std::env::var("GEODE_SEAM_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
+        let snap: f64 = std::env::var("GEODE_SEAM_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35);
         // A blend moves the surface off the crease by a fraction of its width, whatever the edge: at a short edge the corners of two
         // patches can be further apart than a third of it, so the distances have a floor in the file's units.
         let mut blends: Vec<f64> = shapes.iter().map(|s| s.blend).filter(|b| *b > 1e-6).collect();
         blends.sort_by(f64::total_cmp);
         let typical = blends.get(blends.len() / 2).copied().unwrap_or(0.0);
-        let floor: f64 = std::env::var("NOISER_SNAP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or((0.8 * typical).min(0.8 * settings.edge));
+        let floor: f64 = std::env::var("GEODE_SNAP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or((0.8 * typical).min(0.8 * settings.edge));
         let joined = weld_seams(&mut welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, (reach * settings.edge).max(1.5 * floor), (snap * settings.edge).max(floor));
         eprintln!("  seams: {joined} corners merged or inserted");
-        if std::env::var_os("NOISER_STOP_AFTER_SEAMS").is_some() {
+        if std::env::var_os("GEODE_STOP_AFTER_SEAMS").is_some() {
             return Hull { positions: welded.positions, faces: welded.faces, report: FillReport::default() };
         }
         // The little holes the cut corners leave are closed on their own, before the fill groups loops that face each other.
-        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
+        let most: usize = std::env::var("GEODE_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
         let small = fill_small_loops(&welded.positions, &mut welded.faces, &total, settings.edge * 1e-3, most);
         eprintln!("  {small} small loops closed");
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             let mut u: HashMap<(u32, u32), u32> = HashMap::new();
             for f in &welded.faces {
                 for k in 0..f.len() {
@@ -2387,7 +2387,7 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
             }
         }
         welded.owner = vec![0; welded.faces.len()];
-        if std::env::var_os("NOISER_STOP_AFTER_SMALL").is_some() {
+        if std::env::var_os("GEODE_STOP_AFTER_SMALL").is_some() {
             return Hull { positions: welded.positions, faces: welded.faces, report: FillReport::default() };
         }
         trimmed = welded;
@@ -2457,11 +2457,11 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
                 faces.push(face);
             }
         }
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             let area: f64 = faces.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| positions[i as usize]).collect::<Vec<_>>()))).sum();
             eprintln!("  patches {} faces, with ring strips {} faces; area {area:.3}", patches.faces.len(), faces.len());
         }
-        let narrow_by: f64 = std::env::var("NOISER_NARROW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.2);
+        let narrow_by: f64 = std::env::var("GEODE_NARROW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.2);
         let (narrow, reach) = (narrow_by * settings.edge, 2.5 * settings.edge + 0.5 * blend);
         // Rows grow one edge at a time, so a wide band takes more rounds at a short edge.
         let rounds = 20usize.max((0.6 / settings.edge) as usize);
@@ -2469,21 +2469,21 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
             if stop() {
                 break;
             }
-            let zipped = if std::env::var_os("NOISER_NOZIP").is_some() { Vec::new() } else { zip_gaps(&positions, &faces, &total, step, narrow) };
+            let zipped = if std::env::var_os("GEODE_NOZIP").is_some() { Vec::new() } else { zip_gaps(&positions, &faces, &total, step, narrow) };
             let zn = zipped.len();
             let area_of = |fs: &[Vec<u32>], p: &[V3]| fs.iter().map(|f| 0.5 * length(newell(&f.iter().map(|&i| p[i as usize]).collect::<Vec<_>>()))).sum::<f64>();
             let zarea = area_of(&zipped, &positions);
             faces.extend(zipped);
             let before = faces.len();
             let rows = pave_row(&mut positions, &mut faces, &total, step, settings.edge, narrow, reach);
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  pave round {round}: {zn} zipped (area {zarea:.3}), {rows} paved (area {:.3})", area_of(&faces[before..], &positions));
             }
             if zn + rows == 0 {
                 break;
             }
         }
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             let mut sizes: std::collections::BTreeMap<usize, usize> = Default::default();
             for l in border_loops(&faces) {
                 *sizes.entry(l.len()).or_default() += 1;
@@ -2491,19 +2491,19 @@ fn close_gaps_as(field: &LayerField, shapes: &[Primitive], patches: &Patches, se
             eprintln!("  after paving, border loops by length: {sizes:?}");
         }
         // Slits too narrow to zip: pull the two sides together and merge what meets.
-        let slit: f64 = std::env::var("NOISER_SLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let slit: f64 = std::env::var("GEODE_SLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         if slit > 0.0 {
             let joined = weld_seams(&mut positions, &mut faces, &total, step, slit * settings.edge, 0.3 * settings.edge);
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  slit welding joined {joined} corners");
             }
         }
-        let most: usize = std::env::var("NOISER_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
+        let most: usize = std::env::var("GEODE_SMALL_LOOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize.max((0.24 / settings.edge) as usize));
         let small = fill_small_loops(&positions, &mut faces, &total, step, most);
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             eprintln!("  closed {small} small loops");
         }
-        if std::env::var_os("NOISER_PAVE_ONLY").is_some() {
+        if std::env::var_os("GEODE_PAVE_ONLY").is_some() {
             let turned = orient_consistently(&positions, &mut faces, &|p| gradient(&total, p, step));
             return Hull { positions, faces, report: FillReport { turned, ..Default::default() } };
         }
@@ -2591,7 +2591,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         report.collapsed = collapse_thin(&mut positions, &mut faces, &total, step);
         return Hull { positions, faces, report };
     }
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         for (k, l) in loops.iter().enumerate() {
             let c = l.iter().map(|&i| positions[i as usize]).fold([0.0; 3], |m, p| [m[0] + p[0], m[1] + p[1], m[2] + p[2]]).map(|v| v / l.len() as f64);
             let moved: Vec<V3> = l.iter().map(|&i| sub(positions[i as usize], c)).collect();
@@ -2632,7 +2632,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         }
     }
     // Two loops that face each other along most of their length are the two sides of one gap: strips between them first.
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let mut all: Vec<(usize, usize, usize, usize, usize)> = facing.iter().map(|(k, n)| (k.0, k.1, loops[k.0].len(), loops[k.1].len(), *n)).collect();
         all.sort();
         eprintln!("  facing (loop a, loop b, points a, points b, facing edges): {all:?}");
@@ -2644,7 +2644,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
             continue;
         }
         if let Some(faces) = strip_between(&mut positions, &loops[a], &loops[b], &total, step, settings.edge) {
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 eprintln!("  loop strip between loops of {} and {} points: {} faces", loops[a].len(), loops[b].len(), faces.len());
             }
             strip_faces.extend(faces);
@@ -2676,7 +2676,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     }
     // Two loops that border one gap get rows of quads between them when they run round together.
     let pairs: Vec<usize> = gaps.iter().filter(|(_, m)| m.len() == 2).map(|(k, _)| *k).collect();
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let mut sizes: Vec<(usize, usize)> = gaps.values().map(|m| (m.len(), m.iter().map(|&k| loops[k].len()).sum::<usize>())).collect();
         sizes.sort();
         eprintln!("  gaps (loops, points): {sizes:?}");
@@ -2704,10 +2704,10 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     gap_list.sort();
     // The triangles that fill the gap bounded by `members`, with the share of them that are thin; None when the fill would
     // be wrong (too big a polygon, too much area for a gap that is about a quad wide, or an edge that crosses the shape).
-    let fill_inward: f64 = std::env::var("NOISER_FILL_INWARD").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
+    let fill_inward: f64 = std::env::var("GEODE_FILL_INWARD").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
     // A polygon of this many corners: a length (6) at small edge lengths, so the same bands are taken on at any edge.
-    let fill_ring: usize = std::env::var("NOISER_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 200usize.max((6.0 / settings.edge) as usize) } else { 700 });
-    let fill_worst: f64 = std::env::var("NOISER_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
+    let fill_ring: usize = std::env::var("GEODE_FILL_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 200usize.max((6.0 / settings.edge) as usize) } else { 700 });
+    let fill_worst: f64 = std::env::var("GEODE_FILL_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
     let try_fill = |positions: &[V3], members: &[usize]| -> Option<(Vec<[u32; 3]>, f64)> {
         let mut sorted = members.to_vec();
         sorted.sort_by_key(|&m| std::cmp::Reverse(loops[m].len()));
@@ -2720,7 +2720,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
             let c = ring.iter().map(|&i| positions[i as usize]).fold([0.0; 3], |m, p| [m[0] + p[0], m[1] + p[1], m[2] + p[2]]).map(|v| v / ring.len() as f64);
             ring.iter().all(|&i| length(sub(positions[i as usize], c)) <= 2.0 * settings.edge)
         };
-        let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
+        let debug = std::env::var_os("GEODE_QUAD_DEBUG").is_some();
         if ring.len() > fill_ring {
             if debug {
                 eprintln!("  not filled: {} loops, polygon {} points, too big", members.len(), ring.len());
@@ -2800,7 +2800,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
             }
         }
         parts.extend(members.iter().filter(|m| !used.contains(m)).map(|m| vec![*m]));
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             eprintln!("  group of {} loops split into parts of sizes {:?} (points {:?})", members.len(), parts.iter().map(|p| p.len()).collect::<Vec<_>>(), parts.iter().map(|p| p.iter().map(|&k| loops[k].len()).collect::<Vec<_>>()).collect::<Vec<_>>());
         }
         let mut any = false;
@@ -2823,7 +2823,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         }
     }
     report.filler_triangles = filler.len();
-    let debug = std::env::var_os("NOISER_QUAD_DEBUG").is_some();
+    let debug = std::env::var_os("GEODE_QUAD_DEBUG").is_some();
     if debug {
         eprintln!("  after the triangulation: {} of {} filler triangles face in", count_inward(field, &positions, &filler, step), filler.len());
     }
@@ -2903,7 +2903,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     let outward_at = |c: &[V3]| gradient(&total, [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64), step);
     // A strip that crosses an opening (a ring strip round the neck where the handle leaves it) has faces that float in the air:
     // they are not part of the surface and are left out.
-    let strip_off: f64 = std::env::var("NOISER_STRIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 0.5 } else { 1e9 });
+    let strip_off: f64 = std::env::var("GEODE_STRIP_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(if auto() { 0.5 } else { 1e9 });
     // (Only a long face: the faces of a strip across a wide flare are short and sag off the surface by more than an edge at
     // a small edge length, while the ones that cross an opening are several edges long.)
     strip_faces.retain(|f| {
@@ -2921,7 +2921,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
     }
     let before_filler = faces.len();
     faces.extend(paired.faces);
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let off = |f: &Vec<u32>| {
             let c: Vec<V3> = f.iter().map(|&i| positions[i as usize]).collect();
             let m = [0, 1, 2].map(|a| c.iter().map(|p| p[a]).sum::<f64>() / c.len() as f64);
@@ -2931,7 +2931,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         let fill_hidden = faces[before_filler..].iter().filter(|f| off(f) > 0.34).count();
         eprintln!("  strips: {} faces, {strips_hidden} hidden; fill: {} faces, {fill_hidden} hidden", before_filler - patches.faces.len(), faces.len() - before_filler);
     }
-    report.turned = if std::env::var_os("NOISER_ORIENT_EACH").is_some() {
+    report.turned = if std::env::var_os("GEODE_ORIENT_EACH").is_some() {
         // Each face faces where the surface does; no propagation through a mesh that is not one manifold.
         let mut turned = 0;
         for face in faces.iter_mut() {
@@ -3203,7 +3203,7 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         let outward = gradient(&|p| field.assembly_distance(p), centre, edge * 1e-3);
         if dot(normal, outward) < 0.0 {
             m.flipped += 1;
-            if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+            if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
                 let radius = (centre[0] * centre[0] + centre[2] * centre[2]).sqrt();
                 *inward_bins.entry(((centre[1] * 10.0).round() as i64, (radius * 5.0).round() as i64, face.len())).or_default() += 1;
             }
@@ -3215,13 +3215,13 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         }
     }
     m.inconsistent_edges = directed.values().filter(|n| **n > 1).count();
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         eprintln!("  inward faces by (height x10, radius x5, corners): {inward_bins:?}");
     }
     m.mean_sag = sag_sum / hull.faces.len().max(1) as f64;
     m.border_edges = edges.values().filter(|n| **n == 1).count();
     m.overused_edges = edges.values().filter(|n| **n > 2).count();
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         let mut bins: std::collections::BTreeMap<(i64, i64), usize> = std::collections::BTreeMap::new();
         for ((p, q), _) in edges.iter().filter(|(_, n)| **n == 1) {
             let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
@@ -3230,7 +3230,7 @@ pub fn measure_hull(field: &LayerField, hull: &Hull, edge: f64) -> HullMeasure {
         }
         eprintln!("  open edges by (height x10, radius x10): {bins:?}");
     }
-    if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+    if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
         for ((p, q), n) in edges.iter().filter(|(_, n)| **n > 2) {
             let (a, b) = (hull.positions[*p as usize], hull.positions[*q as usize]);
             eprintln!("  edge used {n} times at y {:.3}, radius {:.3}, ids {p} {q}", 0.5 * (a[1] + b[1]), (0.25 * (a[0] + b[0]).powi(2) + 0.25 * (a[2] + b[2]).powi(2)).sqrt());
@@ -3376,16 +3376,16 @@ mod tests {
         assert!(m.border_edges > 0);
     }
 
-    /// `NOISER_SDF=file.sdf cargo test quad_spike_a_file -- --ignored --nocapture`, with `NOISER_QUAD_EDGE` and
-    /// `NOISER_QUAD_TOL` to change the settings and `NOISER_QUAD_OUT` to write the quads as OBJ.
+    /// `GEODE_SDF=file.sdf cargo test quad_spike_a_file -- --ignored --nocapture`, with `GEODE_QUAD_EDGE` and
+    /// `GEODE_QUAD_TOL` to change the settings and `GEODE_QUAD_OUT` to write the quads as OBJ.
     #[test]
-    #[ignore = "reads a file named by NOISER_SDF"]
+    #[ignore = "reads a file named by GEODE_SDF"]
     fn quad_spike_a_file() {
-        let Ok(path) = std::env::var("NOISER_SDF") else { return };
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
         let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
         let number = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
-        let settings = QuadSettings { edge: number("NOISER_QUAD_EDGE", 0.15), tolerance: number("NOISER_QUAD_TOL", 0.05) };
-        let field = LayerField::for_assembly(&file, number("NOISER_ASSEMBLY", 0.0) as usize).unwrap();
+        let settings = QuadSettings { edge: number("GEODE_QUAD_EDGE", 0.15), tolerance: number("GEODE_QUAD_TOL", 0.05) };
+        let field = LayerField::for_assembly(&file, number("GEODE_ASSEMBLY", 0.0) as usize).unwrap();
         let primitives = field.primitives();
         let usable = primitives.iter().filter(|p| !p.complicated && matches!(p.mode, Mode::Add | Mode::Sub | Mode::Intersect)).count();
         let patches = patches(&field, &primitives, settings);
@@ -3394,7 +3394,7 @@ mod tests {
         let h = measure_hull(&field, &hull, settings.edge);
         let reference = crate::sdf_mesh::raw_mesh_from_file(&file, 220).map(|mesh| mesh.surface_area() as f64).unwrap_or(f64::NAN);
         eprintln!("{path}: {} primitives, {usable} covered", primitives.len());
-        if let Ok(spec) = std::env::var("NOISER_PROBE") {
+        if let Ok(spec) = std::env::var("GEODE_PROBE") {
             let v: Vec<f64> = spec.split(',').filter_map(|x| x.parse().ok()).collect();
             let line: Vec<String> = (0..=30).map(|k| { let x = v[2] + (v[3] - v[2]) * k as f64 / 30.0; format!("{x:.2}:{:.3}", field.assembly_distance([x, v[0], v[1]]).unwrap_or(f64::NAN)) }).collect();
             eprintln!("  probe y {} z {}: {}", v[0], v[1], line.join(" "));
@@ -3405,13 +3405,13 @@ mod tests {
         eprintln!("  quad corners off 90 degrees: worst {:.1}, mean {:.1}", m.worst_corner, m.mean_corner);
         let only_patches = Hull { positions: hull.positions.clone(), faces: hull.faces[..patches.faces.len().min(hull.faces.len())].to_vec(), report: Default::default() };
         eprintln!("  of the patches' own quads, turned in: {}", measure_hull(&field, &only_patches, settings.edge).flipped);
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             for p in [[0.0, -1.675, 0.0], [0.28, -1.675, 0.0], [0.5, -1.675, 0.0], [0.6, -1.675, 0.0], [0.7, -1.6, 0.0], [0.7, -1.5, 0.0]] {
                 eprintln!("  total at {p:?}: {:?}; shape 0 alone: {:?}", field.assembly_distance(p), field.node_distance(&primitives[0].path, p));
             }
             eprintln!("  shape 0: {:?}", primitives[0]);
         }
-        if std::env::var_os("NOISER_QUAD_DEBUG").is_some() {
+        if std::env::var_os("GEODE_QUAD_DEBUG").is_some() {
             let mut directed: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
             for (n, f) in patches.faces.iter().enumerate() {
                 for k in 0..f.len() {
@@ -3440,13 +3440,13 @@ mod tests {
         }
         eprintln!("  faces by corner count: {sizes:?}");
         eprintln!("  face middles off the surface, in edge lengths: worst {:.3}, mean {:.4}", h.worst_sag, h.mean_sag);
-        if let Ok(out) = std::env::var("NOISER_QUAD_REF") {
+        if let Ok(out) = std::env::var("GEODE_QUAD_REF") {
             crate::sdf_mesh::raw_mesh_from_file(&file, 260).unwrap().write_obj(std::path::Path::new(&out)).unwrap();
         }
-        if let Ok(out) = std::env::var("NOISER_QUAD_PATCHES") {
+        if let Ok(out) = std::env::var("GEODE_QUAD_PATCHES") {
             to_poly(&patches).write_obj(std::path::Path::new(&out)).unwrap();
         }
-        if let Ok(out) = std::env::var("NOISER_QUAD_OUT") {
+        if let Ok(out) = std::env::var("GEODE_QUAD_OUT") {
             let mut poly = to_poly(&patches);
             poly.positions = hull.positions.iter().map(|p| p.map(|v| v as f32)).collect();
             poly.normals = vec![[0.0, 1.0, 0.0]; poly.positions.len()];

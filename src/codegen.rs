@@ -948,7 +948,7 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
     // Links only from earlier to later nodes, so there are no cycles.
     for to in 1..count as u32 {
         if matches!(g.nodes[&to].kind, K::Position { .. }) {
-            continue; // a scaled Position has no .noiser form, and the export test reads these graphs
+            continue; // a scaled Position has no .geode form, and the export test reads these graphs
         }
         for port in 0..g.nodes[&to].kind.input_count() {
             if rnd(10) < 6 {
@@ -1004,7 +1004,7 @@ mod tests {
             state ^= state << 17;
             (state % n as u64) as usize
         };
-        let rounds: usize = std::env::var("NOISER_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
         for round in 0..rounds {
             let g = random_graph(&mut rnd);
             let c = compile(&g).unwrap_or_else(|e| panic!("round {round}: {e}

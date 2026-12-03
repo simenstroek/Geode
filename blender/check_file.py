@@ -1,7 +1,7 @@
-"""Checks the Noiser add-on against a .noiser file's own test vectors (Geometry Nodes).
+"""Checks the Geode add-on against a .geode file's own test vectors (Geometry Nodes).
 
 Run headless (Blender 5.2+):
-    blender --background --factory-startup --python-exit-code 1 --python blender/check_file.py -- a.noiser [b.noiser ...]
+    blender --background --factory-startup --python-exit-code 1 --python blender/check_file.py -- a.geode [b.geode ...]
 
 The group is evaluated at a vertex per test point.
 """
@@ -13,7 +13,7 @@ import sys
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from noiser import build  # noqa: E402
+from geode import build  # noqa: E402
 
 TOLERANCE = 1e-4
 failed = False
@@ -52,5 +52,5 @@ for path in sys.argv[sys.argv.index("--") + 1 :]:
     if worst > TOLERANCE:
         failed = True
         i = errs.index(worst)
-        print(f"  worst at {pts[i]}: noiser {want[i]:.6f}, blender {got[i]:.6f}")
+        print(f"  worst at {pts[i]}: geode {want[i]:.6f}, blender {got[i]:.6f}")
 sys.exit(1 if failed else 0)

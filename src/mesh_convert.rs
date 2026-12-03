@@ -198,7 +198,7 @@ mod tests {
             eprintln!("no GPU adapter: skipped");
             return None;
         };
-        let dir = std::env::temp_dir().join("noiser-convert");
+        let dir = std::env::temp_dir().join("geode-convert");
         std::fs::create_dir_all(&dir).unwrap();
         // A lumpy, off-centre shape, so the centre, scale and every mask term matter.
         let mut rock = crate::mesh::shapes::icosphere(1.0, 3);

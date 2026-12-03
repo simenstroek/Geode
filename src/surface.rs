@@ -262,7 +262,7 @@ pub fn dual_contour(mesh: &mut RawMesh, hermite: &Hermite, points: &[V3], normal
         if back.is_empty() {
             break;
         }
-        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+        if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
             eprintln!("dual contouring: {} vertices put back", back.len());
         }
         for v in back {
@@ -590,7 +590,7 @@ impl RawMesh {
     /// Wavefront OBJ with vertex normals; the material is named after the file.
     pub fn write_obj(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        writeln!(w, "# Noiser")?;
+        writeln!(w, "# Geode")?;
         writeln!(w, "usemtl {}", material_name(path))?;
         for p in &self.positions {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
@@ -610,7 +610,7 @@ impl RawMesh {
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
         write!(
             w,
-            "ply\nformat binary_little_endian 1.0\ncomment Noiser\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nelement face {}\nproperty list uchar uint vertex_indices\nend_header\n",
+            "ply\nformat binary_little_endian 1.0\ncomment Geode\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nelement face {}\nproperty list uchar uint vertex_indices\nend_header\n",
             self.positions.len(),
             self.triangles.len()
         )?;
@@ -746,14 +746,14 @@ mod tests {
     fn exported_meshes_name_their_material_after_the_file() {
         assert_eq!(material_name(std::path::Path::new("H:/a b/Canyon Ledge.obj")), "Canyon_Ledge");
         let (m, _) = sphere(6, 0.8, [0.0; 3], 1.25);
-        let path = std::env::temp_dir().join("noiser_material_test.obj");
+        let path = std::env::temp_dir().join("geode_material_test.obj");
         m.write_obj(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.lines().any(|l| l == "usemtl noiser_material_test"), "{}", &text[..80]);
-        let glb = std::env::temp_dir().join("noiser_material_test.glb");
+        assert!(text.lines().any(|l| l == "usemtl geode_material_test"), "{}", &text[..80]);
+        let glb = std::env::temp_dir().join("geode_material_test.glb");
         crate::meshformats::write_glb(&glb, &m.positions, &m.normals, None, &m.triangles).unwrap();
         let bytes = std::fs::read(&glb).unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("\"materials\":[{\"name\":\"noiser_material_test\"}]"));
+        assert!(String::from_utf8_lossy(&bytes).contains("\"materials\":[{\"name\":\"geode_material_test\"}]"));
     }
 
     fn edge_counts(m: &RawMesh) -> HashMap<(u32, u32), (u32, u32)> {
@@ -838,7 +838,7 @@ mod tests {
     #[test]
     fn obj_and_ply_files_have_the_right_contents() {
         let (m, _) = sphere(16, 1.0, [0.0; 3], 1.25);
-        let dir = std::env::temp_dir().join("noiser-surface-test");
+        let dir = std::env::temp_dir().join("geode-surface-test");
         std::fs::create_dir_all(&dir).unwrap();
         m.write_obj(&dir.join("s.obj")).unwrap();
         let back = crate::mesh::Mesh::load_obj(&dir.join("s.obj")).unwrap();

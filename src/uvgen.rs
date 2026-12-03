@@ -22,7 +22,7 @@ impl UvMesh {
     pub fn write_ply(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        write!(w, "ply\nformat binary_little_endian 1.0\ncomment Noiser\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty float s\nproperty float t\nelement face {}\nproperty list uchar uint vertex_indices\nend_header\n", self.positions.len(), self.triangles.len())?;
+        write!(w, "ply\nformat binary_little_endian 1.0\ncomment Geode\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty float s\nproperty float t\nelement face {}\nproperty list uchar uint vertex_indices\nend_header\n", self.positions.len(), self.triangles.len())?;
         for i in 0..self.positions.len() {
             for v in self.positions[i].iter().chain(&self.normals[i]).chain(&[self.uvs[i][0], 1.0 - self.uvs[i][1]]) {
                 w.write_all(&v.to_le_bytes())?;
@@ -46,7 +46,7 @@ impl UvMesh {
     pub fn write_obj_as(&self, path: &std::path::Path, material: &str) -> std::io::Result<()> {
         use std::io::Write;
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        writeln!(w, "# Noiser")?;
+        writeln!(w, "# Geode")?;
         writeln!(w, "usemtl {material}")?;
         for p in &self.positions {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
@@ -149,7 +149,7 @@ fn run(mesh: &RawMesh, base: &[V3], material: Option<&[u32]>, params: &UvParams,
     let pack = xatlas::PackOptions { resolution: params.resolution, padding: params.padding, bilinear: true, brute_force: params.brute_force && mesh.triangles.len() <= 50_000, rotate_charts: true, rotate_charts_to_axis: true, ..Default::default() };
     atlas.generate(&chart, &pack);
     let (w, h) = (atlas.width().max(1) as f32, atlas.height().max(1) as f32);
-    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         eprintln!("atlas {w} x {h}, {} atlas(es), texels per unit {}", atlas.atlas_count(), atlas.texels_per_unit());
     }
     // xatlas may return a slightly non-square atlas; stretching it to the square (at most 15%) gains that much coverage.
@@ -166,7 +166,7 @@ fn run(mesh: &RawMesh, base: &[V3], material: Option<&[u32]>, params: &UvParams,
         out.source.push(v.xref);
     }
     out.triangles = m.index_array.as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]]).collect();
-    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         let mut kinds = std::collections::BTreeMap::new();
         for c in &m.chart_array {
             let e = kinds.entry(format!("{:?}", c.type_)).or_insert((0usize, 0usize));
@@ -567,7 +567,7 @@ fn absorb_tiny_islands(mesh: &mut UvMesh, min_faces: usize, res: usize, grow: f3
     }
     (mesh.positions, mesh.normals, mesh.uvs, mesh.source) = (positions, normals, uvs, source);
     let kept = undone.iter().filter(|u| !**u).count();
-    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         eprintln!("tiny islands: no neighbour {no_border}, border conflict {conflicts}, density/winding {density}, undone for overlap {}, kept {kept}", tried - kept);
     }
     kept
@@ -587,7 +587,7 @@ pub fn generate(mesh: &RawMesh, params: &UvParams) -> Result<UvMesh, String> {
     }
     let base = if params.smoothing > 0 { smoothed(mesh, params.smoothing) } else { mesh.positions.clone() };
     let (mut uv, mut charts) = run(mesh, &base, None, params, params.max_cost)?;
-    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         let bad = crate::meshquality::bad_faces(mesh);
         let min = (mesh.triangles.len() / 400).max(10);
         let (mut in_tiny, mut bad_in_tiny, mut tiny_with_bad, mut tiny) = (0, 0, 0, 0);
@@ -613,7 +613,7 @@ pub fn generate(mesh: &RawMesh, params: &UvParams) -> Result<UvMesh, String> {
         // Each round merges islands that did not absorb any in that round; the next one can then merge the grown ones.
         for round in 0..4 {
             let absorbed = absorb_tiny_islands(&mut uv, min_faces, check_res, (0.5 * params.padding as f32 * check_res as f32 / params.resolution.max(1) as f32).clamp(0.0, 1.0));
-            if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+            if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
                 eprintln!("round {round}: absorbed {absorbed} tiny islands");
             }
             if absorbed == 0 {

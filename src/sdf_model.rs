@@ -165,7 +165,7 @@ fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
                 let new = (join(d + e, so_far) - join(d - e, so_far)).abs() > (join(d, so_far + e) - join(d, so_far - e)).abs();
                 // A node that moves the surface by next to nothing (near-coincident surfaces) does not take it over,
                 // else ownership flickers there.
-                static TIE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("NOISER_LAYOUT_TIE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.005));
+                static TIE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("GEODE_LAYOUT_TIE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.005));
                 let joined = join(d, so_far);
                 (joined, if new && (joined - so_far).abs() > *TIE { path } else { owner })
             }
@@ -1649,7 +1649,7 @@ mod tests {
 
     fn sample_folders() -> Vec<PathBuf> {
         let mut folders = vec![];
-        if let Ok(dir) = std::env::var("NOISER_SDF_DIR") {
+        if let Ok(dir) = std::env::var("GEODE_SDF_DIR") {
             folders.push(PathBuf::from(dir));
         }
         if let Ok(home) = std::env::var("USERPROFILE") {

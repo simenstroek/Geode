@@ -1,5 +1,5 @@
 {
-  "about": "A .meshgraph from a spec: a Composer shape (../SDFs/Vase.sdf) as quads that follow its shapes (edge 0.1, so about 3000 quads), written as an OBJ with quads to out/vase_quads.obj. Build next to the SDFs folder. Run it with: noiser --headless --mesh-graph out.meshgraph",
+  "about": "A .meshgraph from a spec: a Composer shape (../SDFs/Vase.sdf) as quads that follow its shapes (edge 0.1, so about 3000 quads), written as an OBJ with quads to out/vase_quads.obj. Build next to the SDFs folder. Run it with: geode --headless --mesh-graph out.meshgraph",
   "nodes": {
     "quads": { "QuadMesh": { "file": "../SDFs/Vase.sdf", "edge": 0.1 } },
     "save":  { "OutMesh": { "folder": "out", "name": "vase_quads", "quads": true, "centre": false } }

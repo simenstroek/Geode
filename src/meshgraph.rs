@@ -1448,7 +1448,7 @@ pub(crate) mod mask_tests {
     #[test]
     fn load_mesh_bounds_and_colour_are_read_at_the_nearest_surface_point() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
-        let dir = std::env::temp_dir().join("noiser-meshattr");
+        let dir = std::env::temp_dir().join("geode-meshattr");
         std::fs::create_dir_all(&dir).unwrap();
         // A ball of radius 2 painted red on its upper half.
         let ball = crate::mesh::shapes::icosphere(2.0, 3);
@@ -1485,7 +1485,7 @@ mod wire_range_tests {
     #[test]
     fn shape_patches_write_their_own_faces_closed() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
-        let dir = std::env::temp_dir().join("noiser-shape-patches");
+        let dir = std::env::temp_dir().join("geode-shape-patches");
         let _ = std::fs::remove_dir_all(&dir);
         let mut g = Graph::default();
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
@@ -1509,12 +1509,12 @@ mod wire_range_tests {
         assert!(faces.iter().filter(|f| f.len() == 4).count() * 10 > faces.len() * 9);
     }
 
-    /// `NOISER_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
+    /// `GEODE_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
     /// background workers do with a graph that has a Quad Mesh node (the wire labels, the preview), and how long they take.
     #[test]
-    #[ignore = "reads a file named by NOISER_PANEL_SDF"]
+    #[ignore = "reads a file named by GEODE_PANEL_SDF"]
     fn quad_mesh_node_in_the_workers() {
-        let Ok(file) = std::env::var("NOISER_PANEL_SDF") else { return };
+        let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
         let mut g = Graph::default();
         let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, ..Default::default() }), [0.0; 2]);
@@ -1536,7 +1536,7 @@ mod wire_range_tests {
     #[test]
     fn float_and_vector_wires_get_their_ranges() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
-        let dir = std::env::temp_dir().join("noiser-wire-ranges");
+        let dir = std::env::temp_dir().join("geode-wire-ranges");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
         crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
@@ -1567,7 +1567,7 @@ mod tint_tests {
     #[test]
     fn a_previewed_node_colours_the_field_view() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
-        let dir = std::env::temp_dir().join("noiser-tint");
+        let dir = std::env::temp_dir().join("geode-tint");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
         crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
@@ -1603,7 +1603,7 @@ mod cache_tests {
     #[test]
     fn a_cached_node_is_baked_once_and_only_for_the_view() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
-        let dir = std::env::temp_dir().join("noiser-cache");
+        let dir = std::env::temp_dir().join("geode-cache");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
         crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
@@ -1666,8 +1666,8 @@ mod wire_range_timing {
             if let NodeKind::LoadSdf(p) = &mut node.kind {
                 p.file = path.parent().unwrap().join(&p.file).to_string_lossy().into_owned();
             }
-            // NOISER_OP picks another operator, so the driver has not seen the shader before (cold compile timing).
-            if let (NodeKind::Math { op, .. }, Ok(name)) = (&mut node.kind, std::env::var("NOISER_OP")) {
+            // GEODE_OP picks another operator, so the driver has not seen the shader before (cold compile timing).
+            if let (NodeKind::Math { op, .. }, Ok(name)) = (&mut node.kind, std::env::var("GEODE_OP")) {
                 *op = crate::graph::MathOp::ALL.into_iter().find(|o| format!("{o:?}") == name).unwrap_or(*op);
             }
         }

@@ -1,6 +1,6 @@
-"""Noiser sampler for Blender: File > Import > Noiser Function (.noiser).
+"""Geode sampler for Blender: File > Import > Geode Function (.geode).
 
-Builds a Geometry Nodes group "Noiser <name>" with a Position input and a Density output, so the noise
+Builds a Geometry Nodes group "Geode <name>" with a Position input and a Density output, so the noise
 evaluates live at any resolution like a stock texture node. Shader node trees can't host it (the hash
 needs Bit Math); bake to a texture for shaders.
 """
@@ -15,17 +15,17 @@ from bpy_extras.io_utils import ImportHelper
 from . import build
 
 
-class NOISER_OT_import(bpy.types.Operator, ImportHelper):
-    bl_idname = "import_scene.noiser"
-    bl_label = "Import Noiser Function"
+class GEODE_OT_import(bpy.types.Operator, ImportHelper):
+    bl_idname = "import_scene.geode"
+    bl_label = "Import Geode Function"
     bl_options = {"REGISTER", "UNDO"}
-    filename_ext = ".noiser"
-    filter_glob: StringProperty(default="*.noiser", options={"HIDDEN"})
+    filename_ext = ".geode"
+    filter_glob: StringProperty(default="*.geode;*.noiser", options={"HIDDEN"})
 
     def execute(self, context):
         try:
             data = json.load(open(self.filepath, encoding="utf-8"))
-            name = "Noiser " + os.path.splitext(os.path.basename(self.filepath))[0]
+            name = "Geode " + os.path.splitext(os.path.basename(self.filepath))[0]
             build.build(data, name)
         except (build.Unsupported, ValueError, KeyError) as e:
             self.report({"ERROR"}, f"Can't build this function: {e}")
@@ -35,14 +35,14 @@ class NOISER_OT_import(bpy.types.Operator, ImportHelper):
 
 
 def menu(self, context):
-    self.layout.operator(NOISER_OT_import.bl_idname, text="Noiser Function (.noiser)")
+    self.layout.operator(GEODE_OT_import.bl_idname, text="Geode Function (.geode)")
 
 
 def register():
-    bpy.utils.register_class(NOISER_OT_import)
+    bpy.utils.register_class(GEODE_OT_import)
     bpy.types.TOPBAR_MT_file_import.append(menu)
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu)
-    bpy.utils.unregister_class(NOISER_OT_import)
+    bpy.utils.unregister_class(GEODE_OT_import)

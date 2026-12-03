@@ -1,7 +1,7 @@
 //! Reading and writing SDF Modeler (.sdf) files, format 0.6.x.
 //!
 //! A file holds assemblies (a tree of shapes each) and layers (a placement and material of one assembly). Only what
-//! Noiser edits is typed; every other field is kept as it was read, so saving a file does not lose what SDF Modeler
+//! Geode edits is typed; every other field is kept as it was read, so saving a file does not lose what SDF Modeler
 //! stored in it. Files from before 0.6 use another layout and are refused with a message saying so.
 
 #![allow(dead_code)] // until the SDF Composer and the Load SDF node use it
@@ -104,7 +104,7 @@ impl SdfFile {
         };
         let major_minor = (version.first().and_then(Value::as_u64), version.get(1).and_then(Value::as_u64));
         if major_minor != (Some(0), Some(6)) {
-            return Err(format!("this .sdf file is version {}; Noiser reads SDF Modeler 0.6.x files", Value::Array(version.clone())));
+            return Err(format!("this .sdf file is version {}; Geode reads SDF Modeler 0.6.x files", Value::Array(version.clone())));
         }
         serde_json::from_value(value).map_err(|e| format!("this .sdf file does not match the 0.6 layout: {e}"))
     }
@@ -208,11 +208,11 @@ mod tests {
         assert!(SdfFile::from_json(r#"{"version": [0, 7, 0]}"#).unwrap_err().contains("0.6.x"));
     }
 
-    /// Every 0.6 file in SDF Modeler's sample folder (and `NOISER_SDF_DIR`, if set) keeps all of its content.
+    /// Every 0.6 file in SDF Modeler's sample folder (and `GEODE_SDF_DIR`, if set) keeps all of its content.
     #[test]
     fn sdf_modeler_sample_files_round_trip() {
         let mut dirs = vec![];
-        if let Ok(dir) = std::env::var("NOISER_SDF_DIR") {
+        if let Ok(dir) = std::env::var("GEODE_SDF_DIR") {
             dirs.push(std::path::PathBuf::from(dir));
         }
         if let Ok(home) = std::env::var("USERPROFILE") {

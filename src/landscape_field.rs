@@ -38,7 +38,7 @@ pub fn export_path(project: &Path) -> std::path::PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     project.hash(&mut h);
     let stem = project.file_stem().map_or_else(|| "landscape".into(), |s| s.to_string_lossy().into_owned());
-    std::env::temp_dir().join("noiser_landscapes").join(format!("{stem}_{:016x}.png", h.finish()))
+    std::env::temp_dir().join("geode_landscapes").join(format!("{stem}_{:016x}.png", h.finish()))
 }
 
 /// The heightmap to read for a terrain file: a PNG as it is; a Landscape project exported first, and again whenever the
@@ -335,7 +335,7 @@ mod tests {
         let n = 33;
         let metres: Vec<f32> = (0..n * n).map(|k| 100.0 + (k % n) as f32 * 2.0 + (k / n) as f32 * 0.5).collect();
         let enc = crate::landscape::encode_unreal(&metres);
-        let dir = std::env::temp_dir().join("noiser_heights_test");
+        let dir = std::env::temp_dir().join("geode_heights_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("h.png");
         crate::landscape::write_unreal(&path, n, 640.0, &enc).unwrap();

@@ -412,7 +412,7 @@ impl Mesh {
                     .collect()
             };
             if bad.is_empty() {
-                if iteration > 5 && std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+                if iteration > 5 && std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
                     eprintln!("    commit needed {iteration} guard rounds");
                 }
                 return;
@@ -425,7 +425,7 @@ impl Mesh {
             }
         }
         // Out of patience: nothing moves.
-        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+        if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
             eprintln!("    commit gave up: {} moves undone", moves.len());
         }
         for &(v, _) in &moves {
@@ -771,7 +771,7 @@ pub fn remesh(start: RawMesh, field: Field, params: &Params, progress: &dyn Fn(u
     let p = &Params { min_edge: params.min_edge.max(uniform * (1.0 - 0.75 * a)), max_edge: params.max_edge.min(uniform * (1.0 + 4.0 * a)).max(uniform * (1.0 - 0.5 * a)), ..params.clone() };
     m.size.iter_mut().for_each(|s| *s = 0.25 * p.max_edge);
     m.build_grid(uniform.max(1e-9));
-    if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+    if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         let raw = Mesh { pos: m.pos.clone(), nrm: m.nrm.clone(), size: m.size.clone(), curv: m.curv.clone(), vt: m.vt.clone(), tris: m.tris.clone(), alive: m.alive.clone(), live: m.live, grid: None, tri_cells: Vec::new() }.finish();
         eprintln!("  crossing at the start: {}", crate::meshquality::self_intersecting_triangles(&raw).iter().filter(|b| **b).count());
     }
@@ -787,7 +787,7 @@ pub fn remesh(start: RawMesh, field: Field, params: &Params, progress: &dyn Fn(u
         let e = m.solve_e(p, p.target as f32 / corr);
         m.set_sizes(e, p);
         let before = m.live;
-        let dbg = std::env::var_os("NOISER_REMESH_DEBUG").is_some() && round < 2;
+        let dbg = std::env::var_os("GEODE_REMESH_DEBUG").is_some() && round < 2;
         let c0 = if dbg { m.crossing_now() } else { 0 };
         let sp = m.split_pass();
         let c1 = if dbg { m.crossing_now() } else { 0 };
@@ -803,11 +803,11 @@ pub fn remesh(start: RawMesh, field: Field, params: &Params, progress: &dyn Fn(u
         }
         let ratio = m.live as f32 / m.estimate(e, p).max(1.0);
         corr = if round == 0 { ratio } else { 0.5 * corr + 0.5 * ratio };
-        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+        if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
             eprintln!("round {round}: e {e:.2e}, {before} -> {} triangles ({sp} splits, {co} collapses, {fl}+{fl2} flips), estimated {:.0}", m.live, m.estimate(e, p));
         }
         m.project(field, 1, p.blur);
-        if std::env::var_os("NOISER_REMESH_DEBUG").is_some() {
+        if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
             let snap = Mesh { grid: None, ..Mesh { pos: m.pos.clone(), nrm: m.nrm.clone(), size: m.size.clone(), curv: m.curv.clone(), vt: m.vt.clone(), tris: m.tris.clone(), alive: m.alive.clone(), live: m.live, grid: None, tri_cells: Vec::new() } };
             let raw = snap.finish();
             eprintln!("  crossing after round {round}: {}", crate::meshquality::self_intersecting_triangles(&raw).iter().filter(|b| **b).count());

@@ -45,8 +45,8 @@ rivers, slides; Wind: dunes) whose flow, deposition and wear outputs are maps, *
 8-bit weightmap (normalised so the layers sum to 1) next to the heightmap and painted in its colour in the 3D view. Turn *fit the
 height range* off when you use these: the nodes work in height units, and fit rescales the terrain after them.
 
-Headless: `noiser --headless --landscape-export Terrain.landscape heightmap.png` (heightmap, sidecar, weightmaps), then
-`noiser --terrain-graph heightmap.png Terrain.meshgraph` writes the Mesh graph for step 4 with the layers loaded and baked per
+Headless: `geode --headless --landscape-export Terrain.landscape heightmap.png` (heightmap, sidecar, weightmaps), then
+`geode --terrain-graph heightmap.png Terrain.meshgraph` writes the Mesh graph for step 4 with the layers loaded and baked per
 chunk. Scatter's *density map* names a layer, so mushrooms grow on the grass layer and boulders on the rock layer.
 
 ## 4. Chunks and shapes (Mesh graph)
@@ -67,7 +67,7 @@ Put things on the terrain between the terrain and Remesh:
 (per side) is on the Load Mesh node. Neighbouring chunks are cut from one lattice, so their borders match. Press **Run**, or
 run it without a window:
 
-    noiser --headless --mesh-graph DemoTerrain.meshgraph
+    geode --headless --mesh-graph DemoTerrain.meshgraph
 
 A run writes `Terrain_<row>_<column>.obj`, the three maps for each, and `terrain_chunks.json`.
 
@@ -75,7 +75,7 @@ A run writes `Terrain_<row>_<column>.obj`, the three maps for each, and `terrain
 
 Enable the *Python Editor Script Plugin*, then in the Output Log:
 
-    py "tools/unreal_import_terrain.py" "<export folder>/terrain_chunks.json" /Game/NoiserTerrain /Game/NoiserTerrain/MyLevel
+    py "tools/unreal_import_terrain.py" "<export folder>/terrain_chunks.json" /Game/GeodeTerrain /Game/GeodeTerrain/MyLevel
 
 It imports the chunks as Nanite meshes, builds the terrain material (grass, sand, rock and snow by slope and height, with the
 baked occlusion and curvature), places the chunks at the origin and lights the level. `tools/unreal_shots.py` takes
@@ -127,7 +127,7 @@ What this scene showed, as a list of things a person would trip over. Each was f
 
 ## Things to know
 
-* **Unreal mirrors Y** when it imports an OBJ (it is left-handed), so the terrain sits at y from -size to 0, not 0 to size. The shapes look the same as in Noiser; only the coordinates differ.
+* **Unreal mirrors Y** when it imports an OBJ (it is left-handed), so the terrain sits at y from -size to 0, not 0 to size. The shapes look the same as in Geode; only the coordinates differ.
 * **Vulkan** is used when the machine has it. DirectX 12 compiles the shaders of a big graph for minutes (126 s for the demo's five Scatter nodes, against well under a second on Vulkan). `WGPU_BACKEND=dx12` forces the old behaviour.
 * The ends of the terrain are open: the surface just stops at its square.
 
@@ -139,7 +139,7 @@ What this scene showed, as a list of things a person would trip over. Each was f
 
 ## A third scene, built only through the command line and the MCP server
 
-`noiser_mcp.py` was used end to end (build, validate, preview, export, terrain graph, run) to make a 2 km valley with a mesa
+`geode_mcp.py` was used end to end (build, validate, preview, export, terrain graph, run) to make a 2 km valley with a mesa
 (a Stamp of `Crag.sdf`, mode Max), water and wind erosion, craters, four paint layers (rock by slope, sand by low height,
 grass, snow by height) and Scatter nodes whose density maps are the grass and rock layers; 16 chunks of 90k triangles and a
 `terrain_splat` map per chunk, imported into Unreal 5.8 by `tools/unreal_import_terrain.py`.
@@ -155,7 +155,7 @@ Things this run showed, and what was done:
 * **`--validate` for a `.landscape` checked nothing but the JSON.** It now reports missing Stamp/Heightmap files, unwired
   Layer/Select/Erosion nodes, and (for a mesh graph) paint layer names the terrain does not load.
 * **The MCP server returned every line of a long run.** It keeps the start and the end now.
-* **There was no way to get the chunk graph without the app.** `noiser --terrain-graph` and the `noiser_terrain_graph` tool write it,
+* **There was no way to get the chunk graph without the app.** `geode --terrain-graph` and the `geode_terrain_graph` tool write it,
   with the paint layers loaded and baked per chunk.
 * **Scattered objects take the ground's layer colour** (mushrooms on grass are green). Bake an *objects* map as in the Eiffel scene
   if they should be stone.

@@ -149,7 +149,7 @@ impl Image {
                     _ => &["R", "G", "B", "A"],
                 };
                 let channels: SmallVec<[AnyChannel<FlatSamples>; 4]> = names.iter().enumerate().map(|(k, name)| AnyChannel::new(*name, FlatSamples::F32(self.data.iter().skip(k).step_by(c).copied().collect()))).collect();
-                let layer = Layer::new((self.size as usize, self.size as usize), LayerAttributes::named("noiser"), Encoding::FAST_LOSSLESS, AnyChannels::sort(channels));
+                let layer = Layer::new((self.size as usize, self.size as usize), LayerAttributes::named("geode"), Encoding::FAST_LOSSLESS, AnyChannels::sort(channels));
                 Image::from_layer(layer).write().to_file(path).map_err(|e| format!("{}: {e}", path.display()))
             }
         }

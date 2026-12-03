@@ -933,7 +933,7 @@ impl MeshWorkspace {
                     shown.gpu.set_faces(faces);
                 }
                 *slot.lock().unwrap() = Some(shown);
-                Ok(vec![std::env::temp_dir().join("noiser-mesh-preview.obj")])
+                Ok(vec![std::env::temp_dir().join("geode-mesh-preview.obj")])
             }));
             let _ = tx.send(result.unwrap_or_else(|_| Err("the preview crashed".into())));
         });
@@ -1218,7 +1218,7 @@ impl crate::App {
         if let Some(r) = finished {
             self.mesh_ws.job = None;
             match r {
-                Ok(files) if files.len() == 1 && files[0].file_name().is_some_and(|n| n == "noiser-mesh-preview.obj") => {
+                Ok(files) if files.len() == 1 && files[0].file_name().is_some_and(|n| n == "geode-mesh-preview.obj") => {
                     self.mesh_ws.status = "Mesh graph preview ready (nothing written to your folders)".into();
                     self.mesh_ws.preview = self.mesh_ws.preview_slot.lock().unwrap().take();
                 }
@@ -1717,7 +1717,7 @@ mod tests {
 
     #[test]
     fn a_dropped_sdf_lands_in_the_middle_of_the_terrain() {
-        let dir = std::env::temp_dir().join("noiser-drop-sdf-test");
+        let dir = std::env::temp_dir().join("geode-drop-sdf-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let metres: Vec<f32> = (0..33 * 33).map(|k| (k % 33) as f32).collect();
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn dropped_files_become_nodes() {
-        let dir = std::env::temp_dir().join("noiser-drop-test");
+        let dir = std::env::temp_dir().join("geode-drop-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("rock.noisegraph"), Graph::default_graph().to_json()).unwrap();
@@ -1750,7 +1750,7 @@ mod tests {
 
     #[test]
     fn saving_over_a_graph_file_keeps_the_old_version_in_a_history_folder() {
-        let dir = std::env::temp_dir().join("noiser-history-test");
+        let dir = std::env::temp_dir().join("geode-history-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("rock.noisegraph");

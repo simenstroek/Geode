@@ -98,7 +98,7 @@ default and the choice is left to the user.
 
 ## Working rules
 
-Run only the tests of the changed area. Build only into `target/release`; if `noiser.exe` is in use, use `cargo check`
+Run only the tests of the changed area. Build only into `target/release`; if `geode.exe` is in use, use `cargo check`
 and `cargo test`, and never kill it by name. No PowerShell `Set-Content`. Commit at each milestone (attribution line
 as given). Update this file before any pause. Check usage regularly; near 85-90% of the window, commit and sleep in
 the background until it resets. Advisor before each milestone's design choices and before calling it done. A picture
@@ -144,8 +144,8 @@ position solve; reprojection is onto the SDF instead of a BVH.
   singularities, cylinder at most 4, sphere index sum 8 over at most 16 faces, constrained plane within 1 degree.
 - M2 done: position field, extraction, pure-quad option, SDF snapping, `quadfield::mesh_file` (arguments of
   `sdf_quads::mesh_file` plus `pure`; returns triangles for OutMesh to pair). Spike test
-  `cargo test --release field_spike_a_file -- --ignored --nocapture` (NOISER_SDF, NOISER_QUAD_EDGE, NOISER_QUAD_PURE,
-  NOISER_QUAD_OUT, NOISER_QUAD_PNG). Measured after OutMesh pairing; all rows 0 open, 0 non-manifold, 0 inconsistent.
+  `cargo test --release field_spike_a_file -- --ignored --nocapture` (GEODE_SDF, GEODE_QUAD_EDGE, GEODE_QUAD_PURE,
+  GEODE_QUAD_OUT, GEODE_QUAD_PNG). Measured after OutMesh pairing; all rows 0 open, 0 non-manifold, 0 inconsistent.
 
   | shape, edge | mode | faces | quads | irregular | mean edge / asked | sag max / mean (edges) | s |
   |---|---|---|---|---|---|---|---|

@@ -1242,6 +1242,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "geode"
+version = "0.31.0"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "egui_extras",
+ "egui_kittest",
+ "exr",
+ "gltf",
+ "image",
+ "mikktspace",
+ "naga",
+ "pollster",
+ "rayon",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tobj",
+ "ufbx",
+ "winresource",
+ "xatlas-rs-v2",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1934,30 +1958,6 @@ name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
-
-[[package]]
-name = "noiser"
-version = "0.31.0"
-dependencies = [
- "bytemuck",
- "eframe",
- "egui_extras",
- "egui_kittest",
- "exr",
- "gltf",
- "image",
- "mikktspace",
- "naga",
- "pollster",
- "rayon",
- "rfd",
- "serde",
- "serde_json",
- "tobj",
- "ufbx",
- "winresource",
- "xatlas-rs-v2",
-]
 
 [[package]]
 name = "nom"

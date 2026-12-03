@@ -467,7 +467,7 @@ pub fn preferred_backends() -> wgpu::Backends {
 /// Adds TIMESTAMP_QUERY (GPU timing) and FLOAT32_FILTERABLE (smooth caches) to eframe's device request when supported.
 pub fn request_timestamps(mut cfg: egui_wgpu::WgpuConfiguration) -> egui_wgpu::WgpuConfiguration {
     if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut cfg.wgpu_setup {
-        // Never probe OpenGL: Noiser needs Vulkan or DX12, and some AMD GL drivers (atio6axx.dll)
+        // Never probe OpenGL: Geode needs Vulkan or DX12, and some AMD GL drivers (atio6axx.dll)
         // segfault during adapter enumeration, killing the app before a window appears.
         // WGPU_BACKEND still overrides this.
         if wgpu::Backends::from_env().is_none() {

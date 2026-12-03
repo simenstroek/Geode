@@ -2,7 +2,7 @@
 
 ## Goal
 An SDF Composer file goes in; a closed, all-quad mesh comes out that follows the shapes' own edges, as a method of the
-Quad Mesh node in Noiser.
+Quad Mesh node in Geode.
 
 ## Where we are (2026-12-03)
 Spike in `src/quadfield/tests.rs` (`patch_layout_of_a_file`) and `src/quadfield/fill.rs`. Checkpoint committed at approval.
@@ -40,7 +40,7 @@ Done: 100% filled, 0 open edges, 0 edges on 3+ faces on every file.
 border, better 3/5/6-corner patterns.
 Done: bad quads under 3%, mean corner error under 12 deg, 0 flipped quads, edges of the shapes stay on the shape edges.
 
-**M4 Into Noiser.** The code leaves the test file; a "Shape patches" method on the Quad Mesh node for SDF input, with a
+**M4 Into Geode.** The code leaves the test file; a "Shape patches" method on the Quad Mesh node for SDF input, with a
 quad size setting, progress and Cancel.
 Done: works from the app and headless, under 60 s on Vase02, tests for the new code, a screenshot of the result.
 
@@ -71,7 +71,7 @@ root with nothing else running (about 6 minutes; table.md, logs and pictures lan
 - The same file now gives the same numbers on every run (fixed hash keys). The figures under "Where we are" came from a
   run with random iteration order, so they differ a little.
 - box, boxcyl and blend are in tests/shape_quads/; the other seven are read from H:/My Drive/NoiserLibrary/SDFs/.
-- The box taking over 5 minutes was the QuadWild export's decimation step (NOISER_LAYOUT_DECIMATE), not the fill path:
+- The box taking over 5 minutes was the QuadWild export's decimation step (GEODE_LAYOUT_DECIMATE), not the fill path:
   on flat faces one point swallowed its neighbours into a huge fan. src/decimate.rs now limits a merged point to 16
   edges: 348 s to 10 s. This also applies to the app's mesh export decimation.
 
@@ -151,7 +151,7 @@ are not measured (nor are irregular points of all-quad meshes), and real borders
   5.11 / 5.41. Tried, no better: a small all-angle term (10.43), no search steps for good points above cost 0.5 / 1 / 4
   (bad up to 8 %, bend the same), search steps that must gain, no sliding on real borders (9.94), no height guard.
   Open: on Rocket fixing the bad quads still costs 2 deg of bend; leaving them (M2 level) keeps lines as straight as M2.
-- Triangles (NOISER_LAYOUT_TRIS=t, default 0.25, 0 = all quads): a four-sided patch whose opposite sides differ by at
+- Triangles (GEODE_LAYOUT_TRIS=t, default 0.25, 0 = all quads): a four-sided patch whose opposite sides differ by at
   most t times the shorter takes the whole difference in one row of quads and triangles; the count solver charges such a
   difference 0.3 per line instead of forbidding it. Counts stay even, other patches stay all quads.
   Rocket by t (bend / bent / tri / flipped / bad): 0: 9.81 / 13.00 / 0 / 76 / 4.44; 0.25: 8.12 / 10.68 / 1.13 / 59 /
@@ -161,7 +161,7 @@ are not measured (nor are irregular points of all-quad meshes), and real borders
   triangles anywhere but four-sided patches, chunking, corner detection.
 
 - Default settled on straight loops: smoothing is plain averaging again (in place, settled points skipped), and the
-  search that repairs bad quads is a switch, NOISER_LAYOUT_FIX=1. Rocket / Vase02 at TRIS 0.25: without it bent 8.12 /
+  search that repairs bad quads is a switch, GEODE_LAYOUT_FIX=1. Rocket / Vase02 at TRIS 0.25: without it bent 8.12 /
   8.26 % and bad 7.65 / 9.04 %; with it bent 10.68 / 12.01 % and bad 3.34 / 4.74 % (M2: 9.92 / 8.52 and 10.18 / 11.11).
 - Time: the triangle search for E8 only when the straight projection moves over 0.1 quad (4 s of Vase02's 99), normals
   every tenth round (8 s); 15 rounds instead of 30 was another 18 s with the same quality (not taken: without FIX the
@@ -201,7 +201,7 @@ The M2 build measured with the new columns, for comparison:
 | boxcyl        | 1.49     | 1.19   |
 | blend         | 1.50     | 1.23   |
 
-With NOISER_LAYOUT_FIX=1 (run before the two speed changes; same quality within 0.2 deg, times now lower):
+With GEODE_LAYOUT_FIX=1 (run before the two speed changes; same quality within 0.2 deg, times now lower):
 
 | file          | filled  | quads | open | 3+ edges | flipped | corner err | bad % | irregular | dist mean | dist max | time s | bend deg | bent % | tri % |
 | ---           | ---     | ---   | ---  | ---      | ---     | ---        | ---   | ---       | ---       | ---      | ---    | ---      | ---    | ---   |

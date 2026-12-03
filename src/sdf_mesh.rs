@@ -140,7 +140,7 @@ mod tests {
             assert!(dot > 0.8, "normal {n:?} at {p:?} points inwards (dot {dot})");
         }
         let dir = std::env::temp_dir();
-        for name in ["noiser_export_test.obj", "noiser_export_test.ply"] {
+        for name in ["geode_export_test.obj", "geode_export_test.ply"] {
             let path = dir.join(name);
             if name.ends_with("obj") { mesh.write_obj(&path).unwrap() } else { mesh.write_ply(&path).unwrap() }
             assert!(std::fs::metadata(&path).unwrap().len() > 1000);

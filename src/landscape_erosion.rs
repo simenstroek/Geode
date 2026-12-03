@@ -298,14 +298,14 @@ impl Erosion {
             map.remove("auto");
             map.remove("preset");
         }
-        serde_json::to_string_pretty(&serde_json::json!({ "noiser_erosion": 1, "settings": settings })).unwrap_or_default()
+        serde_json::to_string_pretty(&serde_json::json!({ "geode_erosion": 1, "settings": settings })).unwrap_or_default()
     }
 
     /// These settings with a preset's applied (settings it leaves out take their defaults), named `name`; whether the
     /// node runs by itself stays as it was.
     pub fn with_preset(&self, text: &str, name: &str) -> Result<Erosion, String> {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let settings = v.get("settings").filter(|_| v.get("noiser_erosion").is_some()).ok_or("not an erosion preset")?;
+        let settings = v.get("settings").filter(|_| v.get("geode_erosion").or_else(|| v.get("noiser_erosion")).is_some()).ok_or("not an erosion preset")?;
         let preset: Erosion = serde_json::from_value(settings.clone()).map_err(|e| e.to_string())?;
         // A preset made for one of the Erosion modes sets the mode; a node that is not one of them stays what it is.
         let kind = if preset.kind.is_mode() && self.kind.is_mode() { preset.kind } else { self.kind };
@@ -405,7 +405,7 @@ mod preset_tests {
         let r = erode(&gpu.device, &gpu.queue, &rolling_terrain(n), n, 4.0, &e, &Default::default()).unwrap();
         let sampled: Vec<f32> = (0..24).map(|k| r.heights[(k * 173 + 11) % (n * n)]).collect();
         let flow: f32 = r.flow.iter().sum();
-        if std::env::var_os("NOISER_PRINT_GOLDEN").is_some() {
+        if std::env::var_os("GEODE_PRINT_GOLDEN").is_some() {
             eprintln!("GOLDEN heights {sampled:?}\nGOLDEN flow {flow:?}");
         }
         assert_eq!(sampled.len(), GOLDEN_WATER.len());
@@ -530,7 +530,7 @@ mod preset_tests {
         for (name, e, want) in [("wind", wind, GOLDEN_WIND), ("thermal", thermal, GOLDEN_THERMAL)] {
             let r = erode(&gpu.device, &gpu.queue, &terrain, n, 4.0, &e, &Default::default()).unwrap();
             let sampled: Vec<f32> = (0..16).map(|k| r.heights[(k * 251 + 7) % (n * n)]).collect();
-            if std::env::var_os("NOISER_PRINT_GOLDEN").is_some() {
+            if std::env::var_os("GEODE_PRINT_GOLDEN").is_some() {
                 eprintln!("GOLDEN {name} {sampled:?}");
             }
             for (k, (got, want)) in sampled.iter().zip(want).enumerate() {
@@ -587,7 +587,7 @@ mod preset_tests {
     #[test]
     fn a_preset_missing_settings_gets_the_defaults_and_reset_keeps_auto() {
         let base = Erosion { iterations: 7, auto: false, ..Default::default() };
-        let loaded = base.with_preset("{\"noiser_erosion\": 1, \"settings\": {\"rain\": 0.2, \"resolution\": 4096}}", "p").unwrap();
+        let loaded = base.with_preset("{\"geode_erosion\": 1, \"settings\": {\"rain\": 0.2, \"resolution\": 4096}}", "p").unwrap();
         assert_eq!((loaded.rain, loaded.iterations), (0.2, Erosion::default().iterations));
         let reset = base.reset();
         assert!(reset.same_as(&Erosion::default()) && !reset.auto);

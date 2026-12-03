@@ -3,9 +3,9 @@
 Code: `src/sdf_quads.rs` (the spike), `src/polymesh.rs` (quad pairing and polygon OBJ), `Primitive` and `LayerField::primitives`
 in `src/sdf_model.rs`. Run it on a file with
 
-    NOISER_SDF=file.sdf NOISER_QUAD_EDGE=0.1 NOISER_QUAD_OUT=hull.obj cargo test quad_spike_a_file -- --ignored --nocapture
+    GEODE_SDF=file.sdf GEODE_QUAD_EDGE=0.1 GEODE_QUAD_OUT=hull.obj cargo test quad_spike_a_file -- --ignored --nocapture
 
-`NOISER_QUAD_PATCHES` writes the patches alone, `NOISER_QUAD_REF` the surface nets reference, `NOISER_QUAD_DEBUG=1` prints
+`GEODE_QUAD_PATCHES` writes the patches alone, `GEODE_QUAD_REF` the surface nets reference, `GEODE_QUAD_DEBUG=1` prints
 loops, gaps and why a fill was refused.
 
 ## Method
@@ -43,7 +43,7 @@ triangles are thin, and about 190 faces point into the shape (the fill near the 
 
 ## Tried and dropped
 
-- **Filling gaps from a surface nets mesh** (`NOISER_QUAD_FILL=surface`, `fill_from_surface`): keep the mesh triangles no
+- **Filling gaps from a surface nets mesh** (`GEODE_QUAD_FILL=surface`, `fill_from_surface`): keep the mesh triangles no
   covered face lies under, merge their border corners into the covered border's corners or put them on its edges. The border
   never conforms: hundreds of open edges and overlaps on every file. Left in the code, off by default.
 - **Pairing loops greedily** instead of grouping them: breaks Rook, whose windows need loops taken together.
@@ -57,7 +57,7 @@ the pockets straddle the seam between the body's rings and the funnel: each pock
 stretch of one long seam loop (80 to 113 points), not a loop of its own. Closing that needs a strip between a closed loop
 and a chain of another, i.e. a zipper that works on facing edges rather than whole loops.
 
-## Tried: advancing-front zipper (`NOISER_QUAD_FILL=zipper`, `zip_gaps`)
+## Tried: advancing-front zipper (`GEODE_QUAD_FILL=zipper`, `zip_gaps`)
 
 Works on the set of directed border edges: two facing edges get a quad, an edge facing only a corner gets a triangle, the
 two new edges seal against border edges or become the border. It gives clean topology (few triangles, none thin,
@@ -65,12 +65,12 @@ consistent orientation) but stops early: Rook 169, Mug 54, Vase 72 and Vase02 ab
 only zips edges that face each other within reach and the leftovers need the least-area fill. Not the default. Combining it
 (zip first, then least-area fill of what is left, then the thin-triangle passes) is the obvious next experiment.
 
-## Tried: welding the seams (`NOISER_QUAD_FILL=weld`, `weld_seams`), 2026-12-02
+## Tried: welding the seams (`GEODE_QUAD_FILL=weld`, `weld_seams`), 2026-12-02
 
 Approach 1 from the handoff, in a first form. Ring strips first (as the default does), then each border corner that faces a
 border edge across a gap (unmeshed sides pointing at each other, same sheet: the normals agree) moves halfway to it, corners
 that then meet within 0.3 edge are merged, a corner that meets the inside of an edge is put into that edge (the face gets a
-corner more), and the rest goes through the normal fill. Up to 4 rounds (`NOISER_WELD_ROUNDS`).
+corner more), and the rest goes through the normal fill. Up to 4 rounds (`GEODE_WELD_ROUNDS`).
 
 | File | Default | Weld |
 |---|---|---|
@@ -93,7 +93,7 @@ Learned while tuning it:
   corners whose faces are on different patches, skip a merge that would make an edge used three times, and split pentagons
   and up into quads and triangles after the weld.
 
-## Tried: paving rows and zipping (`NOISER_QUAD_FILL=pave`), 2026-12-02
+## Tried: paving rows and zipping (`GEODE_QUAD_FILL=pave`), 2026-12-02
 
 The weld moved corners of patches that were already fine and mangled them (the render shows crumpled triangles in places
 the patches had covered cleanly), so this one moves nothing that is there:
@@ -103,9 +103,9 @@ the patches had covered cleanly), so this one moves nothing that is there:
    triangle where an edge faces a corner), then `pave_row`: every border corner that faces a border edge across a gap wider
    than that grows a new corner into the gap (a row's height, onto the surface), and each border edge whose two ends grew gets
    a quad. The rows continue the patches' own grids and fronts from both sides meet in the middle, where the zipper joins them.
-3. Border loops of up to 8 corners are closed by least-area triangles paired into quads (`fill_small_loops`, `NOISER_SMALL_LOOP`).
-4. `NOISER_PAVE_ONLY=1` stops there and skips the default fill, which only added triangles on Vase02.
-5. Optional: `NOISER_SLIT=k` welds what is left after that with `weld_seams` at reach k edges. It halves the open edges on
+3. Border loops of up to 8 corners are closed by least-area triangles paired into quads (`fill_small_loops`, `GEODE_SMALL_LOOP`).
+4. `GEODE_PAVE_ONLY=1` stops there and skips the default fill, which only added triangles on Vase02.
+5. Optional: `GEODE_SLIT=k` welds what is left after that with `weld_seams` at reach k edges. It halves the open edges on
    Vase02 but adds pentagons and crumples the windows, so it is off.
 
 Vase02 at 0.06, pave only: about 1630 quads, 240 triangles (default 1613 and 569), thin triangles 26 (148). The flare and the
@@ -114,14 +114,14 @@ handle stays whole. Still wrong: about 460 open edges (the upper windows and sli
 about 110 faces face in (the top rim, which the patches' own quads already had), 18 edges used 3+ times.
 
 Rook and Mug are **not** clean in this mode (Rook about 100 open edges, Mug 5): the zipper bridges places the default fill
-closes better. With `NOISER_NOZIP=1 NOISER_SLIT=0` (rows only, then the default fill) they stay closed with 0 bad edges, but
+closes better. With `GEODE_NOZIP=1 GEODE_SLIT=0` (rows only, then the default fill) they stay closed with 0 bad edges, but
 Vase02 then gains nothing (the rows need the zipper to meet). Merging corners in `weld_seams` no longer makes an edge used
 three times (it checks the edge counts), and an inserted corner is skipped when it would overuse an edge.
 
 Next: the windows (the pocket rims and the staircase holes in the sphere face each other along a curve that is not a ring), and
 choosing per file between the default fill and this by which leaves fewer open and inward faces.
 
-## Tried: trimming the grids along the intersection curves (`NOISER_QUAD_CLIP=1`), 2026-12-02: the best so far
+## Tried: trimming the grids along the intersection curves (`GEODE_QUAD_CLIP=1`), 2026-12-02: the best so far
 
 Suggested by the user: start from the intersection lines and fill afterwards. Instead of dropping every cell whose corners are
 not all visible (which leaves a staircase border and a band along every join), each primitive's grid is cut along the curve
@@ -142,7 +142,7 @@ where its own surface meets the others':
   through the shape, the mean distance of the filler's triangles from the surface over 0.6 edge, 0.25 for a big lone loop), and
   a big lone loop is no longer refused for size alone (Rook's crown has two).
 
-| File (edge) | Before | With `NOISER_QUAD_CLIP=1` |
+| File (edge) | Before | With `GEODE_QUAD_CLIP=1` |
 |---|---|---|
 | Rook 0.15 | 1311 q, 220 t, 0 open | 1147 q, 157 t, 0 open, 8 faces turned in |
 | Mug 0.15 | 1006 q, 110 t, 0 open | 996 q, 88 t, 0 open |
@@ -161,7 +161,7 @@ Rook, Mug, Pawn and Vase checks all pass with it).
 
 ### Double the resolution (2026-12-02, after the trimmed grids)
 
-Suggested by the user: build at half the edge length and reduce afterwards if needed. With `NOISER_QUAD_CLIP=1` the finer
+Suggested by the user: build at half the edge length and reduce afterwards if needed. With `GEODE_QUAD_CLIP=1` the finer
 mesh is better in every file: the cut cells and the seams are a smaller share of the surface, so the triangles fall from
 about 12 to 5 percent and the surfaces are crisp. Nothing reduces it yet (a quad coarsening would remove every other edge
 ring; the cut cells at the seams make that hard).
@@ -178,9 +178,9 @@ The few open edges at the finer size are mid-size loops (20 to 50 corners) that 
 group of loops whose fill has an edge over six quads long).
 
 Changes made along the way: `border_loops` is deterministic now (the result used to change from run to run with the hash
-order, 332 against 604 triangles on Vase02); small loops (up to 8 corners, `NOISER_SMALL_LOOP`) are closed on their own right
+order, 332 against 604 triangles on Vase02); small loops (up to 8 corners, `GEODE_SMALL_LOOP`) are closed on their own right
 after the seams, before the fill groups loops that face each other (open edges 138 to 45, triangles 334 to 269, thin 77 to
-30), skipping a loop whose chord is already an edge; `bridge_strip` (`NOISER_QUAD_BRIDGE=1`, off) bridges any two loops that
+30), skipping a loop whose chord is already an edge; `bridge_strip` (`GEODE_QUAD_BRIDGE=1`, off) bridges any two loops that
 lie side by side by dynamic programming over the rungs, with rows for a wide gap, as a fallback to `loop_strip`: it made no
 difference on these files yet.
 
@@ -215,36 +215,36 @@ three times around the lower window pockets' tops.
 Cause found: the long triangles between the handle's arch and the neck are not a fill. They are cells of the neck's own
 cylinder wall that sit beside the tube (the cylinder's own surface is where the handle leaves the wall, 0.34 out) and are
 kept because the whole's surface is within the tolerance there. The deboss carves the neck in to 0.2, so three corners of such a
-cell project in to the waist and the fourth lands on the tube: a quad 0.17 long (listed by `NOISER_QUAD_MOVE`-style prints in the
+cell project in to the waist and the fourth lands on the tube: a quad 0.17 long (listed by `GEODE_QUAD_MOVE`-style prints in the
 history of this file; in the mesh as 88 faces with an edge over 0.1 at edge 0.03). Options, all off by default:
 
-- `NOISER_EDGE_STRETCH=k`: drop a face when an edge is more than k times longer after the projection (and 0.5 edge). At
+- `GEODE_EDGE_STRETCH=k`: drop a face when an edge is more than k times longer after the projection (and 0.5 edge). At
   k = 3 and edge 0.03 the web is gone and the arch and the wall around it are clean, but the flare loses cells too (its
   cells stretch the same way) and a band round the neck is left open.
-- `NOISER_SNAP_DROP=1`: drop a face when a corner's projection lands closer to another added shape's own surface than to its
+- `GEODE_SNAP_DROP=1`: drop a face when a corner's projection lands closer to another added shape's own surface than to its
   own (and moved more than 0.3 edge). It leaves the flare alone. Vase02 at 0.06: 0 edges used three times and 0 that run the
   same way twice (was 42 and 44), thin 23 (37), triangles 228 (265), but 91 percent of the area and 52 open edges: the faces
   beside the tube are left to the fill, which does not close them.
-- `NOISER_FILL_INWARD=f` (refuse a fill whose triangles face in over the share f), `NOISER_FILL_WORST=w` (refuse one that
-  floats w edges from the surface), `NOISER_FILL_RING=n` (refuse one with a polygon over n corners): with edge stretch 3 at
-  0.03 the fill otherwise caps the handle's lower end with 283 triangles that face into the body; `NOISER_FILL_RING=200` stops
+- `GEODE_FILL_INWARD=f` (refuse a fill whose triangles face in over the share f), `GEODE_FILL_WORST=w` (refuse one that
+  floats w edges from the surface), `GEODE_FILL_RING=n` (refuse one with a polygon over n corners): with edge stretch 3 at
+  0.03 the fill otherwise caps the handle's lower end with 283 triangles that face into the body; `GEODE_FILL_RING=200` stops
   that and leaves the end open.
-- `NOISER_ORIENT_EACH=1`: turn each face by the surface's outward direction instead of propagating through the mesh. Faces
+- `GEODE_ORIENT_EACH=1`: turn each face by the surface's outward direction instead of propagating through the mesh. Faces
   turned in drop (13 to 11 at 0.03) but edges that run the same way twice go from 40 to 131, so neither is right; the
   propagation flips whole pieces when the mesh is not one manifold (905 faces turned in at 0.03 with the snap drop).
-- `NOISER_QUAD_BRIDGE=1` now takes gaps up to 12 edges wide and bridges the handle's lower end, but puts faces inside the
+- `GEODE_QUAD_BRIDGE=1` now takes gaps up to 12 edges wide and bridges the handle's lower end, but puts faces inside the
   body (105 percent of the area, 119 hidden), so it needs a check that the strip lies on the surface.
 
 Where it stands: with the defaults Vase02 has the handle and a web; with edge stretch 3 and the ring cap it has a clean handle and
 open bands. What is missing is a way to cover the fillets and bands that those options leave open with quads that follow the
 rings of the neck: a bridge that checks the strip lies on the surface, between the funnel's lower ring and the neck.
 
-### Automatic choice (`NOISER_QUAD_AUTO=1`), 2026-12-02
+### Automatic choice (`GEODE_QUAD_AUTO=1`), 2026-12-02
 
-The neck bands are closed by the paving rows and zipping (`NOISER_QUAD_FILL=pave`) on top of the trimmed grids and the
+The neck bands are closed by the paving rows and zipping (`GEODE_QUAD_FILL=pave`) on top of the trimmed grids and the
 options for the handle; the band between the funnel's lower ring and the neck, 0.24 tall (8 rows at edge 0.03), comes out as
 rings of quads that follow the neck. Paving is worse than the usual fill on Rook and Mug at 0.15 (12 and 6 open edges), so
-`NOISER_QUAD_AUTO=1` runs both and keeps the one with the lower defect count (`defects`: twice the open edges, five times the
+`GEODE_QUAD_AUTO=1` runs both and keeps the one with the lower defect count (`defects`: twice the open edges, five times the
 edges used three times, twice the edges run the same way twice and the faces hidden, once the faces turned in, half the thin
 triangles). It also turns on the trimmed grids, the edge stretch limit 3 and the fill ring cap 200, and closes what is still
 open, not too big and lying on the surface (up to 80 corners) at the end.
@@ -269,13 +269,13 @@ the closest, not the first one in one direction (which can be the next surface o
 - `project_safe`: the projection moves in small steps of the distance read at the point along the **unit** gradient, instead of
   full Newton steps (which divide by the gradient's length; in a blend that is not 1 and a step can overshoot to the far
   wall). Open edges on Vase02 at 0.03 go from 165 to 63.
-- Strip faces that float are left out (`NOISER_STRIP_OFF`, half an edge in the automatic mode). That was the web across the
+- Strip faces that float are left out (`GEODE_STRIP_OFF`, half an edge in the automatic mode). That was the web across the
   handle's opening: the ring strip round the neck is built as a full circle, and where the handle leaves the neck the strip
   crossed the opening. In the field the opening is almost zero (the blend of the deboss makes it under 0.05 deep over a gap
   0.14 wide), so the tolerance checks on the fill do not see that it is empty; the strip's faces' middles do (64 of 376 hidden).
 
 I also tried what the user described literally, a search along the shape's own normal both ways to the closer crossing
-(`NOISER_BOTH=1`): it is worse on Vase02 (the flare's cells then stretch, 632 triangles, 375 open edges), so it stays off.
+(`GEODE_BOTH=1`): it is worse on Vase02 (the flare's cells then stretch, 632 triangles, 375 open edges), so it stays off.
 
 Result of the automatic mode now: Rook, Mug, Pawn and Vase close with 0 open edges and 0 bad edges at both sizes (Rook at 0.075
 too, which had 44 open). Vase02 at 0.03: 5475 quads, 337 triangles, 90 open edges, 51 edges used three times, the handle whole
@@ -287,7 +287,7 @@ handle, and the three-face edges at the tops of the lower window pockets.
 After paving two border loops of 17 and 18 corners were left, one along each side of the tube where it meets the neck (a
 slit a few edges wide). The last-resort fill (loops up to 80 corners, `fill_loops_on_surface`) refused them because the fill
 lay more than half an edge off the surface: the slit is on the fillet from the wall to the tube, so a flat fill of it sits up to
-about 0.7 edge off. The limit is 0.8 edge now (`NOISER_LEFTOVER_OFF`). Vase02 at 0.03: open edges 90 to 55, area 97 to 99
+about 0.7 edge off. The limit is 0.8 edge now (`GEODE_LEFTOVER_OFF`). Vase02 at 0.03: open edges 90 to 55, area 97 to 99
 percent, and the wall around the tube is continuous; the other files are unchanged (0 open and 0 bad edges at both sizes).
 
 What is left on Vase02 at 0.03: the ragged ends of the handle (fins where it meets the neck at the top and the body at the
@@ -302,9 +302,9 @@ the tree: at each level the siblings combine in order, so a node is seen outside
 larger), clear of the added and subtracted siblings after it and inside the intersecting ones after it; a subtracting or
 intersecting node is seen inside that material instead. A group is one node at its level (`LayerField::node_modes`,
 `node_distance` of the group's path), so a cube intersecting inside the legs' group clips only that group. Each layer is one
-assembly; `NOISER_ASSEMBLY=n` picks it in the test.
+assembly; `GEODE_ASSEMBLY=n` picks it in the test.
 
-At edge 0.08, run with `NOISER_QUAD_AUTO=1`, about 12 seconds in all:
+At edge 0.08, run with `GEODE_QUAD_AUTO=1`, about 12 seconds in all:
 
 | Layer | Quads | Triangles | Open edges | Used 3+ times |
 |---|---|---|---|---|
@@ -369,4 +369,4 @@ edges), instead of filling a strip afterwards. Other open items: chain-to-loop z
 emboss/deboss as edge loops, linear repeats and prism/polygon brushes, a Mesh-graph node, optional external AutoRemesher node.
 
 Before committing any change to the spike, re-check Rook, Mug, Pawn and Vase (Rook and Mug must stay closed with 0 bad edges).
-The zipper and surface-fill experiments stay in the code, off by default (`NOISER_QUAD_FILL=zipper|surface`).
+The zipper and surface-fill experiments stay in the code, off by default (`GEODE_QUAD_FILL=zipper|surface`).

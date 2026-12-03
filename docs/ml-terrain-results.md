@@ -44,7 +44,7 @@ with the coarse input (each coarse cell keeps its mean height).
   there are no seams (mean height step at joins 0.45 m against 0.47 m elsewhere). Agreement with the input: 3 cm RMS,
   0.55 m at most on cliffs, limited by the upsample's 4 back-projection passes (16 would give 4 mm, but the models were
   trained on 4).
-- **Demo** (`demo.py`): regenerates the 16x images, optionally with a Noiser heightmap.
+- **Demo** (`demo.py`): regenerates the 16x images, optionally with a Geode heightmap.
 
 ## In the app
 
@@ -95,9 +95,9 @@ and fell.
   3x3 convolutions through workgroup memory, 16 output channels per workgroup), tiles blended every step. Checked against
   `tools/ml/flow.py`'s answers (`tests/fixtures/detail_fixture.nmlw`, made by `export_weights.py fixtures`): the inputs,
   one network call and a 3-step, 4-tile sampler agree within 0.2 to 0.5% (`cargo test --release landscape_detail`, with
-  `NOISER_DETAIL_WEIGHTS` set to the weights' folder).
+  `GEODE_DETAIL_WEIGHTS` set to the weights' folder).
 - Weights: `export_weights.py weights` writes `detail_16m_4m.nmlw` and `detail_4m_1m.nmlw` (9 MB each, f16). The app reads
-  them from `ml\` next to the program, or the folder in `NOISER_DETAIL_WEIGHTS`. Weights list their terrain types; files
+  them from `ml\` next to the program, or the folder in `GEODE_DETAIL_WEIGHTS`. Weights list their terrain types; files
   with a different list (the first 8-type model) are refused with a message, not run with the wrong labels.
 - RTX 4070 SUPER: 1 km at working resolution 1024 (16x, 8 steps) 2.3 s; 4096 42 s (441 tiles in the second stage). Peak GPU
   memory of a whole 4096 export about 1.2 GB.
@@ -120,7 +120,7 @@ Flow loss per type, held-out sites against training sites: alpine 0.61/0.67, des
 0.48/0.41, volcanic 0.60/0.52, karst 0.69/0.34, coastal 0.63/0.50. No sign of memorising the training sites (karst is the
 weakest). Plains 6.57/1.15 is the held-out Nebraska tile being nearly flat (2 m height spread), so its detail is huge relative
 to its relief. The real risks are elsewhere: 15 training tiles, all US lidar; the type label is the site, not a landform class;
-and artist input (one Noiser heightmap tested) differs from real terrain.
+and artist input (one Geode heightmap tested) differs from real terrain.
 
 ## How much detail
 

@@ -96,7 +96,7 @@ impl PolyMesh {
     /// Wavefront OBJ with vertex normals.
     pub fn write_obj(&self, path: &std::path::Path) -> std::io::Result<()> {
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        writeln!(w, "# Noiser")?;
+        writeln!(w, "# Geode")?;
         for p in &self.positions {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
         }

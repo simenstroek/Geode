@@ -482,7 +482,7 @@ mod tests {
         // A terrain whose height is x, from 0 to 0.5 of the height setting, written the way the export does it.
         let units: Vec<f32> = (0..33 * 33).map(|k| (k % 33) as f32 / 32.0 * 0.5).collect();
         let metres: Vec<f32> = units.iter().map(|u| u * s.height_m).collect();
-        let dir = std::env::temp_dir().join(format!("noiser_hm_node_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("geode_hm_node_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::landscape::write_unreal(&dir.join("t.png"), 33, s.world_m, &crate::landscape::encode_unreal(&metres)).unwrap();
         let mut g = Graph::default();

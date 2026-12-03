@@ -1359,7 +1359,7 @@ pub fn clipboard_text(graph: &Graph, nodes: &BTreeSet<NodeId>) -> Option<String>
     Some(sub.to_json())
 }
 
-/// Pastes clipboard text made by `clipboard_text` (from this or another Noiser) centred on `at`.
+/// Pastes clipboard text made by `clipboard_text` (from this or another Geode) centred on `at`.
 /// Returns the new nodes; empty when the text is not a graph.
 pub fn paste_text(graph: &mut Graph, text: &str, at: [f32; 2]) -> BTreeSet<NodeId> {
     match Graph::from_json(text) {

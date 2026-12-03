@@ -1,16 +1,16 @@
 """16x demo: 1 km of held-out 1 m lidar per terrain type, averaged to 16 m cells (64 x 64), enhanced by both flow stages
-(16 m -> 4 m -> 1 m) with two seeds, next to a smooth 16x upscale and the real terrain. Optionally a Noiser heightmap too.
+(16 m -> 4 m -> 1 m) with two seeds, next to a smooth 16x upscale and the real terrain. Optionally a Geode heightmap too.
 
     python tools/ml/demo.py OVERVIEW.png ZOOM.png [--heightmap H.png --kind alpine]
 
 OVERVIEW: 1 km panels (input | smooth 16x | seed 1 | seed 2 | real). ZOOM: a 256 m corner of each at full resolution.
-A heightmap's world size and height range come from its .json sidecar (Noiser writes one).
+A heightmap's world size and height range come from its .json sidecar (Geode writes one).
 """
 import argparse
 import json
 import os
 
-os.environ.setdefault("NOISER_ML_CELL", "1")
+os.environ.setdefault("GEODE_ML_CELL", "1")
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402

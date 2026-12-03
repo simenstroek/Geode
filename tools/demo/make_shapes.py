@@ -1,4 +1,4 @@
-"""Writes the demo SDF shapes (Y up, as the SDF Composer saves them) into the Noiser library's SDFs folder.
+"""Writes the demo SDF shapes (Y up, as the SDF Composer saves them) into the Geode library's SDFs folder.
 
     python tools/demo/make_shapes.py "H:/My Drive/NoiserLibrary/SDFs"
 

@@ -15,6 +15,8 @@ mod crease;
 mod guide;
 mod fill;
 mod patches;
+mod cuts;
+mod simple;
 pub use patches::shape_patches_file;
 use guide::Guides;
 
@@ -1449,9 +1451,9 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: boo
         let guide = guide?;
         Some((guide.direction, guide.strength * if guide.curve { CURVE_WEIGHT } else { SURFACE_WEIGHT }))
     };
-    // shortcut: experiment, off unless NOISER_QUAD_STRETCH gives the most a side may differ from the edge (1.5 = 0.67 to
+    // shortcut: experiment, off unless GEODE_QUAD_STRETCH gives the most a side may differ from the edge (1.5 = 0.67 to
     // 1.5 edges); make it a setting if it stays.
-    let most: Option<f64> = std::env::var("NOISER_QUAD_STRETCH").ok().and_then(|v| v.parse().ok()).filter(|&m| m > 1.0);
+    let most: Option<f64> = std::env::var("GEODE_QUAD_STRETCH").ok().and_then(|v| v.parse().ok()).filter(|&m| m > 1.0);
     let axes = most.map(|_| Revolved::of(&fields)).unwrap_or_default();
     let stretch = |p: V3| {
         let (around, k) = axes.iter().find_map(|a| a.at(p, edge))?;

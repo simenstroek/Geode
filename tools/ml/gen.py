@@ -4,7 +4,7 @@ at a strength, then the remaining flow steps. At strength 0.9 the input is a gen
 Training data is read at game scale, 2:1: every tile is shrunk by half in all three axes (same slopes, features half the
 size), so the model makes landforms smaller than real ones. Patches are 256 cells of 2 to 10 m (game), 0.5 to 2.5 km.
 
-    NOISER_ML_CELL=4 python tools/ml/gen.py train --data E:/_NoiserML/lidar_4m --out E:/_NoiserML/runs/gen1 --steps 12000
+    GEODE_ML_CELL=4 python tools/ml/gen.py train --data E:/_NoiserML/lidar_4m --out E:/_NoiserML/runs/gen1 --steps 12000
 
 The network is flow.FlowNet with no input features (only the noisy patch), conditioned on type, relief (std, game m)
 and cell size (game m). A patch is (height - mean) / std.
@@ -37,10 +37,10 @@ def make_net(chs):
 def train(args):
     dev = "cuda"
     torch.backends.cudnn.benchmark = True
-    if os.environ.get("NOISER_ML_GPU_GB"):
+    if os.environ.get("GEODE_ML_GPU_GB"):
         # Stay in the card's own memory: on Windows a process past it spills into shared system memory, several times slower.
         total = torch.cuda.get_device_properties(0).total_memory / 2**30
-        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["NOISER_ML_GPU_GB"]) / total))
+        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["GEODE_ML_GPU_GB"]) / total))
     os.makedirs(args.out, exist_ok=True)
     tiles = T.load_tiles(args.data, False)
     print("tiles:", {k: len(v) for k, v in tiles.items()}, flush=True)

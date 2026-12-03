@@ -229,7 +229,7 @@ pub fn validate(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         },
         "landscape" => match serde_json::from_str::<Value>(&text) {
             Ok(v) => {
-                for key in ["noiser_landscape", "graph", "settings"] {
+                for key in ["geode_landscape", "noiser_landscape", "graph", "settings"] {
                     if v.get(key).is_none() {
                         errors.push(format!("missing \"{key}\""));
                     }
@@ -581,7 +581,7 @@ pub fn try_run() -> Option<i32> {
                         mine.insert(k.clone(), v.clone());
                     }
                 }
-                serde_json::json!({ "noiser_landscape": 1, "graph": g.to_json(), "settings": settings, "masks": [] }).to_string()
+                serde_json::json!({ "geode_landscape": 1, "graph": g.to_json(), "settings": settings, "masks": [] }).to_string()
             } else {
                 g.to_json()
             };

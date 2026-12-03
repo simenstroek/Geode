@@ -1,6 +1,6 @@
 //! The graph's density and normal functions as shader code for other tools: WGSL, HLSL or GLSL, written by
 //! naga from the same WGSL the preview runs. The parameters are baked in as a constant table and the seed as a
-//! constant, so the result is a self-contained module with `noiser_density(p)` and `noiser_normal(p)`.
+//! constant, so the result is a self-contained module with `geode_density(p)` and `geode_normal(p)`.
 
 use crate::codegen::{self, NOISE_LIB};
 use crate::graph::Graph;
@@ -33,7 +33,7 @@ pub fn standalone_wgsl(g: &Graph, seed: u32) -> Result<String, String> {
     let n = c.params.len();
     let table: Vec<String> = c.params.iter().map(|v| format!("{v:?}")).collect();
     Ok(format!(
-        "{NOISE_LIB}\nstruct U {{ seed: u32 }}\nvar<private> u: U = U({seed}u);\nvar<private> P: array<f32, {n}> = array<f32, {n}>({});\nvar<private> BN: array<f32, 1> = array<f32, 1>(0.0);\n{}\nfn noiser_density(p: vec3f) -> f32 {{ return graph_density(p); }}\nfn noiser_normal(p: vec3f) -> vec3f {{ return graph_normal(p); }}\n@compute @workgroup_size(1) fn noiser_entry() {{ _ = noiser_density(vec3f(0.0)); _ = noiser_normal(vec3f(0.0)); }}\n",
+        "{NOISE_LIB}\nstruct U {{ seed: u32 }}\nvar<private> u: U = U({seed}u);\nvar<private> P: array<f32, {n}> = array<f32, {n}>({});\nvar<private> BN: array<f32, 1> = array<f32, 1>(0.0);\n{}\nfn geode_density(p: vec3f) -> f32 {{ return graph_density(p); }}\nfn geode_normal(p: vec3f) -> vec3f {{ return graph_normal(p); }}\n@compute @workgroup_size(1) fn geode_entry() {{ _ = geode_density(vec3f(0.0)); _ = geode_normal(vec3f(0.0)); }}\n",
         table.join(", "),
         c.wgsl
     ))
@@ -56,7 +56,7 @@ pub fn export(g: &Graph, seed: u32, lang: Lang) -> Result<String, String> {
         Lang::Glsl => {
             let mut out = String::new();
             let options = naga::back::glsl::Options { version: naga::back::glsl::Version::Desktop(450), ..Default::default() };
-            let pipeline = naga::back::glsl::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "noiser_entry".into(), multiview: None };
+            let pipeline = naga::back::glsl::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "geode_entry".into(), multiview: None };
             let mut writer = naga::back::glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default()).map_err(|e| e.to_string())?;
             writer.write().map_err(|e| e.to_string())?;
             Ok(out)
@@ -73,7 +73,7 @@ mod tests {
         let g = Graph::default_graph();
         for lang in [Lang::Wgsl, Lang::Hlsl, Lang::Glsl] {
             let code = export(&g, 3, lang).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
-            assert!(code.contains("noiser_density"), "{lang:?} keeps the entry function");
+            assert!(code.contains("geode_density"), "{lang:?} keeps the entry function");
             assert!(code.len() > 2000);
         }
     }

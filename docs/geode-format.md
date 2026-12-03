@@ -1,12 +1,12 @@
-# `.noiser` math-function format, version 1
+# `.geode` math-function format, version 1
 
-A `.noiser` file describes a Noiser graph as a function `density(p)` of a 3D point, so
+A `.geode` file describes a Geode graph as a function `density(p)` of a 3D point, so
 other software can evaluate the same noise natively at any resolution. Each host gets a
 **sampler**: a plugin that reads this file and implements the ops below in the host's own
 language (Blender node groups, Houdini VEX, HLSL/GLSL, ...). Where a host or an op can't be
-implemented, the fallback is a baked texture (Noiser's VDB or slice-grid export).
+implemented, the fallback is a baked texture (Geode's VDB or slice-grid export).
 
-The reference implementation is Noiser's WGSL (`src/noise.wgsl`, `src/noise_fbm.wgsl`,
+The reference implementation is Geode's WGSL (`src/noise.wgsl`, `src/noise_fbm.wgsl`,
 `src/codegen.rs`). Every file carries test vectors, and a sampler is correct when it reproduces
 them (see [Test vectors](#test-vectors)).
 
@@ -16,7 +16,7 @@ JSON, UTF-8.
 
 ```json
 {
-  "format": "noiser",
+  "format": "geode",
   "version": 1,
   "ops": [ { "id": 0, "type": "vector", "op": "position" }, ... ],
   "outputs": { "density": 4, "normal": null },
@@ -350,7 +350,7 @@ wall = min over the 27 feature points b ≠ a of  dot((a + b)/2 − f, normalize
 
 ## Simplex
 
-Gustavson and McEwan's tiling simplex noise (psrdnoise, JCGT 2022) with Noiser's own hash for the gradients.
+Gustavson and McEwan's tiling simplex noise (psrdnoise, JCGT 2022) with Geode's own hash for the gradients.
 The simplices live on the lattice `u = M x`, `M = [[0,1,1],[1,0,1],[1,1,0]]`, so whole-number periods along x, y
 and z are lattice vectors.
 
@@ -398,7 +398,7 @@ octaves only when fractal; the file then stores `octaves` as 1.
 
 ## Test vectors
 
-`tests.points` is an explicit list of points and `tests.density` is Noiser's GPU result at each. The
+`tests.points` is an explicit list of points and `tests.density` is Geode's GPU result at each. The
 list covers one tile's 6×6×6 grid centres, exact seam and lattice coordinates (combinations of
 −1, 0, 0.5 and 1, so the tile edges and their neighbours are hit), and scattered points over
 [−2, 3]³ (negative and above-one coordinates, as object-space samplers produce). A sampler passes when

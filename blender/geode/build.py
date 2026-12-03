@@ -1,15 +1,15 @@
-"""Builds a node group from a `.noiser` file (docs/noiser-format.md) out of stock Blender nodes.
+"""Builds a node group from a `.geode` file (docs/geode-format.md) out of stock Blender nodes.
 
 Geometry Nodes only: the pcg3d hash needs Integer Math and Bit Math, and Blender has no Bit Math
 node in shader trees. Version 1 supports position, value, math (all functions; some only on floats), remap, mix, separate, combine, grid and
-Perlin noise; other ops raise Unsupported, and the fallback for those (and for shaders) is Noiser's VDB or slice-grid export.
+Perlin noise; other ops raise Unsupported, and the fallback for those (and for shaders) is Geode's VDB or slice-grid export.
 """
 
 import struct
 
 import bpy
 
-PERLIN_GROUP = "Noiser Perlin"
+PERLIN_GROUP = "Geode Perlin"
 GN = "GeometryNodeTree"
 
 
@@ -18,7 +18,7 @@ class Unsupported(Exception):
 
 
 def f32(x):
-    """Rounds to float32, so constants accumulate like Noiser's GPU code."""
+    """Rounds to float32, so constants accumulate like Geode's GPU code."""
     return struct.unpack("f", struct.pack("f", x))[0]
 
 
@@ -119,7 +119,7 @@ class Builder:
 
 
 def pcg_hash3(b, cell, seed_mul):
-    """Noiser's hash01: three floats in [0, 1] for an integer cell (3 float sockets) and
+    """Geode's hash01: three floats in [0, 1] for an integer cell (3 float sockets) and
     `seed_mul` = seed * 0x9E3779B9 (an int socket). pcg3d, Jarzynski and Olano 2020."""
     x, y, z = (b.float_to_int(c) for c in cell)
     x = b.imath("ADD", x, seed_mul)
@@ -312,7 +312,7 @@ def noise(b, op, q):
     elif op["kind"] == "perlin":
         base = lambda x, period, seed: perlin_call(b, x, period, seed)
     else:
-        raise Unsupported(f"{op['kind']} noise (use Noiser's VDB export for now)")
+        raise Unsupported(f"{op['kind']} noise (use Geode's VDB export for now)")
     scale, octaves, lac = op["scale"], max(op["octaves"], 1), op["lacunarity"]
     seed = op["seed"]
     tiles = float(scale).is_integer() and (octaves <= 1 or float(lac).is_integer())
@@ -408,7 +408,7 @@ def op_inputs(op):
 
 def normal_op(b, op, ops, pos, emit):
     """The normalized tetrahedral gradient of a float field: the ops upstream of `field` are built four times,
-    each with the position moved by a tetrahedron corner times e = 1e-3 (docs/noiser-format.md, `normal`)."""
+    each with the position moved by a tetrahedron corner times e = 1e-3 (docs/geode-format.md, `normal`)."""
     if op["field"] is None:
         return b.combine(0.0, 0.0, 0.0)
     by_id = {o["id"]: o for o in ops}
@@ -431,8 +431,8 @@ def normal_op(b, op, ops, pos, emit):
 
 def build(data, name, tree_type=GN):
     """Returns a node group with a Position (vector) input and a Density (float) output."""
-    if data.get("format") != "noiser" or data.get("version") != 1:
-        raise Unsupported("not a version 1 .noiser file")
+    if data.get("format") not in ("geode", "noiser") or data.get("version") != 1:
+        raise Unsupported("not a version 1 .geode file")
     if tree_type != GN:
         raise Unsupported("shader node trees have no Bit Math node, which the hash needs; bake to a texture instead")
     g, gin, gout = new_group(name, tree_type, [("Position", "NodeSocketVector")], [("Density", "NodeSocketFloat")])

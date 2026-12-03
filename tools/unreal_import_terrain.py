@@ -1,20 +1,20 @@
-"""Brings the terrain chunks a Noiser Mesh graph run wrote (terrain_chunks.json) into an Unreal Engine 5 project and builds a
+"""Brings the terrain chunks a Geode Mesh graph run wrote (terrain_chunks.json) into an Unreal Engine 5 project and builds a
 level from them.
 
 Run it in the editor (needs the "Python Editor Script Plugin"): in the Output Log set the console to Python, or
 
-    py "E:/path/to/noiser/tools/unreal_import_terrain.py" "E:/path/to/export/terrain_chunks.json" /Game/NoiserTerrain /Game/NoiserTerrain/PUT_TERRAIN_HERE
+    py "E:/path/to/geode/tools/unreal_import_terrain.py" "E:/path/to/export/terrain_chunks.json" /Game/GeodeTerrain /Game/GeodeTerrain/PUT_TERRAIN_HERE
 
 or from a command line (it quits the editor when done):
 
     UnrealEditor.exe Project.uproject -ExecutePythonScript="unreal_import_terrain.py <manifest> <destination> <level>" -unattended
 
-Arguments: the manifest, the content folder (default /Game/NoiserTerrain) and the level to fill (default: the open level).
+Arguments: the manifest, the content folder (default /Game/GeodeTerrain) and the level to fill (default: the open level).
 
 For every chunk in the manifest it
   * imports the mesh (OBJ / GLB / glTF / FBX) as a static mesh under <destination>/Meshes with Nanite on;
   * imports the PNG maps under <destination>/Textures (data maps are linear);
-  * makes one terrain material, M_NoiserTerrain, and a material instance per chunk that carries that chunk's occlusion and
+  * makes one terrain material, M_GeodeTerrain, and a material instance per chunk that carries that chunk's occlusion and
     curvature maps. The material colours the ground by slope and height (grass, sand, rock, snow) with no help from the
     meshes' UVs, so chunks match at their borders;
   * lays a water surface at the manifest's water level (the Landscape tab's "water at"), if it has one;
@@ -31,7 +31,7 @@ import unreal
 
 MESH_EXTENSIONS = (".obj", ".glb", ".gltf", ".fbx")
 LINEAR_WORDS = ("normal", "occlusion", "curvature", "height", "depth", "position", "thickness", "objects", "splat")
-FOLDER = "NoiserTerrain"
+FOLDER = "GeodeTerrain"
 
 
 def _task(path, destination):
@@ -53,7 +53,7 @@ def make_material(destination, defaults, layers=None):
     """The terrain material: colour from slope and height (VertexNormalWS, WorldPosition), times the AO texture parameter,
     lit up a little by the curvature texture parameter. `defaults` maps a parameter name to a linear texture to use as its
     default (a parameter's default must have the sampler's type, or the material does not compile)."""
-    name, folder = "M_NoiserTerrain", destination + "/Materials"
+    name, folder = "M_GeodeTerrain", destination + "/Materials"
     path = folder + "/" + name
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         unreal.EditorAssetLibrary.delete_asset(path)
@@ -168,7 +168,7 @@ def make_material(destination, defaults, layers=None):
 
 def make_water_material(destination):
     """A translucent blue water material: dark where deep, glossy."""
-    name, folder = "M_NoiserWater", destination + "/Materials"
+    name, folder = "M_GeodeWater", destination + "/Materials"
     path = folder + "/" + name
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         unreal.EditorAssetLibrary.delete_asset(path)
@@ -205,7 +205,7 @@ def place_water(manifest, destination, actors):
     actor.static_mesh_component.set_editor_property("cast_shadow", False)
 
 
-def import_terrain(manifest_path, destination="/Game/NoiserTerrain", level=None, place=True):
+def import_terrain(manifest_path, destination="/Game/GeodeTerrain", level=None, place=True):
     with open(manifest_path, "r", encoding="utf-8") as f:
         manifest = json.load(f)
     folder = os.path.dirname(os.path.abspath(manifest_path))
@@ -290,7 +290,7 @@ def import_terrain(manifest_path, destination="/Game/NoiserTerrain", level=None,
         place_water(manifest, destination, actors)
         light_the_level(actors)
         unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
-    unreal.log("Noiser terrain: {} chunk mesh(es) imported, {} placed, {} texture(s) under {}".format(len(mesh_tasks), placed, len(texture_tasks), destination))
+    unreal.log("Geode terrain: {} chunk mesh(es) imported, {} placed, {} texture(s) under {}".format(len(mesh_tasks), placed, len(texture_tasks), destination))
 
 
 def light_the_level(actors):
@@ -330,12 +330,12 @@ def light_the_level(actors):
 
 
 if __name__ == "__main__":
-    # Arguments, or the environment (a path with a space in it is easier to pass that way): NOISER_MANIFEST, NOISER_DESTINATION, NOISER_LEVEL.
+    # Arguments, or the environment (a path with a space in it is easier to pass that way): GEODE_MANIFEST, GEODE_DESTINATION, GEODE_LEVEL.
     args = sys.argv[1:]
-    manifest = args[0] if args else os.environ.get("NOISER_MANIFEST")
+    manifest = args[0] if args else os.environ.get("GEODE_MANIFEST")
     if not manifest:
-        unreal.log_error("usage: py unreal_import_terrain.py <terrain_chunks.json> [/Game/Destination] [/Game/Level]  (or set NOISER_MANIFEST, NOISER_DESTINATION, NOISER_LEVEL)")
+        unreal.log_error("usage: py unreal_import_terrain.py <terrain_chunks.json> [/Game/Destination] [/Game/Level]  (or set GEODE_MANIFEST, GEODE_DESTINATION, GEODE_LEVEL)")
     else:
-        import_terrain(manifest, args[1] if len(args) > 1 else os.environ.get("NOISER_DESTINATION", "/Game/NoiserTerrain"), args[2] if len(args) > 2 else os.environ.get("NOISER_LEVEL"))
-        if os.environ.get("NOISER_UE_QUIT"):
+        import_terrain(manifest, args[1] if len(args) > 1 else os.environ.get("GEODE_DESTINATION", "/Game/GeodeTerrain"), args[2] if len(args) > 2 else os.environ.get("GEODE_LEVEL"))
+        if os.environ.get("GEODE_UE_QUIT"):
             unreal.SystemLibrary.execute_console_command(None, "QUIT_EDITOR")

@@ -1,4 +1,4 @@
-"""Checks that the Blender sampler's pcg3d (Integer Math and Bit Math nodes) reproduces Noiser's hash01.
+"""Checks that the Blender sampler's pcg3d (Integer Math and Bit Math nodes) reproduces Geode's hash01.
 
 Run headless:
     blender --background --factory-startup --python-exit-code 1 --python blender/check_hash.py -- target/blender/hash.json
@@ -13,7 +13,7 @@ import sys
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from noiser import build  # noqa: E402
+from geode import build  # noqa: E402
 
 rows = json.load(open(sys.argv[sys.argv.index("--") + 1]))
 
@@ -46,5 +46,5 @@ worst = max(abs(got[3 * i + k] - r["h"][k]) for i, r in enumerate(rows) for k in
 print(f"check_hash: {len(rows)} cells, Blender {bpy.app.version_string}, max |diff| = {worst:.3g}")
 if worst > 0:
     for i, r in enumerate(rows[:5]):
-        print("  cell", r["cell"], "seed", r["seed"], "noiser", r["h"], "blender", got[3 * i : 3 * i + 3])
+        print("  cell", r["cell"], "seed", r["seed"], "geode", r["h"], "blender", got[3 * i : 3 * i + 3])
     sys.exit(1)
