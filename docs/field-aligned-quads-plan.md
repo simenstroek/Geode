@@ -253,6 +253,33 @@ position solve; reprojection is onto the SDF instead of a BVH.
   sees it almost edge-on. The OBJ's vertex normals are averaged across such hard edges, so smooth shading there will
   look soft or banded; that is not changed.
 
+- Last round. **Why Vase02 has a guide on under half its surface:** the whole neck and top lip, and much of the
+  shoulder, belong to the main cylinder and sphere but lie 1 to 4 edges off them (moved there by deboss, emboss and
+  rounding), so the distance fade switches the guide off (faces: 37% none, 15% weak). Nothing is complicated or wrongly
+  owned. Tried: keep the guide (strength 0.7) where the surface still runs the shape's way (box face parallel within 14
+  degrees, or normal square to the turn round a cylinder or sphere). **Reverted: it fails the gate.** Old -> tried,
+  dominant, cover / irregular / turned: Vase02 0.02 48 -> 83%, 7.2 -> 7.3, 0 -> 0; Vase02 0.04 50 -> 84%, 13.9 -> 15.4,
+  3 -> 3; StoneLantern 76 -> 85%, 15.5 -> 15.9, 0 -> 0; Pawn 93 -> 96%, 7.6 -> 8.7; BoxCyl 3.1 -> 4.4. Weaker and
+  narrower versions did not get StoneLantern below 16.3%. It is in `docs/quadfield-held-guides.patch` (`git apply`),
+  because it does fix the far lip (below).
+- **Top lip measured** (mean (worst) distance from the true crease, sampled each degree, to the nearest mesh edge, in
+  edges of 0.02; near side is the picture camera's):
+
+  | rim | side | before M5 | committed | with the patch |
+  |---|---|---|---|---|
+  | outer top | near | 0.27 (0.62) | 0.06 (0.48) | 0.08 (0.55) |
+  | outer top | far | 0.28 (0.72) | 0.14 (0.73) | 0.05 (0.37) |
+  | inner top | near | 0.25 (0.52) | 0.04 (0.50) | 0.03 (0.38) |
+  | inner top | far | 0.22 (0.36) | 0.02 (0.18) | 0.01 (0.17) |
+  | ledge below | near | 0.22 (0.37) | 0.08 (0.18) | 0.07 (0.10) |
+  | ledge below | far | 0.20 (0.39) | 0.08 (0.18) | 0.09 (0.22) |
+
+  Committed, the outer rim is still uneven round the axis: 30-degree sectors range from 0.005 to 0.31 (worst between
+  60 and 90 degrees); with the patch 0.006 to 0.22.
+- Panel seen in the app for both methods (`--select 0`): text and settings render, "quads only" greyed for Patches.
+- Crease-aware OBJ normals: not done. `PolyMesh::write_obj` is shared with every quad output and writes one normal per
+  vertex; per-corner normals would change Remesh exports too.
+
 ## Morning report
 
 **Works.** The Quad Mesh node has `method` (Field-aligned, default; Patches) and "quads only". Vase02 0.02 in the app:
@@ -274,15 +301,17 @@ Final numbers, dominant, guided (quads %, irregular %, turned, alignment degrees
 | Bearing 0.04 | 93.4 | 11.5 | 0 | 6.96 | 10.91 | 0.35 / 0.036 | 0.2 |
 
 **Fails or is weak.**
+- **To decide: `docs/quadfield-held-guides.patch`** makes Vase02's far lip visibly smooth but costs up to 1.5 points of
+  irregular vertices on other rows, so the gate kept it out.
 - **Vase02's top lip is still scalloped at the back, and window rims are still uneven.** Better than before, not solved.
   Snapping only moves corners that are already near the crease; where the loop drifts half an edge off, it stays off.
   The lip also has creases about one edge apart (y 0.934 and 0.943 at edge 0.02). Even at 0.01 the far outer rim is
   slightly wavy. A real fix needs a loop that is forced along the rim through extraction, which the position pins did
-  not achieve. Symmetry of the lip was judged by eye only.
+  not achieve. The held-guide patch comes closest; lip numbers above.
 - Loop alignment gate: still only partly met (M3).
 - Triangle clusters at window corners remain.
 - Bearing at 0.15 (edge longer than its features) still fails: dominant 60.7% quads, 31 turned; pure 38.0%, 71 (before
   M5: 60.7%, 30 and 36.4%, 73). Closed and manifold.
 - Edges under 0.4% of the shape's longest side are refused in dominant mode (500-sample grid).
 - The block skip assumes the field changes at most twice as fast as a true distance.
-- The panel was exercised by the test harness but not looked at in the app (no node was selected in the screenshots).
+- OBJ vertex normals are averaged across hard edges.
