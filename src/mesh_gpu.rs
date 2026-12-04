@@ -44,7 +44,7 @@ impl MeshUniforms {
             axis_x: column(0),
             axis_y: column(1),
             axis_z: column(2),
-            scale: [fit / width.max(1.0), fit / height.max(1.0), if srgb { 1.0 } else { 0.0 }, 0.0],
+            scale: [fit / width.max(1.0), fit / height.max(1.0), if srgb { 1.0 } else { 0.0 }, 2.0 / height.max(1.0)],
             sun: [sun[0], sun[1], sun[2], 0.0],
             up: [up[0], up[1], up[2], 0.0],
             light: shading.light,
@@ -61,16 +61,25 @@ pub struct GpuMesh {
     pub indices: Vec<u32>,
     /// The edges to draw as a wireframe, made when first asked for.
     lines: std::sync::OnceLock<Vec<u32>>,
+    /// How many of the last indices of `lines` are marked edges, drawn blue and thicker.
+    marked: std::sync::atomic::AtomicU32,
 }
 
 impl GpuMesh {
     pub fn new(key: u64, vertices: Vec<f32>, indices: Vec<u32>) -> GpuMesh {
-        GpuMesh { key, vertices, indices, lines: Default::default() }
+        GpuMesh { key, vertices, indices, lines: Default::default(), marked: Default::default() }
     }
 
-    /// The wireframe of these faces instead of one found from the triangles.
+    /// The wireframe of these faces instead of one found from the triangles. A "face" `[a, b, u32::MAX]` is a marked
+    /// edge from a to b.
     pub fn set_faces(&self, faces: &[Vec<u32>]) {
-        let _ = self.lines.set(edge_pairs(faces));
+        let is_marked = |f: &Vec<u32>| f.len() == 3 && f[2] == u32::MAX;
+        let plain: Vec<Vec<u32>> = faces.iter().filter(|f| !is_marked(f)).cloned().collect();
+        let mut lines = edge_pairs(&plain);
+        let before = lines.len();
+        lines.extend(faces.iter().filter(|f| is_marked(f)).flat_map(|f| [f[0], f[1]]));
+        self.marked.store((lines.len() - before) as u32, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.lines.set(lines);
     }
 
     /// Pairs of vertex indices, each edge once. `quads`: of the faces the triangles pair back into (as OutMesh writes
@@ -110,14 +119,15 @@ struct Uploaded {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
-    /// The wireframe's index buffer and its length.
-    lines: Option<(wgpu::Buffer, u32)>,
+    /// The wireframe's index buffer, its length, and how many of the last indices are marked edges.
+    lines: Option<(wgpu::Buffer, u32, u32)>,
 }
 
 /// The pipelines, the uniforms, the uploaded mesh and the offscreen picture, kept in egui's callback resources.
 pub struct MeshGpu {
     mesh_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
+    marked_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     mesh_group: wgpu::BindGroup,
     blit_layout: wgpu::BindGroupLayout,
@@ -180,6 +190,22 @@ impl MeshGpu {
             multiview_mask: None,
             cache: None,
         });
+        let marked_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh view marked edges"),
+            layout: Some(&pipeline_layout("mesh view marked edges", &mesh_layout)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("marked_vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: (FLOATS_PER_VERTEX * 4) as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attributes[..1] })],
+            },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("marked_fs"), compilation_options: Default::default(), targets: &[Some(PICTURE_FORMAT.into())] }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh view picture"),
             layout: Some(&pipeline_layout("mesh view picture", &blit_layout)),
@@ -199,7 +225,7 @@ impl MeshGpu {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mesh view"), size: std::mem::size_of::<MeshUniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mesh_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("mesh view"), layout: &mesh_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }] });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        MeshGpu { mesh_pipeline, wire_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
     }
 
     fn upload(&mut self, device: &wgpu::Device, mesh: &GpuMesh) {
@@ -218,7 +244,7 @@ impl MeshGpu {
             let lines = mesh.lines(quads);
             if !lines.is_empty() {
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view edges"), contents: bytemuck::cast_slice(lines), usage: wgpu::BufferUsages::INDEX });
-                u.lines = Some((buffer, lines.len() as u32));
+                u.lines = Some((buffer, lines.len() as u32, mesh.marked.load(std::sync::atomic::Ordering::Relaxed)));
             }
         }
     }
@@ -260,10 +286,15 @@ impl MeshGpu {
         pass.set_vertex_buffer(0, uploaded.vertices.slice(..));
         pass.set_index_buffer(uploaded.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..uploaded.count, 0, 0..1);
-        if wire && let Some((lines, count)) = &uploaded.lines {
+        if wire && let Some((lines, count, marked)) = &uploaded.lines {
             pass.set_pipeline(&self.wire_pipeline);
             pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
+            pass.draw_indexed(0..count - marked, 0, 0..1);
+            if *marked > 0 {
+                // Nine copies a point apart make a line three wide.
+                pass.set_pipeline(&self.marked_pipeline);
+                pass.draw_indexed(count - marked..*count, 0, 0..9);
+            }
         }
     }
 

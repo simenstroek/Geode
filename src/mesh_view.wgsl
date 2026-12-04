@@ -5,7 +5,7 @@ struct U {
     axis_x: vec4f,   // where the view puts the x, y and z axes of the mesh (a rotation)
     axis_y: vec4f,
     axis_z: vec4f,
-    scale: vec4f,    // x, y: clip space per unit of view space; z: 1 when egui's target is sRGB
+    scale: vec4f,    // x, y: clip space per unit of view space; z: 1 when egui's target is sRGB; w: a point in clip y
     sun: vec4f,      // the sun's direction in view space
     up: vec4f,       // the sky's up in view space
     light: array<vec4f, 4>,   // Lighting::pack: [sun direction, strength], [sun colour, ambient], sky top, sky bottom
@@ -72,6 +72,19 @@ fn wire_vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
 @fragment
 fn wire_fs() -> @location(0) vec4f {
     return vec4f(0.03, 0.03, 0.03, 1.0);
+}
+
+// Marked edges (patch borders on sharp bends): blue, each instance shifted by up to a point.
+@vertex
+fn marked_vs(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+    let v = u.axis_x.xyz * p.x + u.axis_y.xyz * p.y + u.axis_z.xyz * p.z;
+    let shift = (vec2f(f32(i % 3u), f32(i / 3u)) - vec2f(1.0)) * u.scale.w * 0.8;
+    return vec4f(v.x * u.scale.x + shift.x * u.scale.x / u.scale.y, v.y * u.scale.y + shift.y, 0.5 - v.z * 0.25 - 0.002, 1.0);
+}
+
+@fragment
+fn marked_fs() -> @location(0) vec4f {
+    return vec4f(0.05, 0.3, 1.0, 1.0);
 }
 
 struct BlitOut {

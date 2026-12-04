@@ -65,6 +65,8 @@ pub(super) struct Patched {
     /// Mean corner error of the quads from 90 degrees, and the percentage of bad ones.
     pub corner: f64,
     pub bad: f64,
+    /// Preview only: the border edges that run along a sharp bend of the surface.
+    pub curved: Vec<(u32, u32)>,
 }
 
 /// Open, non-manifold and doubly-run edges.
@@ -555,6 +557,36 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
     note(&format!("  strips: {done} of {tried} cuts across thin patches taken"));
 }
 
+/// The border edges that run along a sharp bend: across the border, two proxy triangles each way, the surface turns by
+/// 30 degrees or more.
+// shortcut: a fixed angle and reach; a node setting when a model needs another.
+fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Vec<(u32, u32)> {
+    let mut border: Vec<(u32, u32)> = edges_of(triangles).into_iter().filter(|(_, f)| f.iter().any(|&i| patch[i] != patch[f[0]])).map(|(e, _)| e).collect();
+    border.sort_unstable();
+    let mut along: HashMap<u32, Vec<u32>> = HashMap::default();
+    for &(a, b) in &border {
+        along.entry(a).or_default().push(b);
+        along.entry(b).or_default().push(a);
+    }
+    // A few steps on along the border, which jitters from edge to edge.
+    let walk = |mut at: u32, mut from: u32| {
+        for _ in 0..3 {
+            let next = &along[&at];
+            if next.len() != 2 {
+                break;
+            }
+            (at, from) = (if next[0] == from { next[1] } else { next[0] }, at);
+        }
+        v[at as usize]
+    };
+    border.iter().copied().filter(|&(a, b)| {
+        let middle = mul(add(v[a as usize], v[b as usize]), 0.5);
+        let across = unit(cross(normal(middle), sub(walk(b, a), walk(a, b))));
+        let side = |s: f64| normal(on_surface(add(middle, mul(across, s * 2.0 * size))));
+        dot(side(1.0), side(-1.0)) < 30f64.to_radians().cos()
+    }).collect()
+}
+
 /// Splits every triangle with a side in `split` (the new point on that side).
 fn split_triangles(triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, split: &HashMap<(u32, u32), u32>) {
     let (mut new_triangles, mut new_labels, mut new_patch) = (Vec::new(), Vec::new(), Vec::new());
@@ -916,46 +948,20 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     progress(350);
     let mut patch = runs(&edges, &labels);
-    // Strips are cut before they are folded away, so a neighbour's border carries on across where the strip was.
-    if o.strips {
-        strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
+    // All the cutting comes before any folding, the large cuts first: patches cut into squarer pieces, then the poor ones
+    // split, then the strips.
+    let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
+    let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
+    let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);
+    // GEODE_LAYOUT_CHUNK: the side wanted, in quads; 0 leaves the patches as they are.
+    if o.chunk > 0.0 {
+        let near = |p: V3| distance(p);
+        (v, triangles, labels, patch) = chunks(v, triangles, labels, patch, size, target, o.chunk * target, &near, &on_surface, note);
         cancelled()?;
     }
+    progress(450);
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
-    // A narrow patch (a band along a rounded edge, or a speck where two distances tie) joins the wider neighbour it
-    // shares most border with; the borders stay on cuts already made.
-    let wide = o.thin * size;
-    note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
-    let mut folded = 0;
-    loop {
-        cancelled()?;
-        // Per patch: area, and the length of border shared with each neighbour.
-        let mut area: HashMap<u32, f64> = HashMap::default();
-        let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
-        for (i, t) in triangles.iter().enumerate() {
-            let [a, b, c] = t.map(|k| v[k as usize]);
-            *area.entry(patch[i]).or_default() += len(cross(sub(b, a), sub(c, a))) / 2.0;
-        }
-        for (&(a, b), faces) in &edges {
-            if let [i, j] = faces[..] {
-                if patch[i] != patch[j] {
-                    let length = len(sub(v[a as usize], v[b as usize]));
-                    *shared.entry(patch[i]).or_default().entry(patch[j]).or_default() += length;
-                    *shared.entry(patch[j]).or_default().entry(patch[i]).or_default() += length;
-                }
-            }
-        }
-        // The mean width of a long strip is twice its area over its border.
-        let thin: HashSet<u32> = shared.iter().filter(|(p, n)| 2.0 * area[p] / n.values().sum::<f64>() < wide).map(|(&p, _)| p).collect();
-        let into: HashMap<u32, u32> = thin.iter().filter_map(|p| shared[p].iter().filter(|(n, _)| !thin.contains(n)).max_by(|a, b| a.1.total_cmp(b.1)).map(|(&n, _)| (*p, n))).collect();
-        if into.is_empty() {
-            note(&format!("  {folded} thin patches folded into neighbours, {} left with only thin neighbours", thin.len()));
-            break;
-        }
-        folded += into.len();
-        patch.iter_mut().for_each(|p| *p = into.get(p).copied().unwrap_or(*p));
-    }
     let report = |layout: &Layout, patch: &[u32], what: &str| {
         let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
@@ -1062,6 +1068,51 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         ragged += (touches || !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface)) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
+    if o.strips {
+        strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
+        cancelled()?;
+    }
+    progress(650);
+    if o.patches_only {
+        let patches = patch.iter().collect::<BTreeSet<_>>().len();
+        let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
+        let curved = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
+        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved }));
+    }
+    let edges = edges_of(&triangles);
+    // A narrow patch (a band along a rounded edge, or a speck where two distances tie) joins the wider neighbour it
+    // shares most border with; the borders stay on cuts already made.
+    let wide = o.thin * size;
+    note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
+    let mut folded = 0;
+    loop {
+        cancelled()?;
+        // Per patch: area, and the length of border shared with each neighbour.
+        let mut area: HashMap<u32, f64> = HashMap::default();
+        let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
+        for (i, t) in triangles.iter().enumerate() {
+            let [a, b, c] = t.map(|k| v[k as usize]);
+            *area.entry(patch[i]).or_default() += len(cross(sub(b, a), sub(c, a))) / 2.0;
+        }
+        for (&(a, b), faces) in &edges {
+            if let [i, j] = faces[..] {
+                if patch[i] != patch[j] {
+                    let length = len(sub(v[a as usize], v[b as usize]));
+                    *shared.entry(patch[i]).or_default().entry(patch[j]).or_default() += length;
+                    *shared.entry(patch[j]).or_default().entry(patch[i]).or_default() += length;
+                }
+            }
+        }
+        // The mean width of a long strip is twice its area over its border.
+        let thin: HashSet<u32> = shared.iter().filter(|(p, n)| 2.0 * area[p] / n.values().sum::<f64>() < wide).map(|(&p, _)| p).collect();
+        let into: HashMap<u32, u32> = thin.iter().filter_map(|p| shared[p].iter().filter(|(n, _)| !thin.contains(n)).max_by(|a, b| a.1.total_cmp(b.1)).map(|(&n, _)| (*p, n))).collect();
+        if into.is_empty() {
+            note(&format!("  {folded} thin patches folded into neighbours, {} left with only thin neighbours", thin.len()));
+            break;
+        }
+        folded += into.len();
+        patch.iter_mut().for_each(|p| *p = into.get(p).copied().unwrap_or(*p));
+    }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     let turned = triangles.iter().filter(|t| {
@@ -1093,27 +1144,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
         let (corner, bad) = (off / quads.max(1) as f64, 100.0 * bad as f64 / quads.max(1) as f64);
-        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size }));
+        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size, curved: Vec::new() }));
     }
-    // GEODE_LAYOUT_CHUNK: the side wanted, in quads; 0 leaves the patches as they are.
-    let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
-    let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
-    let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);
-    let chunk = o.chunk;
     cancelled()?;
-    progress(450);
-    let near = |p: V3| distance(p);
-    let (v, triangles, labels, patch) = if chunk > 0.0 {
-        chunks(v.clone(), triangles.clone(), labels.clone(), patch, size, target, chunk * target, &near, &on_surface, note)
-    } else {
-        (v.clone(), triangles.clone(), labels.clone(), patch)
-    };
-    cancelled()?;
-    progress(650);
-    if o.patches_only {
-        let patches = patch.iter().collect::<BTreeSet<_>>().len();
-        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size }));
-    }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     // Quads: borders become arcs between the points where three or more patches meet.
@@ -1227,13 +1260,13 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let patches = members.len();
     let positions = std::mem::take(&mut quads.positions);
     progress(1000);
-    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size }))
+    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new() }))
 }
 
 /// The lines that show a patch layout: every border between two patches, and every side of the triangles of a patch the
 /// filler cannot do well (not a disk with 3 to 6 corners, or touching itself at a point). Returns them as faces of two
 /// points, with the number of such patches.
-fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64) -> (Vec<Vec<u32>>, usize) {
+fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curved: &[(u32, u32)]) -> (Vec<Vec<u32>>, usize) {
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, size);
     let all: HashMap<u32, bool> = patch.iter().map(|&p| (p, false)).collect();
@@ -1248,7 +1281,10 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64) -> (
         .filter(|(_, faces)| faces.iter().any(|&i| patch[i] != patch[faces[0]] || poor.contains(&patch[i])))
         .map(|(&(a, b), _)| vec![a, b])
         .collect();
+    let marked: HashSet<(u32, u32)> = curved.iter().copied().collect();
+    lines.retain(|l| !marked.contains(&(l[0], l[1])));
     lines.sort_unstable();
+    lines.extend(curved.iter().map(|&(a, b)| vec![a, b, u32::MAX]));
     (lines, poor.len())
 }
 
@@ -1260,8 +1296,8 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, t
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
-    let (lines, poor) = layout_lines(&made.v, &made.triangles, &made.patch, made.size);
-    log(&format!("  {} patches, {poor} of them shaded: not a disk with 3 to 6 corners, or touching itself", made.patches));
+    let (lines, poor) = layout_lines(&made.v, &made.triangles, &made.patch, made.size, &made.curved);
+    log(&format!("  {} patches, {poor} of them shaded: not a disk with 3 to 6 corners, or touching itself; {} border edges on sharp bends (blue)", made.patches, made.curved.len()));
     let mut out = RawMesh::default();
     out.positions = made.v.iter().map(|p| p.map(|x| x as f32)).collect();
     out.triangles = made.triangles;
@@ -1307,7 +1343,7 @@ mod split_tests {
     fn the_layout_lines_are_the_borders_and_the_sides_of_poor_patches() {
         // A square of two triangles, one patch each: each is a disk, but with no corner where three patches meet.
         let v: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
-        let (lines, poor) = layout_lines(&v, &[[0, 1, 2], [0, 2, 3]], &[0, 1], 1.0);
+        let (lines, poor) = layout_lines(&v, &[[0, 1, 2], [0, 2, 3]], &[0, 1], 1.0, &[]);
         assert_eq!((poor, lines.len()), (2, 5));
     }
 
@@ -1356,5 +1392,17 @@ mod split_tests {
     fn a_thin_strip_is_cut_only_from_junction_to_junction() {
         assert_eq!(cut_strip(Some(21.0)), 2);
         assert_eq!(cut_strip(None), 1);
+    }
+
+    #[test]
+    fn a_border_is_curved_where_the_surface_bends_across_it() {
+        // 5 by 5 points, a patch each side of y = 2.
+        let v: Vec<V3> = (0..25).map(|i| [(i % 5) as f64, (i / 5) as f64, 0.0]).collect();
+        let triangles: Vec<[u32; 3]> = (0..20).filter(|a| a % 5 < 4).flat_map(|a| [[a, a + 1, a + 6], [a, a + 6, a + 5]]).collect();
+        let patch: Vec<u32> = triangles.iter().map(|t| (t.iter().map(|&a| v[a as usize][1]).sum::<f64>() > 6.0) as u32).collect();
+        let flat = |_: V3| [0.0, 0.0, 1.0];
+        let ridge = |p: V3| if p[1] > 2.0 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+        assert!(curved_borders(&v, &triangles, &patch, 0.5, &flat, &|p| p).is_empty());
+        assert_eq!(curved_borders(&v, &triangles, &patch, 0.5, &ridge, &|p| p).len(), 4);
     }
 }
