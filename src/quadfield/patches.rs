@@ -389,26 +389,7 @@ fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, 
                 }
             }
         }
-        let (mut new_triangles, mut new_labels, mut new_patch) = (Vec::new(), Vec::new(), Vec::new());
-        for (i, &t) in triangles.iter().enumerate() {
-            let mut pieces = vec![t];
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                let Some(&m) = split.get(&(a.min(b), a.max(b))) else { continue };
-                let n = pieces.iter().position(|p| (0..3).any(|j| (p[j], p[(j + 1) % 3]) == (a, b))).unwrap();
-                let p = pieces[n];
-                let j = (0..3).find(|&j| (p[j], p[(j + 1) % 3]) == (a, b)).unwrap();
-                let c = p[(j + 2) % 3];
-                pieces[n] = [a, m, c];
-                pieces.push([m, b, c]);
-            }
-            for p in pieces {
-                new_triangles.push(p);
-                new_labels.push(labels[i]);
-                new_patch.push(patch[i]);
-            }
-        }
-        (triangles, labels, patch) = (new_triangles, new_labels, new_patch);
+        split_triangles(&mut triangles, &mut labels, &mut patch, &split);
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -439,6 +420,124 @@ fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, 
         }
     }
     (v, triangles, labels, patch)
+}
+
+/// Splits every triangle with a side in `split` (the new point on that side).
+fn split_triangles(triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, split: &HashMap<(u32, u32), u32>) {
+    let (mut new_triangles, mut new_labels, mut new_patch) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, &t) in triangles.iter().enumerate() {
+        let mut pieces = vec![t];
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let Some(&m) = split.get(&(a.min(b), a.max(b))) else { continue };
+            let n = pieces.iter().position(|p| (0..3).any(|j| (p[j], p[(j + 1) % 3]) == (a, b))).unwrap();
+            let p = pieces[n];
+            let j = (0..3).find(|&j| (p[j], p[(j + 1) % 3]) == (a, b)).unwrap();
+            let c = p[(j + 2) % 3];
+            pieces[n] = [a, m, c];
+            pieces.push([m, b, c]);
+        }
+        for p in pieces {
+            new_triangles.push(p);
+            new_labels.push(labels[i]);
+            new_patch.push(patch[i]);
+        }
+    }
+    (*triangles, *labels, *patch) = (new_triangles, new_labels, new_patch);
+}
+
+/// Per patch named in `of`: how many pieces it is in, its Euler number, and the border points where it pinches.
+fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> BTreeMap<u32, (usize, i64, usize)> {
+    let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    patch.iter().enumerate().filter(|(_, p)| of.contains_key(p)).for_each(|(i, &p)| members.entry(p).or_default().push(i));
+    members.into_iter().map(|(id, faces)| {
+        let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+        let mut points: HashSet<u32> = HashSet::default();
+        for (n, &i) in faces.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                points.insert(a);
+                edges.entry((a.min(b), a.max(b))).or_default().push(n);
+            }
+        }
+        let mut root: Vec<usize> = (0..faces.len()).collect();
+        let find = |root: &mut Vec<usize>, mut i: usize| {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        };
+        let mut border: HashMap<u32, usize> = HashMap::default();
+        for (&(a, b), with) in &edges {
+            if with.len() == 1 {
+                *border.entry(a).or_default() += 1;
+                *border.entry(b).or_default() += 1;
+            }
+            for pair in with.windows(2) {
+                let (x, y) = (find(&mut root, pair[0]), find(&mut root, pair[1]));
+                root[x] = y;
+            }
+        }
+        let parts = (0..faces.len()).filter(|&n| find(&mut root, n) == n).count();
+        let euler = points.len() as i64 - edges.len() as i64 + faces.len() as i64;
+        (id, (parts, euler, border.values().filter(|&&n| n > 2).count()))
+    }).collect()
+}
+
+/// A split sends whole triangles to one side of its plane or the other, which leaves a saw-tooth border. This cuts the
+/// triangles along the plane (`value` is zero on it) and gives each piece to a patch on its own side. `sides` says which
+/// side each patch made by the split is on. A point within `clear` of the plane counts as on it, so that no sliver is
+/// cut off beside it. A cut that would break a patch apart or pinch it is left saw-toothed.
+#[allow(clippy::too_many_arguments)]
+fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sides: &HashMap<u32, bool>, value: &dyn Fn(V3) -> f64, clear: f64, on_surface: &dyn Fn(V3) -> V3) -> bool {
+    let mut split: HashMap<(u32, u32), u32> = HashMap::default();
+    for i in (0..triangles.len()).filter(|&i| sides.contains_key(&patch[i])) {
+        for k in 0..3 {
+            let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+            let key = (a.min(b), a.max(b));
+            let (x, y) = (value(v[key.0 as usize]), value(v[key.1 as usize]));
+            if x.min(y) < -clear && x.max(y) > clear && !split.contains_key(&key) {
+                let t = (x / (x - y)).clamp(0.05, 0.95);
+                let m = on_surface(add(mul(v[key.0 as usize], 1.0 - t), mul(v[key.1 as usize], t)));
+                v.push(m);
+                split.insert(key, v.len() as u32 - 1);
+            }
+        }
+    }
+    if split.is_empty() {
+        return true;
+    }
+    let was = (topology(triangles, patch, sides), triangles.clone(), labels.clone(), patch.clone());
+    split_triangles(triangles, labels, patch, &split);
+    let faces: Vec<usize> = (0..patch.len()).filter(|&i| sides.contains_key(&patch[i])).collect();
+    let side: HashMap<usize, bool> = faces.iter().map(|&i| (i, value(mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0)) > 0.0)).collect();
+    let mut across: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+    for &i in &faces {
+        for k in 0..3 {
+            let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+            across.entry((a.min(b), a.max(b))).or_default().push(i);
+        }
+    }
+    // A piece on the wrong side takes the patch of a neighbour that is right, spreading until none can.
+    loop {
+        let moves: Vec<(usize, u32)> = faces.iter().filter(|&&i| sides[&patch[i]] != side[&i]).filter_map(|&i| {
+            (0..3).flat_map(|k| {
+                let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                &across[&(a.min(b), a.max(b))]
+            }).find(|&&j| side[&j] == side[&i] && sides[&patch[j]] == side[&i]).map(|&j| (i, patch[j]))
+        }).collect();
+        if moves.is_empty() {
+            break;
+        }
+        moves.into_iter().for_each(|(i, p)| patch[i] = p);
+    }
+    if topology(triangles, patch, sides) != was.0 {
+        v.truncate(v.len() - split.len());
+        (*triangles, *labels, *patch) = (was.1, was.2, was.3);
+        return false;
+    }
+    true
 }
 
 /// The point of the triangle nearest `p`.
@@ -715,7 +814,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         folded += into.len();
         patch.iter_mut().for_each(|p| *p = into.get(p).copied().unwrap_or(*p));
     }
-    let report = |patch: &[u32], what: &str| {
+    let report = |layout: &Layout, patch: &[u32], what: &str| {
         let mut members: HashMap<u32, Vec<usize>> = HashMap::default();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         let (mut good, mut area, mut not_disk, mut wrong) = (0, 0, 0, BTreeMap::<usize, usize>::new());
@@ -731,7 +830,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         note(&format!("{what}: {} patches; {good} usable (disk, 3 to 6 corners) covering {:.1}% of the surface; {not_disk} not disks; disks by wrong corner count {wrong:?}", members.len(), 100.0 * area as f64 / patch.len() as f64));
     };
-    report(&patch, "before splitting");
+    report(&layout, &patch, "before splitting");
     if o.show_bad {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
@@ -750,6 +849,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let centre = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
     let mut next = triangles.len() as u32;
     let mut queue: Vec<u32> = patch.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    // (layer, shape, axis, where along it, the side of the plane each patch of the split is on)
+    let mut planes: Vec<(usize, usize, usize, f64, HashMap<u32, bool>)> = Vec::new();
     while let Some(id) = queue.pop().filter(|_| !o.no_split) {
         cancelled()?;
         let faces: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == id).collect();
@@ -761,7 +862,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let local = |p: V3| shapes.get(n).map_or(p, |s| into_frame(&s.frame, sub(field.to_assembly(p), s.centre)));
         let at: Vec<V3> = faces.iter().map(|&i| local(centre(i))).collect();
         let holes: Vec<V3> = layout.loops(&patch, &faces).iter().map(|l| local(mul(l.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / l.len() as f64))).collect();
-        let mut best: Option<((usize, usize, usize), Vec<(usize, u32)>)> = None;
+        let mut best: Option<((usize, usize, usize), Vec<(usize, u32)>, usize, f64, HashMap<u32, bool>)> = None;
         for k in 0..3 {
             let mut values: Vec<f64> = at.iter().map(|p| p[k]).collect();
             values.sort_by(f64::total_cmp);
@@ -788,17 +889,39 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                 }
                 let score = (slivers, bad, pieces.len());
                 if best.as_ref().is_none_or(|b| score < b.0) {
-                    best = Some((score, faces.iter().map(|&i| (i, trial[i])).collect()));
+                    let sides = pieces.iter().map(|p| (trial[p[0]], side[&p[0]])).collect();
+                    best = Some((score, faces.iter().map(|&i| (i, trial[i])).collect(), k, cut, sides));
                 }
             }
         }
-        if let Some((score, moves)) = best {
+        if let Some((score, moves, k, cut, sides)) = best {
             moves.iter().for_each(|&(i, p)| patch[i] = p);
             queue.extend(next..next + score.2 as u32);
             next += score.2 as u32;
+            // A patch of an earlier split that is split again: its pieces stay on its side of that plane.
+            for plane in &mut planes {
+                if let Some(side) = plane.4.remove(&id) {
+                    plane.4.extend(sides.keys().map(|&p| (p, side)));
+                }
+            }
+            planes.push((l, n, k, cut, sides));
         }
     }
-    report(&patch, "after splitting");
+    report(&layout, &patch, "after splitting");
+    let (mut v, mut triangles, mut labels) = (v, triangles, labels);
+    // Where the dense mesh touches itself (an edge on three triangles or more) borders are hard to trace: left alone.
+    let pinched: HashSet<u32> = edges_of(&triangles).iter().filter(|(_, faces)| faces.len() > 2).flat_map(|(&(a, b), _)| [a, b]).collect();
+    let mut ragged = 0;
+    for (l, n, k, cut, sides) in &planes {
+        cancelled()?;
+        let (field, shapes) = &layers[*l];
+        let value = |p: V3| shapes.get(*n).map_or(p, |s| into_frame(&s.frame, sub(field.to_assembly(p), s.centre)))[*k] - cut;
+        let touches = triangles.iter().zip(&patch).any(|(t, p)| sides.contains_key(p) && t.iter().any(|a| pinched.contains(a)));
+        ragged += (touches || !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface)) as usize;
+    }
+    note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
+    let edges = edges_of(&triangles);
+    let layout = Layout::new(&v, &triangles, &edges, size);
     let turned = triangles.iter().filter(|t| {
         let [a, b, c] = t.map(|i| v[i as usize]);
         let middle = mul(add(add(a, b), c), 1.0 / 3.0);
@@ -812,7 +935,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let list: Vec<_> = edges.iter().map(|(&e, f)| (e, f.clone())).collect::<BTreeMap<_, _>>().into_iter().collect();
         let layout = Layout::new(&v, &triangles, &edges, size);
         super::simple::merge(&layout, &labels, &mut patch, &list, &v);
-        report(&patch, "after joining our own cuts");
+        report(&layout, &patch, "after joining our own cuts");
         let shape = |l: Label| layers[l.0].1.get(l.1).cloned();
         let (positions, faces, filled, patch) = super::simple::fill(&v, &triangles, &labels, &patch, size, target, o.simple, &shape, &|l, p| layers[l].0.to_assembly(p), &on_surface, note);
         let (quads, mut faces_all): (usize, Vec<Vec<u32>>) = (faces.iter().filter(|f| f.len() == 4).count(), faces);
@@ -990,4 +1113,29 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn 
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| p.map(|v| v as f32)).collect();
     Ok((out, faces))
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn a_split_between_rows_of_a_grid_gets_a_straight_border() {
+        // 4 by 4 points one apart, two triangles a cell; the plane x = 1.6 runs between the cells' two triangles.
+        let mut v: Vec<V3> = (0..16).map(|i| [(i % 4) as f64, (i / 4) as f64, 0.0]).collect();
+        let mut triangles: Vec<[u32; 3]> = (0..11).filter(|a| a % 4 < 3).flat_map(|a| [[a, a + 1, a + 5], [a, a + 5, a + 4]]).collect();
+        let value = |p: V3| p[0] - 1.6;
+        let mut patch: Vec<u32> = triangles.iter().map(|t| (t.iter().map(|&a| value(v[a as usize])).sum::<f64>() > 0.0) as u32).collect();
+        let mut labels = vec![(0, 0, 0, 0); triangles.len()];
+        assert!(straighten(&mut v, &mut triangles, &mut labels, &mut patch, &[(0, false), (1, true)].into_iter().collect(), &value, 0.1, &|p| p));
+        for (t, p) in triangles.iter().zip(&patch) {
+            let x = t.map(|a| value(v[a as usize]));
+            assert!(x.iter().all(|&x| if *p == 1 { x > -1e-9 } else { x < 1e-9 }), "{p} {x:?}");
+        }
+        let area: f64 = triangles.iter().map(|t| {
+            let [a, b, c] = t.map(|i| v[i as usize]);
+            len(cross(sub(b, a), sub(c, a))) / 2.0
+        }).sum();
+        assert!((area - 9.0).abs() < 1e-9 && labels.len() == triangles.len());
+    }
 }
