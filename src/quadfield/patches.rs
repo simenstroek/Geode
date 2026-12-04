@@ -557,8 +557,9 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
     note(&format!("  strips: {done} of {tried} cuts across thin patches taken"));
 }
 
-/// The border edges that run along a sharp bend: across the border, two proxy triangles each way, the surface turns by
-/// 30 degrees or more.
+/// The borders that run along a sharp bend, as their mesh edges. Across an edge, two proxy triangles each way, the
+/// surface turns by 30 degrees or more or it does not; a border from junction to junction is marked as a whole when more
+/// than half its length does.
 // shortcut: a fixed angle and reach; a node setting when a model needs another.
 fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Vec<(u32, u32)> {
     let mut border: Vec<(u32, u32)> = edges_of(triangles).into_iter().filter(|(_, f)| f.iter().any(|&i| patch[i] != patch[f[0]])).map(|(e, _)| e).collect();
@@ -579,12 +580,35 @@ fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, no
         }
         v[at as usize]
     };
-    border.iter().copied().filter(|&(a, b)| {
+    let bent: HashSet<(u32, u32)> = border.iter().copied().filter(|&(a, b)| {
         let middle = mul(add(v[a as usize], v[b as usize]), 0.5);
         let across = unit(cross(normal(middle), sub(walk(b, a), walk(a, b))));
         let side = |s: f64| normal(on_surface(add(middle, mul(across, s * 2.0 * size))));
         dot(side(1.0), side(-1.0)) < 30f64.to_radians().cos()
-    }).collect()
+    }).collect();
+    // One vote per border: walked from each junction first, then what is left are closed loops.
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut seen: HashSet<(u32, u32)> = HashSet::default();
+    let mut marked = Vec::new();
+    let junctions = border.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).filter(|(a, _)| along[a].len() != 2);
+    for (start, next) in junctions.chain(border.iter().copied()) {
+        let (mut from, mut at) = (start, next);
+        let mut run = Vec::new();
+        while seen.insert(key(from, at)) {
+            run.push(key(from, at));
+            let on = &along[&at];
+            if on.len() != 2 {
+                break;
+            }
+            (from, at) = (at, if on[0] == from { on[1] } else { on[0] });
+        }
+        let length = |e: &(u32, u32)| len(sub(v[e.0 as usize], v[e.1 as usize]));
+        if 2.0 * run.iter().filter(|e| bent.contains(e)).map(length).sum::<f64>() > run.iter().map(length).sum::<f64>() {
+            marked.extend(run);
+        }
+    }
+    marked.sort_unstable();
+    marked
 }
 
 /// Splits every triangle with a side in `split` (the new point on that side).
@@ -653,14 +677,18 @@ fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> B
 /// A split sends whole triangles to one side of its plane or the other, which leaves a saw-tooth border. This cuts the
 /// triangles along the plane (`value` is zero on it) and gives each piece to a patch on its own side. `sides` says which
 /// side each patch made by the split is on. A point within `clear` of the plane counts as on it, so that no sliver is
-/// cut off beside it. A cut that would break a patch apart or pinch it is left saw-toothed.
+/// cut off beside it. Triangles on a point of `keep` are neither cut at that side nor moved, so the border stays
+/// saw-toothed just there. A cut that would break a patch apart or pinch it is left saw-toothed.
 #[allow(clippy::too_many_arguments)]
-fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sides: &HashMap<u32, bool>, value: &dyn Fn(V3) -> f64, clear: f64, on_surface: &dyn Fn(V3) -> V3) -> bool {
+fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sides: &HashMap<u32, bool>, value: &dyn Fn(V3) -> f64, clear: f64, on_surface: &dyn Fn(V3) -> V3, keep: &HashSet<u32>) -> bool {
     let mut split: HashMap<(u32, u32), u32> = HashMap::default();
     for i in (0..triangles.len()).filter(|&i| sides.contains_key(&patch[i])) {
         for k in 0..3 {
             let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
             let key = (a.min(b), a.max(b));
+            if keep.contains(&a) || keep.contains(&b) {
+                continue;
+            }
             let (x, y) = (value(v[key.0 as usize]), value(v[key.1 as usize]));
             if x.min(y) < -clear && x.max(y) > clear && !split.contains_key(&key) {
                 let t = (x / (x - y)).clamp(0.05, 0.95);
@@ -686,7 +714,7 @@ fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<L
     }
     // A piece on the wrong side takes the patch of a neighbour that is right, spreading until none can.
     loop {
-        let moves: Vec<(usize, u32)> = faces.iter().filter(|&&i| sides[&patch[i]] != side[&i]).filter_map(|&i| {
+        let moves: Vec<(usize, u32)> = faces.iter().filter(|&&i| sides[&patch[i]] != side[&i] && triangles[i].iter().all(|a| !keep.contains(a))).filter_map(|&i| {
             (0..3).flat_map(|k| {
                 let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
                 &across[&(a.min(b), a.max(b))]
@@ -1064,8 +1092,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         cancelled()?;
         let (field, shapes) = &layers[*l];
         let value = |p: V3| shapes.get(*n).map_or(p, |s| into_frame(&s.frame, sub(field.to_assembly(p), s.centre)))[*k] - cut;
-        let touches = triangles.iter().zip(&patch).any(|(t, p)| sides.contains_key(p) && t.iter().any(|a| pinched.contains(a)));
-        ragged += (touches || !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface)) as usize;
+        ragged += !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface, &pinched) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
     if o.strips {
@@ -1355,7 +1382,7 @@ mod split_tests {
         let value = |p: V3| p[0] - 1.6;
         let mut patch: Vec<u32> = triangles.iter().map(|t| (t.iter().map(|&a| value(v[a as usize])).sum::<f64>() > 0.0) as u32).collect();
         let mut labels = vec![(0, 0, 0, 0); triangles.len()];
-        assert!(straighten(&mut v, &mut triangles, &mut labels, &mut patch, &[(0, false), (1, true)].into_iter().collect(), &value, 0.1, &|p| p));
+        assert!(straighten(&mut v, &mut triangles, &mut labels, &mut patch, &[(0, false), (1, true)].into_iter().collect(), &value, 0.1, &|p| p, &Default::default()));
         for (t, p) in triangles.iter().zip(&patch) {
             let x = t.map(|a| value(v[a as usize]));
             assert!(x.iter().all(|&x| if *p == 1 { x > -1e-9 } else { x < 1e-9 }), "{p} {x:?}");
@@ -1404,5 +1431,10 @@ mod split_tests {
         let ridge = |p: V3| if p[1] > 2.0 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
         assert!(curved_borders(&v, &triangles, &patch, 0.5, &flat, &|p| p).is_empty());
         assert_eq!(curved_borders(&v, &triangles, &patch, 0.5, &ridge, &|p| p).len(), 4);
+        // Bent along three of its four edges: all of it. Along one: none.
+        let most = |p: V3| if p[0] < 3.0 { ridge(p) } else { flat(p) };
+        let little = |p: V3| if p[0] < 1.0 { ridge(p) } else { flat(p) };
+        assert_eq!(curved_borders(&v, &triangles, &patch, 0.5, &most, &|p| p).len(), 4);
+        assert!(curved_borders(&v, &triangles, &patch, 0.5, &little, &|p| p).is_empty());
     }
 }
