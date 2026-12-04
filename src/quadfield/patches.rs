@@ -32,6 +32,8 @@ pub(super) struct Options {
     pub no_split: bool,
     /// Stop with the patches as the filler would get them: no quads, and no error for what it could not trace.
     pub patches_only: bool,
+    /// Cut long thin patches across from junction to junction, before narrow patches are folded.
+    pub strips: bool,
     pub show_bad: bool,
     /// Prototype fillers (simple.rs): 1 a grid with a stitched band, 2 rows from side to side, 3 searched cuts, 4 the drawn cut rules (cuts.rs); 0 the node's.
     pub simple: u8,
@@ -39,7 +41,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
+        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
     }
 }
 
@@ -468,16 +470,12 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
                 let d = (along[i] - along[j]).abs();
                 d.min(total - d) > 3.0 * width
             };
-            let best = (0..n).filter(|&i| node[i] && !rejected.contains(&border[i])).filter_map(|i| {
-                let nearest = (0..n).filter(|&j| apart(i, j)).min_by(|&a, &b| len(sub(at(a), at(i))).total_cmp(&len(sub(at(b), at(i)))))?;
-                if len(sub(at(nearest), at(i))) > 1.8 * width {
-                    return None;
-                }
-                // A neighbour's border already ending over there is the better other end.
-                let j = (0..n).filter(|&j| node[j] && apart(i, j) && len(sub(at(j), at(nearest))) < width)
-                    .min_by(|&a, &b| len(sub(at(a), at(nearest))).total_cmp(&len(sub(at(b), at(nearest))))).unwrap_or(nearest);
-                Some((len(sub(at(j), at(i))), i, j))
-            }).min_by(|a, b| a.0.total_cmp(&b.0));
+            // From one junction to another across the strip: a cut that ends on a plain border leaves a new T there.
+            let junctions: Vec<usize> = (0..n).filter(|&i| node[i]).collect();
+            let best = junctions.iter().flat_map(|&i| junctions.iter().map(move |&j| (i, j)))
+                .filter(|&(i, j)| i < j && apart(i, j) && !rejected.contains(&border[i]) && len(sub(at(j), at(i))) <= 2.5 * width)
+                .map(|(i, j)| (len(sub(at(j), at(i))), i, j))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
             let Some((length, i, j)) = best else { continue };
             let middle = mul(add(at(i), at(j)), 0.5);
             let normal = faces.iter().map(|&f| triangles[f]).filter(|&t| len(sub(centre(v, t), middle)) < length + size).fold([0.0; 3], |s, t| {
@@ -910,18 +908,25 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
     }
     note(&format!("  cut {} triangles into {}", triangles.len(), pieces.len()));
-    let triangles = pieces;
+    let mut triangles = pieces;
     let edges = edges_of(&triangles);
     if on_cut(&v, &triangles, &labels, size) {
         return Ok(None);
     }
     cancelled()?;
     progress(350);
-    let layout = Layout::new(&v, &triangles, &edges, size);
-    // A patch only a few triangles wide (a band along a rounded edge, or a speck where two distances tie) joins the
-    // wider neighbour it shares most border with; the borders stay on cuts already made.
     let mut patch = runs(&edges, &labels);
-    let wide = o.thin;
+    // Strips are cut before they are folded away, so a neighbour's border carries on across where the strip was.
+    if o.strips {
+        strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
+        cancelled()?;
+    }
+    let edges = edges_of(&triangles);
+    let layout = Layout::new(&v, &triangles, &edges, size);
+    // A narrow patch (a band along a rounded edge, or a speck where two distances tie) joins the wider neighbour it
+    // shares most border with; the borders stay on cuts already made.
+    let wide = o.thin * size;
+    note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
     let mut folded = 0;
     loop {
         cancelled()?;
@@ -942,7 +947,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             }
         }
         // The mean width of a long strip is twice its area over its border.
-        let thin: HashSet<u32> = shared.iter().filter(|(p, n)| 2.0 * area[p] / n.values().sum::<f64>() < wide * size).map(|(&p, _)| p).collect();
+        let thin: HashSet<u32> = shared.iter().filter(|(p, n)| 2.0 * area[p] / n.values().sum::<f64>() < wide).map(|(&p, _)| p).collect();
         let into: HashMap<u32, u32> = thin.iter().filter_map(|p| shared[p].iter().filter(|(n, _)| !thin.contains(n)).max_by(|a, b| a.1.total_cmp(b.1)).map(|(&n, _)| (*p, n))).collect();
         if into.is_empty() {
             note(&format!("  {folded} thin patches folded into neighbours, {} left with only thin neighbours", thin.len()));
@@ -984,7 +989,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     // Cut what is not usable by a plane across one of its owner's axes, through a hole or through its middle.
     let centre = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
-    let mut next = triangles.len() as u32;
+    let mut next = patch.iter().copied().max().map_or(0, |m| m + 1);
     let mut queue: Vec<u32> = patch.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
     // (layer, shape, axis, where along it, the side of the plane each patch of the split is on)
     let mut planes: Vec<(usize, usize, usize, f64, HashMap<u32, bool>)> = Vec::new();
@@ -1057,8 +1062,6 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         ragged += (touches || !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface)) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
-    strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
-    cancelled()?;
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     let turned = triangles.iter().filter(|t| {
@@ -1250,10 +1253,10 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64) -> (
 }
 
 /// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
-pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     log(&format!("shape patch layout, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), patches_only: true, ..Default::default() };
+    let options = Options { edge: Some(edge), patches_only: true, strips, thin, ..Default::default() };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
@@ -1267,7 +1270,7 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn F
 
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
-pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -1276,7 +1279,7 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn 
     // "meshing" is what makes the progress bar follow `progress`.
     // No count: area over edge squared is off by 2 times at 20k quads and by 14 at a coarse edge.
     log(&format!("meshing shape patch quads, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), ..Default::default() };
+    let options = Options { edge: Some(edge), strips, thin, ..Default::default() };
     // shortcut: the pipeline is a spike that indexes and unwraps freely; a shape it cannot take is reported, not fixed.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape (an internal error): use Field-aligned".to_string())??
@@ -1328,22 +1331,30 @@ mod split_tests {
         assert!((area - 9.0).abs() < 1e-9 && labels.len() == triangles.len());
     }
 
-    #[test]
-    fn a_thin_strip_is_cut_where_a_neighbours_border_arrives() {
-        // 41 by 5 points: the row of cells 0..2 is the strip (patch 0); below it two patches meet at x = 20.
-        let mut v: Vec<V3> = (0..41 * 5).map(|i| [(i % 41) as f64, (i / 41) as f64, 0.0]).collect();
-        let mut triangles: Vec<[u32; 3]> = (0..41 * 4).filter(|a| a % 41 < 40).flat_map(|a| [[a, a + 1, a + 42], [a, a + 42, a + 41]]).collect();
+    /// 41 by 7 points: the strip (patch 0) is the cells 2 to 4 high. Two patches meet below it at x = 20; above it
+    /// is one patch, or two meeting at x = `above`. Returns how many patches the strip is in afterwards, and that every
+    /// one of them stays on its own side of the cut.
+    fn cut_strip(above: Option<f64>) -> usize {
+        let mut v: Vec<V3> = (0..41 * 7).map(|i| [(i % 41) as f64, (i / 41) as f64, 0.0]).collect();
+        let mut triangles: Vec<[u32; 3]> = (0..41 * 6).filter(|a| a % 41 < 40).flat_map(|a| [[a, a + 1, a + 42], [a, a + 42, a + 41]]).collect();
         let mut patch: Vec<u32> = triangles.iter().map(|t| {
             let c = t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])).map(|x| x / 3.0);
-            if c[1] > 2.0 { 0 } else if c[0] < 20.0 { 1 } else { 2 }
+            if c[1] < 2.0 { 1 + (c[0] > 20.0) as u32 } else if c[1] < 4.0 { 0 } else { 3 + above.is_some_and(|x| c[0] > x) as u32 }
         }).collect();
         let mut labels = vec![(0, 0, 0, 0); triangles.len()];
         strips(&mut v, &mut triangles, &mut labels, &mut patch, 1.0, &|p| p, &|_| {});
-        let strip: BTreeSet<u32> = triangles.iter().zip(&patch).filter(|(t, _)| t.iter().all(|&a| v[a as usize][1] >= 2.0 - 1e-9)).map(|(_, &p)| p).collect();
-        assert_eq!(strip.len(), 2, "{strip:?}");
-        for (t, p) in triangles.iter().zip(&patch).filter(|(_, p)| strip.contains(p)) {
-            let x = t.iter().fold(0.0, |s, &a| s + v[a as usize][0]) / 3.0;
-            assert_eq!(*p == *strip.iter().next().unwrap(), x < 20.0, "{x}");
+        let inside = |t: &[u32; 3]| t.iter().all(|&a| (2.0 - 1e-9..=4.0 + 1e-9).contains(&v[a as usize][1]));
+        let strip: BTreeSet<u32> = triangles.iter().zip(&patch).filter(|(t, _)| inside(t)).map(|(_, &p)| p).collect();
+        for &p in &strip {
+            let x: Vec<f64> = triangles.iter().zip(&patch).filter(|(_, q)| **q == p).map(|(t, _)| t.iter().fold(0.0, |s, &a| s + v[a as usize][0]) / 3.0).collect();
+            assert!(strip.len() == 1 || x.iter().all(|&x| x < 22.0) || x.iter().all(|&x| x > 19.0), "a piece spans the cut");
         }
+        strip.len()
+    }
+
+    #[test]
+    fn a_thin_strip_is_cut_only_from_junction_to_junction() {
+        assert_eq!(cut_strip(Some(21.0)), 2);
+        assert_eq!(cut_strip(None), 1);
     }
 }

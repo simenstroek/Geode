@@ -2152,11 +2152,15 @@ pub struct QuadMeshParams {
     pub patch_directions: bool,
     /// Shape patches only: stop before the quads and show the patches.
     pub show_patches: bool,
+    /// Shape patches only: cut long thin patches across from junction to junction, before narrow ones are folded.
+    pub cut_strips: bool,
+    /// Shape patches only: patches narrower than this many triangles of the intermediate mesh join a neighbour.
+    pub fold_narrow: f32,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5 }
     }
 }
 
@@ -2216,6 +2220,8 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     });
     ui.add_enabled_ui(p.method == QuadMethod::ShapePatches, |ui| {
         crate::setting(ui, "show_patches", &mut p.show_patches, d.show_patches, |ui, v| _ = ui.checkbox(v, "show patches only").on_hover_text("Stops before the quads: the preview draws the borders between patches, and shades the patches that will fill badly or not at all. Works on shapes the quads fail on. Switch off to get quads again."));
+        crate::setting(ui, "cut_strips", &mut p.cut_strips, d.cut_strips, |ui, v| _ = ui.checkbox(v, "cut thin strips").on_hover_text("Long thin patches are cut across where a junction faces a junction on the other side, so the neighbours' borders carry on across them."));
+        crate::setting(ui, "fold_narrow", &mut p.fold_narrow, d.fold_narrow, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).prefix("fold narrower than ")).on_hover_text("A patch whose average width is under this joins a neighbour, after the strips are cut. In triangles of the intermediate mesh (about 1/200 of a model this size each). 0 keeps every patch."));
     });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }
