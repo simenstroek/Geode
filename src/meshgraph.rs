@@ -961,7 +961,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     let quads = o.quads && !o.glb && !o.ply;
                     if quads {
                         // Straight from a node that knows its faces, those are written; else triangles are paired up.
-                        let poly = match self.cache.faces.get(&src).filter(|_| matches!(graph.nodes[&src].kind, NodeKind::QuadMesh(_))) {
+                        let poly = match self.cache.faces.get(&src).filter(|f| matches!(graph.nodes[&src].kind, NodeKind::QuadMesh(_)) && f.first().is_none_or(|f| f.len() > 2)) {
                             Some(faces) => crate::polymesh::PolyMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), faces: faces.to_vec() },
                             None => crate::polymesh::PolyMesh::from_triangles(&mesh),
                         };
@@ -1066,6 +1066,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     match p.method {
                         crate::sdf_quads::QuadMethod::FieldAligned => crate::quadfield::mesh_file(&file, edge, &p.layer, p.pure, true, p.patch_directions, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
+                        crate::sdf_quads::QuadMethod::ShapePatches if p.show_patches => {
+                            // The "faces" are lines of two points, for the wireframe only: nothing writes them out.
+                            let (mesh, lines) = crate::quadfield::shape_layout_file(&file, edge, &p.layer, self.log, &tick)?;
+                            self.cache.faces.insert(id, lines.into());
+                            mesh
+                        }
                         crate::sdf_quads::QuadMethod::ShapePatches => {
                             let (mesh, faces) = crate::quadfield::shape_patches_file(&file, edge, &p.layer, self.log, &tick)?;
                             self.cache.faces.insert(id, faces.into());

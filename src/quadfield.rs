@@ -17,7 +17,7 @@ mod fill;
 mod patches;
 mod cuts;
 mod simple;
-pub use patches::shape_patches_file;
+pub use patches::{shape_layout_file, shape_patches_file};
 use guide::Guides;
 
 type V3 = [f64; 3];

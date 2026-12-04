@@ -30,6 +30,8 @@ pub(super) struct Options {
     pub fix: bool,
     pub primitives: bool,
     pub no_split: bool,
+    /// Stop with the patches as the filler would get them: no quads, and no error for what it could not trace.
+    pub patches_only: bool,
     pub show_bad: bool,
     /// Prototype fillers (simple.rs): 1 a grid with a stitched band, 2 rows from side to side, 3 searched cuts, 4 the drawn cut rules (cuts.rs); 0 the node's.
     pub simple: u8,
@@ -37,7 +39,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, show_bad: false, simple: 0 }
+        Options { edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
     }
 }
 
@@ -968,6 +970,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     };
     cancelled()?;
     progress(650);
+    if o.patches_only {
+        let patches = patch.iter().collect::<BTreeSet<_>>().len();
+        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size }));
+    }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     // Quads: borders become arcs between the points where three or more patches meet.
@@ -1084,6 +1090,44 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size }))
 }
 
+/// The lines that show a patch layout: every border between two patches, and every side of the triangles of a patch the
+/// filler cannot do well (not a disk with 3 to 6 corners, or touching itself at a point). Returns them as faces of two
+/// points, with the number of such patches.
+fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64) -> (Vec<Vec<u32>>, usize) {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let all: HashMap<u32, bool> = patch.iter().map(|&p| (p, false)).collect();
+    let shapes = topology(triangles, patch, &all);
+    let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+    let poor: HashSet<u32> = members.iter()
+        .filter(|(id, faces)| shapes[id].2 > 0 || !layout.corners(patch, faces).is_some_and(|c| (3..=6).contains(&c)))
+        .map(|(&id, _)| id)
+        .collect();
+    let mut lines: Vec<Vec<u32>> = edges.iter()
+        .filter(|(_, faces)| faces.iter().any(|&i| patch[i] != patch[faces[0]] || poor.contains(&patch[i])))
+        .map(|(&(a, b), _)| vec![a, b])
+        .collect();
+    lines.sort_unstable();
+    (lines, poor.len())
+}
+
+/// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
+pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+    let edge = edge.max(1e-4);
+    log(&format!("shape patch layout, edge {edge:.4}"));
+    let options = Options { edge: Some(edge), patches_only: true, ..Default::default() };
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
+        .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
+        .ok_or("shape patches made nothing")?;
+    let (lines, poor) = layout_lines(&made.v, &made.triangles, &made.patch, made.size);
+    log(&format!("  {} patches, {poor} of them shaded: not a disk with 3 to 6 corners, or touching itself", made.patches));
+    let mut out = RawMesh::default();
+    out.positions = made.v.iter().map(|p| p.map(|x| x as f32)).collect();
+    out.triangles = made.triangles;
+    Ok((out, lines))
+}
+
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
 pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
@@ -1118,6 +1162,14 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, log: &mut dyn 
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn the_layout_lines_are_the_borders_and_the_sides_of_poor_patches() {
+        // A square of two triangles, one patch each: each is a disk, but with no corner where three patches meet.
+        let v: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let (lines, poor) = layout_lines(&v, &[[0, 1, 2], [0, 2, 3]], &[0, 1], 1.0);
+        assert_eq!((poor, lines.len()), (2, 5));
+    }
 
     #[test]
     fn a_split_between_rows_of_a_grid_gets_a_straight_border() {

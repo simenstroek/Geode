@@ -488,6 +488,8 @@ struct Preview {
     green_up: bool,
     /// What the GPU view draws.
     gpu: Arc<crate::mesh_gpu::GpuMesh>,
+    /// The wireframe is all there is to see (a patch layout).
+    lines_only: bool,
 }
 
 /// A baked map kept in memory for the textured mesh view.
@@ -535,7 +537,7 @@ impl Preview {
         let island = if mesh.uvs.len() == mesh.triangles.len() && !mesh.uvs.is_empty() { crate::uvtransfer::islands(&mesh) } else { Vec::new() };
         let normals = smooth_normals(&positions, &mesh.triangles);
         let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
-        Ok(Preview { normals, positions, triangles: mesh.triangles, name: path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), uvs: if island.is_empty() { Vec::new() } else { mesh.uvs }, island, maps: Vec::new(), green_up: false, gpu })
+        Ok(Preview { normals, positions, triangles: mesh.triangles, name: path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), uvs: if island.is_empty() { Vec::new() } else { mesh.uvs }, island, maps: Vec::new(), green_up: false, gpu, lines_only: false })
     }
 
     /// A mesh straight from a graph run (no file, no UVs or maps).
@@ -555,7 +557,7 @@ impl Preview {
         let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect();
         let normals = smooth_normals(&positions, &mesh.triangles);
         let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
-        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu }
+        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu, lines_only: false }
     }
 
     /// The UV layout: the 0 to 1 square with every triangle, filled by island.
@@ -928,8 +930,9 @@ impl MeshWorkspace {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // `Some` keeps a terrain whole instead of cutting it into chunks; the largest count is no limit.
                 let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&graph, step)?;
-                let shown = Preview::from_raw(&mesh, "preview");
+                let mut shown = Preview::from_raw(&mesh, "preview");
                 if let Some(faces) = &cache.preview_faces {
+                    shown.lines_only = faces.first().is_some_and(|f| f.len() == 2);
                     shown.gpu.set_faces(faces);
                 }
                 *slot.lock().unwrap() = Some(shown);
@@ -1221,6 +1224,8 @@ impl crate::App {
                 Ok(files) if files.len() == 1 && files[0].file_name().is_some_and(|n| n == "geode-mesh-preview.obj") => {
                     self.mesh_ws.status = "Mesh graph preview ready (nothing written to your folders)".into();
                     self.mesh_ws.preview = self.mesh_ws.preview_slot.lock().unwrap().take();
+                    // A patch layout is only lines, so they are switched on.
+                    self.mesh_ws.wireframe |= self.mesh_ws.preview.as_ref().is_some_and(|p| p.lines_only);
                 }
                 Ok(files) => {
                     self.mesh_ws.status = format!("Mesh graph: {} file(s) written", files.len());

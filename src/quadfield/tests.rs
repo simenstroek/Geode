@@ -472,6 +472,7 @@ fn patch_layout_of_a_file() {
         fix: std::env::var("GEODE_LAYOUT_FIX").is_ok_and(|v| v == "1"),
         primitives: std::env::var_os("GEODE_LAYOUT_PRIMITIVES").is_some(),
         no_split: std::env::var_os("GEODE_LAYOUT_NO_SPLIT").is_some(),
+        patches_only: false,
         show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
         simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
     };
