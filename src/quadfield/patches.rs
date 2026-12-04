@@ -581,7 +581,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     })).collect();
     let triangles: Vec<[u32; 3]> = raw.triangles.iter().map(|t| t.map(|i| weld[i as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
     let layers: Vec<_> = fields.into_iter().map(|f| {
-        let shapes = f.primitives();
+        let shapes = f.primitives_with_polygons();
         (f, shapes)
     }).collect();
     // Even out the triangles before cutting: slide each vertex along the surface towards its neighbours, then put it
@@ -632,9 +632,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                 (2 * k as u8 + (q[k] > 0.0) as u8, Some(k))
             }
             PrimitiveKind::Cylinder if q[0].hypot(q[2]) - h[0] < q[1].abs() - h[1] => (1 + (q[1] > 0.0) as u8, Some(1)),
+            PrimitiveKind::Polygon => (s.polygon_face(q), None),
             _ => (0, None),
         };
-        let sides = if s.kind == PrimitiveKind::Tube { around_tube(s, a) } else { (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k) };
+        // A polygon's faces are already disks; the axis planes would cut some of them down the middle.
+        let sides = if s.kind == PrimitiveKind::Tube { around_tube(s, a) } else if s.kind == PrimitiveKind::Polygon { 0 } else { (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k) };
         if o.primitives { (l, best, 0, 0) } else { (l, best, face, sides) }
     };
     cancelled()?;

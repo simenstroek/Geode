@@ -289,12 +289,19 @@ fn cylinder_distance(p: V3, radii: V3) -> f64 {
 }
 
 fn polygon_distance(p: V3, radii: [f64; 2], points: f64, star: f64, bevel: f64) -> f64 {
+    let d1 = polygon_section(p, radii[0], points, star) - bevel;
+    let d2 = p[1].abs() - radii[1];
+    d1.max(d2).min(0.0) + d1.max(0.0).hypot(d2.max(0.0))
+}
+
+/// The distance to the sharp polygon outline in the x/z plane.
+fn polygon_section(p: V3, radius_out: f64, points: f64, star: f64) -> f64 {
     let m = points + star * (2.0 - points);
     let an = PI / points;
     let en = PI / m;
-    let racs = [radii[0] * an.cos(), radii[0] * an.sin()];
+    let racs = [radius_out * an.cos(), radius_out * an.sin()];
     let ecs = [en.cos(), en.sin()];
-    let (x, y, z) = (p[0].abs(), p[1].abs(), p[2]);
+    let (x, z) = (p[0].abs(), p[2]);
     let bn = glsl_mod(x.atan2(z), 2.0 * an) - an;
     let radius = x.hypot(z);
     let mut px = radius * bn.cos() - racs[0];
@@ -302,9 +309,7 @@ fn polygon_distance(p: V3, radii: [f64; 2], points: f64, star: f64, bevel: f64) 
     let t = (-(px * ecs[0] + pz * ecs[1])).clamp(0.0, racs[1] / ecs[1]);
     px += ecs[0] * t;
     pz += ecs[1] * t;
-    let d1 = px.hypot(pz) * sign(px) - bevel;
-    let d2 = y - radii[1];
-    d1.max(d2).min(0.0) + d1.max(0.0).hypot(d2.max(0.0))
+    px.hypot(pz) * sign(px)
 }
 
 fn prism_distance(p: V3, half: V3, bevel: f64) -> f64 {
@@ -1010,6 +1015,8 @@ pub enum PrimitiveKind {
     Box,
     Cylinder,
     Sphere,
+    /// A polygon or star prism along its Y axis (`Primitive::polygon`); only `primitives_with_polygons` lists it.
+    Polygon,
     /// A spline: a sphere swept along Bezier segments (`Primitive::segments`).
     Tube,
 }
@@ -1034,22 +1041,59 @@ pub struct Primitive {
     pub segments: Vec<Segment>,
     /// Repeats, mirrors, hollow walls or a taper: the grid of plain faces does not describe this shape.
     pub complicated: bool,
+    /// A polygon's `[points, star, rounding, inset]` as `Brush::Polygon` has them; zero for the other kinds.
+    pub polygon: [f64; 4],
+}
+
+impl Primitive {
+    /// A polygon's surface distance at `q` (its own frame): to the sides, and to the flat ends.
+    pub fn polygon_distances(&self, q: V3) -> (f64, f64) {
+        let [points, star, rounding, inset] = self.polygon;
+        let bevel = (inset - rounding).max(0.0);
+        let side = polygon_section(q, self.half[0] - inset, points, star) - bevel - rounding;
+        (side, q[1].abs() - self.half[1])
+    }
+
+    /// The face of a polygon nearest `q` (its own frame): 1 and 2 are the ends (-Y, +Y), 3 onwards the sides between
+    /// neighbouring corners.
+    pub fn polygon_face(&self, q: V3) -> u8 {
+        let (side, end) = self.polygon_distances(q);
+        if end > side {
+            return 1 + (q[1] > 0.0) as u8;
+        }
+        let [points, star, ..] = self.polygon;
+        // Corners sit at whole steps from +Z; a star has a second, inner corner halfway between.
+        let faces = points.round() * if star < 0.999 { 2.0 } else { 1.0 };
+        let k = (q[0].atan2(q[2]).rem_euclid(TAU) / TAU * faces).floor().min(faces - 1.0);
+        3 + k.min(250.0) as u8
+    }
 }
 
 impl LayerField {
     /// The boxes, cylinders and ellipsoids of the assembly, in the assembly's frame. Splines and the other brushes
     /// (prism, polygon) are left out.
     pub fn primitives(&self) -> Vec<Primitive> {
+        self.primitives_with_polygons().into_iter().filter(|p| p.kind != PrimitiveKind::Polygon).collect()
+    }
+
+    /// `primitives` and the polygons, for Shape patches: the other quad methods cannot grid a polygon.
+    pub fn primitives_with_polygons(&self) -> Vec<Primitive> {
         fn walk(items: &[Item], prefix: &mut Vec<usize>, group: (&M3, V3, f64), out: &mut Vec<Primitive>) {
             let (g_rotation, g_position, g_scale) = group;
             for (index, item) in items.iter().enumerate() {
                 prefix.push(index);
                 match item {
                     Item::Shape(shape) => {
+                        let mut polygon = [0.0; 4];
                         let (kind, half, extra) = match &shape.brush {
                             Brush::Sphere { radii } => (PrimitiveKind::Sphere, *radii, false),
                             Brush::Cube { half, wall, taper, .. } => (PrimitiveKind::Box, *half, *wall < 1e2 || *taper != 0.0),
                             Brush::Cylinder { half, .. } => (PrimitiveKind::Cylinder, *half, false),
+                            Brush::Polygon { half, rounding, inset, points, star } => {
+                                polygon = [*points, *star, rounding * g_scale, inset * g_scale];
+                                // The distance ignores the Z scale: the radius is the same all round.
+                                (PrimitiveKind::Polygon, [half[0], half[1], half[0]], false)
+                            }
                             _ => {
                                 prefix.pop();
                                 continue;
@@ -1116,6 +1160,7 @@ impl LayerField {
                                 strength: shape.placement.strength * g_scale,
                                 segments: Vec::new(),
                                 complicated,
+                                polygon,
                             });
                         }
                     }
@@ -1140,6 +1185,7 @@ impl LayerField {
                                 strength: spline.placement.strength,
                                 segments: spline.segments.clone(),
                                 complicated: false,
+                                polygon: [0.0; 4],
                             });
                         }
                     }
@@ -1762,5 +1808,33 @@ mod tests {
         // A cube moved off to one side, mirrored and repeated three times.
         let copies = node("cube", "").replace(r#""position":[0,0,0]"#, r#""position":[2,0,0]"#).replace(r#""mirror_x":false"#, r#""mirror_x":true"#).replace(r#""linear_repeats":[1,1,1]"#, r#""linear_repeats":[3,1,1]"#);
         assert_inside_bounds("mirrored copies", &[copies]);
+    }
+}
+
+#[cfg(test)]
+mod polygon_face_tests {
+    use super::*;
+
+    #[test]
+    fn polygon_faces_end_at_its_corners() {
+        let hexagon = Primitive {
+            path: vec![0], kind: PrimitiveKind::Polygon, mode: Mode::Add, centre: [0.0; 3],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
+            strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
+        };
+        let at = |degrees: f64, r: f64, y: f64| {
+            let t = degrees.to_radians();
+            [r * t.sin(), y, r * t.cos()]
+        };
+        for k in 0..6 {
+            let corner = 60.0 * k as f64;
+            assert!(hexagon.polygon_distances(at(corner, 1.0, 0.0)).0.abs() < 1e-9, "corner {k} is off the outline");
+            let (before, after) = (hexagon.polygon_face(at(corner - 1.0, 0.99, 0.0)), hexagon.polygon_face(at(corner + 1.0, 0.99, 0.0)));
+            assert_ne!(before, after);
+            assert_eq!(after, 3 + k);
+            assert_eq!(hexagon.polygon_face(at(corner + 59.0, 0.87, 0.0)), 3 + k);
+        }
+        assert_eq!(hexagon.polygon_face([0.1, 0.5, 0.1]), 2);
+        assert_eq!(hexagon.polygon_face([0.1, -0.5, 0.1]), 1);
     }
 }
