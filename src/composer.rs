@@ -207,6 +207,41 @@ fn signs(v: V3) -> V3 {
     v.map(|s| if s < 0.0 { -1.0 } else { 1.0 })
 }
 
+/// `node` as it must be written at the top of a list to look as it does inside `frame`: itself when the frame changes
+/// nothing, else inside a group that is the frame. The group takes over how the node combines with what came before.
+fn placed(node: Node, frame: &Xf) -> Node {
+    let off = frame.t.iter().map(|v| v.abs()).chain((0..9).map(|i| (frame.r[i / 3][i % 3] - IDENTITY[i / 3][i % 3]).abs())).fold((frame.s - 1.0).abs(), f64::max);
+    if off < 1e-9 {
+        return node;
+    }
+    let mut group = new_group();
+    group.name = if node.name.is_empty() { "Group".into() } else { node.name.clone() };
+    for key in ["mode", "blend", "blend_strength", "chamfer"] {
+        if let Some(value) = node.params.get(key) {
+            group.params.insert(key.into(), value.clone());
+        }
+    }
+    // The two blend settings are lengths, and the group is outside the frame's scale.
+    for key in ["blend", "blend_strength"] {
+        if let Some(value) = node.number(key) {
+            group.set(key, value * frame.s.abs());
+        }
+    }
+    let mut r = frame.r;
+    let c = |i: usize| column(&r, i);
+    let det = c(0)[0] * (c(1)[1] * c(2)[2] - c(1)[2] * c(2)[1]) - c(0)[1] * (c(1)[0] * c(2)[2] - c(1)[2] * c(2)[0]) + c(0)[2] * (c(1)[0] * c(2)[1] - c(1)[1] * c(2)[0]);
+    group.scale = [frame.s; 3];
+    // A mirrored frame is written as a rotation with a negative Z scale.
+    if det < 0.0 {
+        r.iter_mut().for_each(|row| row[2] = -row[2]);
+        group.scale[2] = -frame.s;
+    }
+    group.rotation = euler_from_matrix(&r);
+    group.position = frame.t;
+    group.children = Some(vec![node]);
+    group
+}
+
 /// True when the scale's signs mirror the node (an odd number of negative axes).
 fn is_mirrored(scale: V3) -> bool {
     scale.iter().filter(|s| **s < 0.0).count() % 2 == 1
@@ -369,6 +404,8 @@ enum Action {
     Toggle(Vec<usize>),
     ToggleHidden(Vec<usize>),
     ToggleCollapsed(Vec<usize>),
+    /// Move the selected nodes to this layer; one past the last is a new layer.
+    ToLayer(usize),
     /// Move a node next to, into, or (onto a shape) together with another; `None` means the end of the top level.
     Drop { from: Vec<usize>, onto: Option<Vec<usize>>, zone: DropZone },
     SetText { path: Vec<usize>, key: &'static str, value: String },
@@ -1122,6 +1159,75 @@ impl Composer {
         self.touch();
     }
 
+    /// A layer's own placement in the scene.
+    fn layer_frame(&self, index: usize) -> Xf {
+        match self.file.layers.get(index) {
+            Some(layer) => Xf { t: layer.position, r: euler_matrix(layer.rotation), s: if layer.scale[0] == 0.0 { 1.0 } else { layer.scale[0] } },
+            None => Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 },
+        }
+    }
+
+    /// Whether the selection can go to layer `to`: not a spline's points, and not a layer showing the same shapes.
+    fn can_move_to(&self, to: usize) -> bool {
+        self.file.layers.get(to).is_none_or(|l| l.assembly != self.assembly_index())
+            && self.selected_paths().iter().any(|p| node_at(self.shapes(), p).is_some_and(|n| !is_point(n)))
+    }
+
+    /// Moves the selected nodes to the end of layer `to` (a new layer when there is no such one), each staying where it
+    /// is in the scene, and goes there with them selected. Where the two places differ (a placed layer, or a node inside
+    /// groups) the node comes wrapped in a group that holds the difference and combines the way the node did.
+    fn move_to_layer(&mut self, to: usize) {
+        if !self.can_move_to(to) {
+            return;
+        }
+        let mut paths = self.selected_paths();
+        paths.retain(|p| node_at(self.shapes(), p).is_some_and(|n| !is_point(n)));
+        // What is inside another selected node goes with that one.
+        let all = paths.clone();
+        paths.retain(|p| !all.iter().any(|o| o.len() < p.len() && p.starts_with(o)));
+        paths.sort();
+        let to = to.min(self.file.layers.len());
+        let target = self.layer_frame(to);
+        let back = transpose(&target.r);
+        let inverse = Xf { t: rotate(&back, target.t).map(|v| -v / target.s), r: back, s: 1.0 / target.s };
+        let moved: Vec<Node> = paths.iter().filter_map(|path| {
+            let node = node_at(self.shapes(), path)?.clone();
+            Some(placed(node, &compose(&inverse, &self.parent_frame(path))))
+        }).collect();
+        // Later paths first, so removing one leaves the paths still to remove where they were.
+        for path in paths.iter().rev() {
+            let (index, parent) = (path[path.len() - 1], &path[..path.len() - 1]);
+            if let Some(list) = self.shapes_mut().and_then(|shapes| siblings_mut(shapes, parent)) {
+                list.remove(index);
+            }
+        }
+        if to == self.file.layers.len() {
+            self.add_layer();
+        }
+        self.layer = to;
+        self.select_only(None);
+        let count = moved.len();
+        let Some(shapes) = self.shapes_mut() else { return };
+        let first = shapes.len();
+        shapes.extend(moved);
+        let last = shapes.len();
+        (first..last).for_each(|i| self.toggle_selected(vec![i]));
+        self.status = format!("Moved {count} to {}", self.file.layers[to].name);
+        self.touch();
+    }
+
+    /// The entries of a "move to layer" menu.
+    fn layer_menu(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        for (i, layer) in self.file.layers.iter().enumerate() {
+            if i != self.layer && ui.add_enabled(layer.assembly != self.assembly_index(), egui::Button::new(&layer.name)).clicked() {
+                actions.push(Action::ToLayer(i));
+            }
+        }
+        if ui.button("New layer").clicked() {
+            actions.push(Action::ToLayer(self.file.layers.len()));
+        }
+    }
+
     fn add_layer(&mut self) {
         self.file.assemblies.push(Assembly { resolution: 6, shapes: Vec::new(), extra: Map::new() });
         let assembly = self.file.assemblies.len() - 1;
@@ -1176,10 +1282,7 @@ impl Composer {
 
     fn parent_frame(&self, path: &[usize]) -> Xf {
         // The layer's own placement comes first: the scene is drawn in the file's coordinates.
-        let mut frame = match self.file.layers.get(self.layer) {
-            Some(layer) => Xf { t: layer.position, r: euler_matrix(layer.rotation), s: if layer.scale[0] == 0.0 { 1.0 } else { layer.scale[0] } },
-            None => Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 },
-        };
+        let mut frame = self.layer_frame(self.layer);
         let mut nodes = self.shapes();
         for &index in &path[..path.len().saturating_sub(1)] {
             let Some(node) = nodes.get(index) else { break };
@@ -2160,6 +2263,7 @@ impl Composer {
             self.touch();
         }
         ui.separator();
+        let mut actions = Vec::new();
         ui.horizontal_wrapped(|ui| {
             for (brush, name) in BRUSHES {
                 if crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Add {}", name.to_lowercase()), None, true).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
@@ -2193,10 +2297,10 @@ impl Composer {
             if crate::icons::button(ui, "group", "Wrap in group", None, has).on_hover_text("Wrap in a group (Ctrl+G)").clicked() {
                 self.group_selected();
             }
+            ui.add_enabled_ui(has, |ui| ui.menu_button("To layer", |ui| self.layer_menu(ui, &mut actions)).response.on_hover_text("Move the selection to another layer (also on right-click)"));
         });
         ui.separator();
         let rows = self.rows();
-        let mut actions = Vec::new();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if rows.is_empty() {
                 ui.weak("Empty. Add a shape above.");
@@ -2268,6 +2372,13 @@ impl Composer {
                     if response.drag_started() {
                         response.dnd_set_drag_payload(row.path.clone());
                     }
+                    // Right-click selects the row first, unless it is part of the selection already.
+                    if response.secondary_clicked() && !selected {
+                        actions.push(Action::Select(row.path.clone()));
+                    }
+                    if !row.is_point {
+                        response.context_menu(|ui| _ = ui.menu_button("Move to layer", |ui| self.layer_menu(ui, &mut actions)));
+                    }
                     if response.dnd_hover_payload::<Vec<usize>>().is_some()
                         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
                     {
@@ -2297,6 +2408,7 @@ impl Composer {
             match action {
                 Action::Drop { from, onto, zone } => self.move_node(&from, onto.as_deref(), zone),
                 Action::Select(path) => self.select_only(Some(path)),
+                Action::ToLayer(layer) => self.move_to_layer(layer),
                 Action::Toggle(path) => self.toggle_selected(path),
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
@@ -3403,6 +3515,59 @@ mod drag_tests {
         c.delete_selected();
         assert_eq!(c.selection, None);
         assert!(c.shapes().is_empty());
+    }
+
+    #[test]
+    fn moving_to_another_layer_keeps_the_shapes_where_they_are() {
+        let mut c = composer_with(&["a", "b"]);
+        // "b" subtracts with a blend, inside a turned and moved group, clear of "a".
+        let b = node_at_mut(c.shapes_mut().unwrap(), &[1]).unwrap();
+        b.position = [0.5, 0.0, 0.0];
+        b.scale = [1.0, 2.0, 1.0];
+        b.set("blend", 0.1);
+        let mut group = new_group();
+        // No blend with "a": between two layers nothing blends.
+        group.set("blend", 0.0);
+        group.position = [6.0, 1.0, 0.0];
+        group.rotation = [0.3, 0.5, 0.1];
+        group.scale = [-2.0, 2.0, 2.0];
+        group.children = Some(vec![b.clone()]);
+        c.shapes_mut().unwrap()[1] = group;
+        c.add_layer();
+        c.file.layers[1].position = [0.0, 3.0, 0.0];
+        c.file.layers[1].rotation = [0.0, 1.0, 0.0];
+        c.file.layers[1].scale = [0.5; 3];
+        c.layer = 0;
+        let distances = |c: &Composer| {
+            let fields = layer_fields(&c.file);
+            (0..60).map(|i| {
+                let p = [i as f64 * 0.2 - 2.0, (i % 7) as f64 * 0.5 - 1.0, (i % 5) as f64 * 0.4 - 0.8];
+                fields.iter().filter_map(|f| f.distance(p)).fold(f64::MAX, f64::min)
+            }).collect::<Vec<_>>()
+        };
+        let before = distances(&c);
+        // The same move with "b" subtracting: the wrapper must do the subtracting.
+        let mut cut = Composer::default();
+        cut.file = c.file.clone();
+        node_at_mut(&mut cut.file.assemblies[0].shapes, &[1, 0]).unwrap().set("mode", "sub");
+        cut.select_only(Some(vec![1, 0]));
+        cut.move_to_layer(1);
+        assert_eq!((cut.shapes()[0].text("mode"), cut.shapes()[0].number("blend")), (Some("sub"), Some(0.1 * 2.0 / 0.5)));
+        c.select_only(Some(vec![1, 0]));
+        c.move_to_layer(1);
+        assert_eq!((c.layer, c.shapes().len(), c.selection.clone()), (1, 1, Some(vec![0])));
+        let wrapper = &c.shapes()[0];
+        assert_eq!((wrapper.kind.as_str(), wrapper.name.as_str(), wrapper.text("mode")), ("group", "b", Some("add")));
+        assert_eq!(wrapper.children()[0].name, "b");
+        for (x, y) in before.iter().zip(distances(&c)) {
+            assert!((x - y).abs() < 1e-6, "{x} {y}");
+        }
+        // Between layers placed alike nothing is wrapped, and a new layer can be made on the way.
+        c.layer = 0;
+        c.select_only(Some(vec![0]));
+        c.move_to_layer(2);
+        assert_eq!((c.file.layers.len(), c.layer, names(&c)), (3, 2, vec!["a".to_string()]));
+        assert!(c.file.assemblies[c.file.layers[0].assembly].shapes.iter().all(|n| n.name != "a"));
     }
 
     #[test]
