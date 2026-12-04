@@ -867,6 +867,29 @@ impl LayerField {
         accumulate(&self.items, local).map(|d| d * self.scale[0].abs())
     }
 
+    /// Turns every chamfer blend into a hard join. Inside a chamfer both sides count exactly alike, so which of them owns
+    /// a point there is down to rounding.
+    pub fn without_chamfers(mut self) -> Self {
+        fn walk(items: &mut [Item]) {
+            for item in items {
+                let placement = match item {
+                    Item::Shape(shape) => &mut shape.placement,
+                    Item::Spline(spline) => &mut spline.placement,
+                    Item::Group(group) => {
+                        walk(&mut group.children);
+                        &mut group.placement
+                    }
+                    Item::Skipped => continue,
+                };
+                if placement.chamfer {
+                    (placement.blend, placement.chamfer) = (0.0, false);
+                }
+            }
+        }
+        walk(&mut self.items);
+        self
+    }
+
     /// The tree path of the node that shapes the surface at `p`, in the assembly's frame.
     pub fn owner(&self, p: V3) -> Option<Vec<usize>> {
         accumulate_owner(&self.items, p).map(|(_, path)| path)
@@ -1790,6 +1813,20 @@ mod tests {
             }
         }
         assert!(checked > 100, "{name}: the shape has some volume ({checked} samples)");
+    }
+
+    #[test]
+    fn without_chamfers_the_join_is_hard() {
+        let ball = node("sphere", "");
+        let at = |x: &str| ball.replace(r#""position":[0,0,0]"#, x);
+        let second = at(r#""position":[1.2,0,0]"#);
+        let chamfered = second.replace(r#""chamfer":false"#, r#""chamfer":true"#).replace(r#""blend":0.0"#, r#""blend":0.8"#);
+        let first = at(r#""position":[-1.2,0,0]"#);
+        let hard = field(&[first.clone(), second]);
+        let cut = field(&[first, chamfered]);
+        let p = [0.0, 0.5, 0.0];
+        assert!((cut.distance(p).unwrap() - hard.distance(p).unwrap()).abs() > 1e-3);
+        assert_eq!(cut.without_chamfers().distance(p), hard.distance(p));
     }
 
     #[test]

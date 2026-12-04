@@ -755,7 +755,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
     cancelled()?;
     progress(0);
-    let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).collect();
+    // Patches are laid out without chamfers. shortcut: the quads stay on that sharp surface too, until a projection step
+    // puts them back on the real one.
+    let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
     let raw = crate::sdf_mesh::raw_mesh_from_fields(&fields, o.resolution, &stop)?;
     cancelled()?;
     // Fewer triangles that keep the sharp edges, for the export experiment.
