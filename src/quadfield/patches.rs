@@ -424,6 +424,139 @@ fn chunks(mut v: Vec<V3>, mut triangles: Vec<[u32; 3]>, mut labels: Vec<Label>, 
     (v, triangles, labels, patch)
 }
 
+/// Cuts long thin patches across wherever a neighbour's border arrives on one of their sides: that border carries on to
+/// the other side, and the strip becomes a row of short pieces.
+fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, size: f64, on_surface: &dyn Fn(V3) -> V3, note: &dyn Fn(&str)) {
+    let mut next = patch.iter().copied().max().map_or(0, |m| m + 1);
+    // Points whose cut did not leave two sound pieces.
+    let mut rejected: HashSet<u32> = HashSet::default();
+    let (mut done, mut tried) = (0, 0);
+    // One cut per patch and round.
+    for _ in 0..40 {
+        if stop() {
+            break;
+        }
+        let edges = edges_of(triangles);
+        let layout = Layout::new(v, triangles, &edges, size);
+        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+        let centre = |v: &[V3], t: [u32; 3]| mul(t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+        // (patch, its corners, the vertex cut from, the chord's middle, its plane's normal, its length)
+        let mut cuts: Vec<(u32, usize, u32, V3, V3, f64)> = Vec::new();
+        for (&id, faces) in &members {
+            let Some(corners) = layout.corners(patch, faces) else { continue };
+            let border = layout.loops(patch, faces).remove(0);
+            let n = border.len();
+            let at = |j: usize| v[border[j] as usize];
+            let mut along = vec![0.0; n + 1];
+            for i in 0..n {
+                along[i + 1] = along[i] + len(sub(at((i + 1) % n), at(i)));
+            }
+            let total = along[n];
+            let area: f64 = faces.iter().map(|&i| {
+                let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+                len(cross(sub(b, a), sub(c, a))) / 2.0
+            }).sum();
+            // The mean width of a long strip is twice its area over its border; thin is more than six widths long.
+            let width = 2.0 * area / total;
+            if total < 12.0 * width {
+                continue;
+            }
+            let node: Vec<bool> = border.iter().map(|&a| layout.around(a).iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3).collect();
+            // Far enough apart along the border to be on opposite sides, not round an end.
+            let apart = |i: usize, j: usize| {
+                let d = (along[i] - along[j]).abs();
+                d.min(total - d) > 3.0 * width
+            };
+            let best = (0..n).filter(|&i| node[i] && !rejected.contains(&border[i])).filter_map(|i| {
+                let nearest = (0..n).filter(|&j| apart(i, j)).min_by(|&a, &b| len(sub(at(a), at(i))).total_cmp(&len(sub(at(b), at(i)))))?;
+                if len(sub(at(nearest), at(i))) > 1.8 * width {
+                    return None;
+                }
+                // A neighbour's border already ending over there is the better other end.
+                let j = (0..n).filter(|&j| node[j] && apart(i, j) && len(sub(at(j), at(nearest))) < width)
+                    .min_by(|&a, &b| len(sub(at(a), at(nearest))).total_cmp(&len(sub(at(b), at(nearest))))).unwrap_or(nearest);
+                Some((len(sub(at(j), at(i))), i, j))
+            }).min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((length, i, j)) = best else { continue };
+            let middle = mul(add(at(i), at(j)), 0.5);
+            let normal = faces.iter().map(|&f| triangles[f]).filter(|&t| len(sub(centre(v, t), middle)) < length + size).fold([0.0; 3], |s, t| {
+                let [a, b, c] = t.map(|k| v[k as usize]);
+                add(s, cross(sub(b, a), sub(c, a)))
+            });
+            let across = unit(cross(unit(normal), sub(at(j), at(i))));
+            if len(across) > 0.5 {
+                cuts.push((id, corners, border[i], middle, across, length));
+            } else {
+                rejected.insert(border[i]);
+            }
+        }
+        if cuts.is_empty() {
+            break;
+        }
+        tried += cuts.len();
+        let mut split: HashMap<(u32, u32), u32> = HashMap::default();
+        for &(id, _, _, middle, across, length) in &cuts {
+            for &i in &members[&id] {
+                for k in 0..3 {
+                    let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                    let key = (a.min(b), a.max(b));
+                    let (p, q) = (v[key.0 as usize], v[key.1 as usize]);
+                    let (x, y) = (dot(sub(p, middle), across), dot(sub(q, middle), across));
+                    // Only by the chord: further on, the same plane crosses the strip somewhere else.
+                    if (x > 0.0) != (y > 0.0) && len(sub(mul(add(p, q), 0.5), middle)) < 0.75 * length + size && !split.contains_key(&key) {
+                        let t = (x / (x - y)).clamp(0.05, 0.95);
+                        v.push(on_surface(add(mul(p, 1.0 - t), mul(q, t))));
+                        split.insert(key, v.len() as u32 - 1);
+                    }
+                }
+            }
+        }
+        split_triangles(triangles, labels, patch, &split);
+        let edges = edges_of(triangles);
+        let layout = Layout::new(v, triangles, &edges, size);
+        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+        for &(id, corners, from, middle, across, length) in &cuts {
+            let faces = &members[&id];
+            let side: HashMap<usize, bool> = faces.iter().map(|&i| (i, dot(sub(centre(v, triangles[i]), middle), across) > 0.0)).collect();
+            // The pieces: triangles joined by a side, unless the two are across the cut from each other.
+            let mut seen: HashSet<usize> = HashSet::default();
+            let mut pieces: Vec<Vec<usize>> = Vec::new();
+            for &first in faces {
+                if !seen.insert(first) {
+                    continue;
+                }
+                let mut piece = vec![first];
+                let mut k = 0;
+                while k < piece.len() {
+                    let i = piece[k];
+                    for &j in &layout.beside[i] {
+                        let cut = side.get(&j) != side.get(&i) && len(sub(centre(v, triangles[i]), middle)) < 0.75 * length + size;
+                        if side.contains_key(&j) && !cut && seen.insert(j) {
+                            piece.push(j);
+                        }
+                    }
+                    k += 1;
+                }
+                pieces.push(piece);
+            }
+            let mut trial = patch.clone();
+            for (n, piece) in pieces.iter().enumerate() {
+                piece.iter().for_each(|&i| trial[i] = next + n as u32);
+            }
+            if pieces.len() == 2 && pieces.iter().all(|p| layout.corners(&trial, p).is_some_and(|c| c <= corners.max(6) && (c >= 3 || corners < 3))) {
+                *patch = trial;
+                next += 2;
+                done += 1;
+            } else {
+                rejected.insert(from);
+            }
+        }
+    }
+    note(&format!("  strips: {done} of {tried} cuts across thin patches taken"));
+}
+
 /// Splits every triangle with a side in `split` (the new point on that side).
 fn split_triangles(triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, split: &HashMap<(u32, u32), u32>) {
     let (mut new_triangles, mut new_labels, mut new_patch) = (Vec::new(), Vec::new(), Vec::new());
@@ -924,6 +1057,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         ragged += (touches || !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface)) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
+    strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
+    cancelled()?;
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     let turned = triangles.iter().filter(|t| {
@@ -1191,5 +1326,24 @@ mod split_tests {
             len(cross(sub(b, a), sub(c, a))) / 2.0
         }).sum();
         assert!((area - 9.0).abs() < 1e-9 && labels.len() == triangles.len());
+    }
+
+    #[test]
+    fn a_thin_strip_is_cut_where_a_neighbours_border_arrives() {
+        // 41 by 5 points: the row of cells 0..2 is the strip (patch 0); below it two patches meet at x = 20.
+        let mut v: Vec<V3> = (0..41 * 5).map(|i| [(i % 41) as f64, (i / 41) as f64, 0.0]).collect();
+        let mut triangles: Vec<[u32; 3]> = (0..41 * 4).filter(|a| a % 41 < 40).flat_map(|a| [[a, a + 1, a + 42], [a, a + 42, a + 41]]).collect();
+        let mut patch: Vec<u32> = triangles.iter().map(|t| {
+            let c = t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])).map(|x| x / 3.0);
+            if c[1] > 2.0 { 0 } else if c[0] < 20.0 { 1 } else { 2 }
+        }).collect();
+        let mut labels = vec![(0, 0, 0, 0); triangles.len()];
+        strips(&mut v, &mut triangles, &mut labels, &mut patch, 1.0, &|p| p, &|_| {});
+        let strip: BTreeSet<u32> = triangles.iter().zip(&patch).filter(|(t, _)| t.iter().all(|&a| v[a as usize][1] >= 2.0 - 1e-9)).map(|(_, &p)| p).collect();
+        assert_eq!(strip.len(), 2, "{strip:?}");
+        for (t, p) in triangles.iter().zip(&patch).filter(|(_, p)| strip.contains(p)) {
+            let x = t.iter().fold(0.0, |s, &a| s + v[a as usize][0]) / 3.0;
+            assert_eq!(*p == *strip.iter().next().unwrap(), x < 20.0, "{x}");
+        }
     }
 }
