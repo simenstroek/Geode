@@ -135,6 +135,76 @@ pub(super) fn edges_of(triangles: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<usize>
     edges
 }
 
+/// Where two sheets of the mesher's surface touch, an edge has four triangles and no border can be walked past it. The
+/// sheets are parted: such an edge gets a point of its own for each pair of triangles that bound the same solid, moved a
+/// little their way, and a corner point still shared by two fans is doubled. Returns how many edges were parted.
+fn unpinch(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>) -> usize {
+    let mut ends: BTreeSet<u32> = BTreeSet::new();
+    let mut parted = 0;
+    loop {
+        if stop() {
+            return parted;
+        }
+        // (forward faces run from `a` to `b`)
+        let forward = |t: [u32; 3], a: u32, b: u32| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b);
+        let found = edges_of(triangles).into_iter()
+            .filter(|((a, b), f)| f.len() == 4 && f.iter().filter(|&&i| forward(triangles[i], *a, *b)).count() == 2)
+            .min_by_key(|(e, _)| *e);
+        let Some(((a, b), faces)) = found else { break };
+        let (pa, pb) = (v[a as usize], v[b as usize]);
+        let (along, mid) = (unit(sub(pb, pa)), mul(add(pa, pb), 0.5));
+        let third = |t: [u32; 3]| t.into_iter().find(|&c| c != a && c != b).unwrap();
+        // The direction of a face from the edge.
+        let out = |i: usize| {
+            let w = sub(v[third(triangles[i]) as usize], pa);
+            unit(sub(w, mul(along, dot(w, along))))
+        };
+        let (ahead, back): (Vec<usize>, Vec<usize>) = faces.iter().copied().partition(|&i| forward(triangles[i], a, b));
+        // The partner of the first is the first face met turning from it into the solid.
+        let w = out(ahead[0]);
+        let inward = mul(cross(along, w), -1.0);
+        let turn = |i: usize| dot(out(i), inward).atan2(dot(out(i), w)).rem_euclid(std::f64::consts::TAU);
+        let partner = if turn(back[0]) < turn(back[1]) { 0 } else { 1 };
+        for pair in [[ahead[0], back[partner]], [ahead[1], back[1 - partner]]] {
+            let toward = mul(add(v[third(triangles[pair[0]]) as usize], v[third(triangles[pair[1]]) as usize]), 0.5);
+            v.push(add(mid, mul(sub(toward, mid), 0.1)));
+            let m = v.len() as u32 - 1;
+            for i in pair {
+                let t = triangles[i];
+                let k = (0..3).find(|&k| t[k] != a && t[k] != b).unwrap();
+                let (c, x, y) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                triangles[i] = [c, x, m];
+                triangles.push([c, m, y]);
+            }
+        }
+        ends.extend([a, b]);
+        parted += 1;
+    }
+    for &a in &ends {
+        let around: Vec<usize> = (0..triangles.len()).filter(|&i| triangles[i].contains(&a)).collect();
+        let mut fan: Vec<usize> = (0..around.len()).collect();
+        // Faces that share a side from `a` are one fan.
+        for i in 0..around.len() {
+            for j in 0..i {
+                if triangles[around[i]].iter().any(|&c| c != a && triangles[around[j]].contains(&c)) && fan[i] != fan[j] {
+                    let (from, to) = (fan[i], fan[j]);
+                    fan.iter_mut().filter(|f| **f == from).for_each(|f| *f = to);
+                }
+            }
+        }
+        for other in fan.iter().copied().collect::<BTreeSet<_>>().into_iter().skip(1) {
+            v.push(v[a as usize]);
+            let copy = v.len() as u32 - 1;
+            for (n, &i) in around.iter().enumerate() {
+                if fan[n] == other {
+                    triangles[i].iter_mut().filter(|c| **c == a).for_each(|c| *c = copy);
+                }
+            }
+        }
+    }
+    parted
+}
+
 /// The patch of each triangle: the connected runs of one label.
 fn runs<T: PartialEq>(edges: &HashMap<(u32, u32), Vec<usize>>, labels: &[T]) -> Vec<u32> {
     let mut parent: Vec<u32> = (0..labels.len() as u32).collect();
@@ -626,6 +696,82 @@ fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, no
     marked
 }
 
+/// A patch with two corners or fewer joins the neighbour across a flat border (one not in `sharp`), the longest one. So
+/// does a lens: narrow, one stretch of its border flat and the rest sharp, whatever arrives on the sharp side. Only
+/// where that leaves the neighbour its shape: in one piece, with no hole more or fewer and no new point where it touches
+/// itself. Returns how many joined, and how many such patches are left.
+fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, sharp: &[(u32, u32)]) -> (usize, usize) {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let sharp: HashSet<(u32, u32)> = sharp.iter().copied().collect();
+    let mut joined = 0;
+    loop {
+        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+        let mut flat: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
+        for (&(a, b), faces) in &edges {
+            if let [i, j] = faces[..] {
+                if patch[i] != patch[j] && !sharp.contains(&(a, b)) {
+                    let length = len(sub(v[a as usize], v[b as usize]));
+                    *flat.entry(patch[i]).or_default().entry(patch[j]).or_default() += length;
+                    *flat.entry(patch[j]).or_default().entry(patch[i]).or_default() += length;
+                }
+            }
+        }
+        // A patch takes part in one join a round, as its corners change with it.
+        let mut touched: HashSet<u32> = HashSet::default();
+        let (mut round, mut left) = (0, 0);
+        for (&id, faces) in &members {
+            if stop() {
+                return (joined, 0);
+            }
+            // Counted by its turns, or by junctions at any angle: a border may leave another without turning.
+            let few = |c: Option<Vec<u32>>| c.is_some_and(|c| c.len() <= 2);
+            let lens = || {
+                let loops = layout.loops(patch, faces);
+                let [border] = &loops[..] else { return false };
+                let n = border.len();
+                let hard: Vec<bool> = (0..n).map(|i| sharp.contains(&(border[i].min(border[(i + 1) % n]), border[i].max(border[(i + 1) % n])))).collect();
+                if (0..n).filter(|&i| hard[i] && !hard[(i + 1) % n]).count() != 1 {
+                    return false;
+                }
+                let total: f64 = (0..n).map(|i| len(sub(v[border[(i + 1) % n] as usize], v[border[i] as usize]))).sum();
+                let area: f64 = faces.iter().map(|&i| {
+                    let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+                    len(cross(sub(b, a), sub(c, a))) / 2.0
+                }).sum();
+                2.0 * area < 3.0 * size * total
+            };
+            if !few(layout.corner_points(patch, faces)) && !few(layout.junction_points(patch, faces)) && !lens() {
+                continue;
+            }
+            left += 1;
+            if touched.contains(&id) {
+                continue;
+            }
+            let mut across: Vec<(f64, u32)> = flat.get(&id).into_iter().flatten().filter(|(n, _)| !touched.contains(n)).map(|(&n, &l)| (l, n)).collect();
+            across.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (_, n) in across {
+                let of = HashMap::from_iter([(n, false)]);
+                let before = topology(triangles, patch, &of)[&n];
+                let mut trial = patch.to_vec();
+                faces.iter().for_each(|&i| trial[i] = n);
+                let after = topology(triangles, &trial, &of)[&n];
+                if after.0 == 1 && after.1 == before.1 && after.2 <= before.2 {
+                    patch.copy_from_slice(&trial);
+                    touched.extend([id, n]);
+                    round += 1;
+                    break;
+                }
+            }
+        }
+        joined += round;
+        if round == 0 {
+            return (joined, left);
+        }
+    }
+}
+
 /// A patch narrower than `wide` (a band along a rounded edge, or a speck where two distances tie) joins the wider
 /// neighbour it shares most border with; the borders stay on cuts already made. No `sharp` edge is ever dissolved.
 /// Returns how many were folded and how many narrow ones are left.
@@ -1101,7 +1247,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         v.push([p[0] as f64, p[2] as f64, -p[1] as f64]);
         v.len() as u32 - 1
     })).collect();
-    let triangles: Vec<[u32; 3]> = raw.triangles.iter().map(|t| t.map(|i| weld[i as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
+    let mut triangles: Vec<[u32; 3]> = raw.triangles.iter().map(|t| t.map(|i| weld[i as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
+    let parted = unpinch(&mut v, &mut triangles);
+    if parted > 0 {
+        note(&format!("  {parted} edges where the surface touches itself parted"));
+    }
     let layers: Vec<_> = fields.into_iter().map(|f| {
         let shapes = f.primitives_with_polygons();
         (f, shapes)
@@ -1307,6 +1457,14 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     progress(350);
     let mut patch = runs(&edges, &labels);
+    // Before anything is cut: a patch of two corners on a flat face is only a seam between shapes, and goes.
+    {
+        let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
+        let sharp = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
+        let (joined, left) = dissolve(&v, &triangles, &mut patch, size, &sharp);
+        note(&format!("  {joined} two-cornered or lens patches joined across a flat border, {left} left"));
+    }
+    cancelled()?;
     // All the cutting comes before any folding, the large cuts first: patches cut into squarer pieces, then the poor ones
     // split, then the strips.
     let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
@@ -1817,5 +1975,42 @@ mod split_tests {
                 assert!(inside.iter().all(|p| [3, 0].iter().all(|&c| corners[p].contains(&id(rings, c * across)))), "L: {corners:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_two_cornered_patch_joins_across_its_flat_border() {
+        // Two halves of a 5 by 5 grid, and between them a patch of the two squares above the middle of their border.
+        let v: Vec<V3> = (0..25).map(|i| [(i % 5) as f64, (i / 5) as f64, 0.0]).collect();
+        let triangles: Vec<[u32; 3]> = (0..20).filter(|a| a % 5 < 4).flat_map(|a| [[a, a + 1, a + 6], [a, a + 6, a + 5]]).collect();
+        let start: Vec<u32> = (0..32).map(|i| match i {
+            18..22 => 2,
+            _ => (i >= 16) as u32,
+        }).collect();
+        // Only its border with the lower half is flat: the two become one, and the upper half stays.
+        let sharp: Vec<(u32, u32)> = edges_of(&triangles).into_iter().filter(|(_, f)| f.len() == 2 && (start[f[0]] == 1 || start[f[1]] == 1) && start[f[0]] != start[f[1]]).map(|(e, _)| e).collect();
+        let mut patch = start.clone();
+        assert_eq!(dissolve(&v, &triangles, &mut patch, 1.0, &sharp).0, 1);
+        assert!((0..32).all(|i| (patch[i] == 1) == (start[i] == 1) && (start[i] == 1 || patch[i] == patch[0])), "{patch:?}");
+        // Sharp all round: it stays.
+        let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
+        let mut patch = start.clone();
+        assert_eq!(dissolve(&v, &triangles, &mut patch, 1.0, &all).0, 0);
+    }
+
+    #[test]
+    fn sheets_that_touch_along_an_edge_are_parted() {
+        // Two tetrahedra on one shared edge, 0 to 1, on opposite sides of it.
+        let mut v: Vec<V3> = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]];
+        let solid = |a: u32, b: u32| [[0, b, a], [0, a, 1], [1, b, 0], [a, b, 1]];
+        let mut triangles: Vec<[u32; 3]> = solid(2, 3).into_iter().chain(solid(4, 5)).collect();
+        assert_eq!(unpinch(&mut v, &mut triangles), 1);
+        let edges = edges_of(&triangles);
+        assert!(edges.values().all(|f| f.len() == 2), "{edges:?}");
+        // Apart altogether: no point of one is used by the other.
+        let patch = runs(&edges, &vec![0u8; triangles.len()]);
+        let used = |p: u32| patch.iter().enumerate().filter(|(_, q)| **q == p).flat_map(|(i, _)| triangles[i]).collect::<HashSet<u32>>();
+        let parts: Vec<u32> = patch.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+        assert_eq!(parts.len(), 2);
+        assert!(used(parts[0]).is_disjoint(&used(parts[1])), "{triangles:?}");
     }
 }
