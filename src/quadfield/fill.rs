@@ -1290,7 +1290,11 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     if whole.iter().any(|&w| w) {
         let asked = whole.iter().filter(|&&w| w).count();
         let slowest = out.tiled.iter().map(|r| r.seconds).fold(0.0, f64::max);
-        note(&format!("TILEFILL asked={asked} taken={} refused={} seconds={tile_time:.2} slowest={slowest:.2} fill_seconds={:.2}", ways[4], asked - ways[4], started.elapsed().as_secs_f64()));
+        let grid_won = out.tiled.iter().filter(|r| r.winner.is_none()).count();
+        let score = out.tiled.iter().map(|r| r.score).sum::<f64>() / out.tiled.len().max(1) as f64;
+        let (made, par) = out.tiled.iter().fold((0, 0.0), |s, r| (s.0 + r.quads, s.1 + r.par));
+        let found = out.tiled.iter().map(|r| r.found).sum::<usize>();
+        note(&format!("TILEFILL asked={asked} taken={} refused={} grid_won={grid_won} candidates={found} mean_score={score:.1} quads={made} par={par:.0} seconds={tile_time:.2} slowest={slowest:.2} fill_seconds={:.2}", ways[4], asked - ways[4], started.elapsed().as_secs_f64()));
     }
     out.owner.resize(out.positions.len(), usize::MAX);
     out.arcs = points;

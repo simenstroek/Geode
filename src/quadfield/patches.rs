@@ -2601,7 +2601,7 @@ fn merge_close_junctions(v: &[V3], arcs: &[Vec<u32>], shapes: &[fill::Patch], sh
 /// The lines that show a patch layout: every border between two patches, and every side of the triangles of a patch the
 /// filler cannot do well (not a disk with 3 or 4 corners, or touching itself at a point). Returns them as faces of two
 /// points, with the number of such patches.
-fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curved: &[(u32, u32)], corners: &HashMap<u32, Vec<u32>>) -> (Vec<Vec<u32>>, usize) {
+fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curved: &[(u32, u32)], corners: &HashMap<u32, Vec<u32>>, whole: bool) -> (Vec<Vec<u32>>, usize) {
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, size);
     let all: HashMap<u32, bool> = patch.iter().map(|&p| (p, false)).collect();
@@ -2609,7 +2609,7 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curv
     let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
     let poor: HashSet<u32> = members.iter()
-        .filter(|&(id, faces)| shapes[id].2 > 0 || !matches!(corners.get(id).map(Vec::len).or_else(|| layout.corners(patch, faces)), Some(3 | 4)))
+        .filter(|&(id, faces)| shapes[id].2 > 0 || !corners.get(id).map(Vec::len).or_else(|| layout.corners(patch, faces)).is_some_and(|k| (3..=4).contains(&k) || (whole && k >= 5)))
         .map(|(&id, _)| id)
         .collect();
     let mut lines: Vec<Vec<u32>> = edges.iter()
@@ -2639,7 +2639,7 @@ pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
-    let (lines, poor) = layout_lines(&made.v, &made.triangles, &made.patch, made.size, &made.curved, &made.corners);
+    let (lines, poor) = layout_lines(&made.v, &made.triangles, &made.patch, made.size, &made.curved, &made.corners, tile_fill);
     log(&format!("  {} patches, {poor} of them shaded: not a disk with 3 or 4 corners, or touching itself; {} border edges on sharp bends (blue)", made.patches, made.curved.len()));
     let mut out = RawMesh::default();
     out.positions = made.v.iter().map(|p| p.map(|x| x as f32)).collect();
@@ -2886,7 +2886,7 @@ mod split_tests {
     fn the_layout_lines_are_the_borders_and_the_sides_of_poor_patches() {
         // A square of two triangles, one patch each: each is a disk, but with no corner where three patches meet.
         let v: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
-        let (lines, poor) = layout_lines(&v, &[[0, 1, 2], [0, 2, 3]], &[0, 1], 1.0, &[], &Default::default());
+        let (lines, poor) = layout_lines(&v, &[[0, 1, 2], [0, 2, 3]], &[0, 1], 1.0, &[], &Default::default(), false);
         assert_eq!((poor, lines.len()), (2, 5));
     }
 

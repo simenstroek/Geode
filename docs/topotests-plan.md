@@ -64,3 +64,21 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - Step 2 (ablation) is running in exp-ablate.
 - FILL_PLAN steps 1-4 started in TileGarden (agent); its Geode side is exp-compare.
   Plan changed to match: step 3 is limited to `solve`, the filler is step 5, and TopoChallenge moved to step 6.
+- Step 5 (exp-tilefill), status (WIP, usage limit): the searched filler is in Geode as `src/quadfield/fill/tile.rs`
+  (search, `polar`, entry) and `fill/tile/judge.rs` (Tile Garden's squareness, fold test, settle); it reuses `Quads`'
+  grid/four/row/line/moved_corners and the spoke split (moved into `Quads::from_middle`). Switch: `Options.tile_fill`,
+  env `GEODE_TILE_FILL=1` in `patch_layout_of_a_file`, and the Quad Mesh node's `tile_fill` ("fill 5+ sided patches
+  whole", default off, serde default). With it: `four_corners` leaves 5/6-cornered patches whole when they are flat
+  (`patch_bend`: the angle all but 2% of the patch's area keeps from its mean plane, at most 35 degrees), curved ones are
+  still cut; `Quads::patch` fills flagged 5+ patches with the search first (way 4), refusing borders that cross
+  themselves in the plane or turn against the surface, and falls back to the old fill when every candidate folds;
+  `solve` drops the middle-split penalty for flagged 5/6 patches (odd sides still cost). Border points never move
+  (the settle pins them). Quad-size tie-breaker: scores within 1 point of the best go to the count nearest par.
+  The search ranks unprojected (plane normal) and projects only the settled few: TopoTest02 at 0.05 went from 55 s to
+  8 s of filling (12 patches, slowest 1.7 s). Unit tests: L, hook, slanted L and house give exactly the crate's layout;
+  a reversed or self-crossing border is refused; a half cylinder is not flat.
+  First measurement, TopoTest02 at 0.05 on: 51 patches (63 off), 12 taken whole, 3 curved cut, bad 0.00 (0.63 off),
+  flipped/crossing/folded 0, irregular 64.
+  Harness runs: `C:\Dev\shot\plan\tile_off\` (TopoTest01-03 done when this was written: bad 0.06-0.63, no flips) and
+  `tile_on\` (started after off). Per-model counts in each run's `.txt`: `TILEFILL_BEND`, `TILEFILL_CUT`, `TILEFILL`.
+  Left: finish both runs, compare tables and sheets (02, 09, 04, 06), decide the default per model, timing.
