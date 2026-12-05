@@ -933,9 +933,8 @@ const GAIN: f64 = 0.03;
 
 /// Cuts five and six cornered patches into four cornered ones, each once; with `junctions`, T-junctions are corners too;
 /// three corners are left to the quad builder.
-/// Five: from one corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from
-/// an inward corner where there is one, else five from a T (a nearly straight corner) or from between its two shortest
-/// sides, and six along the shortest way.
+/// Five: from a corner to the middle of the side across from it, whichever such cut is shortest. Six: from one corner to
+/// the opposite one, from an inward corner where there is one, else along the shortest way.
 /// Returns the corners of every patch with 3 to 6 of them as they now are, in order round it, and how many patches were
 /// cut and how many could not be. `sharp` edges that are split stay marked.
 #[allow(clippy::too_many_arguments)]
@@ -990,17 +989,17 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             };
             let reflex = (0..k).find(|&i| inward(i));
             if k == 5 {
-                // A corner the outline runs nearly straight through is a T on one side of a rectangle: cut from there.
-                let turn = |i: usize| {
-                    let c = v[corners[i] as usize];
-                    let reach = |side: &mut dyn Iterator<Item = &u32>| side.map(|&a| v[a as usize]).find(|&p| len(sub(p, c)) > 3.0 * size);
-                    match (reach(&mut sides[(i + k - 1) % k].iter().rev()), reach(&mut sides[i].iter())) {
-                        (Some(before), Some(after)) => dot(unit(sub(c, before)), unit(sub(after, c))).clamp(-1.0, 1.0).acos(),
-                        _ => std::f64::consts::PI,
-                    }
-                };
-                let straight = (0..5).map(|i| (turn(i), i)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|t| junctions && t.0 < std::f64::consts::FRAC_PI_6).map(|t| t.1);
-                let i = reflex.or(straight).unwrap_or_else(|| (0..5).min_by(|&a, &b| (length[(a + 4) % 5] + length[a]).total_cmp(&(length[(b + 4) % 5] + length[b]))).unwrap());
+                // Each corner could be cut to the middle of the side across from it; the shortest of those cuts is taken.
+                let cuts: Vec<(f64, usize, u32)> = (0..5).filter_map(|i| middle((i + 2) % 5).map(|m| (step(corners[i], m), i, m))).collect();
+                if std::env::var("GEODE_CUT_DEBUG").is_ok() {
+                    let at = |a: u32| v[a as usize];
+                    eprintln!("CUT5 patch {id}: corners {:?}", corners.iter().map(|&c| at(c)).collect::<Vec<_>>());
+                    cuts.iter().for_each(|c| eprintln!("  from corner {} {:?} to {:?}: {:.4}", c.1, at(corners[c.1]), at(c.2), c.0));
+                }
+                let i = (0..5).min_by(|&a, &b| {
+                    let cost = |i: usize| cuts.iter().find(|c| c.1 == i).map_or(f64::MAX, |c| c.0);
+                    cost(a).total_cmp(&cost(b)).then(a.cmp(&b))
+                }).unwrap();
                 match middle((i + 2) % 5) {
                     Some(m) => plans.push((id, Some(m), (corners[i], m))),
                     None => failed += 1,
