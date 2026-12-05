@@ -474,6 +474,7 @@ fn patch_layout_of_a_file() {
         no_split: std::env::var_os("GEODE_LAYOUT_NO_SPLIT").is_some(),
         patches_only: false,
         strips: var::<u8>("GEODE_LAYOUT_STRIPS").map_or(d.strips, |v| v != 0),
+        junctions: var::<u8>("GEODE_LAYOUT_JUNCTIONS").map_or(d.junctions, |v| v != 0),
         show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
         simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
     };

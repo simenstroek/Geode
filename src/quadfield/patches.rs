@@ -34,6 +34,8 @@ pub(super) struct Options {
     pub patches_only: bool,
     /// Cut long thin patches across from junction to junction, before narrow patches are folded.
     pub strips: bool,
+    /// The five and six cut counts every junction as a corner, T-junctions too, not only those on a turn.
+    pub junctions: bool,
     pub show_bad: bool,
     /// Prototype fillers (simple.rs): 1 a grid with a stitched band, 2 rows from side to side, 3 searched cuts, 4 the drawn cut rules (cuts.rs); 0 the node's.
     pub simple: u8,
@@ -41,7 +43,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
     }
 }
 
@@ -675,7 +677,7 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
     }
 }
 
-/// Cuts five and six cornered patches (corners being junctions at any angle) into four cornered ones, each once;
+/// Cuts five and six cornered patches into four cornered ones, each once; with `junctions`, T-junctions are corners too;
 /// three corners are left to the quad builder.
 /// Five: from one corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from
 /// an inward corner where there is one, else five from a T (a nearly straight corner) or from between its two shortest
@@ -683,7 +685,7 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
 /// Returns the corners of every patch with 3 to 6 of them as they now are, in order round it, and how many patches were
 /// cut and how many could not be. `sharp` edges that are split stay marked.
 #[allow(clippy::too_many_arguments)]
-fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
+fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, junctions: bool, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
     let members = |patch: &[u32]| {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
@@ -700,7 +702,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
         for (&id, faces) in &members(patch) {
             // A patch with more than six junctions goes by its sharp corners alone.
             let usable = |c: &Vec<u32>| (3..=6).contains(&c.len());
-            let Some(found) = layout.junction_points(patch, faces).filter(usable).or_else(|| layout.corner_points(patch, faces).filter(usable)) else { continue };
+            let Some(found) = junctions.then(|| layout.junction_points(patch, faces)).flatten().filter(usable).or_else(|| layout.corner_points(patch, faces).filter(usable)) else { continue };
             let border = layout.loops(patch, faces).remove(0);
             let (n, k) = (border.len(), found.len());
             let at: Vec<usize> = (0..n).filter(|&i| found.contains(&border[i])).collect();
@@ -743,7 +745,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                         _ => std::f64::consts::PI,
                     }
                 };
-                let straight = (0..5).map(|i| (turn(i), i)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|t| t.0 < std::f64::consts::FRAC_PI_6).map(|t| t.1);
+                let straight = (0..5).map(|i| (turn(i), i)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|t| junctions && t.0 < std::f64::consts::FRAC_PI_6).map(|t| t.1);
                 let i = reflex.or(straight).unwrap_or_else(|| (0..5).min_by(|&a, &b| (length[(a + 4) % 5] + length[a]).total_cmp(&(length[(b + 4) % 5] + length[b]))).unwrap());
                 match middle((i + 2) % 5) {
                     Some(m) => plans.push((id, Some(m), (corners[i], m))),
@@ -1437,7 +1439,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (folded, left) = fold(&v, &triangles, &mut patch, wide, &curved);
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     cancelled()?;
-    let (corners_of, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, &normal, &on_surface);
+    let (corners_of, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, &normal, &on_surface);
     note(&format!("  {cut} patches with 5 or 6 corners cut in two, {uncut} could not be"));
     curved.sort_unstable();
     cancelled()?;
@@ -1621,10 +1623,10 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curv
 }
 
 /// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
-pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     log(&format!("shape patch layout, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), patches_only: true, strips, thin, ..Default::default() };
+    let options = Options { edge: Some(edge), patches_only: true, strips, thin, junctions, ..Default::default() };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
@@ -1638,7 +1640,7 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, t
 
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
-pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -1647,7 +1649,7 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, 
     // "meshing" is what makes the progress bar follow `progress`.
     // No count: area over edge squared is off by 2 times at 20k quads and by 14 at a coarse edge.
     log(&format!("meshing shape patch quads, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), strips, thin, ..Default::default() };
+    let options = Options { edge: Some(edge), strips, thin, junctions, ..Default::default() };
     // shortcut: the pipeline is a spike that indexes and unwraps freely; a shape it cannot take is reported, not fixed.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape (an internal error): use Field-aligned".to_string())??
@@ -1797,7 +1799,7 @@ mod split_tests {
             }
             let mut labels = vec![(0, 0, 0, 0); triangles.len()];
             let flat = |p: V3| [p[0], p[1], 0.0];
-            let (corners, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut Vec::new(), 1.0 / rings as f64, &|_| [0.0, 0.0, 1.0], &flat);
+            let (corners, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut Vec::new(), 1.0 / rings as f64, points == tee, &|_| [0.0, 0.0, 1.0], &flat);
             // The surrounding patches have corners of their own and may be left as they are; the k-gon is what is tried.
             let inside: BTreeSet<u32> = patch.iter().copied().filter(|&p| p == 0 || p > k as u32).collect();
             if k == 3 {
