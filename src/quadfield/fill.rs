@@ -189,9 +189,9 @@ const STILL: f64 = 0.005;
 /// The distance from the surface, in quads, a move may always take a quad to.
 const OFF: f64 = 0.1;
 /// What a face passing through another costs, as `cost` counts.
-const CROSSING: f64 = 1.0;
+const CROSSING: f64 = 100.0;
 /// What a fold between neighbouring faces costs, as `cost` counts, and the cosine of the angle between normals it starts at.
-const FOLDING: f64 = 0.5;
+const FOLDING: f64 = 50.0;
 const FOLD_COS: f64 = -0.866;
 /// A point whose quads cost more than this each searches for something better.
 const POOR: f64 = 0.05;
@@ -461,7 +461,8 @@ impl Quads<'_> {
                     let (low, was, high) = (at(k - 1), share[i], at(k + 1));
                     let gap = high - low;
                     let mut to_share = was;
-                    for (step, t) in [was + 0.5 * ((low + high) / 2.0 - was), was - 0.1 * gap, was + 0.1 * gap].into_iter().enumerate() {
+                    let shares = [was + 0.5 * ((low + high) / 2.0 - was), was - 0.1 * gap, was + 0.1 * gap, was - 0.25 * gap, was + 0.25 * gap, was - 0.4 * gap, was + 0.4 * gap];
+                    for (step, t) in shares.into_iter().enumerate() {
                         if step > 0 && !poor {
                             break;
                         }
@@ -495,8 +496,21 @@ impl Quads<'_> {
                 attempt(add(p, mul(sub(mean, p), 0.5)), &mut best);
                 if poor {
                     for &j in near {
-                        for step in [0.2, -0.2] {
+                        for step in [0.2, -0.2, 0.5, -0.5, 0.8] {
                             attempt(add(p, mul(sub(positions[j], p), step)), &mut best);
+                        }
+                    }
+                    // Sideways steps in the surface, for a point stuck between faces it passes through.
+                    if let Some(&f) = around[i].first() {
+                        let n = facing[f];
+                        let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                        let u = unit(cross(n, helper));
+                        let w = cross(n, u);
+                        for angle in 0..8 {
+                            let a = angle as f64 * std::f64::consts::FRAC_PI_4;
+                            for size in [0.15, 0.4] {
+                                attempt(add(p, mul(add(mul(u, a.cos()), mul(w, a.sin())), size * reach)), &mut best);
+                            }
                         }
                     }
                     // Where the point would be for a square on its neighbours, on either side of it.

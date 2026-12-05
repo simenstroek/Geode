@@ -562,6 +562,9 @@ fn patch_layout_of_a_file() {
     }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
+    if std::env::var_os("GEODE_ATTR").is_some() {
+        attribute(&positions_of_quads, &faces, &spans, &distance, target);
+    }
     {
         // Which kind of patch the bad, flipped and crossing quads come from: (sides, way) -> (patches, quads, bad, flipped).
         let corner_bad = |f: &Vec<u32>| (0..f.len()).any(|k| {
@@ -623,6 +626,9 @@ fn patch_layout_of_a_file() {
                 let [p, n, b] = [k, k + 1, k + f.len() - 1].map(|j| at(j));
                 !(30.0..=150.0).contains(&dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees())
             });
+            let focus: Option<u32> = std::env::var("GEODE_ATTR_PATCH").ok().and_then(|v| v.parse().ok());
+            if focus.is_some_and(|id| spans.iter().any(|s| s.0 == id && (s.2..s.3).contains(&i))) { return Some(if crossing_faces.contains(&i) { [0.9, 0.1, 0.9] } else { [0.1, 0.8, 0.2] }); }
+            if focus.is_some() { return None; }
             if crossing_faces.contains(&i) { Some([0.9, 0.1, 0.9]) } else if turned_over { Some([0.1, 0.3, 0.95]) } else if squint { Some([0.9, 0.15, 0.1]) } else { None }
         };
         let shade_defects = std::env::var_os("GEODE_QUAD_DEFECTS").is_some();
@@ -656,6 +662,12 @@ fn patch_layout_of_a_file() {
 /// Pairs of quads that cross each other (their triangles meet while sharing no point), edges where two quads fold back
 /// over each other (normals more than 150 degrees apart), and the number of quads in a crossing.
 fn overlaps(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (usize, usize, HashSet<usize>) {
+    let (pairs, folds, crossed) = overlap_lists(positions, faces, size);
+    (pairs.len(), folds.len(), crossed)
+}
+
+/// The pairs of crossing faces and of folded neighbours themselves.
+fn overlap_lists(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (Vec<(usize, usize)>, Vec<(usize, usize)>, HashSet<usize>) {
     let triangles: Vec<([u32; 3], usize)> = faces.iter().enumerate().flat_map(|(i, f)| (1..f.len() - 1).map(move |k| ([f[0], f[k], f[k + 1]], i))).collect();
     let corners = |t: &[u32; 3]| t.map(|i| positions[i as usize]);
     let cell = 2.0 * size;
@@ -716,8 +728,10 @@ fn overlaps(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (usize, usize, H
             on_edge.entry((a.min(b), a.max(b))).or_default().push(i);
         }
     }
-    let folded = on_edge.values().filter(|f| f.len() == 2 && dot(normal_of(&faces[f[0]]), normal_of(&faces[f[1]])) < -0.866).count();
-    (pairs.len(), folded, crossed)
+    let folded: Vec<(usize, usize)> = on_edge.values().filter(|f| f.len() == 2 && dot(normal_of(&faces[f[0]]), normal_of(&faces[f[1]])) < -0.866).map(|f| (f[0], f[1])).collect();
+    let mut pairs: Vec<(usize, usize)> = pairs.into_iter().map(|(i, j)| (triangles[i].1, triangles[j].1)).collect();
+    pairs.sort();
+    (pairs, folded, crossed)
 }
 
 #[test]
@@ -900,4 +914,80 @@ fn collapse_short(v: &[V3], triangles: &[[u32; 3]], mut sharp: HashSet<(u32, u32
     })).collect();
     let sharp = sharp.into_iter().map(|(a, b)| key(new[a as usize], new[b as usize])).collect();
     (points, t, sharp)
+}
+
+/// Where the flipped quads, crossing pairs and folded edges come from (GEODE_ATTR=1).
+fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, usize, Option<usize>)], distance: &(dyn Fn(V3) -> Option<f64> + Sync), target: f64) {
+    let mut owner = vec![u32::MAX; faces.len()];
+    let mut size: HashMap<u32, usize> = HashMap::default();
+    let mut sides: HashMap<u32, usize> = HashMap::default();
+    for &(id, s, a, b, _) in spans {
+        (a..b).for_each(|i| owner[i] = id);
+        size.insert(id, b - a);
+        sides.insert(id, s);
+    }
+    let mut patches_at: HashMap<u32, BTreeSet<u32>> = HashMap::default();
+    for (i, f) in faces.iter().enumerate() {
+        f.iter().for_each(|&p| { patches_at.entry(p).or_default().insert(owner[i]); });
+    }
+    let border = |p: u32| patches_at[&p].len() > 1;
+    // Physical width of a patch in quads: twice its area over its border length, over the quad size.
+    let mut edge_share: HashMap<u32, f64> = HashMap::default();
+    for &(id, _, a, b, _) in spans {
+        let mut area = 0.0;
+        let mut count: HashMap<(u32, u32), usize> = HashMap::default();
+        let mut border_length = 0.0;
+        for f in &faces[a..b] {
+            let at = |k: usize| positions[f[k % f.len()] as usize];
+            area += len((0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))))) / 2.0;
+            for k in 0..f.len() {
+                let (p, q) = (f[k], f[(k + 1) % f.len()]);
+                *count.entry((p.min(q), p.max(q))).or_default() += 1;
+            }
+        }
+        for (&(p, q), &n) in &count {
+            if n == 1 {
+                border_length += len(sub(positions[p as usize], positions[q as usize]));
+            }
+        }
+        edge_share.insert(id, 2.0 * area / border_length.max(1e-9) / target);
+    }
+    let strip = |id: u32| edge_share.get(&id).is_some_and(|&s| s < 1.0);
+    let centre = |f: &Vec<u32>| mul(f.iter().fold([0.0; 3], |s, &p| add(s, positions[p as usize])), 1.0 / f.len() as f64);
+    let turned = |f: &Vec<u32>| {
+        let at = |k: usize| positions[f[k % f.len()] as usize];
+        let normal = (0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+        dot(normal, gradient(&distance, centre(f), target * 1e-3)) < 0.0
+    };
+    let describe = |i: usize| {
+        let id = owner[i];
+        let b = faces[i].iter().filter(|&&p| border(p)).count();
+        format!("p{id}(s{} q{} w{:.2}{})", sides.get(&id).copied().unwrap_or(0), size.get(&id).copied().unwrap_or(0), edge_share.get(&id).copied().unwrap_or(0.0), if b > 0 { format!(" b{b}") } else { String::new() })
+    };
+    let mut table: BTreeMap<String, usize> = BTreeMap::new();
+    let mut bump = |k: String| *table.entry(k).or_default() += 1;
+    for (i, f) in faces.iter().enumerate() {
+        if f.len() == 4 && turned(f) {
+            let b = f.iter().filter(|&&p| border(p)).count();
+            bump(format!("flipped: {} border pts {}, {}", if b > 0 { "touches" } else { "interior" }, b.min(2), if strip(owner[i]) { "strip" } else { "wide" }));
+            eprintln!("ATTR flipped {}", describe(i));
+        }
+    }
+    let (pairs, folds, _) = overlap_lists(positions, faces, target);
+    for &(a, b) in &pairs {
+        let same = owner[a] == owner[b];
+        let touch = faces[a].iter().chain(&faces[b]).any(|&p| border(p));
+        let gap = len(sub(centre(&faces[a]), centre(&faces[b]))) / target;
+        bump(format!("cross: {} {} {} {}", if same { "same patch" } else { "two patches" }, if touch { "border pts" } else { "interior" }, if strip(owner[a]) || strip(owner[b]) { "strip" } else { "wide" }, if gap < 1.0 { "centres<1q" } else { "centres>=1q" }));
+        eprintln!("ATTR cross {} x {} gap {gap:.2}", describe(a), describe(b));
+    }
+    for &(a, b) in &folds {
+        let same = owner[a] == owner[b];
+        let touch = faces[a].iter().chain(&faces[b]).any(|&p| border(p));
+        bump(format!("fold: {} {} {}", if same { "same patch" } else { "two patches" }, if touch { "border pts" } else { "interior" }, if strip(owner[a]) || strip(owner[b]) { "strip" } else { "wide" }));
+        eprintln!("ATTR fold {} | {}", describe(a), describe(b));
+    }
+    for (k, n) in table {
+        eprintln!("ATTRTABLE {k}: {n}");
+    }
 }
