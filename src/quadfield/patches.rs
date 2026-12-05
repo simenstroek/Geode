@@ -1862,7 +1862,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let mut pinned = vec![false; quads.positions.len()];
         let mut loose = vec![false; quads.positions.len()];
         for (points, &real) in quads.arcs.iter().zip(&real) {
-            points.iter().for_each(|&p| if real { pinned[p as usize] = true } else { loose[p as usize] = true });
+            points.iter().for_each(|&p| if real || std::env::var_os("GEODE_PIN_ALL").is_some() { pinned[p as usize] = true } else { loose[p as usize] = true });
         }
         (pinned, loose)
     };
