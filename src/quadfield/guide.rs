@@ -87,7 +87,7 @@ impl Guides {
                 let better = if dot(u, normal).abs() < dot(v, normal).abs() { u } else { v };
                 in_file(better, fade, false)
             }
-            PrimitiveKind::Polygon => None, // `primitives` lists none
+            PrimitiveKind::Polygon | PrimitiveKind::Prism => None, // `primitives` lists none
             // Around the Y axis (a 4-way field also follows it along the axis); not near the poles.
             PrimitiveKind::Cylinder | PrimitiveKind::Sphere => {
                 let out = q[0].hypot(q[2]);
@@ -127,6 +127,10 @@ pub(super) fn rough_distance(shape: &Primitive, p: V3) -> f64 {
         PrimitiveKind::Polygon => {
             let (side, end) = shape.polygon_distances(q);
             side.max(end).abs()
+        }
+        PrimitiveKind::Prism => {
+            let walls = shape.prism_planes(q);
+            walls[0].max(walls[1]).max(walls[2]).max(q[2].abs() - h[2]).abs()
         }
     }
 }

@@ -166,7 +166,27 @@ fn owner_shape(p: vec3f) -> u32 {
     return owners[0];
 }
 
-// One colour per patch: the owning shape, its copy, the face of a box or cylinder, and the side of each of its axis planes.
+// The longest of the half extents `e` (its axis) and how many times longer it is than the second longest, rounded to the
+// nearest whole number and at least 1 (its y). `stretch_of` in sdf_model.rs is the same function.
+fn stretch_of(e: vec3f) -> vec2u {
+    var axis = 0u;
+    if (e.y > e.x) { axis = 1u; }
+    if (e.z > max(e.x, e.y)) { axis = 2u; }
+    var second = 0.0;
+    for (var k = 0u; k < 3u; k++) {
+        if (k != axis) { second = max(second, e[k]); }
+    }
+    if (second < 1e-6) { return vec2u(axis, 1u); }
+    let ratio = floor(e[axis] / second + 0.5 + 1e-3);
+    return vec2u(axis, u32(clamp(ratio, 1.0, 32.0)));
+}
+
+// One colour per patch: the owning shape, its copy, the face of a box, cylinder, polygon or prism, and the side of each of
+// its axis planes. The rules are those of `face_and_axis_sides` in quadfield/patches.rs (the quad mesher's patch builder);
+// change them in both.
+//  - A cap (the flat end of a cylinder, polygon, prism, or a stretched box's long ends) is everything beyond the cap plane,
+//    half the round width (at least 0.01) inside the cap face. The sides end at that plane.
+//  - A stretched shape (long extent / second longest rounds to n >= 2) has its long axis cut into n equal tiles (n + 1 when n is odd, so the middle plane stays a cut).
 fn patch_color(p: vec3f) -> vec3f {
     var index = owner_shape(p);
     let kind = u32(shapes[index * STRIDE + 6u].x);
@@ -178,23 +198,74 @@ fn patch_color(p: vec3f) -> vec3f {
         let local = shape_local(index, p);
         let q = local.xyz;
         let h = shapes[index * STRIDE + 7u].xyz;
+        let b = shapes[index * STRIDE + 8u];
+        var e = h;
+        if (kind == 4u) { e = vec3f(h.x, h.y, h.x); }
+        let stretch = stretch_of(e);
+        // The cap axis (3: none) and the width of the round edges around the cap.
+        var cap = 3u;
+        var round_width = 0.0;
+        if (kind == 1u) {
+            round_width = max(b.y, b.z);
+            if (stretch.y >= 2u) { cap = stretch.x; }
+        } else if (kind == 2u) {
+            round_width = min(b.x, 0.999 * min(h.x, h.z));
+            cap = 1u;
+        } else if (kind == 3u) {
+            round_width = b.x;
+            cap = 2u;
+        } else if (kind == 4u) {
+            round_width = b.x;
+            cap = 1u;
+        }
+        var on_cap = false;
+        if (cap < 3u) {
+            let offset = min(max(0.5 * round_width, 0.01), 0.5 * e[cap]);
+            on_cap = abs(q[cap]) > e[cap] - offset;
+        }
         var face = 0u;
         var across = 3u;
-        if (kind == 1u) {
+        if (on_cap) {
+            across = cap;
+            face = 1u + select(0u, 1u, q[cap] > 0.0);
+            if (kind == 1u) { face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0); }
+        } else if (kind == 1u) {
             let d = abs(q) - h;
-            across = 0u;
-            if (d.y > d.x) { across = 1u; }
-            if (d.z > max(d.x, d.y)) { across = 2u; }
+            var best = -1e30;
+            for (var k = 0u; k < 3u; k++) {
+                if (k != cap && d[k] > best) {
+                    best = d[k];
+                    across = k;
+                }
+            }
             face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0);
-        } else if (kind == 2u && length(q.xz) - h.x < abs(q.y) - h.y) {
-            across = 1u;
-            face = 1u + select(0u, 1u, q.y > 0.0);
+        } else if (kind == 3u) {
+            // The sides of the triangle: the bottom, then the slanted ones (+x, -x), whichever is furthest out.
+            let norm = max(sqrt(4.0 * h.y * h.y + h.x * h.x), 1e-12);
+            let n = vec2f(2.0 * h.y, h.x) / norm;
+            let up = q.y + h.y;
+            let right = n.x * (q.x - h.x) + n.y * up;
+            let left = n.x * (-q.x - h.x) + n.y * up;
+            face = 3u;
+            if (right > -up && right >= left) { face = 4u; }
+            if (left > -up && left > right) { face = 5u; }
+        } else if (kind == 4u) {
+            // The side between two neighbouring corners, counted round from +z.
+            let sides_count = floor(b.z + 0.5) * select(1.0, 2.0, b.w < 0.999);
+            let turns = atan2(q.x, q.z) / TAU;
+            let k = min(floor((turns - floor(turns)) * sides_count), sides_count - 1.0);
+            face = 3u + u32(min(k, 250.0));
         }
         var sides = 0u;
         for (var k = 0u; k < 3u; k++) {
             if (k != across && q[k] > 0.0) { sides |= 1u << k; }
         }
-        key = u32(local.w) * 64u + face * 8u + sides;
+        if (stretch.y >= 2u && stretch.x != across) {
+            let tiles = max(2u, stretch.y + (stretch.y & 1u));
+            let at = floor((q[stretch.x] + e[stretch.x]) / (2.0 * e[stretch.x]) * f32(tiles));
+            sides |= min(u32(max(at, 0.0)), tiles - 1u) << 3u;
+        }
+        key = u32(local.w) * 64u + face * 8u + (sides & 7u) + (sides >> 3u) * 65536u;
     }
     var h = (index * 7919u + key + 1u) * 2654435761u;
     h = (h ^ (h >> 15u)) * 2246822519u;

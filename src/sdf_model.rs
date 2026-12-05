@@ -1040,6 +1040,8 @@ pub enum PrimitiveKind {
     Sphere,
     /// A polygon or star prism along its Y axis (`Primitive::polygon`); only `primitives_with_polygons` lists it.
     Polygon,
+    /// A triangular prism: the triangle in X and Y (apex up), extruded along Z; only `primitives_with_polygons` lists it.
+    Prism,
     /// A spline: a sphere swept along Bezier segments (`Primitive::segments`).
     Tube,
 }
@@ -1066,6 +1068,40 @@ pub struct Primitive {
     pub complicated: bool,
     /// A polygon's `[points, star, rounding, inset]` as `Brush::Polygon` has them; zero for the other kinds.
     pub polygon: [f64; 4],
+    /// The width of the rounded or chamfered edges around the flat faces, in the assembly's units (zero for a sphere).
+    pub round: f64,
+    /// The group scale the shape sits under: one unit of the shape's own brush is this many assembly units.
+    pub scale: f64,
+}
+
+/// The least distance between a cap face and the plane that cuts it off, in the shape's own brush units.
+pub const CAP_MARGIN: f64 = 0.01;
+
+/// The most times longer than wide that a stretched shape is taken to be.
+const MOST_STRETCH: u32 = 32;
+
+/// How many equal tiles the long axis of a shape `n` times as long as it is wide is cut into: `n`, and one more when `n` is
+/// odd so that the middle plane (the cut every shape has) stays one of the cuts. 2 where `n` is 1 or 2: just the middle.
+pub fn stretch_tiles(n: u32) -> u32 {
+    (n + (n & 1)).max(2)
+}
+
+/// The axis of the longest extent and how many times it is longer than the second longest, rounded to the nearest whole
+/// number (at least 1). Written so the Composer's shader (`stretch_of` in `composer_view.wgsl`) gives the same answer.
+pub fn stretch_of(extents: V3) -> (usize, u32) {
+    let mut axis = 0;
+    if extents[1] > extents[0] {
+        axis = 1;
+    }
+    if extents[2] > extents[0].max(extents[1]) {
+        axis = 2;
+    }
+    let second = (0..3).filter(|&k| k != axis).map(|k| extents[k]).fold(0.0, f64::max);
+    if second < 1e-6 {
+        return (axis, 1);
+    }
+    let ratio = (extents[axis] / second + 0.5 + 1e-3).floor();
+    (axis, (ratio as u32).clamp(1, MOST_STRETCH))
 }
 
 impl Primitive {
@@ -1077,11 +1113,80 @@ impl Primitive {
         (side, q[1].abs() - self.half[1])
     }
 
-    /// The face of a polygon nearest `q` (its own frame): 1 and 2 are the ends (-Y, +Y), 3 onwards the sides between
-    /// neighbouring corners.
+    /// The half extents the stretch rule compares: a polygon is the same size across X and Z, a spline has none.
+    pub fn extents(&self) -> V3 {
+        match self.kind {
+            PrimitiveKind::Polygon => [self.half[0], self.half[1], self.half[0]],
+            PrimitiveKind::Tube => [0.0; 3],
+            _ => self.half,
+        }
+    }
+
+    /// The long axis and `n`: the shape is about `n` times as long as it is wide. Its long axis is cut into
+    /// `stretch_tiles(n)` equal tiles, each about as long as the shape is wide.
+    pub fn stretch(&self) -> (usize, u32) {
+        stretch_of(self.extents())
+    }
+
+    /// The axis the flat end faces are perpendicular to: Y for a cylinder or polygon, Z for a prism, and for a box its
+    /// long axis when it is stretched (`n` of 2 or more).
+    pub fn cap_axis(&self) -> Option<usize> {
+        match self.kind {
+            PrimitiveKind::Cylinder | PrimitiveKind::Polygon => Some(1),
+            PrimitiveKind::Prism => Some(2),
+            PrimitiveKind::Box => Some(self.stretch()).filter(|&(_, n)| n >= 2).map(|(axis, _)| axis),
+            PrimitiveKind::Sphere | PrimitiveKind::Tube => None,
+        }
+    }
+
+    /// How far inside the cap face (along `axis`) the plane runs that cuts the cap off: half the round width, but at
+    /// least `CAP_MARGIN` (in brush units), and never more than half the extent.
+    pub fn cap_offset(&self, axis: usize) -> f64 {
+        (0.5 * self.round).max(CAP_MARGIN * self.scale).min(0.5 * self.half[axis])
+    }
+
+    /// The cap axis if `q` (the shape's own frame) is on a cap: beyond the cap plane along it.
+    pub fn is_on_cap(&self, q: V3) -> Option<usize> {
+        let axis = self.cap_axis()?;
+        (q[axis].abs() > self.half[axis] - self.cap_offset(axis)).then_some(axis)
+    }
+
+    /// The long axis and the tile of it at `q`, when the shape is stretched (`n` of 2 or more): 0 to `stretch_tiles(n) - 1`.
+    pub fn stretch_tile(&self, q: V3) -> Option<(usize, u32)> {
+        let (axis, n) = self.stretch();
+        if n < 2 {
+            return None;
+        }
+        let tiles = stretch_tiles(n);
+        let at = ((q[axis] + self.half[axis]) / (2.0 * self.half[axis]) * tiles as f64).floor();
+        Some((axis, (at.max(0.0) as u32).min(tiles - 1)))
+    }
+
+    /// How far out of its triangle's three sides a prism's point `q` is: the bottom, then the slanted sides (+X, -X).
+    pub fn prism_planes(&self, q: V3) -> [f64; 3] {
+        let h = self.half;
+        let norm = (4.0 * h[1] * h[1] + h[0] * h[0]).sqrt().max(1e-12);
+        let (nx, ny) = (2.0 * h[1] / norm, h[0] / norm);
+        let up = q[1] + h[1];
+        [-up, nx * (q[0] - h[0]) + ny * up, nx * (-q[0] - h[0]) + ny * up]
+    }
+
+    /// The side of a prism at `q`: 3 the bottom, 4 and 5 the slanted sides (+X, -X), whichever is furthest out.
+    pub fn prism_wall(&self, q: V3) -> u8 {
+        let [bottom, right, left] = self.prism_planes(q);
+        if bottom >= right && bottom >= left {
+            3
+        } else if right >= left {
+            4
+        } else {
+            5
+        }
+    }
+
+    /// The face of a polygon at `q` (its own frame): 1 and 2 are the ends (-Y, +Y: beyond the cap plane), 3 onwards the
+    /// sides between neighbouring corners.
     pub fn polygon_face(&self, q: V3) -> u8 {
-        let (side, end) = self.polygon_distances(q);
-        if end > side {
+        if self.is_on_cap(q).is_some() {
             return 1 + (q[1] > 0.0) as u8;
         }
         let [points, star, ..] = self.polygon;
@@ -1096,7 +1201,7 @@ impl LayerField {
     /// The boxes, cylinders and ellipsoids of the assembly, in the assembly's frame. Splines and the other brushes
     /// (prism, polygon) are left out.
     pub fn primitives(&self) -> Vec<Primitive> {
-        self.primitives_with_polygons().into_iter().filter(|p| p.kind != PrimitiveKind::Polygon).collect()
+        self.primitives_with_polygons().into_iter().filter(|p| !matches!(p.kind, PrimitiveKind::Polygon | PrimitiveKind::Prism)).collect()
     }
 
     /// `primitives` and the polygons, for Shape patches: the other quad methods cannot grid a polygon.
@@ -1108,18 +1213,27 @@ impl LayerField {
                 match item {
                     Item::Shape(shape) => {
                         let mut polygon = [0.0; 4];
+                        let mut round = 0.0;
                         let (kind, half, extra) = match &shape.brush {
                             Brush::Sphere { radii } => (PrimitiveKind::Sphere, *radii, false),
-                            Brush::Cube { half, wall, taper, .. } => (PrimitiveKind::Box, *half, *wall < 1e2 || *taper != 0.0),
-                            Brush::Cylinder { half, .. } => (PrimitiveKind::Cylinder, *half, false),
+                            Brush::Cube { half, wall, taper, vertical_radius, edge_radius } => {
+                                round = vertical_radius.max(*edge_radius);
+                                (PrimitiveKind::Box, *half, *wall < 1e2 || *taper != 0.0)
+                            }
+                            Brush::Cylinder { half, rounding } => {
+                                // As the distance function clamps it.
+                                round = rounding.min(0.999 * half[0].min(half[2]));
+                                (PrimitiveKind::Cylinder, *half, false)
+                            }
                             Brush::Polygon { half, rounding, inset, points, star } => {
                                 polygon = [*points, *star, rounding * g_scale, inset * g_scale];
+                                round = *rounding;
                                 // The distance ignores the Z scale: the radius is the same all round.
                                 (PrimitiveKind::Polygon, [half[0], half[1], half[0]], false)
                             }
-                            _ => {
-                                prefix.pop();
-                                continue;
+                            Brush::Prism { half, rounding, .. } => {
+                                round = *rounding;
+                                (PrimitiveKind::Prism, *half, false)
                             }
                         };
                         let scaled = shape.position.map(|v| v * g_scale);
@@ -1184,6 +1298,8 @@ impl LayerField {
                                 segments: Vec::new(),
                                 complicated,
                                 polygon,
+                                round: round * g_scale,
+                                scale: g_scale,
                             });
                         }
                     }
@@ -1209,6 +1325,8 @@ impl LayerField {
                                 segments: spline.segments.clone(),
                                 complicated: false,
                                 polygon: [0.0; 4],
+                                round: 0.0,
+                                scale: 1.0,
                             });
                         }
                     }
@@ -1858,6 +1976,7 @@ mod polygon_face_tests {
             path: vec![0], kind: PrimitiveKind::Polygon, mode: Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
+            round: 0.0, scale: 1.0,
         };
         let at = |degrees: f64, r: f64, y: f64| {
             let t = degrees.to_radians();

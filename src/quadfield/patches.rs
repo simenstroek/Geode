@@ -125,23 +125,40 @@ pub(super) fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
 
 /// The face of a primitive at `q` (in its own frame) and which side of each of its axis planes `q` is on, one bit per
 /// axis. The axis plane a face is perpendicular to is left out. Every kind but a tube is cut by the same planes as the
-/// Composer's patch preview.
+/// Composer's patch preview (`patch_color` in `composer_view.wgsl`: keep the two identical).
+///
+/// A cap (the flat end of a cylinder, polygon, prism or stretched box) is everything beyond the cap plane, which runs
+/// `Primitive::cap_offset` inside the cap face, so the side faces end there whatever the surface does at a round edge.
+/// A stretched shape (`Primitive::stretch`) has its long axis cut into `stretch_tiles(n)` tiles instead of two halves:
+/// the tile number is kept above the three sign bits.
 fn face_and_axis_sides(s: &crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
     use crate::sdf_model::PrimitiveKind;
     let h = s.half;
+    let cap = s.is_on_cap(q);
     let (face, across) = match s.kind {
         PrimitiveKind::Box => {
-            let k = (0..3).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap();
+            let k = match cap {
+                Some(k) => k,
+                None => (0..3).filter(|&i| Some(i) != s.cap_axis()).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap(),
+            };
             (2 * k as u8 + (q[k] > 0.0) as u8, Some(k))
         }
-        PrimitiveKind::Cylinder if q[0].hypot(q[2]) - h[0] < q[1].abs() - h[1] => (1 + (q[1] > 0.0) as u8, Some(1)),
-        PrimitiveKind::Polygon => {
-            let face = s.polygon_face(q);
-            (face, if face <= 2 { Some(1) } else { None })
-        }
+        PrimitiveKind::Cylinder => match cap {
+            Some(k) => (1 + (q[k] > 0.0) as u8, Some(k)),
+            None => (0, None),
+        },
+        PrimitiveKind::Polygon => (s.polygon_face(q), cap),
+        PrimitiveKind::Prism => match cap {
+            Some(k) => (1 + (q[k] > 0.0) as u8, Some(k)),
+            None => (s.prism_wall(q), None),
+        },
         _ => (0, None),
     };
-    (face, (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k))
+    let mut sides = (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k);
+    if let Some((_, tile)) = s.stretch_tile(q).filter(|&(axis, _)| Some(axis) != across) {
+        sides |= tile << 3;
+    }
+    (face, sides)
 }
 
 /// A tube's own axes: which Bezier segment of it `p` is by, which side of the plane the spline bends in, and whether it
@@ -2608,12 +2625,88 @@ pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strip
 mod split_tests {
     use super::*;
 
+    fn primitive(kind: crate::sdf_model::PrimitiveKind, half: V3, round: f64, scale: f64) -> crate::sdf_model::Primitive {
+        crate::sdf_model::Primitive {
+            path: vec![0], kind, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half, blend: 0.0,
+            strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, round, round],
+            round, scale,
+        }
+    }
+
+    #[test]
+    fn the_cap_plane_runs_half_the_round_width_inside_the_cap_but_never_less_than_the_margin() {
+        use crate::sdf_model::PrimitiveKind::Cylinder;
+        let rounded = primitive(Cylinder, [1.0, 2.0, 1.0], 0.4, 1.0);
+        assert!((rounded.cap_offset(1) - 0.2).abs() < 1e-12);
+        assert!(rounded.is_on_cap([0.5, 1.85, 0.0]).is_some());
+        assert!(rounded.is_on_cap([0.5, 1.75, 0.0]).is_none());
+        assert!(rounded.is_on_cap([0.5, -1.85, 0.0]).is_some());
+        // No rounding: the margin alone, and it grows with the group scale.
+        assert!((primitive(Cylinder, [1.0, 2.0, 1.0], 0.0, 1.0).cap_offset(1) - 0.01).abs() < 1e-12);
+        assert!((primitive(Cylinder, [1.0, 2.0, 1.0], 0.0, 3.0).cap_offset(1) - 0.03).abs() < 1e-12);
+        // A very thin disc keeps the plane inside it.
+        assert!((primitive(Cylinder, [1.0, 0.01, 1.0], 0.0, 1.0).cap_offset(1) - 0.005).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_cap_is_everything_beyond_the_plane_and_the_side_ends_there() {
+        use crate::sdf_model::PrimitiveKind::{Cylinder, Polygon, Prism};
+        // Wall points above the cap plane belong to the cap, whatever the surface does at the round edge.
+        for kind in [Cylinder, Polygon] {
+            let shape = primitive(kind, [1.0, 1.0, 1.0], 0.2, 1.0);
+            let (wall_face, _) = face_and_axis_sides(&shape, [0.0, 0.85, 1.0]);
+            let rim = face_and_axis_sides(&shape, [0.3, 0.95, 0.9]);
+            let cap = face_and_axis_sides(&shape, [0.3, 1.0, 0.3]);
+            assert_ne!(wall_face, rim.0, "{kind:?}");
+            assert_eq!(rim, cap, "{kind:?}: the rim and the flat cap are one patch");
+            assert_eq!(cap.1 & 2, 0, "{kind:?}: the cap is not cut across its own axis");
+        }
+        let prism = primitive(Prism, [1.0, 1.0, 1.0], 0.0, 1.0);
+        assert_eq!(face_and_axis_sides(&prism, [0.0, 0.0, 0.995]).0, 2);
+        assert_eq!(face_and_axis_sides(&prism, [0.0, 0.0, -0.995]).0, 1);
+        assert!(face_and_axis_sides(&prism, [0.0, -1.0, 0.5]).0 >= 3);
+        assert_ne!(face_and_axis_sides(&prism, [0.9, -0.5, 0.0]).0, face_and_axis_sides(&prism, [-0.9, -0.5, 0.0]).0);
+    }
+
+    #[test]
+    fn a_stretched_box_is_capped_at_its_long_ends_and_cut_into_tiles_about_as_long_as_it_is_wide() {
+        use crate::sdf_model::{stretch_of, PrimitiveKind::Box};
+        // Longest over second longest, rounded to the nearest whole number, at least 1.
+        assert_eq!(stretch_of([1.0, 1.0, 4.0]), (2, 4));
+        // The long axis is cut into n equal tiles, n + 1 for an odd n so the middle plane stays a cut; 2 is the middle only.
+        assert_eq!([1, 2, 3, 4, 5, 6].map(crate::sdf_model::stretch_tiles), [2, 2, 4, 4, 6, 6]);
+        assert_eq!(stretch_of([4.0, 4.0, 1.0]).1, 1);
+        assert_eq!(stretch_of([1.0, 1.0, 1.0]).1, 1);
+        assert_eq!(stretch_of([1.0, 1.4, 1.0]).1, 1);
+        assert_eq!(stretch_of([1.0, 1.5, 1.0]).1, 2);
+        assert_eq!(stretch_of([3.0, 1.0, 1.2]), (0, 3));
+        assert_eq!(stretch_of([1.0, 2.5, 1.0]), (1, 3));
+        // A flat box is not a checkerboard: the second longest extent counts, not the smallest.
+        assert_eq!(stretch_of([4.0, 0.1, 3.5]).1, 1);
+        let tall = primitive(Box, [1.0, 1.0, 4.0], 0.2, 1.0);
+        let tile = |z: f64| face_and_axis_sides(&tall, [0.5, 0.0, z]).1 >> 3;
+        // 4 tiles along Z, 2 long each (as long as the box is wide), and the middle plane (z = 0) is one of the cuts.
+        let tiles: BTreeSet<u32> = (0..4).map(|k| tile(-4.0 + 1.0 + 2.0 * k as f64)).collect();
+        assert_eq!(tiles.len(), 4);
+        assert_ne!(tile(-0.01), tile(0.01));
+        // The faces at the ends are perpendicular to the long axis, which does not cut them.
+        let (end_face, end_sides) = face_and_axis_sides(&tall, [0.5, 0.2, 3.95]);
+        assert_eq!(end_face, 2 * 2 + 1);
+        assert_eq!(end_sides >> 3, 0);
+        // A cube has no caps and no tiles.
+        let cube = primitive(Box, [1.0, 1.0, 1.0], 0.2, 1.0);
+        assert!(cube.cap_axis().is_none());
+        assert_eq!(face_and_axis_sides(&cube, [0.5, 0.2, 0.99]).1 >> 3, 0);
+    }
+
     #[test]
     fn a_polygon_is_cut_across_its_extrusion_axis_on_every_side_face() {
         let hexagon = crate::sdf_model::Primitive {
             path: vec![0], kind: crate::sdf_model::PrimitiveKind::Polygon, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
+            round: 0.0, scale: 1.0,
         };
         for k in 0..6 {
             let angle = (60.0 * k as f64 + 30.0).to_radians();

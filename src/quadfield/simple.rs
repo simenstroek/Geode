@@ -77,12 +77,13 @@ fn chart(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], shape: Option<(&Prim
         (total, against / areas.iter().map(|a| a.abs()).sum::<f64>().max(1e-30))
     };
     // A polygon's side is flat: its best plane (below) is its chart.
-    if let Some((s, face)) = shape.filter(|(s, face)| s.kind != PrimitiveKind::Polygon || *face < 3) {
+    if let Some((s, face)) = shape.filter(|(s, face)| !matches!(s.kind, PrimitiveKind::Polygon | PrimitiveKind::Prism) || *face < 3) {
         let local: HashMap<u32, V3> = ids.iter().map(|&i| (i, into_frame(&s.frame, sub(assembly(v[i as usize]), s.centre)))).collect();
         let flat = match s.kind {
             PrimitiveKind::Box => Some([0, 1, 2].into_iter().filter(|&k| k != face as usize / 2).collect::<Vec<_>>()),
             PrimitiveKind::Cylinder if face != 0 => Some(vec![0, 2]),
             PrimitiveKind::Polygon => Some(vec![0, 2]),
+            PrimitiveKind::Prism => Some(vec![0, 1]),
             _ => None,
         };
         let mut uv: HashMap<u32, P2> = match flat {
