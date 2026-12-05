@@ -199,9 +199,29 @@ pub struct LibraryItem {
 struct Entry {
     path: PathBuf,
     name: String,
+    /// The folder the file is in, relative to the kind's folder, with `/` between the names ("" for the folder itself).
+    folder: String,
     /// The picture beside the file and when it was written (read once per scan, not every frame).
     thumbnail: Option<(PathBuf, Option<SystemTime>)>,
 }
+
+/// Everything under a kind's folder: the files, and every subfolder (empty ones too), as relative `/` paths.
+#[derive(Clone, Debug, Default)]
+struct Listing {
+    entries: Vec<Entry>,
+    folders: Vec<String>,
+}
+
+/// A subfolder card: its name, its relative path, and how many files it holds (in it and below it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FolderCard {
+    name: String,
+    path: String,
+    count: usize,
+}
+
+/// How far down a library folder is read, so a link back up cannot make the scan run forever.
+const MAX_DEPTH: usize = 12;
 
 /// What the drawer asks the app to do.
 pub enum Action {
@@ -211,6 +231,9 @@ pub enum Action {
     ChooseFolder,
 }
 
+/// The size of a card in the drawer.
+const CARD: egui::Vec2 = egui::vec2(124.0, 124.0);
+
 const RESCAN: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
@@ -218,34 +241,97 @@ pub struct Drawer {
     pub open: bool,
     tab: Option<Kind>,
     filter: String,
-    listings: HashMap<Kind, (Instant, std::sync::Arc<Vec<Entry>>)>,
+    listings: HashMap<Kind, (Instant, std::sync::Arc<Listing>)>,
+    /// The folder open in each kind, relative to the kind's folder; kept while the app runs.
+    folders: HashMap<Kind, String>,
     /// Rescans running on a worker thread: the old listing shows until the new one arrives.
-    scanning: HashMap<Kind, std::sync::mpsc::Receiver<Vec<Entry>>>,
+    scanning: HashMap<Kind, std::sync::mpsc::Receiver<Listing>>,
     textures: HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
     /// Pictures being decoded on a worker thread, and the date of the file being decoded.
     decoding: HashMap<PathBuf, (Option<SystemTime>, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
 }
 
-fn scan(kind: Kind) -> Vec<Entry> {
-    let (Some(dir), Some(extension)) = (dir(kind), kind.extension()) else { return Vec::new() };
-    let mut out = Vec::new();
-    let mut stack = vec![dir];
-    while let Some(folder) = stack.pop() {
+fn scan(kind: Kind) -> Listing {
+    let (Some(dir), Some(extension)) = (dir(kind), kind.extension()) else { return Listing::default() };
+    scan_folder(&dir, extension)
+}
+
+/// Reads `root` and everything below it for files ending in `extension`.
+fn scan_folder(root: &Path, extension: &str) -> Listing {
+    let mut listing = Listing::default();
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    while let Some((folder, relative, depth)) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&folder) else { continue };
         for entry in read.flatten() {
             let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
-                stack.push(path);
+                if depth < MAX_DEPTH {
+                    let child = join_folder(&relative, &file_name);
+                    listing.folders.push(child.clone());
+                    stack.push((path, child, depth + 1));
+                }
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
                 let picture = thumbnail_path(&path);
                 let thumbnail = std::fs::metadata(&picture).ok().filter(|m| m.is_file()).map(|m| (picture, m.modified().ok()));
                 let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                out.push(Entry { path, name, thumbnail });
+                listing.entries.push(Entry { path, name, folder: relative.clone(), thumbnail });
             }
         }
     }
-    out.sort_by_key(|e| e.name.to_lowercase());
-    out
+    listing.entries.sort_by_key(|e| (e.name.to_lowercase(), e.folder.to_lowercase()));
+    listing.folders.sort_by_key(|f| f.to_lowercase());
+    listing
+}
+
+fn join_folder(parent: &str, name: &str) -> String {
+    if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") }
+}
+
+/// True when `folder` is `current` or somewhere below it ("" is the top, which holds everything).
+fn is_within(folder: &str, current: &str) -> bool {
+    current.is_empty() || folder == current || folder.strip_prefix(current).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The folder one level up from `current` ("" when `current` is already the top).
+fn parent_folder(current: &str) -> &str {
+    current.rfind('/').map_or("", |i| &current[..i])
+}
+
+/// The clickable steps of the path to `current`: (label, relative path), starting with the kind's own folder.
+fn breadcrumb(root_label: &str, current: &str) -> Vec<(String, String)> {
+    let mut steps = vec![(root_label.to_string(), String::new())];
+    let mut path = String::new();
+    for part in current.split('/').filter(|p| !p.is_empty()) {
+        path = join_folder(&path, part);
+        steps.push((part.to_string(), path.clone()));
+    }
+    steps
+}
+
+/// The folders directly inside `current`, with how many files each holds.
+fn subfolders(listing: &Listing, current: &str) -> Vec<FolderCard> {
+    listing
+        .folders
+        .iter()
+        .filter(|f| parent_folder(f) == current)
+        .map(|f| FolderCard {
+            name: f.rsplit('/').next().unwrap_or(f).to_string(),
+            path: f.clone(),
+            count: listing.entries.iter().filter(|e| is_within(&e.folder, f)).count(),
+        })
+        .collect()
+}
+
+/// The files to show for `current`: without a search, the ones directly in it; with one, every file in it and below
+/// it whose name contains `filter` (case ignored), flat.
+fn visible_files<'a>(listing: &'a Listing, current: &str, filter: &str) -> Vec<&'a Entry> {
+    let filter = filter.to_lowercase();
+    listing
+        .entries
+        .iter()
+        .filter(|e| if filter.is_empty() { e.folder == current } else { is_within(&e.folder, current) && e.name.to_lowercase().contains(&filter) })
+        .collect()
 }
 
 fn decode(path: &Path) -> Option<egui::ColorImage> {
@@ -263,8 +349,8 @@ impl Drawer {
         self.tab = Some(kind);
     }
 
-    /// The files of `kind`. The first listing is read at once; later rescans run on a worker thread.
-    fn entries(&mut self, ctx: &egui::Context, kind: Kind) -> std::sync::Arc<Vec<Entry>> {
+    /// The files and folders of `kind`. The first listing is read at once; later rescans run on a worker thread.
+    fn entries(&mut self, ctx: &egui::Context, kind: Kind) -> std::sync::Arc<Listing> {
         if let Some(rx) = self.scanning.get(&kind) {
             match rx.try_recv() {
                 Ok(found) => {
@@ -329,7 +415,7 @@ impl Drawer {
         let mut action = None;
         let ctx = ui.ctx().clone();
         let tab = *self.tab.get_or_insert(Kind::Sdf);
-        egui::Panel::bottom("library drawer").resizable(false).exact_size(178.0).show(ui, |ui| {
+        egui::Panel::bottom("library drawer").resizable(true).default_size(178.0).size_range(120.0..=560.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for kind in Kind::SHOWN {
                     let on = tab == kind;
@@ -338,6 +424,23 @@ impl Drawer {
                     }
                 }
                 ui.separator();
+                let current = self.folders.get(&tab).cloned().unwrap_or_default();
+                if !current.is_empty() {
+                    if ui.small_button("\u{2039}").on_hover_text("Up one folder").clicked() {
+                        self.folders.insert(tab, parent_folder(&current).to_string());
+                    }
+                    let steps = breadcrumb(tab.folder(), &current);
+                    for (i, (label, path)) in steps.iter().enumerate() {
+                        if i > 0 {
+                            ui.weak("/");
+                        }
+                        if i + 1 == steps.len() {
+                            ui.strong(label);
+                        } else if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                            self.folders.insert(tab, path.clone());
+                        }
+                    }
+                }
                 ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search").desired_width(140.0));
                 ui.weak(hint);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -362,17 +465,48 @@ impl Drawer {
                 });
                 return;
             }
-            let filter = self.filter.to_lowercase();
             let listing = self.entries(&ctx, tab);
-            let entries: Vec<&Entry> = listing.iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter)).collect();
-            if entries.is_empty() {
-                ui.weak(format!("Nothing in {} yet. Files saved into this folder show up here with a picture of the view they were saved from.", tab.folder()));
+            // A folder that is gone (or a kind never visited) shows the top.
+            let mut current = self.folders.get(&tab).cloned().unwrap_or_default();
+            if !current.is_empty() && !listing.folders.contains(&current) {
+                current.clear();
+            }
+            self.folders.insert(tab, current.clone());
+            let searching = !self.filter.trim().is_empty();
+            let folders = if searching { Vec::new() } else { subfolders(&listing, &current) };
+            let files = visible_files(&listing, &current, self.filter.trim());
+            if folders.is_empty() && files.is_empty() {
+                if searching {
+                    ui.weak("Nothing here matches the search.");
+                } else {
+                    ui.weak(format!("Nothing in {} yet. Files saved into this folder show up here with a picture of the view they were saved from.", tab.folder()));
+                }
                 return;
             }
-            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for entry in entries {
-                        let (rect, response) = ui.allocate_exact_size(egui::vec2(124.0, 124.0), egui::Sense::click_and_drag());
+            let mut enter = None;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for folder in &folders {
+                        let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        ui.painter().rect_filled(rect, 4.0, if response.hovered() { egui::Color32::from_gray(48) } else { egui::Color32::from_gray(36) });
+                        let side = 48.0;
+                        let picture = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(116.0, 90.0));
+                        crate::icons::image("open", side, egui::Color32::from_rgb(210, 170, 80)).paint_at(ui, egui::Rect::from_center_size(picture.center(), egui::vec2(side, side)));
+                        let name = ui.painter().layout(folder.name.clone(), egui::FontId::proportional(12.0), egui::Color32::from_gray(210), 116.0);
+                        ui.painter().with_clip_rect(rect).galley(rect.left_top() + egui::vec2(6.0, 96.0), name, egui::Color32::from_gray(210));
+                        let count = if folder.count == 1 { "1 item".to_string() } else { format!("{} items", folder.count) };
+                        let caption = ui.painter().layout(count, egui::FontId::proportional(10.0), egui::Color32::from_gray(130), 116.0);
+                        ui.painter().with_clip_rect(rect).galley(rect.left_top() + egui::vec2(6.0, 110.0), caption, egui::Color32::from_gray(130));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folder {}", folder.name)));
+                        if response.on_hover_text(format!("Open the folder {}", folder.path)).clicked() {
+                            enter = Some(folder.path.clone());
+                        }
+                    }
+                    for entry in files {
+                        let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click_and_drag());
                         // Cards scrolled out of sight only take their place.
                         if !ui.is_rect_visible(rect) {
                             continue;
@@ -393,7 +527,11 @@ impl Drawer {
                             }
                         }
                         let name = ui.painter().layout(entry.name.clone(), egui::FontId::proportional(12.0), egui::Color32::from_gray(210), 116.0);
-                        ui.painter().with_clip_rect(rect).galley(rect.left_top() + egui::vec2(6.0, 98.0), name, egui::Color32::from_gray(210));
+                        ui.painter().with_clip_rect(rect).galley(rect.left_top() + egui::vec2(6.0, if searching { 96.0 } else { 98.0 }), name, egui::Color32::from_gray(210));
+                        if searching && !entry.folder.is_empty() {
+                            let caption = ui.painter().layout(entry.folder.clone(), egui::FontId::proportional(10.0), egui::Color32::from_gray(130), 116.0);
+                            ui.painter().with_clip_rect(rect).galley(rect.left_top() + egui::vec2(6.0, 110.0), caption, egui::Color32::from_gray(130));
+                        }
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, entry.name.clone()));
                         let response = response.on_hover_text(format!("{}\nDrag it into the view, or double-click to open it.", entry.path.display()));
                         if response.drag_started() {
@@ -405,6 +543,10 @@ impl Drawer {
                     }
                 });
             });
+            if let Some(path) = enter {
+                self.folders.insert(tab, path);
+                self.filter.clear();
+            }
         });
         // A card that is being dragged follows the pointer.
         if let Some(item) = egui::DragAndDrop::payload::<LibraryItem>(&ctx)
@@ -487,6 +629,104 @@ mod tests {
         assert_eq!(asked, vec![root.join("SDFs").join("a.sdf")]);
     }
 
+    fn tree(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("TopoTests").join("Deep")).unwrap();
+        std::fs::create_dir_all(root.join("Empty")).unwrap();
+        for file in ["top.sdf", "TopoTests/TopoTest01.sdf", "TopoTests/TopoTest02.sdf", "TopoTests/Deep/Inner.sdf"] {
+            std::fs::write(root.join(file), "{}").unwrap();
+        }
+        std::fs::write(root.join("TopoTests").join("TopoTest01.sdf.png"), "").unwrap();
+        root
+    }
+
+    #[test]
+    fn folder_paths_go_up_and_nest() {
+        assert_eq!(parent_folder("A/B/C"), "A/B");
+        assert_eq!(parent_folder("A"), "");
+        assert_eq!(parent_folder(""), "");
+        assert!(is_within("A/B", "A"));
+        assert!(is_within("A", "A"));
+        assert!(is_within("anything", ""));
+        assert!(!is_within("AB", "A"));
+        assert_eq!(breadcrumb("SDFs", ""), vec![("SDFs".to_string(), String::new())]);
+        assert_eq!(
+            breadcrumb("SDFs", "TopoTests/Deep"),
+            vec![("SDFs".to_string(), String::new()), ("TopoTests".to_string(), "TopoTests".to_string()), ("Deep".to_string(), "TopoTests/Deep".to_string())]
+        );
+    }
+
+    #[test]
+    fn the_listing_has_folders_counts_and_pictures_in_subfolders() {
+        let root = tree("geode_library_tree");
+        let listing = scan_folder(&root, "sdf");
+        assert_eq!(listing.entries.len(), 4);
+        assert_eq!(listing.folders, vec!["Empty", "TopoTests", "TopoTests/Deep"]);
+        let at_top = subfolders(&listing, "");
+        assert_eq!(at_top, vec![FolderCard { name: "Empty".into(), path: "Empty".into(), count: 0 }, FolderCard { name: "TopoTests".into(), path: "TopoTests".into(), count: 3 }]);
+        assert_eq!(subfolders(&listing, "TopoTests"), vec![FolderCard { name: "Deep".into(), path: "TopoTests/Deep".into(), count: 1 }]);
+        let top: Vec<&str> = visible_files(&listing, "", "").iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(top, vec!["top"]);
+        let inside: Vec<&str> = visible_files(&listing, "TopoTests", "").iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(inside, vec!["TopoTest01", "TopoTest02"]);
+        let picture = listing.entries.iter().find(|e| e.name == "TopoTest01").unwrap();
+        assert_eq!(picture.path, root.join("TopoTests").join("TopoTest01.sdf"));
+        assert!(picture.thumbnail.as_ref().is_some_and(|(p, _)| *p == root.join("TopoTests").join("TopoTest01.sdf.png")));
+        assert!(listing.entries.iter().find(|e| e.name == "TopoTest02").unwrap().thumbnail.is_none());
+    }
+
+    #[test]
+    fn search_runs_through_subfolders_and_is_flat() {
+        let root = tree("geode_library_search");
+        let listing = scan_folder(&root, "sdf");
+        let found: Vec<(&str, &str)> = visible_files(&listing, "", "TEST").iter().map(|e| (e.name.as_str(), e.folder.as_str())).collect();
+        assert_eq!(found, vec![("TopoTest01", "TopoTests"), ("TopoTest02", "TopoTests")]);
+        let from_inside: Vec<&str> = visible_files(&listing, "TopoTests", "in").iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(from_inside, vec!["Inner"]);
+        assert!(visible_files(&listing, "Empty", "top").is_empty());
+    }
+
+    #[test]
+    fn the_drawer_wraps_cards_enters_folders_and_goes_back() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join("geode_library_drawer_folders");
+        let _ = std::fs::remove_dir_all(&root);
+        create_folders(&root).unwrap();
+        let sdfs = root.join("SDFs");
+        std::fs::create_dir_all(sdfs.join("TopoTests")).unwrap();
+        for i in 0..12 {
+            std::fs::write(sdfs.join(format!("shape{i:02}.sdf")), "{}").unwrap();
+        }
+        std::fs::write(sdfs.join("TopoTests").join("TopoTest01.sdf"), "{}").unwrap();
+        set_root(Some(root));
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 400.0)).build_ui_state(
+            |ui, drawer: &mut Drawer| {
+                drawer.show(ui, "Drag it somewhere.");
+            },
+            Drawer { open: true, ..Default::default() },
+        );
+        h.run();
+        // 500 points hold three 124-point cards a row (the folder card first), so the cards wrap onto lines below.
+        let folder = h.get_by_label("Folder TopoTests").rect();
+        let first = h.get_by_label("shape00").rect();
+        let second = h.get_by_label("shape01").rect();
+        assert!((folder.top() - first.top()).abs() < 1.0 && (first.top() - second.top()).abs() < 1.0);
+        assert!(first.left() > folder.left());
+        let next_row = h.get_by_label("shape02").rect();
+        assert!(next_row.top() > first.top() + 100.0);
+        assert!(next_row.left() <= folder.left() + 1.0);
+        h.get_by_label("Folder TopoTests").click();
+        h.run();
+        h.get_by_label("TopoTest01");
+        assert!(h.query_by_label("shape00").is_none());
+        h.get_by_label("\u{2039}").click();
+        h.run();
+        h.get_by_label("shape00");
+        assert_eq!(h.state().folders.get(&Kind::Sdf).map(String::as_str), Some(""));
+        set_root(None);
+    }
+
     #[test]
     fn the_scan_finds_files_of_the_right_kind_and_their_pictures() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -496,7 +736,7 @@ mod tests {
         std::fs::write(root.join("SDFs").join("one.sdf.png"), "").unwrap();
         std::fs::write(root.join("SDFs").join("two.txt"), "").unwrap();
         set_root(Some(root.clone()));
-        let found = scan(Kind::Sdf);
+        let found = scan(Kind::Sdf).entries;
         set_root(None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "one");
