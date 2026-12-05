@@ -250,6 +250,8 @@ pub struct LoadedMesh {
 pub struct MeshCache {
     /// The faces behind the triangles of a Quad Mesh node that knows them (Shape patches), and those of the last preview.
     faces: BTreeMap<NodeId, std::sync::Arc<[Vec<u32>]>>,
+    /// The edges between patches of a Quad Mesh node's faces, for the wireframe.
+    borders: BTreeMap<NodeId, std::sync::Arc<[(u32, u32)]>>,
     pub preview_faces: Option<std::sync::Arc<[Vec<u32>]>>,
     /// The terrain chunk a run is making, (column, row).
     chunk: Option<(u32, u32)>,
@@ -880,6 +882,13 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let value = self.value(graph, &lowered, at, &mut memo, &mut fields)?;
         self.end_grids();
         self.cache.preview_faces = self.cache.faces.get(&at).filter(|_| matches!(graph.nodes[&at].kind, NodeKind::QuadMesh(_))).cloned();
+        if let (Some(faces), Some(borders), NodeKind::QuadMesh(p)) = (&self.cache.preview_faces, self.cache.borders.get(&at), &graph.nodes[&at].kind) {
+            if p.patch_borders {
+                // A "face" of two points and u32::MAX is a marked edge: drawn over the wireframe in blue.
+                let marked = borders.iter().map(|&(a, b)| vec![a, b, u32::MAX]);
+                self.cache.preview_faces = Some(faces.iter().cloned().chain(marked).collect());
+            }
+        }
         match value {
             Value::Mesh(m) => Ok(m),
             _ => Err("no Remesh node found upstream of the Mesh output".into()),
@@ -1059,6 +1068,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
                 self.cache.faces.remove(&id);
+                self.cache.borders.remove(&id);
                 let mut mesh = {
                     let progress = self.progress.clone();
                     let tick = move |v| progress.store(v, std::sync::atomic::Ordering::Relaxed);
@@ -1073,8 +1083,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                             mesh
                         }
                         crate::sdf_quads::QuadMethod::ShapePatches => {
-                            let (mesh, faces) = crate::quadfield::shape_patches_file(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, self.log, &tick)?;
+                            let (mesh, faces, borders) = crate::quadfield::shape_patches_file(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, self.log, &tick)?;
                             self.cache.faces.insert(id, faces.into());
+                            self.cache.borders.insert(id, borders.into());
                             mesh
                         }
                     }

@@ -523,7 +523,7 @@ fn patch_layout_of_a_file() {
     };
     let note = |line: &str| eprintln!("{line}");
     let Some(made) = super::patches::run(&file, "", &options, &mut export, &note, &|_| {}).unwrap() else { return };
-    let Patched { v, triangles, patch, done, patches, positions: positions_of_quads, faces, quads, target, corner: off, bad, size, curved: _, corners: _, spans } = made;
+    let Patched { v, triangles, patch, done, patches, positions: positions_of_quads, faces, quads, target, corner: off, bad, size, curved: _, corners: _, spans, face_patch: _ } = made;
     let every = || faces.iter().cloned();
     let twice = every().filter(|q| (0..q.len()).any(|k| q[k + 1..].contains(&q[k]))).count();
     let same: BTreeSet<Vec<u32>> = every().map(|mut q| {

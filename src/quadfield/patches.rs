@@ -77,6 +77,27 @@ pub(super) struct Patched {
     pub corners: HashMap<u32, Vec<u32>>,
     /// Per filled patch: (patch id, sides, first quad, end quad, way).
     pub spans: Vec<(u32, usize, usize, usize, Option<usize>)>,
+    /// The patch id of each of `faces`, `u32::MAX` where a face (a triangle among the quads) has none.
+    pub face_patch: Vec<u32>,
+}
+
+/// The edges that lie between two faces of different patches, or on only one face. A face without a patch (`u32::MAX`)
+/// never makes a border by itself.
+pub(super) fn border_edges(faces: &[Vec<u32>], face_patch: &[u32]) -> Vec<(u32, u32)> {
+    let mut sharing: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (i, face) in faces.iter().enumerate() {
+        for k in 0..face.len() {
+            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+            sharing.entry((a.min(b), a.max(b))).or_default().push(i);
+        }
+    }
+    sharing.into_iter()
+        .filter(|(_, on)| {
+            let known: Vec<u32> = on.iter().map(|&i| face_patch.get(i).copied().unwrap_or(u32::MAX)).filter(|&p| p != u32::MAX).collect();
+            on.len() == 1 || known.iter().any(|&p| p != known[0])
+        })
+        .map(|(edge, _)| edge)
+        .collect()
 }
 
 /// Open, non-manifold and doubly-run edges.
@@ -1751,7 +1772,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     if o.patches_only {
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
-        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved, corners: corners_of, spans: Vec::new() }));
+        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved, corners: corners_of, spans: Vec::new(), face_patch: Vec::new() }));
     }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
@@ -1784,7 +1805,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
         let (corner, bad) = (off / quads.max(1) as f64, 100.0 * bad as f64 / quads.max(1) as f64);
-        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size, curved: Vec::new(), corners: corners_of, spans: Vec::new() }));
+        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size, curved: Vec::new(), corners: corners_of, spans: Vec::new(), face_patch: Vec::new() }));
     }
     cancelled()?;
     let edges = edges_of(&triangles);
@@ -1956,9 +1977,18 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let spans: Vec<(u32, usize, usize, usize, Option<usize>)> = ids.iter().zip(&shapes).zip(&quads.spans).map(|((&id, sides), &(a, b, way))| (id, sides.len(), a, b, way)).collect();
     let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).chain(quads.triangles.iter().map(|t| t.to_vec())).collect();
     let patches = members.len();
+    let mut face_patch = vec![u32::MAX; faces.len()];
+    for &(id, _, first, end, _) in &spans {
+        face_patch[first..end].fill(id);
+    }
+    for (t, triangle) in quads.triangles.iter().enumerate() {
+        // A triangle takes the patch that owns one of its points; one with only border points has none.
+        let owner = triangle.iter().filter_map(|&j| quads.owner.get(j as usize).copied()).find(|&o| o != usize::MAX);
+        face_patch[count + t] = owner.and_then(|o| ids.get(o).copied()).unwrap_or(u32::MAX);
+    }
     let positions = std::mem::take(&mut quads.positions);
     progress(1000);
-    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of, spans }))
+    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of, spans, face_patch }))
 }
 
 /// Joins the two ends of every arc shorter than `shortest` into one point, so that no arc is forced to two segments over
@@ -2069,7 +2099,7 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, t
 
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
-pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -2092,15 +2122,39 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, 
     log(&format!("  {} patches, {} quads and {} triangles, {:.1}% bad quads", made.patches, made.quads, made.faces.len() - made.quads, made.bad));
     let mut mesh = Polygons { positions: made.positions, faces: made.faces };
     let faces = mesh.faces.clone();
+    let borders = border_edges(&faces, &made.face_patch);
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| p.map(|v| v as f32)).collect();
-    Ok((out, faces))
+    Ok((out, faces, borders))
 }
 
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn a_shape_patches_box_has_border_edges_that_are_quad_edges() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf");
+        let file = SdfFile::load(std::path::Path::new(path)).unwrap();
+        let (_, faces, borders) = shape_patches_file(&file, 0.1, "", true, 2.5, false, &mut |_| {}, &|_| {}).unwrap();
+        let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+        assert!(!borders.is_empty() && borders.len() < edges.len());
+        assert!(borders.iter().all(|e| edges.contains(e)));
+    }
+
+    #[test]
+    fn border_edges_lie_between_patches_or_on_one_face() {
+        // Two quads side by side, one patch each, and a triangle on the right quad with no patch.
+        let faces = vec![vec![0, 1, 4, 3], vec![1, 2, 5, 4], vec![2, 6, 5]];
+        let all = vec![(0, 1), (0, 3), (1, 2), (1, 4), (2, 6), (3, 4), (4, 5), (5, 6)];
+        assert_eq!(border_edges(&faces, &[0, 1, u32::MAX]), all);
+        // Closed: a tetrahedron of two patches has four border edges where they meet.
+        let tetrahedron = vec![vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]];
+        assert_eq!(border_edges(&tetrahedron, &[0, 0, 1, 1]), vec![(0, 2), (0, 3), (1, 2), (1, 3)]);
+        // One patch has no border at all.
+        assert!(border_edges(&tetrahedron, &[7, 7, 7, 7]).is_empty());
+    }
 
     #[test]
     fn the_layout_lines_are_the_borders_and_the_sides_of_poor_patches() {
