@@ -71,6 +71,8 @@ pub(super) struct Patched {
     pub curved: Vec<(u32, u32)>,
     /// The corners `four_corners` settled, by patch.
     pub corners: HashMap<u32, Vec<u32>>,
+    /// Per filled patch: (patch id, sides, first quad, end quad, way).
+    pub spans: Vec<(u32, usize, usize, usize, Option<usize>)>,
 }
 
 /// Open, non-manifold and doubly-run edges.
@@ -1587,7 +1589,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     if o.patches_only {
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
-        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved, corners: corners_of }));
+        return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved, corners: corners_of, spans: Vec::new() }));
     }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
@@ -1620,7 +1622,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
         let (corner, bad) = (off / quads.max(1) as f64, 100.0 * bad as f64 / quads.max(1) as f64);
-        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size, curved: Vec::new(), corners: corners_of }));
+        return Ok(Some(Patched { v: v.clone(), triangles: triangles.clone(), patch, done: filled.into_iter().collect(), patches, positions, faces: faces_all, quads, target, corner, bad, size, curved: Vec::new(), corners: corners_of, spans: Vec::new() }));
     }
     cancelled()?;
     let edges = edges_of(&triangles);
@@ -1732,11 +1734,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let covered = patch.iter().filter(|p| done.contains(p)).count();
     note(&format!("  filled {} of {} patches ({:.1}% of triangles) with {} quads; filled/all by sides {by_sides:?}; {} arcs", done.len(), members.len(), 100.0 * covered as f64 / patch.len() as f64, quads.quads.len(), arcs.len()));
     let count = quads.quads.len();
+    let spans: Vec<(u32, usize, usize, usize, Option<usize>)> = ids.iter().zip(&shapes).zip(&quads.spans).map(|((&id, sides), &(a, b, way))| (id, sides.len(), a, b, way)).collect();
     let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).chain(quads.triangles.iter().map(|t| t.to_vec())).collect();
     let patches = members.len();
     let positions = std::mem::take(&mut quads.positions);
     progress(1000);
-    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of }))
+    Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of, spans }))
 }
 
 /// The lines that show a patch layout: every border between two patches, and every side of the triangles of a patch the

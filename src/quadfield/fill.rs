@@ -181,6 +181,8 @@ pub struct Quads<'a> {
     tris: f64,
     /// Set while the patch being filled takes triangles.
     ending: bool,
+    /// For each patch, the range of `quads` it made and the way it was filled (None: not filled).
+    pub spans: Vec<(usize, usize, Option<usize>)>,
     /// The points along each arc, ends included.
     pub arcs: Vec<Vec<u32>>,
     /// The line each arc was laid along.
@@ -550,7 +552,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / (2.0 * target)).collect();
     let m = solve(&wanted, patches, tris);
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, arcs: Vec::new(), lines: Vec::new(), project };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, spans: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = 2 * m[a] as usize;
@@ -581,8 +583,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             }
             ids
         }).collect();
+        let first = out.quads.len();
         let way = out.patch(&sides);
         way.inspect(|&w| ways[w] += 1);
+        out.spans.push((first, out.quads.len(), way));
         way.is_some()
     }).collect();
     entering(usize::MAX);
@@ -603,7 +607,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, arcs: Vec::new(), lines: Vec::new(), project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, spans: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -628,7 +632,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, spans: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs());
@@ -650,7 +654,7 @@ mod tests {
     /// along the border segments, each once.
     fn check_patch(counts: &[usize], tris: f64) -> usize {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, arcs: Vec::new(), lines: Vec::new(), project: &flat };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, spans: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| {
             let a = k as f64 / n as f64 * std::f64::consts::TAU;

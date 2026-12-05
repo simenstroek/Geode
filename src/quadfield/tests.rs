@@ -521,7 +521,7 @@ fn patch_layout_of_a_file() {
     };
     let note = |line: &str| eprintln!("{line}");
     let Some(made) = super::patches::run(&file, "", &options, &mut export, &note, &|_| {}).unwrap() else { return };
-    let Patched { v, triangles, patch, done, patches, positions: positions_of_quads, faces, quads, target, corner: off, bad, size, curved: _, corners: _ } = made;
+    let Patched { v, triangles, patch, done, patches, positions: positions_of_quads, faces, quads, target, corner: off, bad, size, curved: _, corners: _, spans } = made;
     let every = || faces.iter().cloned();
     let twice = every().filter(|q| (0..q.len()).any(|k| q[k + 1..].contains(&q[k]))).count();
     let same: BTreeSet<Vec<u32>> = every().map(|mut q| {
@@ -541,9 +541,49 @@ fn patch_layout_of_a_file() {
         "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
         done.len(), patches, faces.len()
     );
+    let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
+    eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
+    {
+        // Which kind of patch the bad, flipped and crossing quads come from: (sides, way) -> (patches, quads, bad, flipped).
+        let corner_bad = |f: &Vec<u32>| (0..f.len()).any(|k| {
+            let [p, n, b] = [k, k + 1, k + f.len() - 1].map(|j| positions_of_quads[f[j % f.len()] as usize]);
+            !(30.0..=150.0).contains(&dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees())
+        });
+        let turned = |f: &Vec<u32>| {
+            let at = |k: usize| positions_of_quads[f[k % f.len()] as usize];
+            let normal = (0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+            let middle = mul((0..f.len()).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / f.len() as f64);
+            dot(normal, gradient(&distance, middle, target * 1e-3)) < 0.0
+        };
+        let mut by_kind: BTreeMap<(usize, Option<usize>), [usize; 4]> = BTreeMap::new();
+        let mut worst: Vec<(f64, u32, usize, usize)> = Vec::new();
+        for &(id, sides, first, end, way) in &spans {
+            let e = by_kind.entry((sides, way)).or_default();
+            e[0] += 1;
+            let (mut bad_here, mut flipped_here) = (0, 0);
+            for f in &faces[first..end] {
+                e[1] += 1;
+                bad_here += corner_bad(f) as usize;
+                flipped_here += turned(f) as usize;
+            }
+            e[2] += bad_here;
+            e[3] += flipped_here;
+            if end > first {
+                worst.push(((bad_here + 2 * flipped_here) as f64 / (end - first) as f64, id, sides, end - first));
+            }
+        }
+        for ((sides, way), [n, q, b, f]) in &by_kind {
+            eprintln!("KIND sides={sides} way={way:?} patches={n} quads={q} bad={b} ({:.1}%) flipped={f}", 100.0 * *b as f64 / (*q).max(1) as f64);
+        }
+        worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (score, id, sides, count) in worst.iter().take(12) {
+            eprintln!("WORST patch={id} sides={sides} quads={count} badness={score:.2}");
+        }
+    }
     if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         // The quads with their edges, and what is left unfilled as red triangles.
         let mut positions = positions_of_quads.clone();
+        let faces_for_paint = faces.clone();
         let mut faces = faces.clone();
         let base = positions.len() as u32;
         positions.extend(&v);
@@ -551,7 +591,20 @@ fn patch_layout_of_a_file() {
         let (count, all) = (quads, faces.len());
         let lines: HashSet<(u32, u32)> = every().flat_map(|q| (0..q.len()).map(move |k| (q[k].min(q[(k + 1) % q.len()]), q[k].max(q[(k + 1) % q.len()])))).collect();
         let mesh = PolyMesh { positions: positions.iter().map(|p| p.map(|x| x as f32)).collect(), faces, ..Default::default() };
-        let paint = |i: usize| if i < count { [0.85, 0.85, 0.85] } else if i < all { [0.95, 0.65, 0.1] } else { [0.85, 0.15, 0.1] };
+        let defect = |i: usize| -> Option<[f32; 3]> {
+            let f = &faces_for_paint[i];
+            let at = |k: usize| positions_of_quads[f[k % f.len()] as usize];
+            let normal = (0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1))));
+            let middle = mul((0..f.len()).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / f.len() as f64);
+            let turned_over = dot(normal, gradient(&distance, middle, target * 1e-3)) < 0.0;
+            let squint = (0..f.len()).any(|k| {
+                let [p, n, b] = [k, k + 1, k + f.len() - 1].map(|j| at(j));
+                !(30.0..=150.0).contains(&dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees())
+            });
+            if crossing_faces.contains(&i) { Some([0.9, 0.1, 0.9]) } else if turned_over { Some([0.1, 0.3, 0.95]) } else if squint { Some([0.9, 0.15, 0.1]) } else { None }
+        };
+        let shade_defects = std::env::var_os("GEODE_QUAD_DEFECTS").is_some();
+        let paint = |i: usize| if i < count { if shade_defects { defect(i).unwrap_or([0.85, 0.85, 0.85]) } else { [0.85, 0.85, 0.85] } } else if i < all { [0.95, 0.65, 0.1] } else { [0.85, 0.15, 0.1] };
         for (n, yaw) in [0.45f32, 2.0].into_iter().enumerate() {
             painted(&mesh, &format!("{out}q{n}.png"), yaw, Some(&paint), &lines);
         }
@@ -576,6 +629,73 @@ fn patch_layout_of_a_file() {
             painted(&mesh, &format!("{out}{n}.png"), yaw, Some(&paint), &HashSet::default());
         }
     }
+}
+
+/// Pairs of quads that cross each other (their triangles meet while sharing no point), edges where two quads fold back
+/// over each other (normals more than 150 degrees apart), and the number of quads in a crossing.
+fn overlaps(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (usize, usize, HashSet<usize>) {
+    let triangles: Vec<([u32; 3], usize)> = faces.iter().enumerate().flat_map(|(i, f)| (1..f.len() - 1).map(move |k| ([f[0], f[k], f[k + 1]], i))).collect();
+    let corners = |t: &[u32; 3]| t.map(|i| positions[i as usize]);
+    let cell = 2.0 * size;
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::default();
+    for (n, (t, _)) in triangles.iter().enumerate() {
+        let c = corners(t);
+        let low = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).fold(f64::MAX, f64::min));
+        let high = [0, 1, 2].map(|k| c.iter().map(|p| p[k]).fold(f64::MIN, f64::max));
+        let (a, b) = (low.map(|x| (x / cell).floor() as i64), high.map(|x| (x / cell).floor() as i64));
+        for x in a[0]..=b[0] {
+            for y in a[1]..=b[1] {
+                for z in a[2]..=b[2] {
+                    grid.entry([x, y, z]).or_default().push(n);
+                }
+            }
+        }
+    }
+    // Moller-Trumbore on the segment p to q.
+    let hits = |p: V3, q: V3, t: [V3; 3]| {
+        let (e1, e2, d) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(q, p));
+        let h = cross(d, e2);
+        let det = dot(e1, h);
+        if det.abs() < 1e-18 {
+            return false;
+        }
+        let s = sub(p, t[0]);
+        let u = dot(s, h) / det;
+        let r = cross(s, e1);
+        let v = dot(d, r) / det;
+        let w = dot(e2, r) / det;
+        let eps = 1e-6;
+        u > eps && v > eps && u + v < 1.0 - eps && w > eps && w < 1.0 - eps
+    };
+    let mut pairs: HashSet<(usize, usize)> = HashSet::default();
+    let mut crossed: HashSet<usize> = HashSet::default();
+    for list in grid.values() {
+        for (x, &i) in list.iter().enumerate() {
+            for &j in &list[x + 1..] {
+                let ((a, fa), (b, fb)) = (&triangles[i], &triangles[j]);
+                if fa == fb || a.iter().any(|k| b.contains(k)) || pairs.contains(&(i.min(j), i.max(j))) {
+                    continue;
+                }
+                let (ta, tb) = (corners(a), corners(b));
+                let crosses = (0..3).any(|k| hits(ta[k], ta[(k + 1) % 3], tb)) || (0..3).any(|k| hits(tb[k], tb[(k + 1) % 3], ta));
+                if crosses {
+                    pairs.insert((i.min(j), i.max(j)));
+                    crossed.insert(*fa);
+                    crossed.insert(*fb);
+                }
+            }
+        }
+    }
+    let normal_of = |f: &Vec<u32>| unit((0..f.len()).fold([0.0; 3], |s, k| add(s, cross(positions[f[k] as usize], positions[f[(k + 1) % f.len()] as usize]))));
+    let mut on_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+    for (i, f) in faces.iter().enumerate() {
+        for k in 0..f.len() {
+            let (a, b) = (f[k], f[(k + 1) % f.len()]);
+            on_edge.entry((a.min(b), a.max(b))).or_default().push(i);
+        }
+    }
+    let folded = on_edge.values().filter(|f| f.len() == 2 && dot(normal_of(&faces[f[0]]), normal_of(&faces[f[1]])) < -0.866).count();
+    (pairs.len(), folded, crossed)
 }
 
 #[test]
