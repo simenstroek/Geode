@@ -67,6 +67,15 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - FILL_PLAN steps 1-4 done (TileGarden commits 7c06e8d..69901a7, local). The crate `C:\Dev\TileGarden\fill\` has a median gap of 0 to the best player on 51 levels with 5+ corners (Geode: 15-23).
   It matches the player on Corner, Hook and Fork; weak on Open Ring, Ledger and House. Thresholds were tuned on the same levels.
 
+## After steps 2 and 5 merged (main f0d5b36, harness m1_off / m1_on)
+- Pass or near-pass, filler on: 01, 02 (0.00 bad), 03, 05 (crossing 2-12 at 0.08 and 0.1), 07 (bad about 1%, 0-6 crossings), 08 (0.05 and 0.08 clean; 25 crossings at 0.1), WaterBasin.
+- Fail: 04, 06 and 09 (bad 5 to 17%, hundreds of crossings). The filler helps 04 and 06 and hurts 09.
+- Seen on the sheets:
+  - **09:** the plate's top face holds 13 nut recesses and is cut into a fan of random diagonal triangles between them; the nut bottoms fold.
+    The fix is a layout rule for faces with holes or bosses: a ring of patches around each, then the rest divided by axis-aligned lines through the centres (a grid). The same rule covers 02's hole.
+  - **07:** red slivers where the slot meets the box, and the scalloped cap border on the hard crease.
+- Next: merge step 3 (counts, exp-counts2), then step 4 starting with the hole/boss ring rule on 09, 02, 04 and 06.
+
 ## Resume here (paused for the usage limit)
 Two agent branches are in flight. Each was asked to commit its work (WIP commits allowed) and to write a status note into its own copy of this file:
 - **Step 2, ablation:** `C:\Dev\Geode-ablate`, branch `exp-ablate`. Outputs are in `C:\Dev\shot\plan\abl_*\`.
