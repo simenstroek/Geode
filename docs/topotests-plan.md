@@ -127,3 +127,66 @@ fold it was 1.23/2.30/1.84, but TopoTest05 gained a flip, and flips weigh more. 
 crossing faces left, and 08's fin is its own patch with its border on the box top, as in the Composer preview. Left: a thin
 cream sliver on 07's left box rounded edge (fold no longer takes it: it lies across a tile border); despeckle, worth
 dropping once step 3 makes counts follow length (that is what faceted 07's cap without it); 04, 06, 09 untouched here.
+- Step 5 (exp-tilefill), status (WIP, usage limit): the searched filler is in Geode as `src/quadfield/fill/tile.rs`
+  (search, `polar`, entry) and `fill/tile/judge.rs` (Tile Garden's squareness, fold test, settle); it reuses `Quads`'
+  grid/four/row/line/moved_corners and the spoke split (moved into `Quads::from_middle`). Switch: `Options.tile_fill`,
+  env `GEODE_TILE_FILL=1` in `patch_layout_of_a_file`, and the Quad Mesh node's `tile_fill` ("fill 5+ sided patches
+  whole", default off, serde default). With it: `four_corners` leaves 5/6-cornered patches whole when they are flat
+  (`patch_bend`: the angle all but 2% of the patch's area keeps from its mean plane, at most 35 degrees), curved ones are
+  still cut; `Quads::patch` fills flagged 5+ patches with the search first (way 4), refusing borders that cross
+  themselves in the plane or turn against the surface, and falls back to the old fill when every candidate folds;
+  `solve` drops the middle-split penalty for flagged 5/6 patches (odd sides still cost). Border points never move
+  (the settle pins them). Quad-size tie-breaker: scores within 1 point of the best go to the count nearest par.
+  The search ranks unprojected (plane normal) and projects only the settled few: TopoTest02 at 0.05 went from 55 s to
+  8 s of filling (12 patches, slowest 1.7 s). Unit tests: L, hook, slanted L and house give exactly the crate's layout;
+  a reversed or self-crossing border is refused; a half cylinder is not flat.
+  First measurement, TopoTest02 at 0.05 on: 51 patches (63 off), 12 taken whole, 3 curved cut, bad 0.00 (0.63 off),
+  flipped/crossing/folded 0, irregular 64.
+  Harness runs: `C:\Dev\shot\plan\tile_off\` (TopoTest01-03 done when this was written: bad 0.06-0.63, no flips) and
+  `tile_on\` (started after off). Per-model counts in each run's `.txt`: `TILEFILL_BEND`, `TILEFILL_CUT`, `TILEFILL`.
+  Left: finish both runs, compare tables and sheets (02, 09, 04, 06), decide the default per model, timing.
+- Step 5 measured (harness on this branch, same build; `C:\Dev\shot\plan\tile_off\` and `tile_on\`, GEODE_TILE_FILL=1;
+  each run took about 19.5 min for all 30). Bad % / flipped / crossing pairs / folded edges / irregular, off -> on:
+
+  | Model | edge | patches | bad | flipped | crossing | folded | irregular | 5+ whole (refused) | curved cut |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 01, 03, 05 | all | same | same | same | same | same | same | 0 (no flat 5+) | 1 / 4 / 8 |
+  | 02 | 0.05 | 63->51 | 0.63->0.00 | 0 | 0 | 0 | 158->64 | 12 | 3 |
+  | 02 | 0.08 | 63->51 | 0.19->0.00 | 0 | 0 | 0 | 72->44 | 12 | 3 |
+  | 02 | 0.1 | 63->51 | 0.35->0.00 | 0 | 0 | 0 | 72->60 | 12 | 3 |
+  | 04 | 0.05 | 143->138 | 7.96->7.09 | 275->248 | 854->495 | 116->83 | 1503->1508 | 3 (1) | 25 |
+  | 04 | 0.08 | | 7.52->5.97 | 123->111 | 302->194 | 40->27 | 830->778 | 4 | 25 |
+  | 04 | 0.1 | | 8.60->7.47 | 104->93 | 195->151 | 50->34 | 697->600 | 4 | 25 |
+  | 06 | 0.05 | 162->145 | 5.41->4.28 | 68->63 | 488->314 | 91->71 | 695->762 | 8 | 11 |
+  | 06 | 0.08 | | 7.50->5.76 | 30->35 | 140->107 | 58->50 | 433->440 | 8 | 11 |
+  | 06 | 0.1 | | 9.00->6.33 | 32->34 | 194->137 | 38->46 | 357->344 | 8 | 11 |
+  | 07 | 0.05 | 136->132 | 3.48->3.22 | 13->14 | 38->38 | 22->25 | 366->319 | 4 (2 curved 7+) | 15 |
+  | 07 | 0.08 | | 6.98->6.53 | 19->18 | 97->90 | 31->28 | 250->202 | 4 | 15 |
+  | 07 | 0.1 | | 9.44->8.49 | 17->17 | 178->174 | 17->17 | 190->185 | 4 | 15 |
+  | 08 | 0.05 | 103->95 | 1.34->1.09 | 5->7 | 62->45 | 12->22 | 464->419 | 8 | 8 |
+  | 08 | 0.08 | | 2.50->1.85 | 2->3 | 22->12 | 4->12 | 357->334 | 8 | 8 |
+  | 08 | 0.1 | | 2.58->2.54 | 2->7 | 2->42 | 8->19 | 274->237 | 6 (2) | 8 |
+  | 09 | 0.05 | 275->239 | 11.79->13.73 | 153->260 | 1235->3289 | 169->245 | 817->607 | 21 (9) | 20 |
+  | 09 | 0.08 | | 14.81->15.10 | 112->156 | 1049->1581 | 125->148 | 578->575 | 25 (5) | 20 |
+  | 09 | 0.1 | | 16.59->17.73 | 127->158 | 963->1397 | 119->148 | 579->543 | 23 (7) | 20 |
+  | WaterBasin | 0.05/0.08/0.1 | 64->60 | 0 | 0 | 0 | 0 | 8->28/24/24 | 4 | 0 |
+
+  "Refused": flagged flat but the search's own guard said no (border crossing itself in the plane, or every candidate
+  folded), so the old fill ran. "Curved cut": `four_corners` saw a 5/6 patch bending over 35 degrees and cut it as
+  before (counted over its repeated calls). Filling time on: under 1 s per model at 0.1, 2-18 s at 0.05 (TopoTest08 the
+  slowest, 18 s, one patch 4 s); the search ranks unprojected and only the settled candidates touch the field.
+  Sheets looked at:
+  - 02: the hexagon face round the hole is no longer cut into diagonal wedges; both sides are even grids with no needle
+    quads (off had two red needles). Clearly better.
+  - 04: the triangular end faces of the prism stay whole and fill evenly; the red/magenta defects round the slots and
+    the cylinder are the same layout problems as before (step 4). Somewhat better by numbers at every edge.
+  - 06: fewer cuts on the base top; defects stay on the arches (curved, not the filler's). Better by bad and crossing.
+  - 07: small gain. 08: better at 0.05/0.08, worse at 0.1 (crossing 2 -> 42, folded 8 -> 19).
+  - 09: the plate's top patches round the bosses are filled whole, but the defects round the bosses (layout, step 4)
+    get worse: crossings up 1.5 to 2.7 times. Keep it off there until the boss rings are fixed.
+  - WaterBasin: the base plate's four corner patches (5 corners) fill as plain grids instead of wedge cuts; still 0 bad,
+    0 flips, but 12-20 more irregular points (around the stem's foot), and 60 patches instead of 64.
+  Verdict per model: on for 02, 04, 06, 07; neutral 01, 03, 05; mixed 08; off for 09; WaterBasin clean either way but
+  more irregular points with it. So the node default stays off; the switch is ready for step 4's per-model work.
+  Open: the 09 regression (find which whole patches the crossings sit in: `KIND sides=.. way=Some(4)` lines in the run
+  `.txt`); WaterBasin's extra irregular points; 7+ curved patches still go to the n > 6 cut.
