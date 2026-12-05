@@ -351,7 +351,9 @@ fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
             break;
         }
     }
-    problem.even_totals(&mut n);
+    if !super::stage_off("even") {
+        problem.even_totals(&mut n);
+    }
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for p in 0..patches.len() {
             if !problem.broken(&n, p) {

@@ -49,3 +49,15 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - Step 1 merged (exp-labels): the CPU and shader owner rules are the same (a tie keeps the earlier shape), and edges are bisected between the ends' own labels. TopoTest08's borders are smooth; it went from 23 flipped and 252 crossing to 2 and 22 at 0.08.
   TopoTest07 got worse: rim borders now sit exactly on hard creases, where the marching-cubes mesh scallops them. Left for step 4.
   Despeckle now only pulls true borders onto the triangle grid, so it is a candidate to drop (step 2).
+- Step 2 WIP status (exp-ablate): `GEODE_OFF=<stage,...>` switches (despeckle, dissolve, split, strips, fold, absorb, aimed,
+  junctions, even, grid; default all on, baseline `abl_base` identical to `labels_after`). Outputs in `C:\Dev\shot\plan\abl_*`
+  (`abl_cmp.py abl_base <tags>` diffs tables; `abl_t08\` holds TopoTest08 close-ups and Composer renders).
+  Measured at 0.08, one stage off at a time: split, strips, absorb, aimed, junctions, even and relax clearly help (keep).
+  grid never fires on any of the ten files nor on TopoChallenge (remove). fold off: TopoTest07 flipped 19->0, crossing 97->4,
+  bad 6.98->1.16, 09 better; 02 bad 0.19->0.57 (candidate to remove). despeckle off: 04/06/08 better, 01's sliver gone, but
+  TopoTest07's cylinder cap fills faceted (count problem) and 05/09 bad a little up (keep for now).
+  **The TopoTest08 green-circle line is removed by `dissolve`**: the sphere's fin (blend 1.0) above the right box is cut by
+  the sphere's axis plane into two 2-corner halves; dissolve joins them (same face), the result has no corners and is then
+  joined across shapes into the box top. Narrowing dissolve to same-face joins plus specks brings the line back and makes
+  08 flip/crossing-free at all edges, but hurts 07 (its cross-shape 2-corner joins help there). Next: refine (no cross-shape
+  join for a patch without corners), 3-edge runs of fold off and the combination, delete grid/fold as decided, final run.

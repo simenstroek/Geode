@@ -766,7 +766,10 @@ fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, no
 /// A patch with two corners or fewer joins the neighbour across a flat border (one not in `sharp`), the longest one,
 /// where that leaves the neighbour its shape: in one piece, with no hole more or fewer and no new point where it touches
 /// itself. Returns how many joined, and how many such patches are left.
-fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, sharp: &[(u32, u32)]) -> (usize, usize) {
+thread_local! { static DBG_LABELS: std::cell::RefCell<Option<Vec<Label>>> = const { std::cell::RefCell::new(None) }; }
+
+fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32], size: f64, sharp: &[(u32, u32)]) -> (usize, usize) {
+    let narrow = std::env::var_os("GEODE_DISSOLVE_NARROW").is_some();
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, size);
     let sharp: HashSet<(u32, u32)> = sharp.iter().copied().collect();
@@ -816,7 +819,20 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, shar
             }
             let mut across: Vec<(f64, u32)> = flat.get(&id).into_iter().flatten().filter(|(n, _)| !touched.contains(n)).map(|(&n, &l)| (l, n)).collect();
             across.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            // The face (layer, shape, face) all of a patch lies on, if one.
+            let face_of = |faces: &[usize]| {
+                let f = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
+                faces.iter().all(|&i| f(i) == f(faces[0])).then(|| f(faces[0]))
+            };
+            let area: f64 = faces.iter().map(|&i| {
+                let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+                len(cross(sub(b, a), sub(c, a))) / 2.0
+            }).sum();
+            let speck = area < 30.0 * size * size;
             for (_, n) in across {
+                if narrow && !speck && (face_of(faces).is_none() || face_of(faces) != face_of(&members[&n])) {
+                    continue;
+                }
                 let of = HashMap::from_iter([(n, false)]);
                 let before = topology(triangles, patch, &of)[&n];
                 let mut trial = patch.to_vec();
@@ -825,6 +841,12 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, shar
                 // An island fills the hole it sits in, so the neighbour's Euler number grows by one.
                 let island = around.get(&id).is_some_and(|a| a.len() == 1) && !bends.contains(&id);
                 if after.0 == 1 && (after.1 == before.1 || (island && after.1 == before.1 + 1)) && after.2 <= before.2 {
+                    if let Some(l) = DBG_LABELS.with(|d| d.borrow().clone()) {
+                        let mid = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
+                        let mine: BTreeSet<_> = faces.iter().map(|&i| (l[i].1, l[i].2, l[i].3)).collect();
+                        let theirs: BTreeSet<_> = members[&n].iter().map(|&i| (l[i].1, l[i].2, l[i].3)).collect();
+                        eprintln!("DISSOLVE {id} into {n}: tris {} island {island} corners {:?} at {mid:.3?} labels {mine:?} into {theirs:?}", faces.len(), layout.corner_points(patch, faces).map(|c| c.len()));
+                    }
                     patch.copy_from_slice(&trial);
                     touched.extend([id, n]);
                     round += 1;
@@ -918,6 +940,12 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
                 }
             };
             if let Some(n) = best {
+                if std::env::var_os("GEODE_DBG_FOLD").is_some() {
+                    let mine: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == p).collect();
+                    let mid = mul(mine.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / mine.len().max(1) as f64);
+                    let c = layout.as_ref().and_then(|l| l.corner_points(patch, &mine)).map(|c| c.len());
+                    eprintln!("FOLD {p} into {n}: tris {} area {:.5} width {:.5} corners {c:?} at {mid:.3?}", mine.len(), area[&p], 2.0 * area[&p] / shared[&p].values().sum::<f64>());
+                }
                 joined.entry(n).or_default().push(p);
                 into.insert(p, n);
                 if layout.is_some() {
@@ -1198,9 +1226,10 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                     let cost = |i: usize| cuts.iter().find(|c| c.1 == i).map_or(f64::MAX, |c| c.0);
                     cost(a).total_cmp(&cost(b)).then(a.cmp(&b))
                 }).unwrap();
-                let plan = middle((i + 2) % 5).filter(|&m| !obstructed(v, triangles, faces, corners[i], m, size, normal, on_surface));
+                let plan = middle((i + 2) % 5).filter(|&m| stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], m, size, normal, on_surface));
                 match plan {
                     Some(m) => plans.push((id, Some(m), (corners[i], m), false)),
+                    None if stage_off("aimed") => failed += 1,
                     None => match aimed_best(v, triangles, faces, &sides, &(0..5).map(|i| (i, (i + 2) % 5)).collect::<Vec<_>>(), size, normal, on_surface) {
                         Some((i, m)) => plans.push((id, Some(m), (corners[i], m), false)),
                         None => failed += 1,
@@ -1208,7 +1237,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                 }
             } else if k == 6 {
                 let i = reflex.unwrap_or_else(|| (0..3).min_by(|&a, &b| step(corners[a], corners[a + 3]).total_cmp(&step(corners[b], corners[b + 3]))).unwrap());
-                if !obstructed(v, triangles, faces, corners[i], corners[(i + 3) % 6], size, normal, on_surface) {
+                if stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], corners[(i + 3) % 6], size, normal, on_surface) {
                     plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false));
                 } else {
                     // No diagonal that runs through the patch: one cut to a side leaves four corners and five, which is cut again.
@@ -1763,7 +1792,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     whole.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
     // (layer, host) -> the cutting shapes' tree paths
     let mut flagged: BTreeMap<(usize, usize), BTreeSet<Vec<usize>>> = BTreeMap::new();
-    for faces in members.values().filter(|f| f.len() >= 100) {
+    for faces in members.values().filter(|f| f.len() >= 100 && !stage_off("grid")) {
         let (l, host, face, _) = labels[faces[0]];
         let (_, shapes) = &layers[l];
         let Some(h) = shapes.get(host) else { continue };
@@ -1846,7 +1875,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let mut at_vertex = own.clone();
     // Where two owners tie (inside a smooth blend) the label flickers from vertex to vertex. A vertex that two thirds of its
     // neighbours disagree with, all on one label, takes that label; straight borders have half their neighbours on a side.
-    {
+    if !stage_off("despeckle") {
         let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); v.len()];
         for &(a, b) in edges.keys() {
             neighbours[a as usize].push(b);
@@ -1984,10 +2013,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     progress(350);
     let mut patch = runs(&edges, &labels);
     // Before anything is cut: a patch of two corners on a flat face is only a seam between shapes, and goes.
-    {
+    if !stage_off("dissolve") {
         let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
         let sharp = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
-        let (joined, left) = dissolve(&v, &triangles, &mut patch, size, &sharp);
+        if std::env::var_os("GEODE_DBG_DISSOLVE").is_some() { DBG_LABELS.with(|d| *d.borrow_mut() = Some(labels.clone())); }
+        let (joined, left) = dissolve(&v, &triangles, &labels, &mut patch, size, &sharp);
         note(&format!("  {joined} patches of two corners joined across a flat border, {left} left"));
     }
     cancelled()?;
@@ -2042,7 +2072,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let mut queue: Vec<u32> = patch.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
     // (layer, shape, axis, where along it, the side of the plane each patch of the split is on)
     let mut planes: Vec<(usize, usize, usize, f64, HashMap<u32, bool>)> = Vec::new();
-    while let Some(id) = queue.pop().filter(|_| !o.no_split) {
+    while let Some(id) = queue.pop().filter(|_| !o.no_split && !stage_off("split")) {
         cancelled()?;
         let faces: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == id).collect();
         if faces.len() < 100 || layout.corners(&patch, &faces).is_some_and(|c| (3..=6).contains(&c)) {
@@ -2110,7 +2140,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         ragged += !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface, &pinched) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
-    if o.strips {
+    if o.strips && !stage_off("strips") {
         strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
         cancelled()?;
     }
@@ -2120,10 +2150,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let mut curved = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
     let wide = o.thin * size;
     note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
-    let (folded, left) = fold(&v, &triangles, &mut patch, wide, &curved, Some(size));
+    let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, &mut patch, wide, &curved, Some(size)) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     cancelled()?;
-    let (absorbed, few) = absorb(&v, &triangles, &mut patch, size, &curved);
+    let (absorbed, few) = if stage_off("absorb") { (0, 0) } else { absorb(&v, &triangles, &mut patch, size, &curved) };
     note(&format!("  {absorbed} patches of two corners or fewer joined into a neighbour, {few} left"));
     cancelled()?;
     let (mut corners_of, mut cut, mut uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, &normal, &on_surface);
@@ -2315,7 +2345,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     })).collect();
     // Arcs far shorter than a quad would still get two segments each and crowd their neighbours: where two junctions
     // lie that close, they become one point.
-    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
+    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() || stage_off("junctions") { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, &|p| current.set(p), note);
     cancelled()?;
     progress(800);
@@ -2961,12 +2991,12 @@ mod split_tests {
         // Only its border with the lower half is flat: the two become one, and the upper half stays.
         let sharp: Vec<(u32, u32)> = edges_of(&triangles).into_iter().filter(|(_, f)| f.len() == 2 && (start[f[0]] == 1 || start[f[1]] == 1) && start[f[0]] != start[f[1]]).map(|(e, _)| e).collect();
         let mut patch = start.clone();
-        assert_eq!(dissolve(&v, &triangles, &mut patch, 1.0, &sharp).0, 1);
+        assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &sharp).0, 1);
         assert!((0..32).all(|i| (patch[i] == 1) == (start[i] == 1) && (start[i] == 1 || patch[i] == patch[0])), "{patch:?}");
         // Sharp all round: it stays.
         let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
         let mut patch = start.clone();
-        assert_eq!(dissolve(&v, &triangles, &mut patch, 1.0, &all).0, 0);
+        assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &all).0, 0);
     }
 
     #[test]
