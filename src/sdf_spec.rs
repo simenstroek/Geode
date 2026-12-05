@@ -44,7 +44,7 @@ pub fn schema() -> Value {
             "Cylinder, prism and polygon run along their local Y axis: `size` = [diameter, length, diameter]. Use `axis` (x|y|z) to point that axis elsewhere, or `from` and `to` (two points) with `radius` to put a cylinder between them (with round 1 the ends are sphere centres, i.e. a capsule from point to point).",
             "Shapes combine front to back in list order; each shape's `mode` (add, sub, intersect, paint, ...) applies to everything before it in its group. `blend` is the smooth (or chamfer) width of that join.",
             "A capsule is a cylinder with round 1. A torus is a cylinder with round 1 minus a smaller cylinder with a blend (preset \"torus\"). A hollow tube is a cylinder minus a cylinder (preset \"tube\").",
-            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin: put one side only and mirror it.",
+            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin: put the shape on the POSITIVE side only (x > 0 for mirror x) and mirror it: a shape placed on the negative side vanishes, because the coordinate is folded to its absolute value.",
             "Prefer rounding every shape a little (`round`, `blend`): hard primitives look like blocks.",
             "After every change run `geode --preview` and read the picture; `geode --validate` also reports bounds, shapes buried inside others and pieces that float apart.",
         ],
@@ -629,6 +629,30 @@ fn node_at<'a>(file: &'a SdfFile, assembly: usize, path: &[usize]) -> Option<&'a
 
 static EMPTY: Vec<Node> = Vec::new();
 
+/// The box around what the field really fills: `file_scene` bounds count every shape at full size, even where an intersect
+/// clips it, so a pointed arch cut from two big cylinders reports a box ten times too large. Sampled on a 72-cell grid.
+pub fn tight_bounds(fields: &[crate::sdf_model::LayerField], lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    use rayon::prelude::*;
+    let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-9);
+    let cell = longest / 72.0;
+    let dims = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / cell).ceil() as usize + 1);
+    let visible: Vec<&crate::sdf_model::LayerField> = fields.iter().filter(|f| !f.hidden).collect();
+    let total = dims[0] * dims[1] * dims[2];
+    let found: Option<([f64; 3], [f64; 3])> = (0..total)
+        .into_par_iter()
+        .filter_map(|i| {
+            let (x, y, z) = (i % dims[0], i / dims[0] % dims[1], i / (dims[0] * dims[1]));
+            let p = [lo[0] + x as f64 * cell, lo[1] + y as f64 * cell, lo[2] + z as f64 * cell];
+            let d = visible.iter().filter_map(|f| f.distance(p)).fold(f64::MAX, f64::min);
+            (d < cell * 0.75).then_some((p, p))
+        })
+        .reduce_with(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k]))));
+    match found {
+        Some((a, b)) => ([0, 1, 2].map(|k| (a[k] - cell).max(lo[k])), [0, 1, 2].map(|k| (b[k] + cell).min(hi[k]))),
+        None => (lo, hi),
+    }
+}
+
 /// What a file measures: `(info lines, warnings)`. Bounds, counts, pieces that do not touch the rest, shapes whose surface
 /// never reaches the result (buried or cut away).
 pub fn analyse(file: &SdfFile) -> (Vec<String>, Vec<String>) {
@@ -641,6 +665,7 @@ pub fn analyse(file: &SdfFile) -> (Vec<String>, Vec<String>) {
         warnings.push("nothing to draw".into());
         return (info, warnings);
     };
+    let (lo, hi) = tight_bounds(&fields, lo, hi);
     let size = [0, 1, 2].map(|a| hi[a] - lo[a]);
     info.push(format!("bounds x {:.3}..{:.3}, y {:.3}..{:.3}, z {:.3}..{:.3} (size {:.3} x {:.3} x {:.3}; y is up)", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], size[0], size[1], size[2]));
     let longest = size.iter().cloned().fold(0.0, f64::max).max(1e-6);

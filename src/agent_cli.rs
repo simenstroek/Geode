@@ -461,6 +461,7 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
     let fields = crate::sdf_model::layer_fields(&sdf);
     let scene = crate::sdf_model::file_scene(&fields, None);
     let (lo, hi) = scene.bounds.ok_or("the file has nothing to draw")?;
+    let (lo, hi) = crate::sdf_spec::tight_bounds(&fields, lo, hi);
     let visible: Vec<&crate::sdf_model::LayerField> = fields.iter().filter(|f| !f.hidden).collect();
     let dist = |p: [f64; 3]| visible.iter().filter_map(|f| f.distance(p)).fold(f64::MAX, f64::min);
     let highlight: Option<Vec<usize>> = match &opts.highlight {
