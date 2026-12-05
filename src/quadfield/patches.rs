@@ -123,6 +123,27 @@ pub(super) fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
     edges.iter().map(|&(a, b)| len(sub(positions[a as usize], positions[b as usize]))).sum::<f64>() / edges.len().max(1) as f64
 }
 
+/// The face of a primitive at `q` (in its own frame) and which side of each of its axis planes `q` is on, one bit per
+/// axis. The axis plane a face is perpendicular to is left out. Every kind but a tube is cut by the same planes as the
+/// Composer's patch preview.
+fn face_and_axis_sides(s: &crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
+    use crate::sdf_model::PrimitiveKind;
+    let h = s.half;
+    let (face, across) = match s.kind {
+        PrimitiveKind::Box => {
+            let k = (0..3).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap();
+            (2 * k as u8 + (q[k] > 0.0) as u8, Some(k))
+        }
+        PrimitiveKind::Cylinder if q[0].hypot(q[2]) - h[0] < q[1].abs() - h[1] => (1 + (q[1] > 0.0) as u8, Some(1)),
+        PrimitiveKind::Polygon => {
+            let face = s.polygon_face(q);
+            (face, if face <= 2 { Some(1) } else { None })
+        }
+        _ => (0, None),
+    };
+    (face, (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k))
+}
+
 /// A tube's own axes: which Bezier segment of it `p` is by, which side of the plane the spline bends in, and whether it
 /// is on the inside or the outside of the bend.
 fn around_tube(s: &crate::sdf_model::Primitive, p: V3) -> u32 {
@@ -1699,19 +1720,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             .map_or(usize::MAX, |(n, _)| n);
         let Some(s) = shapes.get(best) else { return (l, usize::MAX, 0, 0) };
         let q = into_frame(&s.frame, sub(a, s.centre));
-        let h = s.half;
-        // The face, and the axis it is perpendicular to (that axis plane does not cut it).
-        let (face, across) = match s.kind {
-            PrimitiveKind::Box => {
-                let k = (0..3).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap();
-                (2 * k as u8 + (q[k] > 0.0) as u8, Some(k))
-            }
-            PrimitiveKind::Cylinder if q[0].hypot(q[2]) - h[0] < q[1].abs() - h[1] => (1 + (q[1] > 0.0) as u8, Some(1)),
-            PrimitiveKind::Polygon => (s.polygon_face(q), None),
-            _ => (0, None),
-        };
-        // A polygon's faces are already disks; the axis planes would cut some of them down the middle.
-        let sides = if s.kind == PrimitiveKind::Tube { around_tube(s, a) } else if s.kind == PrimitiveKind::Polygon { 0 } else { (0..3).filter(|&k| Some(k) != across && q[k] > 0.0).fold(0, |m, k| m | 1 << k) };
+        let (face, sides) = if s.kind == PrimitiveKind::Tube { (0, around_tube(s, a)) } else { face_and_axis_sides(s, q) };
         if o.primitives { (l, best, 0, 0) } else { (l, best, face, sides) }
     };
     cancelled()?;
@@ -2534,6 +2543,26 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, 
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn a_polygon_is_cut_across_its_extrusion_axis_on_every_side_face() {
+        let hexagon = crate::sdf_model::Primitive {
+            path: vec![0], kind: crate::sdf_model::PrimitiveKind::Polygon, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
+            strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
+        };
+        for k in 0..6 {
+            let angle = (60.0 * k as f64 + 30.0).to_radians();
+            let at = |y: f64| [0.87 * angle.sin(), y, 0.87 * angle.cos()];
+            let (upper_face, upper) = face_and_axis_sides(&hexagon, at(0.2));
+            let (lower_face, lower) = face_and_axis_sides(&hexagon, at(-0.2));
+            assert_eq!(upper_face, lower_face);
+            assert_eq!(upper_face, 3 + k as u8);
+            assert_ne!(upper & 2, lower & 2, "face {k} is not cut across the Y axis");
+        }
+        // The end faces are perpendicular to Y, which does not cut them.
+        assert_eq!(face_and_axis_sides(&hexagon, [0.1, 0.5, 0.1]).1 & 2, 0);
+    }
 
     #[test]
     fn a_shape_patches_box_has_border_edges_that_are_quad_edges() {
