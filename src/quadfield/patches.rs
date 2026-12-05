@@ -2359,6 +2359,29 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             note(&format!("SIDESUM four_sided={four} opposite_match={matching} all_even={even_all}"));
         }
         note(&format!("BORDERS arcs={} even_point_counts={odd} segment/target min={low:.2} mean={:.2} max={high:.2}; per-arc mean min={arc_low:.2} max={arc_high:.2}", used.len(), sum / count.max(1) as f64));
+        // How far arcs stray from the wanted spacing (arcs under two edges long are left out: they get two segments
+        // whatever their length), and how many four-sided patches have unequal opposite sides.
+        let (mut long, mut short, mut squares, mut weighed) = (0, 0, 0.0, 0usize);
+        for &a in &used {
+            let points = &quads.arcs[a];
+            let length: f64 = points.windows(2).map(|w| len(sub(quads.positions[w[0] as usize], quads.positions[w[1] as usize]))).sum::<f64>() / target;
+            if length < 2.0 {
+                continue;
+            }
+            let ratio = length / (points.len() - 1) as f64;
+            long += (ratio > 1.4) as usize;
+            short += (ratio < 0.7) as usize;
+            squares += (points.len() - 1) as f64 * ratio.ln().powi(2);
+            weighed += points.len() - 1;
+        }
+        let (mut four, mut unequal) = (0, 0);
+        for shape in &fill_shapes {
+            if let [a, b, c, d] = shape.iter().map(|side| side.iter().map(|&(x, _)| quads.arcs[x].len() - 1).sum::<usize>()).collect::<Vec<_>>()[..] {
+                four += 1;
+                unequal += (a != c || b != d) as usize;
+            }
+        }
+        note(&format!("SPACING long_arcs={long} short_arcs={short} log_sd={:.3} four_sided={four} unequal_opposite={unequal}", (squares / weighed.max(1) as f64).sqrt()));
     }
     // Every patch border is kept by default; GEODE_LOOSE_CUTS=1 lets the quads be smoothed across the cuts that are not
     // real borders.

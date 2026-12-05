@@ -43,9 +43,6 @@ fn penalty(s: &[i64]) -> f64 {
     }
 }
 
-/// A triangle line costs this much against an arc's count straying from its length, so equal counts win when free.
-const TRI_COST: f64 = 0.3;
-
 /// Whether four sides of `s` segments are filled as a grid whose surplus lines end in triangles: unequal opposite sides,
 /// each pair differing by at most the share `tris` of the shorter one, and height enough. `tris` 0: never.
 fn takes_triangles(s: [usize; 4], tris: f64) -> bool {
@@ -54,25 +51,45 @@ fn takes_triangles(s: [usize; 4], tris: f64) -> bool {
         && transitions(s, true).is_some()
 }
 
-/// The weight of one violated constraint (a side of odd count, a step of opposite sides unequal, a missing spoke)
-/// against spacing costs, which are a fraction of a unit per segment.
+/// Whether `Quads::patch` fills four sides of `s` segments as a grid, with transition rows or triangles where opposite
+/// sides differ, rather than by moving the corners.
+fn fills_four(s: [usize; 4], tris: f64) -> bool {
+    takes_triangles(s, tris) || transitions(s, false).is_some()
+}
+
+/// The weight of one violated constraint (a side of odd count, four sides no grid fills, a missing spoke) against
+/// spacing costs, which are a fraction of a unit per segment.
 const CONSTRAINT: f64 = 30.0;
+/// Opposite sides of a four-sided patch whose lengths differ by at most this share of the shorter are nudged to equal
+/// counts; others follow their own lengths, and the fill takes up the difference with transition rows.
+const NEAR_EQUAL: f64 = 0.15;
+/// The nudge per two segments of difference between such near-equal opposite sides.
+const NUDGE: f64 = 1.0;
 /// The weight of a patch's cells being long where they should be wide, per side segment.
 const ASPECT: f64 = 0.05;
 
 /// What a patch's side counts `s` (of sides `lengths` long, in wanted segments) cost: the constraints broken (odd sides,
-/// unequal opposite sides, too few spokes), and, apart, for four sides the cells being wider than high or the other way.
-fn patch_cost(s: &[i64], lengths: &[f64], tris: f64) -> (f64, f64) {
+/// four sides no grid fills, too few spokes); the nudge towards equal counts on near-equal opposite sides of four; and,
+/// for four sides, the cells being wider than high or the other way.
+fn patch_cost(s: &[i64], lengths: &[f64], tris: f64) -> (f64, f64, f64) {
     let odd = s.iter().filter(|c| *c % 2 != 0).count() as f64;
-    let weight = if s.len() == 4 && takes_triangles([0, 1, 2, 3].map(|k| s[k].max(0) as usize), tris) { TRI_COST } else { CONSTRAINT };
-    let aspect = if s.len() == 4 && s.iter().all(|&c| c > 0) {
+    if s.len() != 4 {
+        return (CONSTRAINT * (odd + penalty(s)), 0.0, 0.0);
+    }
+    let four = [0, 1, 2, 3].map(|k| s[k].max(0) as usize);
+    let unfillable = !fills_four(four, tris) as usize as f64;
+    let nudge: f64 = (0..2).filter(|&k| {
+        let (a, b) = (lengths[k], lengths[k + 2]);
+        a.max(b) <= (1.0 + NEAR_EQUAL) * a.min(b)
+    }).map(|k| NUDGE * (s[k] - s[k + 2]).abs() as f64 / 2.0).sum();
+    let aspect = if s.iter().all(|&c| c > 0) {
         let wide = (lengths[0] + lengths[2]) / (s[0] + s[2]) as f64;
         let high = (lengths[1] + lengths[3]) / (s[1] + s[3]) as f64;
         ASPECT * (s[0] + s[1]) as f64 * (wide / high).ln().powi(2)
     } else {
         0.0
     };
-    (CONSTRAINT * odd + weight * penalty(s), aspect)
+    (CONSTRAINT * (odd + unfillable), nudge, aspect)
 }
 
 /// The cost of `n` segments on an arc of `length` wanted segments: the squared log of the spacing against the wanted
@@ -81,8 +98,7 @@ fn spacing_cost(n: i64, length: f64) -> f64 {
     n as f64 * (n as f64 / length.max(0.05)).ln().powi(2)
 }
 
-/// The integer problem of the arc counts. Arcs that must be equal (the opposite sides of a four-sided patch, one arc
-/// each) are one variable, so a ring of patches changes together.
+/// The integer problem of the arc counts: one variable per arc, so each arc can follow its own length.
 struct Counts<'a> {
     target: &'a [f64],
     patches: &'a [Patch],
@@ -101,40 +117,15 @@ struct Counts<'a> {
 
 impl<'a> Counts<'a> {
     fn new(target: &'a [f64], patches: &'a [Patch], tris: f64, whole: &'a [bool]) -> Self {
-        fn root(parent: &mut [usize], mut a: usize) -> usize {
-            while parent[a] != a {
-                parent[a] = parent[parent[a]];
-                a = parent[a];
-            }
-            a
-        }
         let count = target.len();
-        let mut parent: Vec<usize> = (0..count).collect();
         let mut single = vec![false; count];
-        for patch in patches {
-            for side in patch {
-                if let [(a, _)] = side.as_slice() {
-                    single[*a] = true;
-                }
-            }
-            if let [[(a, _)], [(b, _)], [(c, _)], [(d, _)]] = patch.iter().map(Vec::as_slice).collect::<Vec<_>>().as_slice() {
-                for (x, y) in [(*a, *c), (*b, *d)] {
-                    let (x, y) = (root(&mut parent, x), root(&mut parent, y));
-                    parent[x.max(y)] = x.min(y);
-                }
+        for side in patches.iter().flatten() {
+            if let [(a, _)] = side.as_slice() {
+                single[*a] = true;
             }
         }
-        let mut slot = vec![usize::MAX; count];
-        let mut members: Vec<Vec<usize>> = Vec::new();
-        for a in 0..count {
-            let r = root(&mut parent, a);
-            if slot[r] == usize::MAX {
-                slot[r] = members.len();
-                members.push(Vec::new());
-            }
-            slot[a] = slot[r];
-            members[slot[a]].push(a);
-        }
+        let slot: Vec<usize> = (0..count).collect();
+        let members: Vec<Vec<usize>> = (0..count).map(|a| vec![a]).collect();
         let step: Vec<i64> = members.iter().map(|m| if m.iter().any(|&a| single[a]) { 2 } else { 1 }).collect();
         let mut of = vec![Vec::new(); members.len()];
         let mut groups = Vec::new();
@@ -154,25 +145,28 @@ impl<'a> Counts<'a> {
         self.members[g].iter().map(|&a| spacing_cost(n, self.target[a])).sum()
     }
 
-    /// What a patch costs: the constraints it breaks, and the shape of its cells.
-    fn costs(&self, n: &[i64], p: usize) -> (f64, f64) {
+    /// What a patch costs: the constraints it breaks, the nudge towards equal near-equal opposite sides, and the shape
+    /// of its cells.
+    fn costs(&self, n: &[i64], p: usize) -> (f64, f64, f64) {
         let sides: Vec<i64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| n[self.slot[a]]).sum()).collect();
         let lengths: Vec<f64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| self.target[a]).sum()).collect();
-        let (broken, aspect) = patch_cost(&sides, &lengths, self.tris);
+        let (broken, nudge, aspect) = patch_cost(&sides, &lengths, self.tris);
         if self.whole.get(p).copied().unwrap_or(false) && (sides.len() == 5 || sides.len() == 6) {
             // Only the odd sides count: `tile` fills any even total.
-            return (CONSTRAINT * sides.iter().filter(|c| *c % 2 != 0).count() as f64, aspect);
+            return (CONSTRAINT * sides.iter().filter(|c| *c % 2 != 0).count() as f64, nudge, aspect);
         }
-        (broken, aspect)
+        (broken, nudge, aspect)
     }
 
+    /// Whether patch `p` breaks a constraint or has near-equal opposite sides apart: what `repair` and the kicks work on.
     fn broken(&self, n: &[i64], p: usize) -> bool {
-        self.costs(n, p).0 > 1e-9
+        let (broken, nudge, _) = self.costs(n, p);
+        broken + nudge > 1e-9
     }
 
     /// The cost of the variables `groups` and the patches `list`.
     fn energy(&self, n: &[i64], groups: &[usize], list: &[usize]) -> f64 {
-        groups.iter().map(|&g| self.own(g, n[g])).sum::<f64>() + list.iter().map(|&p| { let c = self.costs(n, p); c.0 + c.1 }).sum::<f64>()
+        groups.iter().map(|&g| self.own(g, n[g])).sum::<f64>() + list.iter().map(|&p| { let c = self.costs(n, p); c.0 + c.1 + c.2 }).sum::<f64>()
     }
 
     /// Applies steps (variable, change in steps of its size), logging the old values, and returns the change in cost.
@@ -298,9 +292,10 @@ impl<'a> Counts<'a> {
     }
 }
 
-/// The segment count of each arc, `target` being its length in wanted segments: every side has an even count, opposite
-/// sides of four have equal counts, three, five and six have spokes, and the spacing strays least from the wanted one
-/// (and, for four sides, the cells stay as wide as high).
+/// The segment count of each arc, `target` being its length in wanted segments: every side has an even count, four sides
+/// fill as a grid (with transition rows where opposite sides differ), three, five and six have spokes, and the spacing
+/// strays least from the wanted one. Opposite sides of four whose lengths are within `NEAR_EQUAL` are nudged equal, and
+/// the cells of four sides stay about as wide as high.
 /// Each variable starts at its best count. What the sums over several arcs break is repaired by steps that lower the cost,
 /// of one variable or two sharing a patch; where none helps, a kick of one or two variables of the broken patch followed by
 /// the same repairs is kept when it lowers the total. Nothing is random, so equal input gives equal counts.
@@ -364,7 +359,7 @@ fn solve(target: &[f64], patches: &[Patch], tris: f64, whole: &[bool]) -> Vec<i6
     }
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for p in 0..patches.len() {
-            if !problem.broken(&n, p) {
+            if problem.costs(&n, p).0 < 1e-9 {
                 continue;
             }
             eprintln!("BROKEN patch {p}:");
@@ -375,13 +370,6 @@ fn solve(target: &[f64], patches: &[Patch], tris: f64, whole: &[bool]) -> Vec<i6
                     let sides: Vec<String> = problem.patches[q].iter().map(|side| side.iter().map(|&(a, _)| format!("{}", n[problem.slot[a]])).collect::<Vec<_>>().join("+")).collect();
                     eprintln!("     patch {q} sides {sides:?} arcs {:?}", problem.patches[q].iter().map(|s| s.iter().map(|x| x.0).collect::<Vec<_>>()).collect::<Vec<_>>());
                 }
-            }
-        }
-        for g in 0..problem.members.len() {
-            let lens: Vec<f64> = problem.members[g].iter().map(|&a| target[a]).collect();
-            let (low, high) = lens.iter().fold((f64::MAX, 0.0f64), |m, &l| (m.0.min(l), m.1.max(l)));
-            if high > 1.25 * low && !problem.of[g].is_empty() {
-                eprintln!("MIXED group {g} n={} lengths {:.2?} arcs {:?}", n[g], lens, problem.members[g]);
             }
         }
         for a in 0..target.len() {
@@ -1235,7 +1223,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         for (p, patch) in patches.iter().enumerate() {
             let counts: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();
             let lengths: Vec<String> = patch.iter().map(|side| format!("{:.2}", side.iter().map(|&(a, _)| wanted[a]).sum::<f64>())).collect();
-            let broken = counts.iter().any(|c| c % 2 != 0) || penalty(&counts) > 0.0;
+            let broken = counts.iter().any(|c| c % 2 != 0) || match counts[..] {
+                [a, b, c, d] => !fills_four([a, b, c, d].map(|x| x.max(0) as usize), tris),
+                _ => penalty(&counts) > 0.0,
+            };
             note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
         }
     }
