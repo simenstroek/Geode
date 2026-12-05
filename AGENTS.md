@@ -32,7 +32,7 @@ expect (examples/Specs builds beside `../SDFs` and `../Noises`).
 `geode --schema` has a `sdf` section (brushes, modes, every parameter with its default, presets, conventions). The `.sdf` format is
 SDF Modeler's and is not changed; the spec is sugar that expands to ordinary shape, group and spline nodes.
 `geode --build shapes.json out.sdf`, `geode --describe out.sdf` (back to a spec), `geode --validate out.sdf` (bounds, shapes buried
-inside others, pieces that float apart). Examples: `examples/Specs/Presets.sdf.spec.json`, `Retro-bike.sdf.spec.json`.
+inside others, pieces that float apart).
 
     {"shapes": [
       {"name": "body", "brush": "sphere", "at": [0, 1, 0], "size": [2, 1, 1], "color": "#cc1020"},
