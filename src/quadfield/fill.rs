@@ -187,6 +187,60 @@ impl<'a> Counts<'a> {
         n[g] + d * self.step[g] >= self.step[g]
     }
 
+    /// Whether the segments round patch `p` add up to an odd number, which no fill can close.
+    fn odd_total(&self, n: &[i64], p: usize) -> bool {
+        self.patches[p].iter().flatten().map(|&(a, _)| n[self.slot[a]]).sum::<i64>() % 2 != 0
+    }
+
+    /// The patches whose total a change of one segment in variable `g` turns from even to odd or back.
+    fn flips(&self, g: usize) -> Vec<usize> {
+        self.of[g].iter().copied().filter(|&p| self.patches[p].iter().flatten().filter(|&&(a, _)| self.slot[a] == g).count() % 2 == 1).collect()
+    }
+
+    /// Every patch with an odd total (what is left after `repair`) is paired with another along the shortest chain of
+    /// variables that each change by one segment: a patch is filled whenever its total is even, however its sides
+    /// divide it. The variable that costs least to change by one goes first; whole sides (steps of two) cost more.
+    fn even_totals(&self, n: &mut [i64]) {
+        for _ in 0..self.patches.len() {
+            let Some(start) = (0..self.patches.len()).find(|&p| self.odd_total(n, p)) else { return };
+            // Shortest chain to another odd patch: (cost, patch) with where each came from.
+            let mut best: std::collections::HashMap<usize, (f64, Option<(usize, usize)>)> = std::collections::HashMap::new();
+            best.insert(start, (0.0, None));
+            let mut queue = std::collections::BinaryHeap::from([std::cmp::Reverse((0u64, start))]);
+            let mut goal = None;
+            while let Some(std::cmp::Reverse((d, x))) = queue.pop() {
+                if f64::from_bits(d) > best[&x].0 {
+                    continue;
+                }
+                if x != start && self.odd_total(n, x) {
+                    goal = Some(x);
+                    break;
+                }
+                for &g in &self.groups[x] {
+                    let cost = if self.step[g] == 1 { 1.0 } else { 3.0 };
+                    let flips = self.flips(g);
+                    if !flips.contains(&x) {
+                        continue;
+                    }
+                    for y in flips.into_iter().filter(|&y| y != x) {
+                        let there = best[&x].0 + cost;
+                        if best.get(&y).is_none_or(|old| there < old.0) {
+                            best.insert(y, (there, Some((x, g))));
+                            queue.push(std::cmp::Reverse((there.to_bits(), y)));
+                        }
+                    }
+                }
+            }
+            let Some(mut at) = goal else { return };
+            while let Some((from, g)) = best[&at].1 {
+                let up = n[g] + 1;
+                let down = n[g] - 1;
+                n[g] = if down >= 1 && self.own(g, down) <= self.own(g, up) { down } else { up };
+                at = from;
+            }
+        }
+    }
+
     /// Steps of one variable, or two sharing a patch, that lower the cost, taken from the patches in `queue` (and those
     /// of what they move) while a broken one has one. Variables in `frozen` stay. Returns the change in cost.
     fn repair(&self, n: &mut [i64], mut queue: Vec<usize>, frozen: &[usize], log: &mut Vec<(usize, i64)>) -> f64 {
@@ -297,6 +351,7 @@ fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
             break;
         }
     }
+    problem.even_totals(&mut n);
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for p in 0..patches.len() {
             if !problem.broken(&n, p) {
