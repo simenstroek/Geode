@@ -476,6 +476,8 @@ fn patch_layout_of_a_file() {
         strips: var::<u8>("GEODE_LAYOUT_STRIPS").map_or(d.strips, |v| v != 0),
         junctions: var::<u8>("GEODE_LAYOUT_JUNCTIONS").map_or(d.junctions, |v| v != 0),
         show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
+        join: std::env::var("GEODE_LAYOUT_JOIN").is_ok_and(|v| v == "1"),
+        diagnose: std::env::var_os("GEODE_LAYOUT_DIAG").is_some(),
         simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
     };
     let fields: Vec<_> = crate::sdf_model::layer_fields(&file).into_iter().filter(|f| !f.hidden).collect();
@@ -541,7 +543,7 @@ fn patch_layout_of_a_file() {
         "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
         done.len(), patches, faces.len()
     );
-    if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+    if options.diagnose {
         let mut count: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
         for (i, f) in faces.iter().enumerate() {
             for k in 0..f.len() {
@@ -585,7 +587,7 @@ fn patch_layout_of_a_file() {
             }
             e[2] += bad_here;
             e[3] += flipped_here;
-            if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+            if options.diagnose {
                 eprintln!("PATCHBAD patch={id} sides={sides} quads={} bad={bad_here} flipped={flipped_here}", end - first);
             }
             if end > first {

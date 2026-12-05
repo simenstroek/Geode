@@ -43,6 +43,28 @@ trigger further cuts. Counting junctions in every stage made the quads much wors
 At 0.03 with junction corners off there are 159 flipped quads and 3 patches shaded in the preview. The node run headless at
 0.1 gives 304 patches, 5936 quads and 96 triangles.
 
+### Layout experiments (branch exp-layout, 2026-12-05)
+`GEODE_LAYOUT_DIAG=1` prints, per patch, its corners, side lengths (in proxy triangles), how much of each side is a real
+border, the corner angles and the share of bad quads expected from them (`Outline::expected_bad`); the test adds `PATCHBAD`
+(what the filler really made) per patch. Over edges 0.03, 0.05 and 0.1 (1279 patches) what predicts a bad patch is its
+smallest corner: four-sided patches with a corner under 30 degrees are 8% of the patches, 34% bad quads and 76% of the
+flipped quads of the four-sided patches; three-sided patches with a corner under 40 degrees give 70% of the three-sided bad
+quads. With all corners between 30 and 150 a four-sided patch is 4.8% bad. Side ratio and mismatch of opposite sides
+come second. More than half of the sharp corners have a side that is no real border.
+- **Noise.** One run is not evidence: two joins more or less move flipped by 40 and crossing pairs by 300 (the filler's
+  annealing re-rolls with every change in the arc count). Compare sums over edges 0.03, 0.05, 0.1, or per-patch tables.
+- `join` (`GEODE_LAYOUT_JOIN=1`, off by default): a patch expected to fill badly joins the neighbour across a border that
+  is not a sharp bend when the two are a disk with 3 or 4 corners and fewer bad quads are expected. 9 to 17 joins:
+  bad quads 3557 to 3413 over the three edges, flipped 280 to 296, crossing pairs 1837 to 1962: no gain worth the risk.
+  With more joins (15 to 41) it is worse: bad 7.00/10.54/18.45 against 6.20/12.42/16.44.
+- Failed: joining before the five and six cut (results of 4 to 6 corners, then 4 to 5): flipped 80 to 155, crossing pairs
+  384 to 1062. Dissolving patches of three corners (not two) before cutting: bad 13.4, flipped 127. Joining a
+  three-cornered patch with no check on the neighbours' corners: a neighbour loses a corner that is no junction any more
+  and the filler leaves open edges (the check is in `join_poor`).
+- What is left is mostly sharp corners between two real borders (a flat sliver between two ridges that meet at 20
+  degrees, 5 proxy triangles wide at its base): cutting across leaves the same wedge, smaller; only a filler that can end
+  such a sliver, or a layout that may move a real border, helps.
+
 ### Open
 - The quads close but look rough: ragged creases, and at the default edge 0.1 about one in six quads is bad.
 - A lens-shaped patch on a flat face can survive `dissolve`: another border arriving on its sharp side gives it three

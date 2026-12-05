@@ -37,13 +37,17 @@ pub(super) struct Options {
     /// The five and six cut counts every junction as a corner, T-junctions too, not only those on a turn.
     pub junctions: bool,
     pub show_bad: bool,
+    /// Join patches the filler is expected to do badly into a neighbour across a border that is not a sharp bend.
+    pub join: bool,
+    /// Print each patch's corners, side lengths and angles, with the share of bad quads expected from them.
+    pub diagnose: bool,
     /// Prototype fillers (simple.rs): 1 a grid with a stitched band, 2 rows from side to side, 3 searched cuts, 4 the drawn cut rules (cuts.rs); 0 the node's.
     pub simple: u8,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, simple: 0 }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: false, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
     }
 }
 
@@ -809,23 +813,62 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
     }
 }
 
-/// How much longer one side of a four-cornered patch may be than the opposite one, for a join to be taken.
-const ALIKE: f64 = 1.6;
-
-/// The lengths of the sides of a patch between its `corners`, in the order round the `border`.
-fn side_lengths(v: &[V3], border: &[u32], corners: &[u32]) -> Vec<f64> {
-    let n = border.len();
-    let at: Vec<usize> = (0..n).filter(|&i| corners.contains(&border[i])).collect();
-    (0..at.len()).map(|k| (at[k]..at[k] + (at[(k + 1) % at.len()] + n - at[k]) % n).map(|j| len(sub(v[border[j % n] as usize], v[border[(j + 1) % n] as usize]))).sum()).collect()
+/// What a patch looks like to the filler: its corners (in order round the border), the length of each side, and the angle
+/// at each corner (between the borders a few triangles away, 0 to 180 degrees).
+struct Outline {
+    corners: Vec<u32>,
+    lengths: Vec<f64>,
+    angles: Vec<f64>,
 }
 
-/// A three-cornered patch joins a neighbour across a border that is not on a sharp bend (an arbitrary seam, not a feature)
-/// when the two together are a disk with four corners. `corners_of` is updated for the joined patches. Returns how many
-/// joined.
-fn join_triangles(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, curved: &[(u32, u32)], corners_of: &mut HashMap<u32, Vec<u32>>) -> usize {
+impl Outline {
+    fn of(layout: &Layout, v: &[V3], patch: &[u32], faces: &[usize], size: f64) -> Option<Outline> {
+        let corners = layout.corner_points(patch, faces).filter(|c| !c.is_empty())?;
+        let border = layout.loops(patch, faces).remove(0);
+        let n = border.len();
+        let at: Vec<usize> = (0..n).filter(|&i| corners.contains(&border[i])).collect();
+        let lengths = (0..at.len()).map(|k| (at[k]..at[k] + (at[(k + 1) % at.len()] + n - at[k]) % n).map(|j| len(sub(v[border[j % n] as usize], v[border[(j + 1) % n] as usize]))).sum()).collect();
+        let angles = at.iter().map(|&i| {
+            let c = v[border[i] as usize];
+            let reach = |step: usize| (1..n).map(|j| v[border[(i + j * step) % n] as usize]).find(|&p| len(sub(p, c)) > 4.0 * size).unwrap_or(c);
+            dot(unit(sub(reach(1), c)), unit(sub(reach(n - 1), c))).clamp(-1.0, 1.0).acos().to_degrees()
+        }).collect();
+        Some(Outline { corners: at.iter().map(|&i| border[i]).collect(), lengths, angles })
+    }
+
+    /// The share of quads that come out bad when a patch of this outline is filled. Measured on TopoChallenge at edges
+    /// 0.03, 0.05 and 0.1: a corner under 30 degrees (under 40 for three sides) is most of it.
+    // shortcut: a table read off one model's numbers.
+    fn expected_bad(&self) -> f64 {
+        let (least, most) = (self.angles.iter().copied().fold(180.0, f64::min), self.angles.iter().copied().fold(0.0, f64::max));
+        match self.corners.len() {
+            3 if least < 20.0 => 0.47,
+            3 if least < 40.0 => 0.33,
+            3 if least < 60.0 => 0.11,
+            3 => 0.06,
+            4 if least < 30.0 || most > 150.0 => 0.34,
+            4 if least < 45.0 || most > 135.0 => 0.12,
+            4 => {
+                let mismatch = (0..2).map(|k| self.lengths[k].max(self.lengths[k + 2]) / self.lengths[k].min(self.lengths[k + 2]).max(1e-9)).fold(1.0, f64::max);
+                if mismatch < 1.6 { 0.04 } else if mismatch < 2.5 { 0.10 } else { 0.20 }
+            }
+            _ => 0.25,
+        }
+    }
+}
+
+/// A patch the filler is expected to do badly with joins the neighbour across a border that is not on a sharp bend (an
+/// arbitrary seam, not a feature) when the two together are a disk with three or four corners and fewer bad quads are
+/// expected than from the two apart. `corners_of` is updated for the joined patches. Returns how many joined.
+#[allow(clippy::too_many_arguments)]
+fn join_poor(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, target: f64, curved: &[(u32, u32)], corners_of: &mut HashMap<u32, Vec<u32>>) -> usize {
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, size);
     let curved: HashSet<(u32, u32)> = curved.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+    let quads = |faces: &[usize]| faces.iter().map(|&i| {
+        let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+        len(cross(sub(b, a), sub(c, a))) / 2.0
+    }).sum::<f64>() / (target * target);
     let mut joined = 0;
     loop {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -843,18 +886,20 @@ fn join_triangles(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64
         let mut touched: HashSet<u32> = HashSet::default();
         let mut round = 0;
         for (&id, faces) in &members {
-            if touched.contains(&id) || corners_of.get(&id).map_or(true, |c| c.len() != 3) {
+            if touched.contains(&id) {
                 continue;
             }
-            let mut across: Vec<(f64, u32)> = flat.get(&id).into_iter().flatten().filter(|(n, _)| !touched.contains(n)).map(|(&n, &l)| (l, n)).collect();
-            across.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            for (_, n) in across {
+            let Some(outline) = Outline::of(&layout, v, patch, faces, size).filter(|o| o.expected_bad() >= POOR) else { continue };
+            let expected = quads(faces) * outline.expected_bad();
+            let mut best: Option<(f64, u32, Vec<u32>)> = None;
+            for n in flat.get(&id).into_iter().flat_map(|f| f.keys().copied()).filter(|n| !touched.contains(n)) {
                 let both: Vec<usize> = faces.iter().chain(&members[&n]).copied().collect();
                 let mut trial = patch.to_vec();
                 faces.iter().for_each(|&i| trial[i] = n);
-                let Some(corners) = layout.corner_points(&trial, &both).filter(|c| c.len() == 4) else { continue };
-                let sides = side_lengths(v, &layout.loops(&trial, &both).remove(0), &corners);
-                if (0..2).any(|k| sides[k].max(sides[k + 2]) > ALIKE * sides[k].min(sides[k + 2])) {
+                let Some(whole) = Outline::of(&layout, v, &trial, &both, size).filter(|o| (3..=4).contains(&o.corners.len())) else { continue };
+                let before = expected + quads(&members[&n]) * Outline::of(&layout, v, patch, &members[&n], size).map_or(0.25, |o| o.expected_bad());
+                let gain = before - quads(&both) * whole.expected_bad();
+                if gain < GAIN * quads(&both) || best.as_ref().is_some_and(|b| b.0 >= gain) {
                     continue;
                 }
                 // A neighbour's corner on the joined border would stop being a point where three patches meet.
@@ -862,15 +907,16 @@ fn join_triangles(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64
                 let lost = corners_of.iter().filter(|(p, _)| **p != id && **p != n).flat_map(|(_, c)| c).any(|&a| {
                     layout.around(a).iter().any(|i| inside.contains(i)) && layout.around(a).iter().map(|&i| trial[i]).collect::<BTreeSet<_>>().len() < 3
                 });
-                if lost {
-                    continue;
+                if !lost {
+                    best = Some((gain, n, whole.corners));
                 }
-                patch.copy_from_slice(&trial);
+            }
+            if let Some((_, n, corners)) = best {
+                faces.iter().for_each(|&i| patch[i] = n);
                 corners_of.remove(&id);
                 corners_of.insert(n, corners);
                 touched.extend([id, n]);
                 round += 1;
-                break;
             }
         }
         joined += round;
@@ -879,6 +925,11 @@ fn join_triangles(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64
         }
     }
 }
+
+/// A patch with at least this share of bad quads expected is looked at for joining.
+const POOR: f64 = 0.15;
+/// The fewest bad quads per quad that a join has to save.
+const GAIN: f64 = 0.03;
 
 /// Cuts five and six cornered patches into four cornered ones, each once; with `junctions`, T-junctions are corners too;
 /// three corners are left to the quad builder.
@@ -1656,12 +1707,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     let (mut corners_of, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, &normal, &on_surface);
     note(&format!("  {cut} patches with 5 or 6 corners cut in two, {uncut} could not be"));
-    if std::env::var("GEODE_LAYOUT_JOIN").map_or(true, |v| v != "0") {
-        let joined = join_triangles(&v, &triangles, &mut patch, size, &curved, &mut corners_of);
-        note(&format!("  {joined} three-cornered patches joined into a neighbour"));
+    if o.join {
+        let joined = join_poor(&v, &triangles, &mut patch, size, target, &curved, &mut corners_of);
+        note(&format!("  {joined} poorly shaped patches joined into a neighbour"));
     }
     curved.sort_unstable();
-    if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+    if o.diagnose {
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -1694,7 +1745,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             }
             let middle = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
             let kinds: BTreeSet<_> = faces.iter().map(|&i| (labels[i].1, labels[i].2)).collect();
-            eprintln!("DIAG patch={id} sides={k} tris={} lens={:.1?} real={:.1?} at={:.2?} kinds={:?}", faces.len(), lens, real, middle, kinds.iter().take(4).collect::<Vec<_>>());
+            let outline = Outline::of(&layout, &v, &patch, faces, size);
+            eprintln!("DIAG patch={id} sides={k} tris={} lens={:.1?} real={:.1?} at={:.2?} angles={:.0?} bad={:.2} kinds={:?}", faces.len(), lens, real, middle, outline.as_ref().map(|o| o.angles.clone()).unwrap_or_default(), outline.map_or(0.0, |o| o.expected_bad()), kinds.iter().take(4).collect::<Vec<_>>());
         }
     }
     cancelled()?;
