@@ -1858,11 +1858,15 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let face = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
         faces.len() != 2 || face(faces[0]) != face(faces[1])
     })).collect();
-    let mut pinned = vec![false; quads.positions.len()];
-    let mut loose = vec![false; quads.positions.len()];
-    for (points, &real) in quads.arcs.iter().zip(&real) {
-        points.iter().for_each(|&p| if real { pinned[p as usize] = true } else { loose[p as usize] = true });
-    }
+    let pins = |quads: &fill::Quads| {
+        let mut pinned = vec![false; quads.positions.len()];
+        let mut loose = vec![false; quads.positions.len()];
+        for (points, &real) in quads.arcs.iter().zip(&real) {
+            points.iter().for_each(|&p| if real { pinned[p as usize] = true } else { loose[p as usize] = true });
+        }
+        (pinned, loose)
+    };
+    let (pinned, loose) = pins(&quads);
     note(&format!("  {} of {} arcs are real borders", real.iter().filter(|r| **r).count(), arcs.len()));
     // Corner angles: mean distance from a right angle, and the share of quads with a corner under 30 or over 150.
     let angles = |q: &fill::Quads| {
@@ -1886,6 +1890,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let redone = quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
     note(&format!("  {redone} patches filled again after smoothing"));
     note(&format!("  {}", quads.irregular_report()));
+    let (pinned, loose) = pins(&quads);
     let moves = quads.straighten(&pinned, 100, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
     note(&format!("  straightening moved points {moves} times"));
     let (off, bad) = angles(&quads);
