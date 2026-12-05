@@ -15,7 +15,7 @@ are not being scored for now.
    projection step exists; a chamfer's own patch strip should come back with it.
 2. Marching cubes (resolution 420), weld by position, **`unpinch`** (an edge on four triangles, where the mesher's surface
    touches itself, is parted), relax.
-3. Label each triangle by layer, shape, face and axis sides; a holed sphere or cylinder gets grid lines. Cut triangles where
+3. Label each triangle by layer, shape, face and axis sides (the grid on a holed sphere or cylinder was deleted in step 2: it never fired). Cut triangles where
    the label changes. Patches are the connected runs of one label.
 4. **`dissolve`**: a patch with two corners or fewer joins a neighbour across a flat border, before any cutting.
 5. All cutting, large first: `chunks`, split unusable patches by an axis plane, `straighten` those borders, `strips`.

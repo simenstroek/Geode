@@ -94,8 +94,8 @@ Final default (`abl_final2`) against the baseline at 0.05 / 0.08 / 0.1. All othe
 | TopoTest07 | 136 -> 140 | 13/19/17 -> 1/0/0 | 38/97/178 -> 0/4/6 | 22/31/17 -> 0/0/0 | 3.48/6.98/9.44 -> 1.12/1.16/2.24 |
 | TopoTest08 | 103 -> 116 | 5/2/2 -> 0/0/0 | 62/22/2 -> 0/0/0 | 12/4/8 -> 0/0/0 | 1.34/2.50/2.58 -> 1.70/2.90/2.10 |
 
-Trade-off: TopoTest08's bad share is up at 0.05 and 0.08 (more, smaller patches round the fins). Without the speck rule in
-fold it was 1.23/2.30/1.84, but TopoTest05 gained a flip, and flips weigh more. Visually: the 07 and 08 sheets have no
+**Not met literally: "no worse than baseline on any model".** Trade-off: TopoTest08's bad share is up at 0.05 and 0.08 (more, smaller patches round the fins). Without the speck rule in
+fold it was 1.23/2.30/1.84, but TopoTest05 gained a flip, and flips weigh more. 08 also shows a few more bad (red) quads on the cylinder beside the right box fin. Visually: the 07 and 08 sheets have no
 crossing faces left, and 08's fin is its own patch with its border on the box top, as in the Composer preview. Left: a thin
 cream sliver on 07's left box rounded edge (fold no longer takes it: it lies across a tile border); despeckle, worth
 dropping once step 3 makes counts follow length (that is what faceted 07's cap without it); 04, 06, 09 untouched here.
