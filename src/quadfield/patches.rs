@@ -924,12 +924,27 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             failed += 1;
         }
     }
-    // Mesh edges zigzag: each point of a path moves towards the middle of its two neighbours, ends staying.
+    // Mesh edges zigzag: each point of a path moves towards the middle of its two neighbours, ends staying, unless that
+    // would turn a triangle over.
+    let mut around: HashMap<u32, Vec<[u32; 3]>> = paths.iter().flatten().map(|&a| (a, Vec::new())).collect();
+    for t in triangles.iter() {
+        t.iter().for_each(|a| if let Some(list) = around.get_mut(a) { list.push(*t) });
+    }
     for _ in 0..8 {
         for path in &paths {
             for w in path.windows(3) {
+                let a = w[1] as usize;
                 let halfway = mul(add(v[w[0] as usize], v[w[2] as usize]), 0.5);
-                v[w[1] as usize] = on_surface(mul(add(v[w[1] as usize], halfway), 0.5));
+                let (was, to) = (v[a], on_surface(mul(add(v[a], halfway), 0.5)));
+                let facing = |v: &[V3], t: [u32; 3]| {
+                    let [p, q, r] = t.map(|i| v[i as usize]);
+                    cross(sub(q, p), sub(r, p))
+                };
+                let before: Vec<V3> = around[&w[1]].iter().map(|&t| facing(v, t)).collect();
+                v[a] = to;
+                if around[&w[1]].iter().zip(&before).any(|(&t, &n)| dot(facing(v, t), n) <= 0.0) {
+                    v[a] = was;
+                }
             }
         }
     }
@@ -1760,16 +1775,19 @@ mod split_tests {
     #[test]
     fn three_five_and_six_cornered_patches_become_four_cornered() {
         // A flat regular k-gon of rings, ringed by one patch per side, so that its corners are where patches meet.
-        for k in [3usize, 5, 6] {
+        let regular = |k: usize| (0..k).map(|s| {
+            let a = std::f64::consts::TAU * s as f64 / k as f64;
+            [a.cos(), a.sin()]
+        }).collect::<Vec<_>>();
+        // An L, its inward corner the fourth.
+        let ell = vec![[-0.5, -0.5], [1.5, -0.5], [1.5, 0.5], [0.5, 0.5], [0.5, 1.5], [-0.5, 1.5]];
+        for points in [regular(3), regular(5), regular(6), ell.clone()] {
+            let k = points.len();
             let (across, rings) = (12usize, 8usize);
             let n = k * across;
             let outline = |i: usize| {
                 let (side, t) = (i / across, (i % across) as f64 / across as f64);
-                let at = |s: usize| {
-                    let a = std::f64::consts::TAU * s as f64 / k as f64;
-                    [a.cos(), a.sin()]
-                };
-                let (p, q) = (at(side), at(side + 1));
+                let (p, q) = (points[side], points[(side + 1) % k]);
                 [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
             };
             let mut v: Vec<V3> = vec![[0.0, 0.0, 0.0]];
@@ -1796,6 +1814,10 @@ mod split_tests {
             assert!(!inside.contains(&0), "{k} corners: not cut ({cut} cut, {uncut} not)");
             assert_eq!(inside.len(), if k == 3 { 3 } else { 2 }, "{k} corners");
             assert!(inside.iter().all(|p| corners[p].len() == 4), "{k} corners");
+            if points == ell {
+                // The cut runs from the inward corner to the one opposite.
+                assert!(inside.iter().all(|p| [3, 0].iter().all(|&c| corners[p].contains(&id(rings, c * across)))), "L: {corners:?}");
+            }
         }
     }
 }
