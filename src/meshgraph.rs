@@ -264,6 +264,8 @@ pub struct MeshCache {
     /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
     grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
     grids_used: std::collections::BTreeSet<u64>,
+    /// While the field view builds: the box its surface really takes up (`tinted_view`).
+    view_box: Option<([f32; 3], [f32; 3])>,
     /// The compiled field shaders of the last builds: an edit that changes only a value builds the same source again.
     shaders: crate::meshexport::ShaderCache,
     /// What the last run made at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
@@ -277,6 +279,69 @@ pub struct GridBake {
     cell: f32,
     dims: [usize; 3],
     values: Vec<f32>,
+}
+
+impl GridBake {
+    /// Whether this grid covers the box `lo..hi` without being much coarser than one `pad` wider would be.
+    fn suits(&self, lo: [f32; 3], hi: [f32; 3], pad: f32) -> bool {
+        let end = [0, 1, 2].map(|a| self.origin[a] + (self.dims[a] - 1) as f32 * self.cell);
+        let longest = (0..3).map(|a| end[a] - self.origin[a]).fold(0.0, f32::max);
+        let needed = (0..3).map(|a| hi[a] - lo[a] + 2.0 * pad).fold(0.0, f32::max);
+        (0..3).all(|a| self.origin[a] <= lo[a] && end[a] >= hi[a]) && longest <= 1.5 * needed
+    }
+}
+
+/// The box around the surface of a field (`read` gives its value at points) somewhere inside `lo..hi`, found by sampling:
+/// coarsely for where it is, then again over that. None when no sample finds it.
+fn tight_box(mut lo: [f32; 3], mut hi: [f32; 3], mut read: impl FnMut(&[[f32; 3]]) -> Vec<f32>) -> Option<([f32; 3], [f32; 3])> {
+    // The first pass also counts samples near the surface, so a thin part between samples is not lost.
+    for (n, near, grow) in [(96usize, true, 1.0f32), (64, false, 0.5)] {
+        let cell = [0, 1, 2].map(|a| (hi[a] - lo[a]) / n as f32);
+        let limit = if near { 0.5 * cell.iter().map(|c| c * c).sum::<f32>().sqrt() } else { 0.0 };
+        let points: Vec<[f32; 3]> = (0..n * n * n).map(|i| [i % n, i / n % n, i / (n * n)]).map(|c| [0, 1, 2].map(|a| lo[a] + (c[a] as f32 + 0.5) * cell[a])).collect();
+        let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for (p, v) in points.iter().zip(read(&points)) {
+            if v <= limit {
+                for k in 0..3 {
+                    a[k] = a[k].min(p[k]);
+                    b[k] = b[k].max(p[k]);
+                }
+            }
+        }
+        if a[0] > b[0] {
+            return None;
+        }
+        lo = [0, 1, 2].map(|k| a[k] - grow * cell[k]);
+        hi = [0, 1, 2].map(|k| b[k] + grow * cell[k]);
+    }
+    Some((lo, hi))
+}
+
+/// The box around what rays along the six axis directions, from the faces of `lo..hi`, hit.
+fn marched_box(ev: &MeshEvaluator, d: Displace, lo: [f32; 3], hi: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    const N: u32 = 256;
+    let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
+    let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (axis, sign) in (0..3).flat_map(|axis| [(axis, 1.0f32), (axis, -1.0)]) {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let [mut origin, mut step_x, mut step_y, mut direction] = [[0.0f32; 3]; 4];
+        step_x[u] = (hi[u] - lo[u]) / N as f32;
+        step_y[v] = (hi[v] - lo[v]) / N as f32;
+        origin[u] = lo[u] + 0.5 * step_x[u];
+        origin[v] = lo[v] + 0.5 * step_y[v];
+        origin[axis] = if sign > 0.0 { lo[axis] } else { hi[axis] };
+        direction[axis] = sign;
+        let cam = crate::meshexport::MarchCamera { origin, step_x, step_y, direction, light: [0.0, 0.0, 1.0], t_max: hi[axis] - lo[axis], hit: 2e-4 * size, gradient_step: 1e-3 * size, clip: None };
+        for p in ev.march(d, &cam, N, N, crate::meshexport::MarchOut::Hits) {
+            if p[3] > 0.5 {
+                for k in 0..3 {
+                    a[k] = a[k].min(p[k]);
+                    b[k] = b[k].max(p[k]);
+                }
+            }
+        }
+    }
+    (a[0] <= b[0]).then_some((a, b))
 }
 
 /// Points in a cache's grid: as many as a Surface Measure's, a third of the memory (one value each).
@@ -623,7 +688,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         // is kept while the measured field stays the same, so an edit downstream does not measure again (the grid keeps
         // the box it was made with; past it, reads clamp to its edge).
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
-        let grid_box = |points: f32, pad: f32| {
+        let grid_box = |lo: [f32; 3], hi: [f32; 3], points: f32, pad: f32| {
             let origin = [0, 1, 2].map(|a| lo[a] - pad);
             let extent = [0, 1, 2].map(|a| hi[a] - lo[a] + 2.0 * pad);
             let cell = (extent.iter().map(|e| e.max(1e-6)).product::<f32>() / points).cbrt();
@@ -651,7 +716,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 probe.connect(pick, dot, 1);
                 let mut measured = self.field(original, &probe, (dot, 0), false, true, false)?;
                 let pick_slot = measured.ev.slots[&pick];
-                let (origin, cell, dims, pts) = grid_box(MEASURE_POINTS, reach);
+                let (origin, cell, dims, pts) = grid_box(lo, hi, MEASURE_POINTS, reach);
                 // Curvature over at least a cell and a half, so its edges are wider than the grid's cells.
                 let sm_slot = measured.ev.slots[&id];
                 measured.ev.set_params(sm_slot + 6, &[1.5 * cell]);
@@ -674,6 +739,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             }
         }
         // Cached nodes (the field view): their value baked on a grid as Surface Measure's is, one number per point.
+        let seen = if cached { self.cache.view_box } else { None };
+        let (view_lo, view_hi) = seen.unwrap_or((lo, hi));
+        // Room for the edits after the cache to move the surface, which the reach does not count.
+        let view_pad = reach + 0.05 * (0..3).map(|a| view_hi[a] - view_lo[a]).fold(0.0, f32::max);
         for (id, header) in ev.grids.clone() {
             // The node's resolution: n³ points (0, Auto: as many as a Surface Measure's).
             let points = match original.nodes.get(&id).and_then(|n| n.cache) {
@@ -681,11 +750,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 _ => CACHE_POINTS,
             };
             let key = self.cone_key(lowered, id, 1) ^ (points as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            if !self.cache.grids.contains_key(&key) {
+            if !self.cache.grids.get(&key).is_some_and(|g| seen.is_none() || g.suits(view_lo, view_hi, view_pad)) {
                 let started = std::time::Instant::now();
                 let real = self.field(original, lowered, (id, 0), false, false, false)?;
-                // Room for the edits after the cache to move the surface, which the reach does not count.
-                let (origin, cell, dims, pts) = grid_box(points, reach + 0.1 * radius);
+                let (origin, cell, dims, pts) = grid_box(view_lo, view_hi, points, view_pad);
                 let values = real.ev.distances(d, &pts);
                 (self.log)(&format!("cache: node {id} baked on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
                 self.cache.grids.insert(key, std::sync::Arc::new(GridBake { origin, cell, dims, values }));
@@ -696,7 +764,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 return Err("the cached nodes' grids do not fit in the shader's parameters: switch some caches off".into());
             }
         }
-        Ok(FieldSource { ev, lo, hi, reach, land, lift, objects, _loaded: loaded })
+        Ok(FieldSource { ev, lo: view_lo, hi: view_hi, reach, land, lift, objects, _loaded: loaded })
     }
 
     /// What node `id`'s value depends on: its upstream nodes (kinds and mute, not where they sit), their wires, the seed,
@@ -777,6 +845,19 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
         let mut fields: Fields = BTreeMap::new();
+        // The bounds a mesher needs can be many times the shape's size (copies scattered on a surface), which would draw it
+        // small and coarse here, so the view frames and caches what is there. A terrain keeps its own box.
+        let real = self.field(graph, &lowered, src, true, false, false)?;
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        // Each way of reading the field is a shader of its own to compile (seconds for a heavy graph), so look with the one
+        // that is built anyway: marching for the view itself, point reads for the bake of a cached node.
+        let (lo, hi) = (real.lo.map(|v| v - real.reach), real.hi.map(|v| v + real.reach));
+        self.cache.view_box = match real.land {
+            Some(_) => None,
+            None if graph.nodes.values().any(|n| n.cache.is_some() && !n.muted) => tight_box(lo, hi, |p| real.ev.distances(d, p)),
+            None => marched_box(&real.ev, d, lo, hi),
+        };
+        drop(real);
         self.begin_grids();
         let field = self.field_for(graph, &lowered, src, true, true, &mut fields)?;
         let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
@@ -1035,6 +1116,19 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         Ok(field)
     }
 
+    /// The box a mesher samples: around the surface, with a margin, and never past the field's own box. That one can be
+    /// many times the shape's size (copies scattered on a surface), which would leave the shape a few samples of the grid.
+    fn mesh_box(field: &FieldSource) -> ([f32; 3], [f32; 3]) {
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        if field.land.is_none()
+            && let Some((lo, hi)) = tight_box(field.lo.map(|v| v - field.reach), field.hi.map(|v| v + field.reach), |p| field.ev.distances(d, p))
+        {
+            let margin = 0.04 * (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
+            return ([0, 1, 2].map(|a| (lo[a] - margin).max(field.lo[a])), [0, 1, 2].map(|a| (hi[a] + margin).min(field.hi[a])));
+        }
+        (field.lo, field.hi)
+    }
+
     fn field_for(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), require_mesh: bool, cached: bool, fields: &mut Fields) -> Result<std::rc::Rc<FieldSource>, String> {
         if let Some(f) = fields.get(&(src.0, src.1, require_mesh)) {
             return Ok(f.clone());
@@ -1152,17 +1246,19 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     return Err(format!("node {id} (Remesh): symmetry does not apply to a terrain (its chunks are cut from one lattice); set it to None"));
                 }
                 let field = if planes.is_empty() { uncut.clone() } else { {
-                    let longest = (0..3).map(|a| uncut.hi[a] - uncut.lo[a]).fold(0.0, f32::max);
+                    let (lo, hi) = Self::mesh_box(&uncut);
+                    let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
                     // Adaptive meshing shrinks its triangles along a cap's sharp rim: it meshes past the plane instead and the mesh is cut.
                     let past = if *mesher == crate::graph::Mesher::Adaptive { -0.1 * longest } else { 0.0009 * longest };
                     std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes, past)?)
                 } };
+                let (lo, hi) = Self::mesh_box(&field);
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.
                 let mut triangles = *triangles;
                 if let (true, None) = (*auto_detail, &field.land) {
                     let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
                     let norm = Normalization { center: [0.0; 3], scale: 1.0 };
-                    let job = Job { ev: &field.ev, d, lo: field.lo, hi: field.hi, reach: field.reach, norm, settings: Settings { remesh: Some(triangles as usize), ..Default::default() } };
+                    let job = Job { ev: &field.ev, d, lo, hi, reach: field.reach, norm, settings: Settings { remesh: Some(triangles as usize), ..Default::default() } };
                     let (complexity, _) = job.complexity_probe(&self.progress);
                     // 1 is a sphere: plainer shapes get fewer triangles, complex ones more, within a factor of 4 either way.
                     let factor = complexity.clamp(0.4, 4.0);
@@ -1182,7 +1278,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
                 let norm = Normalization { center: [0.0; 3], scale: 1.0 };
                 let settings = Settings { remesh: Some(*triangles as usize), ..Default::default() };
-                let job = Job { ev: &field.ev, d, lo: field.lo, hi: field.hi, reach: field.reach, norm, settings };
+                let job = Job { ev: &field.ev, d, lo, hi, reach: field.reach, norm, settings };
                 let mut mesh = job.meshed(*mesher, *triangles as usize, *adaptivity, &self.progress);
                 if !planes.is_empty() {
                     let half = mesh.triangles.len();
@@ -1471,6 +1567,16 @@ struct FieldSource {
 #[cfg(test)]
 mod tag_tests {
     use super::*;
+
+    #[test]
+    fn the_tight_box_finds_a_small_ball_in_a_big_box() {
+        let ball = |p: &[[f32; 3]]| p.iter().map(|p| ((p[0] - 0.3).powi(2) + p[1] * p[1] + p[2] * p[2]).sqrt() - 0.5).collect();
+        let (lo, hi) = tight_box([-3.0; 3], [3.0; 3], ball).unwrap();
+        for (got, want) in lo.iter().chain(&hi).zip([-0.2, -0.5, -0.5, 0.8, 0.5, 0.5]) {
+            assert!((got - want).abs() < 0.03, "{lo:?} {hi:?}");
+        }
+        assert!(tight_box([2.0; 3], [3.0; 3], ball).is_none());
+    }
 
     #[test]
     fn centring_puts_the_bounding_box_middle_on_the_origin() {
