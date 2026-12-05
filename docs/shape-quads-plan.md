@@ -412,3 +412,15 @@ from it, the one that keeps off the border and has the widest smallest angle at 
 six-corner patch takes an aimed cut to a side (four corners and five), and the five-corner piece is cut once more
 (`second_cuts`). That is the one exception to "each cut once", only for six-corner patches with no clear diagonal.
 Unobstructed patches are cut exactly as before. TopoTest02: 38 to 40 patches, flipped 0, crossing 0, folded 0 at 0.05, 0.08, 0.1.
+
+## State after the Topo basics session (WaterBasin, TopoTests)
+
+Rules now followed: patches come from the primitives' own faces and axis cuts (polygons now too), independent of edge length
+(no chunking, junction merge threshold from mesh size); every arc gets points with consistent spacing and an even side total
+(deterministic `solve`); border points are never touched again; each patch is filled alone; only patch interiors are relaxed
+(`relax rounds` on the node; old global smooth/repair/straighten behind `GEODE_GLOBAL_SMOOTH`); 5-corner patches are cut from
+the corner with the shortest cut to the middle of the opposite side, obstructed 5/6-corner cuts are aimed instead.
+Clean at edge 0.08: WaterBasin, TopoTest01, 02, 03, 05. Open edges are 0 on all nine. Still flipped/crossing: TopoTest04 (prism
+primitive has no faces), 06, 07, 08 (ragged blend border, wedge slivers), 09 (hex nuts in recesses). TopoChallenge is not
+measured since the rules changed. Also in: patch borders in blue in wireframe, symmetry mode (docs/symmetry-mode.md), axis
+gizmo, library subfolders. Next: cap-plane split and stretch divisions for primitives (exp-prims, if merged).
