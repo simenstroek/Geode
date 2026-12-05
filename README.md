@@ -35,6 +35,7 @@ A second node graph for the whole game-mesh pipeline, where the nodes pass field
 
 - **Fields:** *Load Mesh* turns a mesh file into a signed distance field, *Load SDF* and *Noise Graph* nodes bring in Composer shapes and noise graphs, and math nodes combine them.
 - **Mesh:** *Remesh* turns a field into an adaptive triangle mesh (about 1,000 to 100,000 triangles, lying on the exact surface); *Subdivide* adds triangles (midpoint, Loop, or only the edges longer than a limit) and *Displace* moves a mesh's vertices by a field (a number along the normals, or a vector field's vector); *Auto UVs* unwraps it (xatlas); *Transfer UVs* carries UVs from another mesh.
+- **Quads:** *Quad Mesh* turns a Composer `.sdf` file into a mostly-quad mesh whose loops follow the shapes (experimental: results are still rough on complex shapes).
 - **Maps:** *Bake* samples normal (tangent space), occlusion, curvature, height, thickness, position or custom maps straight from the field onto the UVs, with no high-poly mesh in between. Channel split/combine and levels nodes work on the maps.
 - **Output and automation:** OBJ, PLY and GLB meshes, 16-bit PNG maps, batch runs over a folder of meshes, per-mesh seeds, and *UDIM pack* to gather a batch into one UDIM tileset.
 
@@ -150,6 +151,7 @@ cargo test          # unit tests, plus GPU tests that skip when there is no adap
 - [`docs/landscape-plan.md`](docs/landscape-plan.md): the Landscape workspace, erosion, chunks, what is still open.
 - [`docs/game-mesh-plan.md`](docs/game-mesh-plan.md): remesh, UVs and baking.
 - [`docs/geode-format.md`](docs/geode-format.md): the `.geode` file format.
+- [`docs/shape-quads-plan.md`](docs/shape-quads-plan.md) and [`docs/field-aligned-quads-plan.md`](docs/field-aligned-quads-plan.md): quad meshing.
 - [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md): how SDF Modeler's `.sdf` files map to distance fields.
 - [`docs/pattern-nodes-plan.md`](docs/pattern-nodes-plan.md): the plan for more pattern nodes.
 

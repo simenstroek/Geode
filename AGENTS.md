@@ -39,6 +39,26 @@ graph"); `Remesh` turns the field into triangles (`LoadMesh` with `chunks: 4` an
 Nanite chunks; the heightmap can be a `.landscape` project, exported when the graph runs, as the app's Load Landscape node); `AutoUv` (`planar: true` for terrain) unwraps; `Bake` makes normal/occlusion/curvature maps from a field; `OutMesh`
 and `OutImage` write files. A graph needs at least one output node to do anything.
 
+## Quad meshes from `.sdf` files (current work)
+
+The **Quad Mesh** node (`QuadMesh`, settings in `src/sdf_quads.rs`) reads an `.sdf` file itself (no field input) and has three
+methods: **Field-aligned** (default, `docs/field-aligned-quads-plan.md`), **Patches** (`docs/quad-meshing-notes.md`) and
+**Shape patches** (`ShapePatches`; `src/quadfield/patches.rs` cuts the surface into patches, `fill.rs` fills them). Shape
+patches is where the work is now; read "Current state" at the top of `docs/shape-quads-plan.md` before changing it.
+
+Shape patches settings (spec names, defaults): `edge` 0.1 (file units), `layer` "" (the visible ones), `show_patches` false
+(stop at the patch layout; in the app the preview draws borders and shades patches that will fill badly), `cut_strips` true,
+`fold_narrow` 2.5, `junction_corners` false (UI: "T-junctions are corners").
+
+Run it on a file from the repo root, without a graph (prints a `SCORE` line; `GEODE_QUAD_PNG=prefix` also writes pictures):
+
+    GEODE_SDF=file.sdf GEODE_LAYOUT_EDGE=0.1 cargo test --release patch_layout_of_a_file -- --ignored --nocapture
+
+Also read: `GEODE_LAYOUT_JUNCTIONS=1`, `GEODE_LAYOUT_STRIPS=0`, `GEODE_LAYOUT_THIN=2.5`, `GEODE_RES=420`. Unit tests:
+`cargo test --release quadfield` (the layout rules are in `split_tests`). `tools/shape_quads_scoreboard.py` runs a ten-file
+set; for now the user judges only their own TopoChallenge model (in their library, not in the repo), mostly by looking at the
+patch preview in the app.
+
 ## Batches without input meshes
 
 `geode --headless --mesh-graph G.meshgraph --runs 10 [--seed 3] [--seed-mode increment|random|same]` runs the graph ten times

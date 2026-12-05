@@ -1,6 +1,8 @@
 # Field-aligned quads: overnight plan
 
-Status: **approved 2026-12-03, in progress.** Commit only, no push, no release. Reference clone (read only, never
+Status: **finished** (see the morning report at the end); the method is the Quad Mesh node's default. The run rules below
+applied to that night only. Current quad work is Shape patches: `docs/shape-quads-plan.md`. Rules of the run: commit only,
+no push, no release. Reference clone (read only, never
 built or run): `<session scratchpad>/ref/instant-meshes`.
 
 ## How the night is run (read this first, also after a context compaction)

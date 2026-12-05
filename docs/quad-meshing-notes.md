@@ -347,6 +347,9 @@ The pave and weld experiments above are superseded by this, and stay in the code
 
 ## Status and handoff (2026-12-02)
 
+Out of date: the quad code is now the Quad Mesh node, and the work has moved to its Shape patches method. See "Current
+state" in `docs/shape-quads-plan.md`. What follows is the state of the first spike.
+
 The goal (Vase02: mostly quads, edge loops following the SDF shapes, no thin, hidden or flipped triangles) is **not met**.
 Everything is committed and pushed; the quad code is a standalone spike (`src/sdf_quads.rs`, test `quad_spike_a_file`) and is
 not wired into a Mesh graph node. Mesh preview work (`src/mesh_gpu.rs`, preview eye on Remesh/Subdivide/Displace) is done and

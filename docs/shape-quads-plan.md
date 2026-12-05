@@ -4,6 +4,55 @@
 An SDF Composer file goes in; a closed, all-quad mesh comes out that follows the shapes' own edges, as a method of the
 Quad Mesh node in Geode.
 
+## Current state (2026-12-05, read this first)
+
+The sections below this one are history, oldest decisions first. Current work: better **patch layout**, judged on the user's
+TopoChallenge model (in their library, not in the repo) in the node's "show patches only" preview. The other library files
+are not being scored for now.
+
+### Pipeline, in the order `patches::run` does it
+1. Layer fields with **chamfers turned into hard joins** (`without_chamfers`). The quads stay on that sharp surface until a
+   projection step exists; a chamfer's own patch strip should come back with it.
+2. Marching cubes (resolution 420), weld by position, **`unpinch`** (an edge on four triangles, where the mesher's surface
+   touches itself, is parted), relax.
+3. Label each triangle by layer, shape, face and axis sides; a holed sphere or cylinder gets grid lines. Cut triangles where
+   the label changes. Patches are the connected runs of one label.
+4. **`dissolve`**: a patch with two corners or fewer joins a neighbour across a flat border, before any cutting.
+5. All cutting, large first: `chunks`, split unusable patches by an axis plane, `straighten` those borders, `strips`.
+6. `curved_borders` marks borders on sharp bends (blue in the preview). Then `fold` merges narrow patches, never across blue.
+7. `four_corners` cuts five- and six-cornered patches, **each once**. Triangles are left to the quad builder.
+8. With `patches_only` the run stops here. Otherwise borders become arcs, `fill` makes the quads, then smoothing.
+
+Rule from the user: all cutting happens before folding.
+
+### Corners
+A corner is a point where three or more patches meet **and** the outline turns more than 45 degrees (`corner_points`). With
+the node's `junction_corners` on (default off), the five/six cut alone counts every junction at any angle
+(`junction_points`), so a rectangle with a T becomes two rectangles. Not iterative: the T-junctions the cuts make do not
+trigger further cuts. Counting junctions in every stage made the quads much worse, so do not.
+
+### TopoChallenge, measured at c299c4d (not re-measured since)
+
+| edge | junction corners | patches filled | open edges | bad % |
+| --- | --- | --- | --- | --- |
+| 0.03 | off | 560 / 560 | 0 | 6.67 |
+| 0.05 | off | 427 / 427 | 0 | 10.31 |
+| 0.1 | off | 304 / 304 | 0 | 16.26 |
+| 0.03 | on | 693 / 693 | 0 | 8.52 |
+
+At 0.03 with junction corners off there are 159 flipped quads and 3 patches shaded in the preview. The node run headless at
+0.1 gives 304 patches, 5936 quads and 96 triangles.
+
+### Open
+- The quads close but look rough: ragged creases, and at the default edge 0.1 about one in six quads is bad.
+- A lens-shaped patch on a flat face can survive `dissolve`: another border arriving on its sharp side gives it three
+  corners. A rule for lenses was tried and removed (it did not catch the case and spoiled another patch).
+- Two-cornered patches made by the later cuts or folds are not revisited.
+- `unpinch` leaves points in the same place; whether export or UVs weld them back together is unchecked.
+- No projection back onto chamfers yet (step 1).
+- Later: mirrored modelling for Remesh and Quad Mesh (for speed, not to hide asymmetry); how a spline or wire layer should
+  be meshed is undecided.
+
 ## Where we are (2026-12-03)
 Spike in `src/quadfield/tests.rs` (`patch_layout_of_a_file`) and `src/quadfield/fill.rs`. Checkpoint committed at approval.
 
@@ -272,7 +321,7 @@ Against M3: faces down on all files but box (up 0.5 %), by up to a third; bent %
 are coarser; irregular points up by up to 70 % (more places where a line ends); distance max worse on StoneLantern
 (0.54 -> 0.88), Mushroom (0.65 -> 0.85), Arch (0.13 -> 0.20), better on Vase02 (0.52 -> 0.38).
 
-## Manager rules (read again after any compaction)
+## Manager rules (of the 2026-12-03 unattended run only, no longer in force)
 - The session manages; agents do the work. One writing agent at a time (the files overlap). Read-only reviewers may run
   beside it.
 - Every report is checked against the scoreboard and the pictures, looked at by the manager. A claim is not a result.

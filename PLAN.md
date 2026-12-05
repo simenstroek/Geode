@@ -4,6 +4,9 @@ Native Rust app for building tiling 3D noise in a node graph. It previews the re
 
 ---
 
+Newer work has its own documents in `docs/`. The active one is quad meshing from `.sdf` files: "Current state" in
+[`docs/shape-quads-plan.md`](docs/shape-quads-plan.md). Agent instructions are in [`AGENTS.md`](AGENTS.md).
+
 ## 1. Reference collected
 
 ### Directly referenced by you
