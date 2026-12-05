@@ -746,6 +746,20 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, shar
                 }
             }
         }
+        // The one neighbour of a patch that lies inside another (an island), when no border of it is a sharp bend.
+        let mut around: HashMap<u32, BTreeSet<u32>> = HashMap::default();
+        let mut bends: HashSet<u32> = HashSet::default();
+        for (&(a, b), faces) in &edges {
+            if let [i, j] = faces[..] {
+                if patch[i] != patch[j] {
+                    around.entry(patch[i]).or_default().insert(patch[j]);
+                    around.entry(patch[j]).or_default().insert(patch[i]);
+                    if sharp.contains(&(a, b)) {
+                        bends.extend([patch[i], patch[j]]);
+                    }
+                }
+            }
+        }
         // A patch takes part in one join a round, as its corners change with it.
         let mut touched: HashSet<u32> = HashSet::default();
         let (mut round, mut left) = (0, 0);
@@ -770,7 +784,9 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, shar
                 let mut trial = patch.to_vec();
                 faces.iter().for_each(|&i| trial[i] = n);
                 let after = topology(triangles, &trial, &of)[&n];
-                if after.0 == 1 && after.1 == before.1 && after.2 <= before.2 {
+                // An island fills the hole it sits in, so the neighbour's Euler number grows by one.
+                let island = around.get(&id).is_some_and(|a| a.len() == 1) && !bends.contains(&id);
+                if after.0 == 1 && (after.1 == before.1 || (island && after.1 == before.1 + 1)) && after.2 <= before.2 {
                     patch.copy_from_slice(&trial);
                     touched.extend([id, n]);
                     round += 1;
@@ -1533,7 +1549,35 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let distance = |p: V3| layers.iter().filter_map(|l| l.0.distance(p)).reduce(f64::min);
     let size = mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
     let on_surface = |p: V3| project_safe(&distance, p, size * 1e-2);
-    let at_vertex: Vec<_> = v.par_iter().map(|&p| full(p)).collect();
+    let mut at_vertex: Vec<_> = v.par_iter().map(|&p| full(p)).collect();
+    // Where two owners tie (inside a smooth blend) the label flickers from vertex to vertex. A vertex that two thirds of its
+    // neighbours disagree with, all on one label, takes that label; straight borders have half their neighbours on a side.
+    {
+        let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); v.len()];
+        for &(a, b) in edges.keys() {
+            neighbours[a as usize].push(b);
+            neighbours[b as usize].push(a);
+        }
+        for _ in 0..4 {
+            let changed: Vec<(usize, Label)> = (0..v.len()).into_par_iter().filter_map(|i| {
+                let near = &neighbours[i];
+                let mut count: Vec<(Label, usize)> = Vec::new();
+                for &j in near {
+                    let l = at_vertex[j as usize];
+                    match count.iter_mut().find(|c| c.0 == l) {
+                        Some(c) => c.1 += 1,
+                        None => count.push((l, 1)),
+                    }
+                }
+                let (l, n) = count.into_iter().max_by_key(|c| c.1)?;
+                (l != at_vertex[i] && 3 * n >= 2 * near.len()).then_some((i, l))
+            }).collect();
+            if changed.is_empty() {
+                break;
+            }
+            changed.into_iter().for_each(|(i, l)| at_vertex[i] = l);
+        }
+    }
     let split: Vec<((u32, u32), V3)> = edges.keys().copied().filter(|&(a, b)| at_vertex[a as usize] != at_vertex[b as usize]).collect::<Vec<_>>().par_iter().map(|&(a, b)| {
         let along = |t: f64| on_surface(add(mul(v[a as usize], 1.0 - t), mul(v[b as usize], t)));
         let (mut low, mut high) = (0.0, 1.0);
