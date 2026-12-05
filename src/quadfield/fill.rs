@@ -113,6 +113,15 @@ const SHARP: f64 = 0.70;
 /// Wedges one inside the other.
 const MOST_WEDGES: usize = 2;
 
+/// Whether sides of these counts are filled by a grid with transition rows, or from the middle.
+fn fillable(counts: &[usize]) -> bool {
+    match counts.len() {
+        4 => transitions([counts[0], counts[1], counts[2], counts[3]], false).is_some(),
+        3 | 5 | 6 => counts.iter().all(|c| c % 2 == 0) && penalty(&counts.iter().map(|&c| c as i64).collect::<Vec<i64>>()) == 0.0,
+        _ => false,
+    }
+}
+
 /// The segment counts of the rungs of a wedge, from the base (`base` segments) towards the tip, `legs` segments away: each
 /// follows the width the wedge has there, at most three segments becoming one from rung to rung, the last rung being 2
 /// segments. None when the base is too wide for that.
@@ -629,7 +638,7 @@ impl Quads<'_> {
     }
 
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
-    /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two). None (and nothing added) only for a border of
+    /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
     /// fewer than four segments or an odd number of them.
     fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
         let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
@@ -694,42 +703,51 @@ impl Quads<'_> {
 
     /// A thin wedge at the sharp corner where side `i` starts: a strip of quads that narrows towards the tip, ending in one
     /// quad, between the two sides and a line across (or the third side of a triangle). What is left is filled as a patch of
-    /// its own. None, and nothing added, when the wedge does not fit.
+    /// its own, and a wedge that leaves a patch the templates fill is preferred. None, and nothing added, when there is none.
     fn wedged(&mut self, sides: &[Vec<u32>], i: usize) -> Option<usize> {
         let n = sides.len();
-        let (x, y) = (&sides[i], reversed(&sides[(i + n - 1) % n]));
+        let last = &sides[(i + n - 1) % n];
+        let (x, y) = (&sides[i], reversed(last));
         let (p, q) = (x.len() - 1, y.len() - 1);
-        let w = p.min(q);
-        let at = |s: &Self, id: u32| s.positions[id as usize];
-        if n == 3 && p == q {
-            let base = &sides[(i + 1) % n];
-            ladder_widths(base.len() - 1, w)?;
-            self.wedge(&x[..=w], &y[..=w], base);
-            return Some(2);
-        }
         let border: f64 = sides.iter().flat_map(|s| s.windows(2)).map(|v| len(sub(self.positions[v[1] as usize], self.positions[v[0] as usize]))).sum();
         let segments = sides.iter().map(|s| s.len() - 1).sum::<usize>();
-        let across = len(sub(at(self, y[w]), at(self, x[w]))) * segments as f64 / border;
-        let c = 2 * ((across / 2.0).round() as usize).max(1);
-        let left_over = segments - 2 * w + c;
-        ladder_widths(c, w)?;
-        if left_over < 4 {
-            return None;
+        let others: Vec<usize> = (1..n - 1).map(|k| sides[(i + k) % n].len() - 1).collect();
+        for (strict, w) in [true, false].into_iter().flat_map(|strict| (2..=p.min(q)).rev().map(move |w| (strict, w))) {
+            if n == 3 && p == q && w == p {
+                let base = &sides[(i + 1) % n];
+                if ladder_widths(base.len() - 1, w).is_some() {
+                    self.wedge(&x[..=w], &y[..=w], base);
+                    return Some(3);
+                }
+                continue;
+            }
+            let across = len(sub(self.positions[y[w] as usize], self.positions[x[w] as usize])) * segments as f64 / border;
+            let nearest = 2 * ((across / 2.0).round() as usize).max(1);
+            // The count of the line across that is nearest the length it has, and fits.
+            let fits = |c: usize| {
+                let mut counts: Vec<usize> = Vec::new();
+                counts.extend((p > w).then_some(p - w));
+                counts.extend(&others);
+                counts.extend((q > w).then_some(q - w));
+                counts.push(c);
+                ladder_widths(c, w).is_some() && counts.iter().sum::<usize>() >= 4 && (!strict || fillable(&counts))
+            };
+            let Some(c) = (0..=nearest / 2 + 2).flat_map(|d| [nearest + 2 * d, nearest.wrapping_sub(2 * d)]).find(|&c| c >= 2 && c < usize::MAX / 2 && fits(c)) else { continue };
+            let cut = self.line(y[w], x[w], c);
+            self.wedge(&x[..=w], &y[..=w], &reversed(&cut));
+            let mut rest: Vec<Vec<u32>> = Vec::new();
+            if p > w {
+                rest.push(x[w..].to_vec());
+            }
+            rest.extend((1..n - 1).map(|k| sides[(i + k) % n].clone()));
+            if q > w {
+                rest.push(last[..=last.len() - 1 - w].to_vec());
+            }
+            rest.push(cut);
+            self.patch(&rest);
+            return Some(3);
         }
-        let cut = self.line(y[w], x[w], c);
-        self.wedge(&x[..=w], &y[..=w], &reversed(&cut));
-        let last = &sides[(i + n - 1) % n];
-        let mut rest: Vec<Vec<u32>> = Vec::new();
-        if p > w {
-            rest.push(x[w..].to_vec());
-        }
-        rest.extend((1..n - 1).map(|k| sides[(i + k) % n].clone()));
-        if q > w {
-            rest.push(last[..=last.len() - 1 - w].to_vec());
-        }
-        rest.push(cut);
-        self.patch(&rest);
-        Some(2)
+        None
     }
 
     /// The strip of a wedge: `left` and `right` run from the tip to the ends of `base`, as many segments each; rungs from
@@ -834,7 +852,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         ids.push(end(&mut out, arc[arc.len() - 1]));
         ids
     }).collect();
-    let mut ways = [0; 3];
+    let mut ways = [0; 4];
     let filled = patches.iter().enumerate().map(|(p, patch)| {
         if crate::sdf_quads::stop() {
             return false;
@@ -862,7 +880,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         way.is_some()
     }).collect();
     entering(usize::MAX);
-    note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}", ways[0], ways[1], ways[2]));
+    note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}", ways[0], ways[1], ways[2], ways[3]));
     out.owner.resize(out.positions.len(), usize::MAX);
     out.arcs = points;
     out.lines = lines;
@@ -931,10 +949,10 @@ mod tests {
             let a = k as f64 / n as f64 * std::f64::consts::TAU;
             [a.cos(), a.sin(), 0.0]
         }).collect();
-        check_corners(&corners, counts, tris)
+        check_corners(&corners, counts, tris).0
     }
 
-    fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> usize {
+    fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> (usize, usize) {
         let flat = |p: V3| p;
         let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
@@ -971,7 +989,20 @@ mod tests {
         open.sort();
         let border: Vec<(u32, u32)> = (0..total as u32).map(|i| (i, (i + 1) % total as u32)).collect();
         assert_eq!(open, border, "{counts:?}");
-        out.triangles.len()
+        // Wedges and what they leave turn no quad over on a flat convex shape either: the corners are walked in the
+        // direction the quads run.
+        let walk = (0..n).map(|k| {
+            let (a, b) = (corners[k], corners[(k + 1) % n]);
+            a[0] * b[1] - a[1] * b[0]
+        }).sum::<f64>();
+        if way == 3 {
+            for q in &out.quads {
+                let [a, b, c, d] = q.map(|i| out.positions[i as usize]);
+                let (u, w) = (sub(c, a), sub(d, b));
+                assert!((u[0] * w[1] - u[1] * w[0]) * walk > 0.0, "{counts:?}: {q:?}");
+            }
+        }
+        (out.triangles.len(), way)
     }
 
     #[test]
@@ -1006,12 +1037,13 @@ mod tests {
             (vec![[0.0, 0.0, 0.0], [10.0, 1.5, 0.0], [10.0, -1.5, 0.0]], vec![10, 4, 10]),
             (vec![[0.0, 0.0, 0.0], [10.0, 1.5, 0.0], [6.0, -0.9, 0.0]], vec![10, 6, 6]),
             (vec![[0.0, 0.0, 0.0], [26.0, 2.0, 0.0], [12.0, 5.0, 0.0]], vec![26, 12, 16]),
-            (vec![[0.0, 0.0, 0.0], [10.0, 2.0, 0.0], [10.0, 6.0, 0.0], [0.0, 4.0, 0.0]], vec![10, 4, 10, 4]),
+            (vec![[0.0, 0.0, 0.0], [12.0, 1.0, 0.0], [12.0, 4.0, 0.0], [3.0, 2.0, 0.0]], vec![12, 4, 10, 4]),
             (vec![[0.0, 0.0, 0.0], [12.0, 1.0, 0.0], [14.0, 6.0, 0.0], [6.0, 5.0, 0.0]], vec![12, 6, 8, 8]),
-            (vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 2.0, 0.0], [0.0, 1.0, 0.0]], vec![20, 2, 20, 2]),
+            (vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 2.0, 0.0], [4.0, 1.0, 0.0]], vec![20, 2, 16, 4]),
         ];
         for (corners, counts) in &shapes {
-            check_corners(corners, counts, 0.0);
+            let (_, way) = check_corners(corners, counts, 0.0);
+            assert_eq!(way, 3, "{counts:?}");
         }
         let widths = ladder_widths(10, 8).expect("fits");
         assert!(widths[0] == 10 && widths[7] == 2 && widths.windows(2).all(|w| w[1] <= w[0] && 3 * w[1] >= w[0]), "{widths:?}");
