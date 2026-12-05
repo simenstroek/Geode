@@ -675,11 +675,12 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
     }
 }
 
-/// Cuts five and six cornered patches (corners being junctions at any angle) into four cornered ones, each once; three corners are left to the quad builder.
+/// Cuts five and six cornered patches (corners being junctions at any angle) into four cornered ones, each once;
+/// three corners are left to the quad builder.
 /// Five: from one corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from
 /// an inward corner where there is one, else five from a T (a nearly straight corner) or from between its two shortest
 /// sides, and six along the shortest way.
-/// Returns the corners of every patch with 3 or more of them as they now are, in order round it, and how many patches were
+/// Returns the corners of every patch with 3 to 6 of them as they now are, in order round it, and how many patches were
 /// cut and how many could not be. `sharp` edges that are split stay marked.
 #[allow(clippy::too_many_arguments)]
 fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
