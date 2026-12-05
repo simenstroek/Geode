@@ -76,6 +76,13 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
   - **07:** red slivers where the slot meets the box, and the scalloped cap border on the hard crease.
 - Next: merge step 3 (counts, exp-counts2), then step 4 starting with the hole/boss ring rule on 09, 02, 04 and 06.
 
+## User decisions (2026-12-06)
+- `tile_fill` ("fill 5+ sided patches whole") becomes the default: it looks better everywhere. WaterBasin's small regression is accepted.
+- TopoTest09 is a torture test. It only has to give a closed mesh (open 0, multi 0); it does not need to pass the visual check.
+- **TopoTest04's biggest gap: repeat copies.** Its cuts are made with a repeat modifier. The Composer shader colours each repeat copy by its own axes, but the patch builder does not: it picks the nearest copy and skips the per-copy axis division. This probably affects every SDF with repeats or mirrors (04, 06, 09).
+  Next agent after the current two: make the builder's labels for repeat and mirror copies match the shader exactly (fold sign / cell, per-copy axis sides).
+- The usage window is tight. Agents commit WIP often. At about 90% of the 5-hour window: pause, commit everything, and resume after the reset.
+
 ## Resume here (paused for the usage limit)
 Two agent branches are in flight. Each was asked to commit its work (WIP commits allowed) and to write a status note into its own copy of this file:
 - **Step 2, ablation:** `C:\Dev\Geode-ablate`, branch `exp-ablate`. Outputs are in `C:\Dev\shot\plan\abl_*\`.
