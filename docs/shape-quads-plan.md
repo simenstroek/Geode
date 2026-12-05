@@ -369,3 +369,24 @@ QuadWild integration, changes to the Field-aligned method, releases.
   Of the 14 other library files, at diagonal/100, five fail with a message: WindowTriple01, bla and asdasdasdasd leave
   patches unfilled; altar01 and test have borders through places where the dense mesh pinches (edges on four triangles,
   touching or thin parts; altar01 fails the same at three edge values).
+
+## Unattended session results (TopoChallenge.sdf, base layer, all quads)
+
+Merged: all-quads default, wedge template, guarded smoothing with own-patch projection, straightening (`fill/relax.rs`),
+and `Quads::repair` (patches with flipped, folded or crossing faces are filled again in other ways, judged after
+smoothing that patch alone). Head: c59505e.
+
+| edge | flipped | crossing pairs | folded | bad % | open/multi/tris |
+|---|---|---|---|---|---|
+| 0.05 | 16 | 9 | 0 | 3.25 | 0/0/0 |
+| 0.1 | 17 | 2 | 0 | 6.28 | 0/0/0 |
+
+Baseline at the start: flipped 80, crossing 384, folded 107, bad 12.4% (edge 0.05). **Not done**: flipped is not 0.
+About 6 patches per edge give the same result with every alternative fill; their defects come from border arc counts
+(slivers from blend bands, slot pockets 1-2 quads wide, disc groove). Ideas left: arc-count/sliver-aware `solve`,
+merging thin patches, a ring patch around slot holes plus a floor strip, welding. Chamfer fidelity (dist_max ~1 quad)
+and irregular points (~1100) are open too. Possible metric mismatch: the test measures flips against the chamfered
+surface normal, the filler against the chamfer-free one (unconfirmed). Run time at 0.05 is now ~5 minutes.
+Failed and dropped: join variants in layout, corner-moving template search, sliver-aware solve weights, lower wedge
+solve weight, edge rotation for 3/5 pairs, more smoothing rounds, freeing neighbour points in repair (25+ min runs).
+No symmetry option was added; the node was not run headless.
