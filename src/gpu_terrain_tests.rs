@@ -380,7 +380,7 @@ fn the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its
     let clip = view.trace_box();
     assert!(clip.is_some(), "a terrain's field view traces only inside its box");
     let n = 128u32;
-    let camera = |origin: [f32; 3], step_x: [f32; 3], step_y: [f32; 3], direction: [f32; 3]| crate::meshexport::MarchCamera { origin, step_x, step_y, direction, light: [0.3, 0.4, 0.86], t_max: 4000.0, hit: 0.05, gradient_step: 0.5, clip };
+    let camera = |origin: [f32; 3], step_x: [f32; 3], step_y: [f32; 3], direction: [f32; 3]| crate::meshexport::MarchCamera { origin, step_x, step_y, direction, light: [0.3, 0.4, 0.86], t_max: 4000.0, hit: 0.05, gradient_step: 0.5, clip, max_steps: crate::meshexport::MARCH_STEPS };
     // From above, over a 1280 m square centred on the terrain: x and y from -320 to 960 m, 10 m a pixel.
     let top = view.march(&camera([-315.0, -315.0, 1000.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, -1.0]), n, n);
     let (mut inside, mut outside) = (0, 0);
@@ -722,7 +722,7 @@ fn time_the_field_view() {
     let n = 400u32;
     let step = size * 1.2 / n as f32;
     let c = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5);
-    let cam = crate::meshexport::MarchCamera { origin: [c[0] - step * n as f32 * 0.5, lo[1] - size, c[2] - step * n as f32 * 0.5], step_x: [step, 0.0, 0.0], step_y: [0.0, 0.0, step], direction: [0.0, 1.0, 0.0], light: [0.3, -0.4, 0.86], t_max: 4.0 * size, hit: size * 1e-4, gradient_step: size * 1e-3, clip: None };
+    let cam = crate::meshexport::MarchCamera { origin: [c[0] - step * n as f32 * 0.5, lo[1] - size, c[2] - step * n as f32 * 0.5], step_x: [step, 0.0, 0.0], step_y: [0.0, 0.0, step], direction: [0.0, 1.0, 0.0], light: [0.3, -0.4, 0.86], t_max: 4.0 * size, hit: size * 1e-4, gradient_step: size * 1e-3, clip: None, max_steps: crate::meshexport::MARCH_STEPS };
     for k in 0..3 {
         let t = std::time::Instant::now();
         let px = view.march(&cam, n, n);

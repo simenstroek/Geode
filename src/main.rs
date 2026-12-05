@@ -1121,6 +1121,12 @@ impl App {
         if changed(&|b| b.composer_render_scale != self.prefs.composer_render_scale || b.composer_max_steps != self.prefs.composer_max_steps) {
             self.composer.set_render_quality(self.prefs.composer_render_scale, self.prefs.composer_max_steps);
         }
+        if changed(&|b| b.mesh_render_scale != self.prefs.mesh_render_scale) {
+            self.mesh_ws.ray_scale = self.prefs.mesh_render_scale;
+        }
+        if changed(&|b| b.mesh_max_steps != self.prefs.mesh_max_steps) {
+            self.mesh_ws.ray_steps = self.prefs.mesh_max_steps;
+        }
         if changed(&|b| b.export_samples != self.prefs.export_samples) {
             self.composer.set_export_samples(self.prefs.export_samples as usize);
         }
@@ -1356,7 +1362,10 @@ impl App {
                     undo = toolbar::undo_buttons(ui, can_undo, can_redo);
                     ui.separator();
                     tone::label(ui, status);
-                }, |ui| props::look_button(ui, pv));
+                }, |ui| {
+                    props::look_button(ui, pv);
+                    toolbar::quality_button(ui, &mut pv.render_scale, &mut pv.max_steps);
+                });
                 match file {
                     Some(toolbar::FileAction::New) => self.request(Pending::New),
                     Some(toolbar::FileAction::Open) => self.open(),

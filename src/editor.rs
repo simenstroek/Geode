@@ -65,6 +65,8 @@ pub struct Editor {
     pub selected: BTreeSet<NodeId>,
     /// The mesh graph's editor: its add menus offer the mesh nodes.
     pub mesh_mode: bool,
+    /// Mesh graph: a previewed field node colours the field view by its value, in place of being drawn there itself.
+    pub colour_preview: bool,
     /// The Landscape tab's editor: its add menus offer the Mask, Slope and Noise Graph nodes.
     pub landscape_mode: bool,
     /// Short status text drawn on a node (the Landscape tab's Erosion nodes: up to date, out of date, running).
@@ -118,6 +120,7 @@ impl Default for Editor {
             zoom: 1.0,
             selected: BTreeSet::new(),
             mesh_mode: false,
+            colour_preview: false,
             landscape_mode: false,
             opened: None,
             badges: Default::default(),
@@ -877,7 +880,7 @@ Remesh, Bake and Run always use the real field.".into(),
             }
 
             // Preview eye (registered after the body so it wins the hit test). Outputs are the normal view.
-            // In the mesh graph, a field node colours the field view's surface by its value (a mask being built).
+            // In the mesh graph, a field node is shown in the field view, or colours it by its value (a mask being built).
             let field_node = !matches!(graph.output_type(id), PortType::Mesh | PortType::Image) && !matches!(node.kind, NodeKind::LoadMesh(_));
             if has_output(&node.kind) && (!self.mesh_mode || field_node || mesh_step) {
                 let eye = Rect::from_center_size(Pos2::new(header.right() - 18.0 * z, header.center().y), Vec2::splat(14.0 * z));
@@ -888,8 +891,10 @@ Remesh, Bake and Run always use the real field.".into(),
                 let tip = match (self.mesh_mode, previewing) {
                     (true, true) if mesh_step => "Stop showing this step in the mesh view",
                     (true, false) if mesh_step => "Make this step's mesh and show it in the mesh view (no triangle limit, no UVs or maps)",
-                    (true, true) => "Stop colouring the field view by this node",
-                    (true, false) => "Colour the field view's surface by this node's value: blue 0, green 0.5, red 1 (black below 0, magenta above 1)",
+                    (true, true) if self.colour_preview => "Stop colouring the field view by this node",
+                    (true, false) if self.colour_preview => "Colour the field view's surface by this node's value: blue 0, green 0.5, red 1 (black below 0, magenta above 1)",
+                    (true, true) => "Back to the final shape in the field view",
+                    (true, false) => "Show this node's own shape in the field view (the toolbar's Colour preview colours the final surface by its value instead)",
                     (false, true) => "Back to the Density output",
                     (false, false) => "Preview this node in the 3D and slice views",
                 };

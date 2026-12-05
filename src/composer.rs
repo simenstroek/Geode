@@ -2505,23 +2505,6 @@ impl Composer {
         }
     }
 
-    fn quality_menu(&mut self, button: &egui::Response) {
-        egui::Popup::menu(button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_min_width(260.0);
-            ui.horizontal(|ui| {
-                ui.label("Render resolution");
-                for (scale, name) in [(1.0, "Full"), (0.5, "Half"), (0.25, "Quarter")] {
-                    ui.selectable_value(&mut self.render_scale, scale, name);
-                }
-            });
-            ui.horizontal(|ui| {
-                let label = ui.label("Max ray steps");
-                ui.add(egui::Slider::new(&mut self.max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
-            });
-            ui.weak("Only this viewport. The starting values are in Preferences > Performance.");
-        });
-    }
-
     fn viewport(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat) {
         let rect = ui.available_rect_before_wrap();
         self.last_view = rect;
@@ -2956,6 +2939,7 @@ impl Composer {
 
     /// The tab's button bar (drawn by the app above the library drawer, like every tab's).
     pub fn toolbar(&mut self, ui: &mut egui::Ui, pv: &mut crate::Preview) {
+        let (mut scale, mut steps) = (self.render_scale, self.max_steps);
         crate::toolbar::bar(ui, "composer toolbar", |ui| {
             match crate::toolbar::file_buttons(ui, "composition") {
                 Some(crate::toolbar::FileAction::New) => self.request(Pending::New),
@@ -3003,11 +2987,13 @@ impl Composer {
             }
             let reference_button = crate::icons::button(ui, "reference", "Reference model", Some(self.reference.is_some()), true).on_hover_text("A mesh to model on top of, such as a character from ZBrush: shown in the viewport, never saved or exported");
             self.reference_menu(&reference_button);
-            let quality_button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this viewport: lower them when a big composition gets slow");
-            self.quality_menu(&quality_button);
             ui.separator();
             self.status_ui(ui);
-        }, |ui| crate::props::look_button(ui, pv));
+        }, |ui| {
+            crate::props::look_button(ui, pv);
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps);
+        });
+        (self.render_scale, self.max_steps) = (scale, steps);
     }
 
     /// The file name and the last thing the composer did, at the end of its button bar.

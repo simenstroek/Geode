@@ -58,6 +58,25 @@ pub(crate) fn undo_buttons(ui: &mut egui::Ui, can_undo: bool, can_redo: bool) ->
     redo
 }
 
+/// The toolbar button whose menu holds a 3D view's render resolution and ray steps; it goes beside the lighting button.
+pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32) {
+    let button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this view: lower them when it gets slow");
+    egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width(260.0);
+        ui.horizontal(|ui| {
+            ui.label("Render resolution");
+            for (value, name) in [(1.0, "Full"), (0.5, "Half"), (0.25, "Quarter")] {
+                ui.selectable_value(scale, value, name);
+            }
+        });
+        ui.horizontal(|ui| {
+            let label = ui.label("Max ray steps");
+            ui.add(egui::Slider::new(steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+        });
+        ui.weak("Only this tab's view. The starting values are in Preferences > Performance.");
+    });
+}
+
 /// A menu under `button` that its own button toggles and that stays open while a colour picker or a drop-down inside
 /// it is in use (egui keeps one popup open at a time, so an ordinary popup menu closes when its colour picker opens).
 /// A press on a panel or the canvas, a second click on the button, or Escape closes it.
