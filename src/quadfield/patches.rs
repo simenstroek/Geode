@@ -1879,6 +1879,24 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                 count += 1;
             }
         }
+        if std::env::var_os("GEODE_DBG_PATCH").is_some() {
+            let (mut four, mut matching, mut even_all) = (0, 0, 0);
+            for (shape, id) in fill_shapes.iter().zip(&ids) {
+                let counts: Vec<usize> = shape.iter().map(|side| side.iter().map(|&(a, _)| quads.arcs[a].len() - 1).sum()).collect();
+                let arcs_per_side: Vec<usize> = shape.iter().map(Vec::len).collect();
+                if counts.len() != 4 {
+                    note(&format!("SIDES patch={id} sides={} counts={counts:?}", counts.len()));
+                    continue;
+                }
+                four += 1;
+                let same = counts[0] == counts[2] && counts[1] == counts[3];
+                let even = counts.iter().all(|c| c % 2 == 0);
+                matching += same as usize;
+                even_all += even as usize;
+                note(&format!("SIDES patch={id} counts={counts:?} arcs_per_side={arcs_per_side:?} opposite_match={same} all_even={even}"));
+            }
+            note(&format!("SIDESUM four_sided={four} opposite_match={matching} all_even={even_all}"));
+        }
         note(&format!("BORDERS arcs={} even_point_counts={odd} segment/target min={low:.2} mean={:.2} max={high:.2}; per-arc mean min={arc_low:.2} max={arc_high:.2}", used.len(), sum / count.max(1) as f64));
     }
     // Every patch border is kept by default; GEODE_LOOSE_CUTS=1 lets the quads be smoothed across the cuts that are not
@@ -1974,7 +1992,7 @@ fn merge_close_junctions(v: &[V3], arcs: &[Vec<u32>], shapes: &[fill::Patch], sh
         let mut blocked = false;
         for patch in shapes {
             let uses = patch.iter().flatten().any(|&(b, _)| b == a);
-            if uses && patch.iter().any(|side| side.len() == 1 && side[0].0 == a) {
+            if uses && patch.iter().any(|side| side.iter().all(|&(b, _)| b == a || dropped.contains(&b))) {
                 whole += 1;
                 blocked = true;
                 break;

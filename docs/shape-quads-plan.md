@@ -390,3 +390,13 @@ surface normal, the filler against the chamfer-free one (unconfirmed). Run time 
 Failed and dropped: join variants in layout, corner-moving template search, sliver-aware solve weights, lower wedge
 solve weight, edge rotation for 3/5 pairs, more smoothing rounds, freeing neighbour points in repair (25+ min runs).
 No symmetry option was added; the node was not run headless.
+
+## Fixed borders (branch exp-faithful)
+Border points are fixed; smoothing only relaxes inside patches (default). `GEODE_GLOBAL_SMOOTH=1` restores sliding along
+real borders, guarded rounds and `repair`; `GEODE_LOOSE_CUTS=1` lets smoothing cross non-real cuts; `GEODE_KEEP_TINY_ARCS=1`
+turns off the junction join. Cause of sheared grids in plain rectangles: arcs between junctions a few thousandths apart
+still got 2 segments each (counts are 2*m, m >= 1), so a side of "18" was really 16 and the grid lines ran skewed by two
+segments. `merge_close_junctions` (patches.rs) joins the ends of arcs under 0.5 * target (never a whole side, never when a
+patch would touch itself). `GEODE_DBG_PATCH=1` prints SIDES (per patch side counts) and PSHEAR (per patch corner deviation).
+Left: 5 of 72 four-sided WaterBasin patches (0.1) have unequal opposite counts (solve; shared arcs around a ring);
+TopoChallenge flips without `repair` (58 vs 16) come from wedge/transition fills (way 3: 35% bad).
