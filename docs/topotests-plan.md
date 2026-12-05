@@ -28,15 +28,26 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 | 0 | Harness: one script runs all nine plus WaterBasin at three edges, writes a table and a contact sheet per model (patches and quads, two views). | Sheet and table exist for the current main. |
 | 1 | Label precision: the CPU owner rule matches the Composer shader (`composer_view.wgsl`). Border points on triangle edges are found by bisecting the label. | TopoTest08's box/cylinder blend border is smooth in the patch picture, and labels match the Composer preview. |
 | 2 | Ablation: one env switch per cleanup stage (despeckle, dissolve, plane split, strips, fold, absorb, four_corners aimed cuts, junction merge, even totals). Measure every stage off, one at a time. Remove or narrow the stages that do not help. Find what drops the line on TopoTest08 (green circle). | A table per stage, then a simpler default pipeline that is no worse on any model. |
-| 3 | Counts: `solve` follows length. Opposite-side equality is only a nudge when the lengths are within about 15%. The fill handles unequal opposite counts with clean transition rows. | Trapezoids get different counts and fill cleanly. No new flips. |
-| 4 | Per-model fixes, worst first (09, 04, 06, 08, 07), until each passes "Done means". | All nine pass, visually checked. |
-| 5 | TopoChallenge: run, look, fix what is new (general rules only). | Same done criteria at edge 0.05. |
+| 3 | Counts: `solve` follows length. Opposite-side equality is only a nudge when the lengths are within about 15%. Only `solve` changes here. How the fill treats unequal opposite counts is measured, not rewritten (see "Fill work"). | Trapezoids get different counts. No new flips, or each new flip is traced to the fill and listed. |
+| 4 | Per-model layout fixes, worst first (09, 04, 06, 08, 07), until each passes "Done means". Known items: crease scallops on hard creases (07); a ring of patches around a hole in a flat face (02); corner finding merges corners closer than 2 quad sides, so strips one tile wide lose their end corners (from FILL_PLAN). | All nine pass, visually checked. |
+| 5 | The 5+ sided filler into Geode (FILL_PLAN step 5): a branch in `Quads::patch` behind a switch, compared with the cut rules on all TopoTests. Keep whichever is better per model, judged visually. | Bad-quad share and visual check no worse than the cut rules on any model. |
+| 6 | TopoChallenge: run, look, fix what is new (general rules only). | Same done criteria at edge 0.05. |
+
+## Fill work (parallel, from the user's handoff)
+`C:\Dev\TileGarden\FILL_PLAN.md`: a filler that fills 5+ sided patches whole, learned from Tile Garden player solves.
+- Steps 1 to 4 run as an agent in the TileGarden repo: a standalone `fill/` crate, scored against the best player layouts.
+  Its Geode comparison uses its own worktree `C:\Dev\Geode-compare` (branch exp-compare), never `C:\Dev\Noiser`.
+- Step 5 (into Geode) is mine, as step 5 above, after it reports.
+- Until then: no new cutting rules for 5+ sided patches, and no rewrite of the fill templates in `fill.rs`.
+  The 5- and 6-corner cuts and the aimed cuts stay as they are. They may go once the filler is in.
 
 ## Working rules
 - An agent per step, in its own worktree off main. Steps that edit `patches.rs` run one at a time. I merge, re-run the harness and look at every sheet myself before going on.
 - Two failed attempts at one idea: write down why here, and move on.
 - Commit locally per step. No push unless asked.
 - Never special-case a file.
+- Before every commit or build in `C:\Dev\Noiser`, check that `git status` shows no stray edits to `simple.rs` or `fill.rs`.
+  The Tile Garden comparison script edits those files in whatever Geode folder it is pointed at.
 
 ## Log
 - Plan written.
@@ -49,3 +60,7 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - Step 1 merged (exp-labels): the CPU and shader owner rules are the same (a tie keeps the earlier shape), and edges are bisected between the ends' own labels. TopoTest08's borders are smooth; it went from 23 flipped and 252 crossing to 2 and 22 at 0.08.
   TopoTest07 got worse: rim borders now sit exactly on hard creases, where the marching-cubes mesh scallops them. Left for step 4.
   Despeckle now only pulls true borders onto the triangle grid, so it is a candidate to drop (step 2).
+- Exe rebuilt at main 6efcfa5 for the user to look at TopoTest08.
+- Step 2 (ablation) is running in exp-ablate.
+- FILL_PLAN steps 1-4 started in TileGarden (agent); its Geode side is exp-compare.
+  Plan changed to match: step 3 is limited to `solve`, the filler is step 5, and TopoChallenge moved to step 6.
