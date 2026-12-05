@@ -162,7 +162,7 @@ pub fn mesh_graph(e: &NoiseTabExport) -> Graph {
     // The export: a remesh, UVs and maps when it made them, and the files.
     let stem = e.mesh.file_stem().map_or("mesh".into(), |n| n.to_string_lossy().into_owned());
     let triangles = e.settings.remesh.unwrap_or(50_000) as u32;
-    let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [1100.0, 100.0]);
+    let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [1100.0, 100.0]);
     g.connect(field, remesh, 0);
     let format = OutParams { name: format!("{stem}_displaced"), ply: e.settings.format == crate::meshexport::Format::Ply, centre: false, ..Default::default() };
     let mut last = remesh;

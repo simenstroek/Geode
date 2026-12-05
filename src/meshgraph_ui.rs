@@ -145,7 +145,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             }
             true
         }
-        NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail } => {
+        NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail, symmetry } => {
             ui.weak("The surface of the field as a triangle mesh. Adaptive (the default) makes even triangles, small where the surface bends and large where it is flat.");
             crate::setting(ui, "mesher", mesher, crate::graph::Mesher::Adaptive, |ui, v| {
                 egui::ComboBox::from_id_salt("remesh mesher").selected_text(v.label()).show_ui(ui, |ui| {
@@ -159,6 +159,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             ui.add_enabled_ui(*mesher == crate::graph::Mesher::Adaptive, |ui| {
                 crate::setting(ui, "adaptivity", adaptivity, 1.0, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("adaptivity")).on_hover_text("0 gives triangles of one size everywhere; 1 lets them be a quarter of that size on tight curves and five times larger on flat ground."));
             });
+            crate::symmetry::ui(ui, symmetry, Ok(()));
             true
         }
         NodeKind::QuadMesh(p) => {
@@ -334,7 +335,7 @@ mod tests {
     /// Typing into a node's number field (double-click, type, Enter) and moving a slider with the keyboard change the node.
     #[test]
     fn remesh_fields_can_be_typed_into_and_the_slider_moved() {
-        let mut h = harness(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false });
+        let mut h = harness(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() });
         h.run();
         h.get_by_label("triangles").click();
         h.run();
