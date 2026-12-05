@@ -6,6 +6,7 @@
 use super::{V3, add, cross, dot, len, mul, sub, unit};
 
 mod relax;
+mod tile;
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
@@ -86,6 +87,8 @@ struct Counts<'a> {
     target: &'a [f64],
     patches: &'a [Patch],
     tris: f64,
+    /// Patches filled whole by `tile`: their counts need not split from the middle.
+    whole: &'a [bool],
     /// The variable of each arc.
     slot: Vec<usize>,
     members: Vec<Vec<usize>>,
@@ -97,7 +100,7 @@ struct Counts<'a> {
 }
 
 impl<'a> Counts<'a> {
-    fn new(target: &'a [f64], patches: &'a [Patch], tris: f64) -> Self {
+    fn new(target: &'a [f64], patches: &'a [Patch], tris: f64, whole: &'a [bool]) -> Self {
         fn root(parent: &mut [usize], mut a: usize) -> usize {
             while parent[a] != a {
                 parent[a] = parent[parent[a]];
@@ -144,7 +147,7 @@ impl<'a> Counts<'a> {
             }
             groups.push(list);
         }
-        Counts { target, patches, tris, slot, members, step, of, groups }
+        Counts { target, patches, tris, whole, slot, members, step, of, groups }
     }
 
     fn own(&self, g: usize, n: i64) -> f64 {
@@ -155,7 +158,12 @@ impl<'a> Counts<'a> {
     fn costs(&self, n: &[i64], p: usize) -> (f64, f64) {
         let sides: Vec<i64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| n[self.slot[a]]).sum()).collect();
         let lengths: Vec<f64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| self.target[a]).sum()).collect();
-        patch_cost(&sides, &lengths, self.tris)
+        let (broken, aspect) = patch_cost(&sides, &lengths, self.tris);
+        if self.whole.get(p).copied().unwrap_or(false) && (sides.len() == 5 || sides.len() == 6) {
+            // Only the odd sides count: `tile` fills any even total.
+            return (CONSTRAINT * sides.iter().filter(|c| *c % 2 != 0).count() as f64, aspect);
+        }
+        (broken, aspect)
     }
 
     fn broken(&self, n: &[i64], p: usize) -> bool {
@@ -296,8 +304,8 @@ impl<'a> Counts<'a> {
 /// Each variable starts at its best count. What the sums over several arcs break is repaired by steps that lower the cost,
 /// of one variable or two sharing a patch; where none helps, a kick of one or two variables of the broken patch followed by
 /// the same repairs is kept when it lowers the total. Nothing is random, so equal input gives equal counts.
-fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
-    let problem = Counts::new(target, patches, tris);
+fn solve(target: &[f64], patches: &[Patch], tris: f64, whole: &[bool]) -> Vec<i64> {
+    let problem = Counts::new(target, patches, tris, whole);
     let mut n: Vec<i64> = (0..problem.members.len()).map(|g| {
         let step = problem.step[g];
         let mean = problem.members[g].iter().map(|&a| target[a]).sum::<f64>() / problem.members[g].len() as f64;
@@ -612,6 +620,12 @@ pub struct Quads<'a> {
     pub lines: Vec<Vec<V3>>,
     redo: Redo,
     project: &'a dyn Fn(V3) -> V3,
+    /// The surface normal, for the filler of whole patches (`tile`); None leaves every patch to the usual fills.
+    normal: Option<&'a dyn Fn(V3) -> V3>,
+    /// Set for the next call of `patch`: fill the patch whole with `tile` if it has five sides or more.
+    whole: bool,
+    /// How each patch `tile` filled came out.
+    pub tiled: Vec<tile::Report>,
 }
 
 /// How a patch can be filled other than the usual way.
@@ -972,13 +986,26 @@ impl Quads<'_> {
     /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
     /// fewer than four segments or an odd number of them.
     fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
-        let variant = self.redo.variant.take().unwrap_or_default();
+        let whole = std::mem::take(&mut self.whole);
+        let variant = self.redo.variant.take();
         let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
         let total = s.iter().sum::<i64>() as usize;
         if total < 4 || total % 2 != 0 {
             return None;
         }
         let n = s.len();
+        // Filled whole by the searched filler (`tile`); a refill of `repair` goes the usual way.
+        if whole && n >= 5 && variant.is_none() {
+            if let Some(normal) = self.normal {
+                if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
+                    self.tiled.push(found.report);
+                    self.positions.extend(found.points);
+                    self.quads.extend(found.quads);
+                    return Some(4);
+                }
+            }
+        }
+        let variant = variant.unwrap_or_default();
         if n > 6 {
             self.cut(sides);
             return Some(2);
@@ -1005,20 +1032,28 @@ impl Quads<'_> {
                 return Some(!rows.is_empty() as usize);
             }
         } else if (3..=6).contains(&n) && penalty(&s) == 0.0 && s.iter().all(|s| s % 2 == 0) {
-            let x = spokes(&s);
-            // Side `i` is split after `x[i - 1]` segments.
-            let at: Vec<usize> = (0..n).map(|i| x[(i + n - 1) % n] as usize).collect();
-            let middle = (0..n).fold([0.0; 3], |m, i| add(m, mul(self.positions[sides[i][at[i]] as usize], 1.0 / n as f64)));
-            let middle = self.point((self.project)(middle));
-            let spoke: Vec<Vec<u32>> = (0..n).map(|i| self.line(sides[i][at[i]], middle, x[i] as usize)).collect();
-            for i in 0..n {
-                let before = (i + n - 1) % n;
-                self.grid(&sides[i][..=at[i]], &spoke[i], &spoke[before], &reversed(&sides[before][at[before]..]));
-            }
+            self.from_middle(sides);
             return Some(0);
         }
         self.moved_corners(sides);
         Some(2)
+    }
+
+    /// Three, five or six sides split from one middle point into a grid per corner; the counts must split exactly
+    /// (`spokes`, every spoke at least one segment).
+    fn from_middle(&mut self, sides: &[Vec<u32>]) {
+        let n = sides.len();
+        let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
+        let x = spokes(&s);
+        // Side `i` is split after `x[i - 1]` segments.
+        let at: Vec<usize> = (0..n).map(|i| x[(i + n - 1) % n] as usize).collect();
+        let middle = (0..n).fold([0.0; 3], |m, i| add(m, mul(self.positions[sides[i][at[i]] as usize], 1.0 / n as f64)));
+        let middle = self.point((self.project)(middle));
+        let spoke: Vec<Vec<u32>> = (0..n).map(|i| self.line(sides[i][at[i]], middle, x[i] as usize)).collect();
+        for i in 0..n {
+            let before = (i + n - 1) % n;
+            self.grid(&sides[i][..=at[i]], &spoke[i], &spoke[before], &reversed(&sides[before][at[before]..]));
+        }
     }
 
     /// The sharpest corner of three or four sides if it is under `SHARP`: the index of the side that starts there.
@@ -1187,10 +1222,13 @@ impl Quads<'_> {
 
 /// Quads for every patch; `arcs` are polylines of indices into `v`, `target` the wanted
 /// segment length. Also returns which patches were filled.
-pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, entering: &dyn Fn(usize), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
+/// `whole` marks the patches of five sides or more that the searched filler (`tile`) fills whole, with `normal`; their
+/// counts need not split from the middle.
+#[allow(clippy::too_many_arguments)]
+pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, normal: Option<&'a dyn Fn(V3) -> V3>, whole: &[bool], entering: &dyn Fn(usize), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
-    let m = solve(&wanted, patches, tris);
+    let m = solve(&wanted, patches, tris, whole);
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for (p, patch) in patches.iter().enumerate() {
             let counts: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();
@@ -1199,7 +1237,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
         }
     }
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project, normal, whole: false, tiled: Vec::new() };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = m[a] as usize;
@@ -1212,7 +1250,9 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         ids.push(end(&mut out, arc[arc.len() - 1]));
         ids
     }).collect();
-    let mut ways = [0; 4];
+    let mut ways = [0; 5];
+    let started = std::time::Instant::now();
+    let mut tile_time = 0.0;
     let filled = patches.iter().enumerate().map(|(p, patch)| {
         if crate::sdf_quads::stop() {
             return false;
@@ -1234,15 +1274,24 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         out.redo.arcs.push(patch.iter().flatten().map(|&(a, _)| a).collect());
         let first = out.quads.len();
         let first_point = out.positions.len();
+        out.whole = whole.get(p).copied().unwrap_or(false);
         let way = out.patch(&sides);
         out.owner.resize(first_point, usize::MAX);
         out.owner.resize(out.positions.len(), p);
+        if way == Some(4) {
+            tile_time += out.tiled.last().map_or(0.0, |r| r.seconds);
+        }
         way.inspect(|&w| ways[w] += 1);
         out.spans.push((first, out.quads.len(), way));
         way.is_some()
     }).collect();
     entering(usize::MAX);
-    note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}", ways[0], ways[1], ways[2], ways[3]));
+    note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}, whole by the searched filler {}", ways[0], ways[1], ways[2], ways[3], ways[4]));
+    if whole.iter().any(|&w| w) {
+        let asked = whole.iter().filter(|&&w| w).count();
+        let slowest = out.tiled.iter().map(|r| r.seconds).fold(0.0, f64::max);
+        note(&format!("TILEFILL asked={asked} taken={} refused={} seconds={tile_time:.2} slowest={slowest:.2} fill_seconds={:.2}", ways[4], asked - ways[4], started.elapsed().as_secs_f64()));
+    }
     out.owner.resize(out.positions.len(), usize::MAX);
     out.arcs = points;
     out.lines = lines;
@@ -1499,6 +1548,9 @@ impl Quads<'_> {
             lines,
             redo: Redo { borders: vec![side_ids.clone()], arcs: Vec::new(), variant: None },
             project: self.project,
+            normal: None,
+            whole: false,
+            tiled: Vec::new(),
         };
         let now = sub.judge(0, normal, edge_length);
         if now < 100.0 {
@@ -1600,7 +1652,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -1625,7 +1677,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], redo: Default::default(), project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
@@ -1656,7 +1708,7 @@ mod tests {
 
     fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> (usize, usize) {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| corners[k % n];
         for k in 0..n {
@@ -1762,7 +1814,7 @@ mod tests {
             let arcs: Vec<Vec<u32>> = (0..corners as u32).map(|k| vec![k, (k + 1) % corners as u32]).collect();
             let patch: Patch = (0..corners).map(|k| vec![(k, false)]).collect();
             let same = |p| p;
-            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, &|_| {}, &|_| {});
+            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, None, &[], &|_| {}, &|_| {});
             assert_eq!(filled, [true], "{corners}");
             let mut sides: HashMap<(u32, u32), i32> = HashMap::new();
             for q in &out.quads {
