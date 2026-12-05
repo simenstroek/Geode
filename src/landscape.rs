@@ -1301,7 +1301,16 @@ impl crate::App {
                 ui.painter().rect_filled(rect, 0.0, egui::Color32::from_gray(30));
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if matches!(ls.job, Some(Job::Preview(..))) { "Sampling…" } else { "No terrain: the graph has no density output, or has an error" }, egui::FontId::proportional(14.0), egui::Color32::GRAY);
             }
-            ui.painter().text(rect.left_bottom() + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "drag to orbit, scroll to zoom", egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(120));
+            {
+                // The terrain is Z-up and the eye orbits it: forward is minus the eye's direction from the middle.
+                let (yaw, pitch) = (new_view.0 as f64, new_view.1 as f64);
+                let forward = [-pitch.cos() * yaw.cos(), -pitch.cos() * yaw.sin(), -pitch.sin()];
+                let sideways = (forward[0] * forward[0] + forward[1] * forward[1]).sqrt().max(1e-9);
+                let right = [forward[1] / sideways, -forward[0] / sideways, 0.0];
+                let up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2], right[0] * forward[1] - right[1] * forward[0]];
+                crate::composer::draw_axis_indicator(ui.painter(), rect, [0, 1, 2].map(|axis| [right[axis], up[axis]]));
+            }
+            ui.painter().text(rect.left_bottom() + egui::vec2(88.0, -8.0), egui::Align2::LEFT_BOTTOM, "drag to orbit, scroll to zoom", egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(120));
             view_toggle(ui, rect, &mut ls.map_mode);
         });
         ls.view = new_view;

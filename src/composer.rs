@@ -374,6 +374,19 @@ fn axis_color(axis: usize) -> egui::Color32 {
     [RED, GREEN, BLUE][axis]
 }
 
+/// Three short axes in the bottom left corner of `rect` that show which way x, y and z point. `screen[axis]` is where that
+/// axis points on screen: `[right, up]`, each -1 to 1. Shared by every 3D view.
+pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[f64; 2]; 3]) {
+    let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
+    for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let tip = origin + egui::vec2(screen[axis][0] as f32, -screen[axis][1] as f32) * 30.0;
+        painter.line_segment([origin, tip], egui::Stroke::new(2.0, axis_color(axis)));
+        let outward = (tip - origin).normalized();
+        let outward = if outward.is_finite() { outward } else { egui::Vec2::ZERO };
+        painter.text(tip + outward * 8.0, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), axis_color(axis));
+    }
+}
+
 // ---- state --------------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2714,17 +2727,14 @@ impl Composer {
         }
     }
 
-    /// Three short axes in the corner that show which way x, y and z point.
     fn draw_orientation(&self, painter: &egui::Painter, rect: egui::Rect) {
         let (_, right, up) = self.camera.basis();
-        let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
-        for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let screen = [0, 1, 2].map(|axis| {
             let mut world = [0.0; 3];
             world[axis] = 1.0;
-            let tip = origin + egui::vec2(dot(world, right) as f32, -dot(world, up) as f32) * 30.0;
-            painter.line_segment([origin, tip], egui::Stroke::new(2.0, axis_color(axis)));
-            painter.text(tip + (tip - origin).normalized() * 8.0, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), axis_color(axis));
-        }
+            [dot(world, right), dot(world, up)]
+        });
+        draw_axis_indicator(painter, rect, screen);
     }
 
     fn handle_segment(&self, g: &GizmoGeometry, axis: usize, size: egui::Vec2) -> Option<(egui::Pos2, egui::Pos2)> {

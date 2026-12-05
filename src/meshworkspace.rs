@@ -132,6 +132,18 @@ fn turn(yaw: f32, pitch: f32) -> impl Fn([f32; 3]) -> [f32; 3] {
     }
 }
 
+/// The axis indicator of a mesh or field view, turned the way the view turns the shape; a terrain's Z points up.
+fn draw_view_axes(painter: &egui::Painter, rect: egui::Rect, yaw: f32, pitch: f32, z_up: bool) {
+    let turned = turn(yaw, pitch);
+    let screen = [0, 1, 2].map(|axis| {
+        let mut field = [0.0; 3];
+        field[axis] = 1.0;
+        let t = turned(view_space(field, z_up));
+        [t[0] as f64, t[1] as f64]
+    });
+    crate::composer::draw_axis_indicator(painter, rect, screen);
+}
+
 /// The inverse of `view_space`: a vector in the view's Y-up space, in the field's.
 fn field_space(v: [f32; 3], z_up: bool) -> [f32; 3] {
     if z_up { [v[0], -v[2], v[1]] } else { v }
@@ -1624,6 +1636,7 @@ impl crate::App {
                 }
                 painter.line_segment([egui::pos2(view_rect.min.x, view_rect.min.y), egui::pos2(view_rect.min.x, view_rect.max.y)], egui::Stroke::new(1.0, egui::Color32::from_gray(60)));
                 painter.text(fr.left_top() + egui::vec2(8.0, 22.0), egui::Align2::LEFT_TOP, "Field (ray marched)", egui::FontId::proportional(11.0), egui::Color32::from_gray(120));
+                draw_view_axes(&painter, fr, ws.yaw, ws.pitch, z_up);
             }
             let z_up = self.mesh_ws.terrain_up();
             let preview = self.mesh_ws.preview.take();
@@ -1666,6 +1679,9 @@ impl crate::App {
                 None => _ = painter.text(view_rect.center(), egui::Align2::CENTER_CENTER, "Run the graph to see its mesh here", egui::FontId::proportional(14.0), egui::Color32::from_gray(120)),
             }
             self.mesh_ws.preview = preview;
+            if !map_view && !self.mesh_ws.show_uv {
+                draw_view_axes(&painter, view_rect, self.mesh_ws.yaw, self.mesh_ws.pitch, z_up);
+            }
             let has_maps = !self.mesh_ws.map_files.is_empty();
             let has_uv = self.mesh_ws.preview.as_ref().is_some_and(|p| !p.uvs.is_empty());
             let surface_names: Vec<String> = self.mesh_ws.preview.as_ref().map(|p| p.maps.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
