@@ -141,8 +141,18 @@ impl Mode {
     }
 }
 
+/// The step of the finite differences that judge which side of a join owns a point, in the units of the join's own
+/// group. `owner_shape` in `composer_view.wgsl` uses the same step and the same comparison: keep the two identical, so
+/// the Composer's patch view is what the patch builder cuts.
+pub const OWNER_STEP: f64 = 1e-4;
+
+/// How much more sensitive to a newly joined side the join must be for that side to take the point over. Without it,
+/// exact ties (coincident faces) are decided by rounding, differently in the shader's f32 and here, and flicker.
+pub const OWNER_MARGIN: f64 = 0.01;
+
 /// `accumulate`, with the tree path of the node the result follows most: the one a blend of colours would show. It is
-/// whichever side of each join the joined distance is more sensitive to, so it holds for every mode.
+/// whichever side of each join the joined distance is more sensitive to, so it holds for every mode. Where both sides
+/// count exactly alike (coincident faces of two shapes) the shape joined earlier keeps it.
 fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
     let mut total: Option<(f64, Vec<usize>)> = None;
     for (index, item) in items.iter().enumerate() {
@@ -161,13 +171,10 @@ fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
             None => (d, path),
             Some((so_far, owner)) => {
                 let join = |a, b| combine(at.mode, a, b, at.blend, at.strength, at.chamfer);
-                let e = 1e-7;
-                let new = (join(d + e, so_far) - join(d - e, so_far)).abs() > (join(d, so_far + e) - join(d, so_far - e)).abs();
-                // A node that moves the surface by next to nothing (near-coincident surfaces) does not take it over,
-                // else ownership flickers there.
-                static TIE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("GEODE_LAYOUT_TIE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.005));
-                let joined = join(d, so_far);
-                (joined, if new && (joined - so_far).abs() > *TIE { path } else { owner })
+                let e = OWNER_STEP;
+                let by_new = (join(d + e, so_far) - join(d - e, so_far)).abs();
+                let by_old = (join(d, so_far + e) - join(d, so_far - e)).abs();
+                (join(d, so_far), if by_new > by_old * (1.0 + OWNER_MARGIN) { path } else { owner })
             }
         });
     }

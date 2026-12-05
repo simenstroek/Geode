@@ -1842,7 +1842,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let distance = |p: V3| layers.iter().filter_map(|l| l.0.distance(p)).reduce(f64::min);
     let size = mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
     let on_surface = |p: V3| project_safe(&distance, p, size * 1e-2);
-    let mut at_vertex: Vec<_> = v.par_iter().map(|&p| full(p)).collect();
+    let own: Vec<_> = v.par_iter().map(|&p| full(p)).collect();
+    let mut at_vertex = own.clone();
     // Where two owners tie (inside a smooth blend) the label flickers from vertex to vertex. A vertex that two thirds of its
     // neighbours disagree with, all on one label, takes that label; straight borders have half their neighbours on a side.
     {
@@ -1851,6 +1852,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             neighbours[a as usize].push(b);
             neighbours[b as usize].push(a);
         }
+        let mut votes = Vec::new();
         for _ in 0..4 {
             let changed: Vec<(usize, Label)> = (0..v.len()).into_par_iter().filter_map(|i| {
                 let near = &neighbours[i];
@@ -1868,24 +1870,72 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             if changed.is_empty() {
                 break;
             }
+            votes.push(changed.len());
             changed.into_iter().for_each(|(i, l)| at_vertex[i] = l);
         }
+        let differ = (0..v.len()).filter(|&i| at_vertex[i] != own[i]).count();
+        note(&format!("  despeckle: {votes:?} vertices changed per round, {differ} of {} left on a label not their own", v.len()));
     }
-    let split: Vec<((u32, u32), V3)> = edges.keys().copied().filter(|&(a, b)| at_vertex[a as usize] != at_vertex[b as usize]).collect::<Vec<_>>().par_iter().map(|&(a, b)| {
+    // The cut on each side whose ends differ: where the label really changes along it, found by bisection between the
+    // ends' own labels (not the voted ones, which their positions may not have). A side whose ends differ only by the
+    // vote is cut in the middle.
+    let split: Vec<((u32, u32), V3, bool)> = edges.keys().copied().filter(|&(a, b)| at_vertex[a as usize] != at_vertex[b as usize]).collect::<Vec<_>>().par_iter().map(|&(a, b)| {
         let along = |t: f64| on_surface(add(mul(v[a as usize], 1.0 - t), mul(v[b as usize], t)));
+        if own[a as usize] == own[b as usize] {
+            return ((a, b), along(0.5), false);
+        }
         let (mut low, mut high) = (0.0, 1.0);
         for _ in 0..16 {
             let t = 0.5 * (low + high);
-            if full(along(t)) == at_vertex[a as usize] { low = t } else { high = t }
+            if full(along(t)) == own[a as usize] { low = t } else { high = t }
         }
+        let t = 0.5 * (low + high);
         // Kept off the ends, so no triangle has two corners in one place.
-        ((a, b), along((0.5 * (low + high)).clamp(0.02, 0.98)))
+        ((a, b), along(t.clamp(0.02, 0.98)), !(0.02..=0.98).contains(&t))
     }).collect();
+    note(&format!("  {} sides cut, {} of them at an end", split.len(), split.iter().filter(|s| s.2).count()));
     let mut v = v.clone();
-    let cut: HashMap<(u32, u32), u32> = split.into_iter().map(|(e, p)| {
+    let cut: HashMap<(u32, u32), u32> = split.into_iter().map(|(e, p, _)| {
         v.push(p);
         (e, v.len() as u32 - 1)
     }).collect();
+    // Where the three labels of a triangle meet inside it: the middle of the cells of a fine grid over it whose corners
+    // have all three. None when no cell has.
+    let corners_of = v.clone();
+    let meeting = |t: &[u32; 3], l: [Label; 3]| -> Option<V3> {
+        const STEPS: usize = 8;
+        let [p, q, r] = t.map(|a| corners_of[a as usize]);
+        let at = |i: usize, j: usize| {
+            let (x, y) = (i as f64 / STEPS as f64, j as f64 / STEPS as f64);
+            add(add(mul(p, 1.0 - x - y), mul(q, x)), mul(r, y))
+        };
+        let index = |i: usize, j: usize| j * (STEPS + 1) + i;
+        let mut grid = vec![None; (STEPS + 1) * (STEPS + 1)];
+        for j in 0..=STEPS {
+            for i in 0..=STEPS - j {
+                grid[index(i, j)] = Some(full(on_surface(at(i, j))));
+            }
+        }
+        let all = |cell: [(usize, usize); 3]| {
+            let found = cell.map(|(i, j)| grid[index(i, j)].unwrap());
+            l.iter().all(|x| found.contains(x)) && found[0] != found[1] && found[1] != found[2] && found[0] != found[2]
+        };
+        let (mut sum, mut count) = ([0.0; 3], 0);
+        for j in 0..STEPS {
+            for i in 0..STEPS - j {
+                let mut cells = vec![[(i, j), (i + 1, j), (i, j + 1)]];
+                if i + j + 2 <= STEPS {
+                    cells.push([(i + 1, j), (i + 1, j + 1), (i, j + 1)]);
+                }
+                for cell in cells.into_iter().filter(|&c| all(c)) {
+                    sum = add(sum, cell.iter().fold([0.0; 3], |m, &(i, j)| add(m, mul(at(i, j), 1.0 / 3.0))));
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then(|| on_surface(mul(sum, 1.0 / count as f64)))
+    };
+    let mut met = [0, 0];
     let (mut pieces, mut labels) = (Vec::new(), Vec::new());
     for t in &triangles {
         let l = t.map(|a| at_vertex[a as usize]);
@@ -1896,8 +1946,17 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                 labels.push(l[0]);
             }
             [Some(ab), Some(bc), Some(ca)] => {
-                // Three patches meet inside: a point between the three cuts.
-                let m = on_surface(mul(add(add(v[ab as usize], v[bc as usize]), v[ca as usize]), 1.0 / 3.0));
+                // Three patches meet inside: where the three labels meet, else a point between the three cuts.
+                let m = match meeting(t, l) {
+                    Some(m) => {
+                        met[0] += 1;
+                        m
+                    }
+                    None => {
+                        met[1] += 1;
+                        on_surface(mul(add(add(v[ab as usize], v[bc as usize]), v[ca as usize]), 1.0 / 3.0))
+                    }
+                };
                 v.push(m);
                 let m = v.len() as u32 - 1;
                 for (corner, after, before, of) in [(t[0], ab, ca, l[0]), (t[1], bc, ab, l[1]), (t[2], ca, bc, l[2])] {
@@ -1915,7 +1974,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             }
         }
     }
-    note(&format!("  cut {} triangles into {}", triangles.len(), pieces.len()));
+    note(&format!("  cut {} triangles into {}; {} with three labels met inside, {} more put between their cuts", triangles.len(), pieces.len(), met[0], met[1]));
     let mut triangles = pieces;
     let edges = edges_of(&triangles);
     if on_cut(&v, &triangles, &labels, size) {

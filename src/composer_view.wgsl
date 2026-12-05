@@ -48,6 +48,11 @@ fn sdf_op_count() -> u32 {
 @compute @workgroup_size(64)
 fn cs_eval(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= u.counts.z) { return; }
+    // counts.w 3: the owning shape instead of the distance (a test compares it with the patch builder's).
+    if (u.counts.w == 3u) {
+        test_points[id.x].w = f32(owner_shape(test_points[id.x].xyz));
+        return;
+    }
     test_points[id.x].w = map(test_points[id.x].xyz);
 }
 
@@ -136,12 +141,18 @@ fn shape_local(index: u32, point: vec3f) -> vec4f {
     return vec4f(local, f32(copy));
 }
 
-// The shape that shapes the surface at `p`: of each join, the side its result is more sensitive to.
+// The finite-difference step of `owner_shape` and how much more sensitive the join must be to a new side for it to take
+// over: `OWNER_STEP` and `OWNER_MARGIN` in sdf_model.rs, which must be the same (a test reads them from here).
+const OWNER_STEP: f32 = 1e-4;
+const OWNER_MARGIN: f32 = 0.01;
+
+// The shape that shapes the surface at `p`: of each join, the side its result is more sensitive to; on a tie (coincident
+// faces) the side joined earlier. `accumulate_owner` in sdf_model.rs is the same rule, which the patch builder cuts by.
 fn owner_shape(p: vec3f) -> u32 {
     var stack: array<f32, 32>;
     var owners: array<u32, 32>;
     var top = 0;
-    let e = 1e-4;
+    let e = OWNER_STEP;
     for (var i = 0u; i < sdf_op_count(); i++) {
         let op = ops[i];
         let kind = u32(op.x);
@@ -160,7 +171,7 @@ fn owner_shape(p: vec3f) -> u32 {
             let by_b = abs(combine(mode, a, b + e, op.z, op.w, chamfer) - combine(mode, a, b - e, op.z, op.w, chamfer));
             top--;
             stack[top - 1] = combine(mode, a, b, op.z, op.w, chamfer);
-            if (by_a > by_b) { owners[top - 1] = owners[top]; }
+            if (by_a > by_b * (1.0 + OWNER_MARGIN)) { owners[top - 1] = owners[top]; }
         }
     }
     return owners[0];
