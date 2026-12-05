@@ -10,7 +10,7 @@ use super::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-mod judge;
+pub(super) mod judge;
 
 /// What a point is to the piece it is on: a corner takes one quad, a side point two, an inward corner three.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -40,6 +40,8 @@ const ROUNDS: usize = 200;
 const BUDGET: usize = 60_000;
 /// Scores (0 to 100) this close to the best are a tie, broken by the quad count nearest the wanted one.
 const TIE: f64 = 1.0;
+/// Score (0 to 100) by which a search fill of four sides must beat the templates' best to be taken instead.
+const TEMPLATE_MARGIN: f64 = 3.0;
 
 /// How a fill came about.
 #[derive(Debug, Default, Clone)]
@@ -54,6 +56,8 @@ pub struct Report {
     /// The quad count the patch's area asks for.
     pub par: f64,
     pub seconds: f64,
+    /// The patch's sides.
+    pub sides: usize,
 }
 
 /// A fill: the new points (numbered on from the positions given) and the quads.
@@ -545,11 +549,45 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     let floor = search.build.quads.drain(from..).collect::<Vec<_>>();
     candidates.truncate(SETTLED);
     let found = candidates.len();
+    // Three or four sides: the templates' own fills too (split from the middle; each first pair, rows stacked or
+    // spread), which a search fill has to beat by `TEMPLATE_MARGIN`.
+    let mut templates: Vec<Vec<[u32; 4]>> = vec![floor];
+    if sides.len() == 3 {
+        let from = search.build.quads.len();
+        let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
+        let made = if splits_from_middle(&s) {
+            search.build.from_middle(&sides_local);
+            true
+        } else {
+            polar(&mut search.build, &sides_local, spacing)
+        };
+        let quads: Vec<[u32; 4]> = search.build.quads.drain(from..).collect();
+        if made {
+            templates.push(quads);
+        }
+    }
+    if sides.len() == 4 {
+        let s = [0, 1, 2, 3].map(|k| sides[k].len() - 1);
+        let mut seen = Vec::new();
+        for style in [Rows::Stacked, Rows::Spread] {
+            for turn in 0..4 {
+                let Some((turns, rows)) = plan(s, style, Some(turn)) else { continue };
+                if seen.contains(&(turns, rows.clone(), style)) {
+                    continue;
+                }
+                seen.push((turns, rows.clone(), style));
+                let from = search.build.quads.len();
+                let l = &sides_local;
+                search.build.four_as([l[0].clone(), l[1].clone(), reversed(&l[2]), reversed(&l[3])], turns, &rows, style);
+                templates.push(search.build.quads.drain(from..).collect());
+            }
+        }
+    }
     let searched = started.elapsed().as_secs_f64();
     let par = (search.area(&root).abs() / (spacing * spacing)).round().max(1.0);
-    // (score, quads, settled points, the candidate's points in local ids, rank)
+    // (score, quads, settled points, the candidate's points in local ids, rank; None for a template)
     let mut clean: Vec<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>)> = Vec::new();
-    for (rank, quads) in candidates.into_iter().map(|c| c.quads).chain([floor]).enumerate() {
+    for (rank, quads) in candidates.into_iter().map(|c| c.quads).chain(templates).enumerate() {
         let rank = (rank < found).then_some(rank);
         // The candidate's own points, the border first.
         let mut mine: HashMap<u32, u32> = (0..n as u32).map(|k| (k, k)).collect();
@@ -573,7 +611,13 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
         let score = judge::score(&points, &mapped, par);
         clean.push((score, mapped, points, order, rank));
     }
-    // The squarest, and among near ties the one whose quad count is nearest the wanted one.
+    // The squarest, and among near ties the one whose quad count is nearest the wanted one. Four sides keep the best
+    // template unless a search fill beats it by `TEMPLATE_MARGIN`.
+    let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
+    let best_template = clean.iter().filter(|c| c.4.is_none()).map(|c| c.0).fold(f64::MIN, f64::max);
+    if sides.len() <= 4 && best_template >= top - TEMPLATE_MARGIN {
+        clean.retain(|c| c.4.is_none() && c.0 >= best_template);
+    }
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
     let off_par = |count: usize| (count as f64 / par).ln().abs();
     let (score, quads, points, _, rank) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
@@ -582,7 +626,7 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     if std::env::var_os("GEODE_TILE_DEBUG").is_some() {
         eprintln!("TILE border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par}", search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
     }
-    let report = Report { found, winner: rank, score, quads: quads.len(), par, seconds: started.elapsed().as_secs_f64() };
+    let report = Report { found, winner: rank, score, quads: quads.len(), par, seconds: started.elapsed().as_secs_f64(), sides: sides.len() };
     Some(Found { points: points[n..].to_vec(), quads: quads.iter().map(|q| q.map(to_global)).collect(), report })
 }
 

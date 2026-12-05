@@ -453,6 +453,84 @@ fn transitions(s: [usize; 4], triangles: bool) -> Option<(usize, Vec<usize>)> {
     })
 }
 
+/// `GEODE_OLD_TEMPLATES=1` (read once, for measuring): four sides whose opposite counts differ take the first plan of
+/// `transitions` as before, not the best of `Quads::four_best`.
+fn old_templates() -> bool {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLD.get_or_init(|| std::env::var("GEODE_OLD_TEMPLATES").is_ok_and(|v| v == "1"))
+}
+
+/// `GEODE_TILE_FOUR=0` (read once, for measuring): the searched filler leaves flat four-sided patches to the templates.
+fn tile_four() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_FOUR").map_or(true, |v| v != "0"))
+}
+
+/// `GEODE_TILE_THREE=1` (read once, for measuring): the searched filler takes flat three-sided patches too.
+fn tile_three() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_THREE").is_ok_and(|v| v == "1"))
+}
+
+/// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
+/// `transitions`), or spread over the height there is, each row's count following a straight line from the longer
+/// side to the shorter (`Spread`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rows {
+    Stacked,
+    Spread,
+}
+
+/// The counts of `height` rows that take `a` segments down to `c` along a straight line, each row at most a third of
+/// the one below and by an even number; rows past the first that reaches `c` are left out. None when the line does
+/// not reach `c` in that height.
+fn spread_rows(a: usize, c: usize, height: usize) -> Option<Vec<usize>> {
+    let mut rows = Vec::new();
+    let mut before = a;
+    for j in 1..=height {
+        let line = c as f64 + (a - c) as f64 * (height - j) as f64 / height as f64;
+        let wanted = c + 2 * ((line - c as f64) / 2.0).round() as usize;
+        let least = before.div_ceil(3);
+        let least = least + (before - least) % 2;
+        let width = wanted.max(least).max(c).min(before);
+        rows.push(width);
+        before = width;
+        if width == c {
+            return Some(rows);
+        }
+    }
+    None
+}
+
+/// Like `transitions` (without triangles), with the rows laid as `style` says and, when `turn` is given, the first
+/// pair taken up the one that quarter turn brings to the bottom. Some exactly when `transitions` is, for `turn` None.
+fn plan(s: [usize; 4], style: Rows, turn: Option<usize>) -> Option<(usize, Vec<usize>)> {
+    if s[0] == s[2] && s[1] == s[3] {
+        return Some((0, Vec::new()));
+    }
+    let Some(turn) = turn else {
+        let (turns, stacked) = transitions(s, false)?;
+        return Some(plan(s, style, Some(turns)).unwrap_or((turns, stacked)));
+    };
+    let [a, b, c, d] = [0, 1, 2, 3].map(|k| s[(k + turn) % 4]);
+    if a <= c || (a - c) % 2 != 0 {
+        return None;
+    }
+    let stacked = narrowing(a, c);
+    let rest = |k: usize| transitions([c, b - k, c, d - k], false).is_some();
+    let fits = |k: usize| if b == d { k <= b } else { k < b.min(d) && rest(k) };
+    if !fits(stacked.len()) {
+        return None;
+    }
+    if style == Rows::Stacked {
+        return Some((turn, stacked));
+    }
+    // As many rows as fit, the rows below a pair that differs too: what is left is filled with what that leaves.
+    let most = if b == d { b } else { (stacked.len()..b.min(d)).rev().find(|&k| rest(k)).unwrap_or(stacked.len()) };
+    let rows = (stacked.len()..=most).rev().find_map(|k| spread_rows(a, c, k).filter(|r| fits(r.len()))).unwrap_or(stacked);
+    Some((turn, rows))
+}
+
 fn reversed(ids: &[u32]) -> Vec<u32> {
     ids.iter().rev().copied().collect()
 }
@@ -932,8 +1010,13 @@ impl Quads<'_> {
         }
     }
 
-    /// Four sides as `grid` takes them, filled as `transitions` says.
-    fn four(&mut self, mut sides: [Vec<u32>; 4], turns: usize, rows: &[usize]) {
+    /// Four sides as `grid` takes them, filled as `transitions` says (`plan` with `Rows::Stacked`).
+    fn four(&mut self, sides: [Vec<u32>; 4], turns: usize, rows: &[usize]) {
+        self.four_as(sides, turns, rows, Rows::Stacked);
+    }
+
+    /// Four sides as `grid` takes them, the first rows as given, what they leave as `plan` lays it with `style`.
+    fn four_as(&mut self, mut sides: [Vec<u32>; 4], turns: usize, rows: &[usize], style: Rows) {
         for _ in 0..turns {
             let [bottom, right, top, left] = sides;
             sides = [right, reversed(&top), left, reversed(&bottom)];
@@ -968,8 +1051,64 @@ impl Quads<'_> {
         }
         let k = rows.len();
         let rest = [lower.len() - 1, right.len() - 1 - k, top.len() - 1, left.len() - 1 - k];
-        let (turns, rows) = transitions(rest, self.ending).expect("checked by transitions");
-        self.four([lower, right[k..].to_vec(), top, left[k..].to_vec()], turns, &rows);
+        let (turns, rows) = if self.ending { transitions(rest, true) } else { plan(rest, style, None) }.expect("checked by transitions");
+        self.four_as([lower, right[k..].to_vec(), top, left[k..].to_vec()], turns, &rows, style);
+    }
+
+    /// Four sides whose opposite counts differ (`transitions` fits them), filled every way `plan` has (each first
+    /// pair, rows stacked or spread) and with moved corners, keeping the one whose quads come out squarest, a folded
+    /// quad counting heavily against it. Returns whether transition rows won (else the corners were moved).
+    fn four_best(&mut self, sides: &[Vec<u32>]) -> bool {
+        let s = [0, 1, 2, 3].map(|k| sides[k].len() - 1);
+        let ordered = || [sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])];
+        let mut options: Vec<Option<(usize, Vec<usize>, Rows)>> = Vec::new();
+        for style in [Rows::Stacked, Rows::Spread] {
+            for turn in 0..4 {
+                if let Some((turns, rows)) = plan(s, style, Some(turn)) {
+                    let option = Some((turns, rows, style));
+                    if !options.contains(&option) {
+                        options.push(option);
+                    }
+                }
+            }
+        }
+        options.push(None);
+        // The surface's way up, or the border's where there is no surface to ask.
+        let ring: Vec<u32> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().copied()).collect();
+        let at = |i: u32| self.positions[i as usize];
+        let middle = mul(ring.iter().fold([0.0; 3], |m, &i| add(m, at(i))), 1.0 / ring.len() as f64);
+        let border_up = unit((0..ring.len()).fold([0.0; 3], |m, k| add(m, cross(sub(at(ring[k]), middle), sub(at(ring[(k + 1) % ring.len()]), middle)))));
+        let (points, quads) = (self.positions.len(), self.quads.len());
+        let mut best: Option<(f64, usize)> = None;
+        for (index, option) in options.iter().enumerate() {
+            match option {
+                Some((turns, rows, style)) => self.four_as(ordered(), *turns, rows, *style),
+                None => self.moved_corners(sides),
+            }
+            let made = &self.quads[quads..];
+            let score = made.iter().map(|q| {
+                let ps = q.map(|i| self.positions[i as usize]);
+                let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
+                let up = self.normal.map_or(border_up, |normal| normal(middle));
+                if tile::judge::bad(ps, up) { -1.0 } else { tile::judge::squareness(ps) }
+            }).sum::<f64>() / made.len().max(1) as f64;
+            if best.is_none_or(|b| score > b.0 + 1e-9) {
+                best = Some((score, index));
+            }
+            self.positions.truncate(points);
+            self.quads.truncate(quads);
+        }
+        let (_, index) = best.expect("moved corners at least");
+        match &options[index] {
+            Some((turns, rows, style)) => {
+                self.four_as(ordered(), *turns, rows, *style);
+                true
+            }
+            None => {
+                self.moved_corners(sides);
+                false
+            }
+        }
     }
 
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
@@ -1014,10 +1153,36 @@ impl Quads<'_> {
                 }
             }
         }
+        // Three sides of a flat patch: the searched filler, which also weighs the split from the middle.
+        if n == 3 && whole && variant == Variant::default() && tile_three() {
+            if let Some(normal) = self.normal {
+                if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
+                    self.tiled.push(found.report);
+                    self.positions.extend(found.points);
+                    self.quads.extend(found.quads);
+                    return Some(4);
+                }
+            }
+        }
         if n == 4 {
             let four = [0, 1, 2, 3].map(|k| s[k] as usize);
             self.ending = takes_triangles(four, self.tris);
+            // Unequal opposite sides of a flat patch: the searched filler, which also weighs the transition rows.
+            let unequal = four[0] != four[2] || four[1] != four[3];
+            if whole && unequal && !self.ending && variant == Variant::default() && tile_four() {
+                if let Some(normal) = self.normal {
+                    if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
+                        self.tiled.push(found.report);
+                        self.positions.extend(found.points);
+                        self.quads.extend(found.quads);
+                        return Some(4);
+                    }
+                }
+            }
             if let Some((turns, rows)) = transitions(four, self.ending) {
+                if !self.ending && !rows.is_empty() && !old_templates() {
+                    return Some(if self.four_best(sides) { 1 } else { 2 });
+                }
                 self.four([sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])], turns, &rows);
                 return Some(!rows.is_empty() as usize);
             }
@@ -1281,7 +1446,18 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     entering(usize::MAX);
     note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}, whole by the searched filler {}", ways[0], ways[1], ways[2], ways[3], ways[4]));
     if whole.iter().any(|&w| w) {
-        let asked = whole.iter().filter(|&&w| w).count();
+        // Four-sided patches (flat, unequal opposite counts) are reported apart, below.
+        let four: Vec<tile::Report> = out.tiled.iter().filter(|r| r.sides <= 4).cloned().collect();
+        let flat_unequal = patches.iter().zip(whole).filter(|&(patch, &w)| w && patch.len() == 4 && {
+            let c: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();
+            c[0] != c[2] || c[1] != c[3]
+        }).count();
+        let threes = four.iter().filter(|r| r.sides == 3).count();
+        note(&format!("TILEFILL4 flat_unequal={flat_unequal} taken={} three_sided_taken={threes} template_won={} seconds={:.2}", four.len() - threes, four.iter().filter(|r| r.winner.is_none()).count(), four.iter().map(|r| r.seconds).sum::<f64>()));
+        out.tiled.retain(|r| r.sides > 4);
+        let asked = patches.iter().zip(whole).filter(|&(patch, &w)| w && patch.len() >= 5).count();
+        ways[4] -= four.len();
+        tile_time -= four.iter().map(|r| r.seconds).sum::<f64>();
         let slowest = out.tiled.iter().map(|r| r.seconds).fold(0.0, f64::max);
         let grid_won = out.tiled.iter().filter(|r| r.winner.is_none()).count();
         let score = out.tiled.iter().map(|r| r.score).sum::<f64>() / out.tiled.len().max(1) as f64;
@@ -1779,6 +1955,63 @@ mod tests {
         }
         // A surplus line each way ends in one triangle each; too large a difference, or none allowed, stays all quads.
         assert_eq!([check_patch(&[8, 6, 6, 6], 0.5), check_patch(&[8, 8, 6, 6], 0.5), check_patch(&[20, 6, 6, 6], 0.5), check_patch(&[8, 6, 6, 6], 0.0)], [2, 4, 0, 0]);
+    }
+
+    /// The quads `patch` makes for four flat corners, none folded or turned over (`tile::judge::bad`), and the way.
+    fn four_unfolded(corners: [[f64; 2]; 4], counts: [usize; 4]) -> (usize, usize) {
+        let corners: Vec<V3> = corners.iter().map(|c| [c[0], c[1], 0.0]).collect();
+        let flat = |p: V3| p;
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let total: usize = counts.iter().sum();
+        for k in 0..4 {
+            for i in 0..counts[k] {
+                out.point(along(&[corners[k], corners[(k + 1) % 4]], i as f64 / counts[k] as f64));
+            }
+        }
+        let mut from = 0;
+        let sides: Vec<Vec<u32>> = counts.iter().map(|&c| {
+            let side = (from..=from + c).map(|i| (i % total) as u32).collect();
+            from += c;
+            side
+        }).collect();
+        let way = out.patch(&sides).expect("an even border");
+        for q in &out.quads {
+            let ps = q.map(|i| out.positions[i as usize]);
+            assert!(!tile::judge::bad(ps, [0.0, 0.0, 1.0]), "{counts:?}: {ps:?}");
+        }
+        (out.quads.len(), way)
+    }
+
+    #[test]
+    fn a_kite_fills_without_folds_and_a_two_row_strip_spreads_its_rows() {
+        // A kite: the two long sides meet at a corner, both pairs of opposite sides differ.
+        let (_, way) = four_unfolded([[0.0, 0.0], [8.0, 0.0], [8.0, 2.0], [2.0, 8.0]], [8, 2, 4, 8]);
+        assert!(way <= 2, "{way}");
+        let (_, way) = four_unfolded([[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [4.0, 6.0]], [6, 4, 2, 6]);
+        assert!(way <= 2, "{way}");
+        // A strip two rows high, 14 segments on one long side and 10 on the other: one unit of three-to-one per row.
+        assert_eq!(plan([14, 2, 10, 2], Rows::Spread, None), Some((0, vec![12, 10])));
+        assert_eq!(plan([14, 2, 10, 2], Rows::Stacked, None), Some((0, vec![10])));
+        let (quads, way) = four_unfolded([[0.0, 0.0], [14.0, 0.0], [12.0, 2.0], [2.0, 2.0]], [14, 2, 10, 2]);
+        assert_eq!(way, 1);
+        // Stacked: a row of 10 quads with two units of four in place of one each, then 10 quads; spread: rows of 12
+        // and 10 quads with one such unit each. Whichever comes out squarer is taken.
+        assert!(quads == 10 + 6 + 10 || quads == 12 + 3 + 10 + 3, "{quads}");
+        // A trapezoid narrowing 16 to 2 over 10 rows narrows row by row, not all at once.
+        let rows = spread_rows(16, 2, 10).expect("fits");
+        assert!(rows.len() >= 6 && rows.windows(2).all(|w| w[0] - w[1] <= 4), "{rows:?}");
+        four_unfolded([[0.0, 0.0], [16.0, 0.0], [9.0, 10.0], [7.0, 10.0]], [16, 10, 2, 10]);
+        // The counts these plans take are the ones `transitions` takes: `solve` sees no difference.
+        for a in 1..=10 {
+            for b in 1..=10 {
+                for c in 1..=10 {
+                    for d in 1..=10 {
+                        let s = [a, b, c, d];
+                        assert_eq!(plan(s, Rows::Spread, None).is_some(), transitions(s, false).is_some(), "{s:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ pub(super) fn basis(n: V3) -> (V3, V3) {
     (u, cross(n, u))
 }
 
-pub(super) fn squareness(ps: [V3; 4]) -> f64 {
+pub(in crate::quadfield) fn squareness(ps: [V3; 4]) -> f64 {
     let sides: Vec<f64> = (0..4).map(|i| len(sub(ps[(i + 1) % 4], ps[i]))).collect();
     let normal = cross(sub(ps[2], ps[0]), sub(ps[3], ps[1]));
     let mut off = 0.0;
@@ -27,7 +27,7 @@ pub(super) fn squareness(ps: [V3; 4]) -> f64 {
 }
 
 /// A quad that is folded over, has a flat or needle corner, or faces away from `n`.
-pub(super) fn bad(ps: [V3; 4], n: V3) -> bool {
+pub(in crate::quadfield) fn bad(ps: [V3; 4], n: V3) -> bool {
     let mut convex = 0;
     for i in 0..4 {
         let (u, v) = (sub(ps[(i + 1) % 4], ps[i]), sub(ps[(i + 3) % 4], ps[i]));
