@@ -969,7 +969,8 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
     };
     let mut corners_of: HashMap<u32, Vec<u32>> = HashMap::default();
     // (patch, the point that becomes a corner besides its own, the cut from point to point)
-    let mut plans: Vec<(u32, Option<u32>, (u32, u32))> = Vec::new();
+    // The last says that the cut leaves a patch of five corners, which is cut once more.
+    let mut plans: Vec<CutPlan> = Vec::new();
     let mut failed = 0;
     // All cuts are chosen on the uncut layout, so that two patches choose the same middle for a side they share.
     {
@@ -1023,170 +1024,163 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                     let cost = |i: usize| cuts.iter().find(|c| c.1 == i).map_or(f64::MAX, |c| c.0);
                     cost(a).total_cmp(&cost(b)).then(a.cmp(&b))
                 }).unwrap();
-                match middle((i + 2) % 5) {
-                    Some(m) => plans.push((id, Some(m), (corners[i], m))),
-                    None => failed += 1,
+                let plan = middle((i + 2) % 5).filter(|&m| !obstructed(v, triangles, faces, corners[i], m, size, normal, on_surface));
+                match plan {
+                    Some(m) => plans.push((id, Some(m), (corners[i], m), false)),
+                    None => match aimed_best(v, triangles, faces, &sides, &(0..5).map(|i| (i, (i + 2) % 5)).collect::<Vec<_>>(), size, normal, on_surface) {
+                        Some((i, m)) => plans.push((id, Some(m), (corners[i], m), false)),
+                        None => failed += 1,
+                    },
                 }
             } else {
                 let i = reflex.unwrap_or_else(|| (0..3).min_by(|&a, &b| step(corners[a], corners[a + 3]).total_cmp(&step(corners[b], corners[b + 3]))).unwrap());
-                plans.push((id, None, (corners[i], corners[(i + 3) % 6])));
-            }
-        }
-    }
-    // Split the triangles along the plane of each cut, so that there are mesh edges to follow.
-    let mut planes: HashMap<u32, (V3, V3)> = HashMap::default();
-    {
-        let all = members(patch);
-        let mut split: HashMap<(u32, u32), u32> = HashMap::default();
-        for &(id, _, (a, b)) in &plans {
-            let (from, to) = (v[a as usize], v[b as usize]);
-            let across = unit(cross(normal(on_surface(mul(add(from, to), 0.5))), sub(to, from)));
-            planes.insert(id, (from, across));
-            for &i in &all[&id] {
-                for k in 0..3 {
-                    let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
-                    let key = (a.min(b), a.max(b));
-                    let (p, q) = (v[key.0 as usize], v[key.1 as usize]);
-                    let (x, y) = (dot(sub(p, from), across), dot(sub(q, from), across));
-                    if x.min(y) < -0.1 * size && x.max(y) > 0.1 * size && !split.contains_key(&key) {
-                        let t = (x / (x - y)).clamp(0.05, 0.95);
-                        v.push(on_surface(add(mul(p, 1.0 - t), mul(q, t))));
-                        split.insert(key, v.len() as u32 - 1);
+                if !obstructed(v, triangles, faces, corners[i], corners[(i + 3) % 6], size, normal, on_surface) {
+                    plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false));
+                } else {
+                    // No diagonal that runs through the patch: one cut to a side leaves four corners and five, which is cut again.
+                    let ways: Vec<(usize, usize)> = (0..6).flat_map(|i| [(i, (i + 2) % 6), (i, (i + 3) % 6)]).collect();
+                    match aimed_best(v, triangles, faces, &sides, &ways, size, normal, on_surface) {
+                        Some((i, m)) => plans.push((id, Some(m), (corners[i], m), true)),
+                        None => plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false)),
                     }
                 }
             }
         }
-        split_triangles(triangles, labels, patch, &split);
-        *sharp = sharp.iter().flat_map(|&(a, b)| match split.get(&(a, b)) {
-            Some(&m) => vec![(a, m), (b, m)],
-            None => vec![(a, b)],
-        }).collect();
     }
-    // A side between two border points would leave no way past it, nor out of a tip of one triangle: halved.
-    {
-        let edges = edges_of(triangles);
-        let all = members(patch);
-        let mut split: HashMap<(u32, u32), u32> = HashMap::default();
-        for (id, _, _) in &plans {
-            let sides = || all[id].iter().flat_map(|&i| (0..3).map(move |k| (i, k))).map(|(i, k)| {
-                let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
-                (a.min(b), a.max(b))
-            });
-            let inner = |e: &(u32, u32)| edges[e].iter().filter(|&&j| patch[j] == *id).count() == 2;
-            let border: HashSet<u32> = sides().filter(|e| !inner(e)).flat_map(|(a, b)| [a, b]).collect();
-            for e in sides().filter(|e| inner(e) && border.contains(&e.0) && border.contains(&e.1)) {
-                split.entry(e).or_insert_with(|| {
-                    v.push(on_surface(mul(add(v[e.0 as usize], v[e.1 as usize]), 0.5)));
-                    v.len() as u32 - 1
-                });
-            }
-        }
-        split_triangles(triangles, labels, patch, &split);
-    }
-    // Follow each cut along mesh edges inside the patch and part the patch there.
-    let edges = edges_of(triangles);
-    let layout = Layout::new(v, triangles, &edges, size);
-    let all = members(patch);
     let mut next = patch.iter().copied().max().map_or(0, |m| m + 1);
     let mut cut_done = 0;
     // The mesh paths the cuts took, to be evened out.
     let mut paths: Vec<Vec<u32>> = Vec::new();
-    for &(id, extra, (a, b)) in &plans {
-        let faces = &all[&id];
-        let mut with: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
-        for &i in faces {
-            for k in 0..3 {
-                let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
-                with.entry((a.min(b), a.max(b))).or_default().push(i);
-            }
-        }
-        let mut beside: HashMap<u32, Vec<u32>> = HashMap::default();
-        let mut blocked: HashSet<u32> = HashSet::default();
-        for (&(a, b), on) in &with {
-            if on.len() == 2 {
-                beside.entry(a).or_default().push(b);
-                beside.entry(b).or_default().push(a);
-            } else {
-                blocked.extend([a, b]);
-            }
-        }
-        beside.values_mut().for_each(|l| l.sort_unstable());
-        let (origin, across) = planes[&id];
-        // Shortest way, with straying from the plane made dear.
-        let off = |x: u32| dot(sub(v[x as usize], origin), across) / (0.5 * size);
-        let mut best: HashMap<u32, (f64, u32)> = HashMap::default();
-        let mut queue = std::collections::BinaryHeap::from([std::cmp::Reverse((0u64, a))]);
-        best.insert(a, (0.0, a));
-        while let Some(std::cmp::Reverse((d, x))) = queue.pop() {
-            if x == b {
-                break;
-            }
-            if f64::from_bits(d) > best[&x].0 {
-                continue;
-            }
-            for &y in beside.get(&x).into_iter().flatten() {
-                if y != b && blocked.contains(&y) {
-                    continue;
-                }
-                let there = best[&x].0 + len(sub(v[x as usize], v[y as usize])) * (1.0 + off(x) * off(x) + off(y) * off(y));
-                if best.get(&y).is_none_or(|old| there < old.0) {
-                    best.insert(y, (there, x));
-                    queue.push(std::cmp::Reverse((there.to_bits(), y)));
-                }
-            }
-        }
-        let found = best.contains_key(&b);
-        let mut path = vec![b];
-        while found && path[path.len() - 1] != a {
-            path.push(best[&path[path.len() - 1]].1);
-        }
-        let along: HashSet<(u32, u32)> = path.windows(2).map(|w| (w[0].min(w[1]), w[0].max(w[1]))).collect();
-        let mut pieces: Vec<Vec<usize>> = Vec::new();
-        let mut seen: HashSet<usize> = HashSet::default();
-        for &first in faces.iter().filter(|_| found) {
-            if !seen.insert(first) {
-                continue;
-            }
-            let mut piece = vec![first];
-            let mut k = 0;
-            while k < piece.len() {
-                let t = triangles[piece[k]];
-                for j in 0..3 {
-                    let (a, b) = (t[j], t[(j + 1) % 3]);
-                    let key = (a.min(b), a.max(b));
-                    if !along.contains(&key) {
-                        piece.extend(with[&key].iter().copied().filter(|&i| seen.insert(i)));
+    for round in 0..2 {
+        let mut leftover: Vec<u32> = Vec::new();
+        // Split the triangles along the plane of each cut, so that there are mesh edges to follow.
+        let mut planes: HashMap<u32, (V3, V3)> = HashMap::default();
+        {
+            let all = members(patch);
+            let mut split: HashMap<(u32, u32), u32> = HashMap::default();
+            for &(id, _, (a, b), _) in &plans {
+                let (from, across) = cut_plane(v, a, b, normal, on_surface);
+                planes.insert(id, (from, across));
+                for &i in &all[&id] {
+                    for k in 0..3 {
+                        let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                        let key = (a.min(b), a.max(b));
+                        let (p, q) = (v[key.0 as usize], v[key.1 as usize]);
+                        let (x, y) = (dot(sub(p, from), across), dot(sub(q, from), across));
+                        if x.min(y) < -0.1 * size && x.max(y) > 0.1 * size && !split.contains_key(&key) {
+                            let t = (x / (x - y)).clamp(0.05, 0.95);
+                            v.push(on_surface(add(mul(p, 1.0 - t), mul(q, t))));
+                            split.insert(key, v.len() as u32 - 1);
+                        }
                     }
                 }
-                k += 1;
             }
-            pieces.push(piece);
+            split_triangles(triangles, labels, patch, &split);
+            *sharp = sharp.iter().flat_map(|&(a, b)| match split.get(&(a, b)) {
+                Some(&m) => vec![(a, m), (b, m)],
+                None => vec![(a, b)],
+            }).collect();
         }
-        let mut trial = patch.clone();
-        for (n, piece) in pieces.iter().enumerate() {
-            piece.iter().for_each(|&i| trial[i] = next + n as u32);
-        }
-        let mut sound = pieces.len() == 2;
-        let mut new = Vec::new();
-        for (n, piece) in pieces.iter().enumerate().take(if sound { 2 } else { 0 }) {
-            if layout.corner_points(&trial, piece).is_none() {
-                sound = false;
-                break;
+        // A side between two border points would leave no way past it, nor out of a tip of one triangle: halved.
+        {
+            let edges = edges_of(triangles);
+            let all = members(patch);
+            let mut split: HashMap<(u32, u32), u32> = HashMap::default();
+            for (id, _, _, _) in &plans {
+                let sides = || all[id].iter().flat_map(|&i| (0..3).map(move |k| (i, k))).map(|(i, k)| {
+                    let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                    (a.min(b), a.max(b))
+                });
+                let inner = |e: &(u32, u32)| edges[e].iter().filter(|&&j| patch[j] == *id).count() == 2;
+                let border: HashSet<u32> = sides().filter(|e| !inner(e)).flat_map(|(a, b)| [a, b]).collect();
+                for e in sides().filter(|e| inner(e) && border.contains(&e.0) && border.contains(&e.1)) {
+                    split.entry(e).or_insert_with(|| {
+                        v.push(on_surface(mul(add(v[e.0 as usize], v[e.1 as usize]), 0.5)));
+                        v.len() as u32 - 1
+                    });
+                }
             }
-            let border = layout.loops(&trial, piece).remove(0);
-            let corners: Vec<u32> = border.into_iter().filter(|a| extra == Some(*a) || corners_of[&id].contains(a)).collect();
-            sound &= corners.len() == 4;
-            new.push((next + n as u32, corners));
+            split_triangles(triangles, labels, patch, &split);
         }
-        if sound {
-            *patch = trial;
-            next += pieces.len() as u32;
-            corners_of.remove(&id);
-            corners_of.extend(new);
-            cut_done += 1;
-            paths.push(path);
-        } else {
-            failed += 1;
+        // Follow each cut along mesh edges inside the patch and part the patch there.
+        let edges = edges_of(triangles);
+        let layout = Layout::new(v, triangles, &edges, size);
+        let all = members(patch);
+        for &(id, extra, (a, b), partial) in &plans {
+            let faces = &all[&id];
+            let mut with: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+            for &i in faces {
+                for k in 0..3 {
+                    let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+                    with.entry((a.min(b), a.max(b))).or_default().push(i);
+                }
+            }
+            let (origin, across) = planes[&id];
+            let route = cut_route(v, triangles, faces, a, b, origin, across, size);
+            let found = route.is_some();
+            let path = route.map_or_else(|| vec![b], |r| r.0);
+            let along: HashSet<(u32, u32)> = path.windows(2).map(|w| (w[0].min(w[1]), w[0].max(w[1]))).collect();
+            let mut pieces: Vec<Vec<usize>> = Vec::new();
+            let mut seen: HashSet<usize> = HashSet::default();
+            for &first in faces.iter().filter(|_| found) {
+                if !seen.insert(first) {
+                    continue;
+                }
+                let mut piece = vec![first];
+                let mut k = 0;
+                while k < piece.len() {
+                    let t = triangles[piece[k]];
+                    for j in 0..3 {
+                        let (a, b) = (t[j], t[(j + 1) % 3]);
+                        let key = (a.min(b), a.max(b));
+                        if !along.contains(&key) {
+                            piece.extend(with[&key].iter().copied().filter(|&i| seen.insert(i)));
+                        }
+                    }
+                    k += 1;
+                }
+                pieces.push(piece);
+            }
+            let mut trial = patch.clone();
+            for (n, piece) in pieces.iter().enumerate() {
+                piece.iter().for_each(|&i| trial[i] = next + n as u32);
+            }
+            let mut sound = pieces.len() == 2;
+            let mut new = Vec::new();
+            let mut sizes = Vec::new();
+            for (n, piece) in pieces.iter().enumerate().take(if sound { 2 } else { 0 }) {
+                if layout.corner_points(&trial, piece).is_none() {
+                    sound = false;
+                    break;
+                }
+                let border = layout.loops(&trial, piece).remove(0);
+                let corners: Vec<u32> = border.into_iter().filter(|a| extra == Some(*a) || corners_of[&id].contains(a)).collect();
+                sizes.push(corners.len());
+                new.push((next + n as u32, corners));
+            }
+            sizes.sort_unstable();
+            sound &= sizes == if partial { vec![4, 5] } else { vec![4, 4] };
+            if sound {
+                if partial {
+                    leftover.extend(new.iter().filter(|c| c.1.len() == 5).map(|c| c.0));
+                }
+                *patch = trial;
+                next += pieces.len() as u32;
+                corners_of.remove(&id);
+                corners_of.extend(new);
+                cut_done += 1;
+                paths.push(path);
+            } else {
+                failed += 1;
+            }
+        }
+        if round == 1 {
+            break;
+        }
+        // The patches of five corners that a cut to a side left are cut once more.
+        plans = second_cuts(v, triangles, patch, &leftover, &corners_of, size, normal, on_surface);
+        if plans.is_empty() {
+            break;
         }
     }
     // Mesh edges zigzag: each point of a path moves towards the middle of its two neighbours, ends staying, unless that
@@ -1214,6 +1208,149 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
         }
     }
     (corners_of, cut_done, failed)
+}
+
+/// A cut over more than this share of its length next to the patch border squeezes along it, which leaves a sliver.
+const HUGGING: f64 = 0.1;
+/// The smallest angle (radians) a cut may make with a border at either end when it is aimed.
+const LEAST_ANGLE: f64 = 0.35;
+/// Points tried along a side as the end of an aimed cut.
+const AIMS_PER_SIDE: usize = 16;
+
+/// A cut that leaves a patch of five corners to be cut again: (patch, the point that becomes a corner besides its own, the
+/// cut from point to point, whether it leaves five corners).
+type CutPlan = (u32, Option<u32>, (u32, u32), bool);
+
+/// The plane a cut from `a` to `b` follows: a point of it and its normal.
+fn cut_plane(v: &[V3], a: u32, b: u32, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (V3, V3) {
+    let (from, to) = (v[a as usize], v[b as usize]);
+    (from, unit(cross(normal(on_surface(mul(add(from, to), 0.5))), sub(to, from))))
+}
+
+/// The mesh path of a cut from `a` to `b` through the triangles `faces` of one patch (`b` first, `a` last), the shortest
+/// with straying from the plane made dear, never along the border. With the share of its middle that runs next to the
+/// border. None when there is no way.
+fn cut_route(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], a: u32, b: u32, origin: V3, across: V3, size: f64) -> Option<(Vec<u32>, f64)> {
+    let mut with: HashMap<(u32, u32), usize> = HashMap::default();
+    for &i in faces {
+        for k in 0..3 {
+            let (x, y) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+            *with.entry((x.min(y), x.max(y))).or_default() += 1;
+        }
+    }
+    let mut beside: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut blocked: HashSet<u32> = HashSet::default();
+    for (&(x, y), &count) in &with {
+        if count == 2 {
+            beside.entry(x).or_default().push(y);
+            beside.entry(y).or_default().push(x);
+        } else {
+            blocked.extend([x, y]);
+        }
+    }
+    beside.values_mut().for_each(|l| l.sort_unstable());
+    let off = |x: u32| dot(sub(v[x as usize], origin), across) / (0.5 * size);
+    let mut best: HashMap<u32, (f64, u32)> = HashMap::default();
+    let mut queue = std::collections::BinaryHeap::from([std::cmp::Reverse((0u64, a))]);
+    best.insert(a, (0.0, a));
+    while let Some(std::cmp::Reverse((d, x))) = queue.pop() {
+        if x == b {
+            break;
+        }
+        if f64::from_bits(d) > best[&x].0 {
+            continue;
+        }
+        for &y in beside.get(&x).into_iter().flatten() {
+            if y != b && blocked.contains(&y) {
+                continue;
+            }
+            let there = best[&x].0 + len(sub(v[x as usize], v[y as usize])) * (1.0 + off(x) * off(x) + off(y) * off(y));
+            if best.get(&y).is_none_or(|old| there < old.0) {
+                best.insert(y, (there, x));
+                queue.push(std::cmp::Reverse((there.to_bits(), y)));
+            }
+        }
+    }
+    if !best.contains_key(&b) {
+        return None;
+    }
+    let mut path = vec![b];
+    while path[path.len() - 1] != a {
+        path.push(best[&path[path.len() - 1]].1);
+    }
+    let reach = 3.0 * size;
+    let (start, end) = (v[a as usize], v[b as usize]);
+    let middle: Vec<u32> = path.iter().copied().filter(|&x| len(sub(v[x as usize], start)) > reach && len(sub(v[x as usize], end)) > reach).collect();
+    let next_to_border = middle.iter().filter(|x| beside.get(x).is_some_and(|l| l.iter().any(|y| blocked.contains(y)))).count();
+    Some((path, next_to_border as f64 / middle.len().max(1) as f64))
+}
+
+/// Whether the cut from `a` to `b` through `faces` has no way, or squeezes along the border.
+fn obstructed(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], a: u32, b: u32, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> bool {
+    let (origin, across) = cut_plane(v, a, b, normal, on_surface);
+    let r = cut_route(v, triangles, faces, a, b, origin, across, size);
+    r.is_none_or(|r| r.1 > HUGGING)
+}
+
+/// Of the cuts from corner `i` to a point of side `j` (`ways`; side `j` runs from corner `j` to the next), the one that
+/// keeps off the border and meets it at the widest angles at both ends: the corner's index and the point.
+fn aimed_best(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], sides: &[Vec<u32>], ways: &[(usize, usize)], size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Option<(usize, u32)> {
+    let k = sides.len();
+    let reach = 3.0 * size;
+    // The first of `line` further than `reach` from `from`.
+    let beyond = |line: &mut dyn Iterator<Item = &u32>, from: V3| line.map(|&a| v[a as usize]).find(|&p| len(sub(p, from)) > reach);
+    let angle = |a: V3, b: V3| dot(unit(a), unit(b)).clamp(-1.0, 1.0).acos();
+    let mut best: Option<(f64, usize, u32)> = None;
+    for &(i, j) in ways {
+        let corner = sides[i][0];
+        let tip = v[corner as usize];
+        let (Some(after), Some(before)) = (beyond(&mut sides[i].iter(), tip), beyond(&mut sides[(i + k - 1) % k].iter().rev(), tip)) else { continue };
+        let side = &sides[j];
+        let inner = side.len().saturating_sub(2);
+        let step = (inner / AIMS_PER_SIDE).max(1);
+        for at in (1 + inner / 10..side.len() - 1 - inner / 10).step_by(step) {
+            let target = side[at];
+            let end = v[target as usize];
+            let (origin, across) = cut_plane(v, corner, target, normal, on_surface);
+            let Some((path, hugging)) = cut_route(v, triangles, faces, corner, target, origin, across, size) else { continue };
+            if hugging > HUGGING {
+                continue;
+            }
+            let (Some(out), Some(back)) = (beyond(&mut path.iter().rev(), tip), beyond(&mut path.iter(), end)) else { continue };
+            let (Some(forward), Some(behind)) = (beyond(&mut side[at..].iter(), end), beyond(&mut side[..=at].iter().rev(), end)) else { continue };
+            let (cut_out, cut_back) = (sub(out, tip), sub(back, end));
+            let score = [angle(cut_out, sub(after, tip)), angle(cut_out, sub(before, tip)), angle(cut_back, sub(forward, end)), angle(cut_back, sub(behind, end))]
+                .into_iter().fold(f64::MAX, f64::min);
+            if score >= LEAST_ANGLE && best.is_none_or(|b| score > b.0 + 1e-9) {
+                best = Some((score, i, target));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// The second cut of each patch in `leftover` (five corners, as `corners_of` has them in order round the border): from a
+/// corner to a point of the side across from it.
+fn second_cuts(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], leftover: &[u32], corners_of: &HashMap<u32, Vec<u32>>, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Vec<CutPlan> {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let mut plans = Vec::new();
+    for &id in leftover {
+        let Some(corners) = corners_of.get(&id).filter(|c| c.len() == 5) else { continue };
+        let faces: Vec<usize> = (0..triangles.len()).filter(|&i| patch[i] == id).collect();
+        let border = layout.loops(patch, &faces).remove(0);
+        let n = border.len();
+        let at: Vec<usize> = (0..n).filter(|&i| corners.contains(&border[i])).collect();
+        if at.len() != 5 {
+            continue;
+        }
+        let sides: Vec<Vec<u32>> = (0..5).map(|i| (0..=(at[(i + 1) % 5] + n - at[i]) % n).map(|j| border[(at[i] + j) % n]).collect()).collect();
+        let ways: Vec<(usize, usize)> = (0..5).map(|i| (i, (i + 2) % 5)).collect();
+        if let Some((i, m)) = aimed_best(v, triangles, &faces, &sides, &ways, size, normal, on_surface) {
+            plans.push((id, Some(m), (border[at[i]], m), false));
+        }
+    }
+    plans
 }
 
 /// Splits every triangle with a side in `split` (the new point on that side).

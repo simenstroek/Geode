@@ -400,3 +400,15 @@ segments. `merge_close_junctions` (patches.rs) joins the ends of arcs under 0.5 
 patch would touch itself). `GEODE_DBG_PATCH=1` prints SIDES (per patch side counts) and PSHEAR (per patch corner deviation).
 Left: 5 of 72 four-sided WaterBasin patches (0.1) have unequal opposite counts (solve; shared arcs around a ring);
 TopoChallenge flips without `repair` (58 vs 16) come from wedge/transition fills (way 3: 35% bad).
+
+## Obstructed six-corner cuts (branch exp-flips, TopoTest02)
+Cause of the flips on TopoTest02 (flipped 37/15/18 at edge 0.05/0.08/0.1, all of them in four wedge-filled pieces): a face
+with a round hole that breaks through one of its edges is a six-cornered patch whose three diagonals all run through the
+hole. The cut (`four_corners`) found its way along the rim, leaving a zero-width sliver of border-hugging quads and a 10 to
+24 degree corner; no fill (wedge or plain grid) can untangle that. It was a layout problem, not a count problem.
+Rule now: a planned cut whose mesh path runs more than `HUGGING` (10 %) of its middle next to the patch border is
+obstructed. A five-corner patch then takes the aimed cut instead (`aimed_best`: from a corner to points of the side across
+from it, the one that keeps off the border and has the widest smallest angle at both ends, at least 20 degrees). A
+six-corner patch takes an aimed cut to a side (four corners and five), and the five-corner piece is cut once more
+(`second_cuts`). That is the one exception to "each cut once", only for six-corner patches with no clear diagonal.
+Unobstructed patches are cut exactly as before. TopoTest02: 38 to 40 patches, flipped 0, crossing 0, folded 0 at 0.05, 0.08, 0.1.
