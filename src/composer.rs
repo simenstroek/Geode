@@ -2994,7 +2994,7 @@ impl Composer {
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
                 self.show_colors = !self.show_colors;
             }
-            if crate::icons::button(ui, "patches", "Patches", Some(self.show_patches), true).on_hover_text("Colour each patch of the surface: one per shape, box or cylinder face, and side of the shape's axis planes").clicked() {
+            if crate::icons::button(ui, "patches", "Patches", Some(self.show_patches), true).on_hover_text("Colour each patch of the surface: one per shape, face (a cap is everything beyond the plane half a round width inside the end face), and side of the shape's axis planes (a stretched shape is cut into more tiles along its length)").clicked() {
                 self.show_patches = !self.show_patches;
             }
             ui.separator();

@@ -371,7 +371,7 @@ fn local_grids(kind: PrimitiveKind, half: V3, edge: f64, pole: Option<usize>, se
     let (mut points, mut quads) = (Vec::new(), Vec::new());
     match kind {
         PrimitiveKind::Tube => tube_grid(segments, edge, &mut points, &mut quads),
-        PrimitiveKind::Polygon => {} // `primitives` lists none
+        PrimitiveKind::Polygon | PrimitiveKind::Prism => {} // `primitives` lists none
         PrimitiveKind::Box => {
             for axis in 0..3 {
                 let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);

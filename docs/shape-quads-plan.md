@@ -412,3 +412,20 @@ from it, the one that keeps off the border and has the widest smallest angle at 
 six-corner patch takes an aimed cut to a side (four corners and five), and the five-corner piece is cut once more
 (`second_cuts`). That is the one exception to "each cut once", only for six-corner patches with no clear diagonal.
 Unobstructed patches are cut exactly as before. TopoTest02: 38 to 40 patches, flipped 0, crossing 0, folded 0 at 0.05, 0.08, 0.1.
+
+## Cap planes and stretch tiles (branch exp-prims)
+Two label rules, in `face_and_axis_sides` (patches.rs) and `patch_color` (composer_view.wgsl); change both together. The data
+is `Primitive::round` (width of the rounded edges, brush units times group scale), `Primitive::scale`, `half`; the helpers
+are `cap_axis`, `cap_offset`, `is_on_cap`, `stretch_of`, `stretch_tiles`, `stretch_tile` in sdf_model.rs.
+- **Cap plane.** The cap axis is Y for a cylinder and polygon, Z for a prism, and the long axis for a box that is stretched
+  (n >= 2). A point is on the cap when |q[axis]| > half[axis] - offset, offset = max(round / 2, 0.01 * group scale), at most
+  half[axis] / 2. The cap is everything beyond that plane (flat face and round edge, by position); the sides end there. The
+  cap still takes the axis cuts of the other two axes. Round: cylinder min(rounding, 0.999 * min(hx, hz)), polygon and prism
+  `rounding`, box max(vertical_radius, edge_radius), sphere none.
+- **Stretch.** n = floor(longest half extent / second longest + 0.5 (+ 1e-3)), at least 1 (at most 32); a polygon's extents
+  are (hx, hy, hx). For n >= 2 the long axis is cut into n equal tiles, n + 1 when n is odd so the middle plane stays a cut
+  (n = 2: just the middle). A tile is about as long as the shape is wide (twice the half extent the other axes get after
+  their middle cut: halving the long axis `2 * n` times instead gave 83 patches on TopoTest02 and 3 crossing pairs at 0.1).
+  The tile number sits above the three sign bits of `sides`; a face perpendicular to the long axis is not cut by it.
+- Prisms (`Brush::Prism`) are now `PrimitiveKind::Prism` in the patch builder (they were unlabelled): caps along Z, sides
+  bottom / slanted left / slanted right, same axis cuts.
