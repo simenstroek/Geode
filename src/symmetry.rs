@@ -242,7 +242,7 @@ fn mirror_in(mesh: &mut PolyCut, axis: usize, c: f64, tol: f64, on_cap: &mut [Ve
         for &(a, b) in &directed {
             if !directed.contains(&(b, a)) {
                 for i in [a, b] {
-                    if on_cap[k][i as usize] && (mesh.positions[i as usize][axis] - c).abs() < 2.0 * tol {
+                    if (on_cap[k][i as usize] && (mesh.positions[i as usize][axis] - c).abs() < 2.0 * tol) || (mesh.positions[i as usize][axis] - c).abs() < ON_PLANE {
                         weld[i as usize] = true;
                     }
                 }
@@ -437,6 +437,70 @@ pub fn mirror_triangles(mesh: &mut crate::surface::RawMesh, planes: &[(usize, f6
     };
     let size = mean_edge(&cut.positions, &cut.faces);
     let report = mirror_close(&mut cut, planes, size);
+    mesh.positions = cut.positions.iter().map(|p| p.map(|v| v as f32)).collect();
+    mesh.triangles = cut.faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
+    mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
+    mesh.recompute_normals();
+    report
+}
+
+/// `mirror_triangles` for a mesh that reaches past each plane instead of ending in a cap: the triangles are cut at the planes (the
+/// kept side is the positive one), the cut points lie on the plane exactly and are shared between neighbouring triangles, and
+/// the rest is mirrored. For a mesher whose triangle size follows curvature, which would shrink them along a cap's sharp rim.
+pub fn mirror_triangles_clipped(mesh: &mut crate::surface::RawMesh, planes: &[(usize, f64)]) -> MirrorReport {
+    let mut positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect();
+    let mut faces: Vec<Vec<u32>> = mesh.triangles.iter().map(|t| t.to_vec()).collect();
+    for &(axis, c) in planes {
+        let mut on_edge: std::collections::HashMap<(u32, u32), u32> = Default::default();
+        let mut cut_point = |positions: &mut Vec<[f64; 3]>, a: u32, b: u32| -> u32 {
+            let key = (a.min(b), a.max(b));
+            if let Some(&i) = on_edge.get(&key) {
+                return i;
+            }
+            let (p, q) = (positions[key.0 as usize], positions[key.1 as usize]);
+            let t = (c - p[axis]) / (q[axis] - p[axis]);
+            let mut point = [0.0; 3];
+            for k in 0..3 {
+                point[k] = p[k] + t * (q[k] - p[k]);
+            }
+            point[axis] = c;
+            positions.push(point);
+            let i = positions.len() as u32 - 1;
+            on_edge.insert(key, i);
+            i
+        };
+        let mut next: Vec<Vec<u32>> = Vec::with_capacity(faces.len());
+        for f in &faces {
+            let inside: Vec<bool> = f.iter().map(|&i| positions[i as usize][axis] >= c).collect();
+            let count = inside.iter().filter(|&&x| x).count();
+            match count {
+                3 => next.push(f.clone()),
+                0 => {}
+                _ => {
+                    // Walk the triangle's outline, keeping the points on the positive side and adding the ones where it crosses.
+                    let mut polygon: Vec<u32> = Vec::new();
+                    for k in 0..3 {
+                        let (a, b) = (f[k], f[(k + 1) % 3]);
+                        let (ia, ib) = (inside[k], inside[(k + 1) % 3]);
+                        if ia {
+                            polygon.push(a);
+                        }
+                        if ia != ib {
+                            polygon.push(cut_point(&mut positions, a, b));
+                        }
+                    }
+                    for k in 1..polygon.len().saturating_sub(1) {
+                        next.push(vec![polygon[0], polygon[k], polygon[k + 1]]);
+                    }
+                }
+            }
+        }
+        faces = next;
+    }
+    let mut cut = PolyCut { positions, faces, edges: Vec::new(), merge_twins: true };
+    let size = mean_edge(&cut.positions, &cut.faces);
+    let no_caps: Vec<Vec<bool>> = planes.iter().map(|_| vec![false; cut.faces.len()]).collect();
+    let report = mirror_close_with_caps(&mut cut, planes, size, &no_caps);
     mesh.positions = cut.positions.iter().map(|p| p.map(|v| v as f32)).collect();
     mesh.triangles = cut.faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
     mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
@@ -733,8 +797,12 @@ mod tests {
             return eprintln!("{WATER_BASIN} is not here: skipped");
         }
         let symmetry = SymmetryParams { mode: Symmetry::XZ, offset: [0.0; 3] };
-        for mesher in [crate::graph::Mesher::Adaptive, crate::graph::Mesher::SurfaceNets] {
-            let _ = remesh(WATER_BASIN, mesher, SymmetryParams::default(), 6000);
+        for mesher in [crate::graph::Mesher::Adaptive, crate::graph::Mesher::SurfaceNets, crate::graph::Mesher::DualContouring] {
+            // Twice each: the first run of a graph pays for compiling its shader.
+            for _ in 0..2 {
+                let _ = remesh(WATER_BASIN, mesher, SymmetryParams::default(), 6000);
+                let _ = remesh(WATER_BASIN, mesher, symmetry, 6000);
+            }
             let Some(mesh) = remesh(WATER_BASIN, mesher, symmetry, 6000) else { return eprintln!("no GPU adapter: skipped") };
             let (positions, triangles) = polys(&mesh);
             assert_mirrored(&positions, &triangles, &symmetry.planes(), 0);

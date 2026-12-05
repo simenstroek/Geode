@@ -1151,7 +1151,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 if !planes.is_empty() && uncut.land.is_some() {
                     return Err(format!("node {id} (Remesh): symmetry does not apply to a terrain (its chunks are cut from one lattice); set it to None"));
                 }
-                let field = if planes.is_empty() { uncut.clone() } else { std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes, 0.0009 * (0..3).map(|a| uncut.hi[a] - uncut.lo[a]).fold(0.0, f32::max))?) };
+                let field = if planes.is_empty() { uncut.clone() } else { {
+                    let longest = (0..3).map(|a| uncut.hi[a] - uncut.lo[a]).fold(0.0, f32::max);
+                    // Adaptive meshing shrinks its triangles along a cap's sharp rim: it meshes past the plane instead and the mesh is cut.
+                    let past = if *mesher == crate::graph::Mesher::Adaptive { -0.1 * longest } else { 0.0009 * longest };
+                    std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes, past)?)
+                } };
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.
                 let mut triangles = *triangles;
                 if let (true, None) = (*auto_detail, &field.land) {
@@ -1167,8 +1172,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 }
                 let triangles = self.max_triangles.map_or(triangles, |m| triangles.min(m));
                 // The part that is meshed gets its share of the triangles; the mirrored copies make up the rest.
-                // (The caps are dropped from what is meshed, so each plane asks for a third more than its share.)
-                let triangles = &if planes.is_empty() { triangles } else { ((triangles as f32 / symmetry.parts() as f32) * 1.3f32.powi(planes.len() as i32)) as u32 }.max(if planes.is_empty() { 0 } else { 100 });
+                // (The caps, or for Adaptive the margin past each plane, are dropped from what is meshed, so each plane asks for more than its share.)
+                let per_plane = if *mesher == crate::graph::Mesher::Adaptive { 1.5f32 } else { 1.3 };
+                let triangles = &if planes.is_empty() { triangles } else { ((triangles as f32 / symmetry.parts() as f32) * per_plane.powi(planes.len() as i32)) as u32 }.max(if planes.is_empty() { 0 } else { 100 });
                 if let Some(land) = &field.land {
                     Value::Mesh(self.terrain_chunk(&field, land, *triangles as usize))
                 } else {
@@ -1180,7 +1186,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let mut mesh = job.meshed(*mesher, *triangles as usize, *adaptivity, &self.progress);
                 if !planes.is_empty() {
                     let half = mesh.triangles.len();
-                    let done = crate::symmetry::mirror_triangles(&mut mesh, &planes);
+                    let done = if *mesher == crate::graph::Mesher::Adaptive { crate::symmetry::mirror_triangles_clipped(&mut mesh, &planes) } else { crate::symmetry::mirror_triangles(&mut mesh, &planes) };
                     (self.log)(&format!("symmetry {:?}: meshed {half} triangles, {} cap triangles dropped, {} points welded on the planes, {} triangles in all", symmetry.mode, done.removed, done.welded, mesh.triangles.len()));
                 }
                 mesh.recompute_normals();
