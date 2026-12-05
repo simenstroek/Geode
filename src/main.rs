@@ -78,6 +78,7 @@ mod sdf_file;
 mod sdf_mesh;
 mod sdf_node;
 mod sdf_model;
+mod sdf_spec;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]

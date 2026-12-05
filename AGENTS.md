@@ -16,7 +16,8 @@ everything below works without opening the app.
 4. **Run it:** `geode --headless --mesh-graph FILE.meshgraph` writes the meshes and images (log next to the file as `FILE.log`).
    A `.noisegraph` is run in batches with `--headless GRAPH --batch-out DIR --batch-file MESH` (see `--help` text on error).
 5. **Look at the result:** `geode --preview FILE OUT.png [--size N] [--up y]` renders a `.noisegraph` (a slice), a `.sdf` (front, side,
-   top, sphere-traced) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top). Then read the PNG. Do this after every step that
+   top and a 3/4 iso view, sphere-traced, with an axis gizmo and a scale bar; `--view iso,front` picks panels, `--highlight NAME`
+   tints one shape or group orange) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top). Then read the PNG. Do this after every step that
    changes geometry; the numbers lie, the picture does not.
 6. **Read an existing graph:** `geode --describe FILE` prints it as the same spec format (nodes named kind+id), so you can edit it
    and `--build` it back.
@@ -25,6 +26,25 @@ The spec: `{"nodes": {"name": <node>}, "edges": [["from", "to", input_port], ["f
 `"Separate"` or `{"Noise": {"scale": 4.0}}`. Examples that build and run are in `examples/Specs/` (a test builds them all).
 Relative file paths in nodes are relative to the folder of the graph file you build into, so build into the folder the paths
 expect (examples/Specs builds beside `../SDFs` and `../Noises`).
+
+## Making a shape: `.sdf` from a spec
+
+`geode --schema` has a `sdf` section (brushes, modes, every parameter with its default, presets, conventions). The `.sdf` format is
+SDF Modeler's and is not changed; the spec is sugar that expands to ordinary shape, group and spline nodes.
+`geode --build shapes.json out.sdf`, `geode --describe out.sdf` (back to a spec), `geode --validate out.sdf` (bounds, shapes buried
+inside others, pieces that float apart). Examples: `examples/Specs/Presets.sdf.spec.json`, `Retro-bike.sdf.spec.json`.
+
+    {"shapes": [
+      {"name": "body", "brush": "sphere", "at": [0, 1, 0], "size": [2, 1, 1], "color": "#cc1020"},
+      {"preset": "wheel", "at": [1, 0.5, 0.4], "radius": 0.5},
+      {"brush": "cylinder", "from": [0, 1, 0], "to": [1, 2, 0], "radius": 0.05, "round": 1, "mirror": "z"}]}
+
+- Y is up; `size` is the full extent; **spec angles are degrees** (the file stores radians). Cylinder, prism and polygon run along their
+  local Y: use `axis` (x|y|z), or `from`/`to` + `radius` to put one between two points (round 1: a capsule between sphere centres).
+- It is an SDF modeler: a capsule is a cylinder with `round` 1, a torus is a rounded cylinder minus a cylinder with a `blend`, a tube is a
+  cylinder minus a cylinder. Presets (`capsule`, `torus`, `tube`, `wheel`, `rounded_box`, `disc`) expand to those; add more in `sdf_spec.rs`.
+- Shapes combine front to back, each with a `mode` (add, sub, intersect, paint, ...) and a `blend`. `children` makes a group with its own
+  frame, `points` a spline, `mirror` ("z", "xz") builds one side only. Round everything a little.
 
 ## What a mesh graph does
 
@@ -128,5 +148,5 @@ fixed: `gpu_tests::radial_positions_and_displacement_outputs`. Node kinds live i
 ## MCP
 
 `tools/mcp/geode_mcp.py` is a small stdio MCP server over the commands above (schema, describe, build, validate, preview, terrain graph, run
-mesh graph, landscape export). It needs only Python 3 and a built `geode.exe`; set `GEODE_EXE` if it is not at
+mesh graph, landscape export); build, describe, validate and preview take `.sdf` files too, and preview returns the picture. It needs only Python 3 and a built `geode.exe`; set `GEODE_EXE` if it is not at
 `target/release/geode.exe`. Register it with `claude mcp add geode -- python tools/mcp/geode_mcp.py`.

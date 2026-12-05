@@ -64,7 +64,7 @@ fn new_layer(name: &str, assembly: usize) -> Layer {
     Layer { name: name.to_string(), assembly, hidden: false, position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], extra }
 }
 
-fn new_shape(brush: &str) -> Node {
+pub(crate) fn new_shape(brush: &str) -> Node {
     let mut params = Map::new();
     let mut put = |key: &str, value: Value| {
         params.insert(key.to_string(), value);
@@ -94,7 +94,7 @@ fn new_shape(brush: &str) -> Node {
     Node { name: label.to_string(), hidden: false, kind: "shape".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: None }
 }
 
-fn new_group() -> Node {
+pub(crate) fn new_group() -> Node {
     let mut params = Map::new();
     for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.02.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
         params.insert(key.to_string(), value);
@@ -105,14 +105,14 @@ fn new_group() -> Node {
 const BEHAVIOURS: [(&str, &str); 2] = [("precise", "Precise"), ("smooth", "Smooth")];
 
 /// A spline's control point: a ball of `size` (SDF Modeler's scale) at `position` in the spline's frame.
-fn new_control_point(position: V3, size: f64) -> Node {
+pub(crate) fn new_control_point(position: V3, size: f64) -> Node {
     let mut params = Map::new();
     params.insert("smooth".into(), false.into());
     params.insert("tint".into(), false.into());
     Node { name: String::new(), hidden: false, kind: "control_point".into(), position, rotation: [0.0; 3], scale: [size; 3], color: [0.8; 3], params, children: None }
 }
 
-fn new_spline() -> Node {
+pub(crate) fn new_spline() -> Node {
     let mut params = Map::new();
     let mut put = |key: &str, value: Value| {
         params.insert(key.to_string(), value);

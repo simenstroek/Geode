@@ -91,6 +91,7 @@ pub fn schema() -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "nodes": nodes,
+        "sdf": crate::sdf_spec::schema(),
         "enums": { "MathOp": names(&MathOp::ALL), "NoiseKind": names(&NoiseKind::ALL), "PatternKind": names(&PatternKind::ALL), "CurveMode": names(&CurveMode::ALL) },
         "files": {
             ".noisegraph": "A graph ending in one OutDensity: a 3D field (density) from noise and maths.",
@@ -215,15 +216,21 @@ fn layout(g: &mut Graph) {
 
 /// Problems with a file: `(errors, warnings)`.
 pub fn validate(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    validate_full(path).map(|(e, w, _)| (e, w))
+}
+
+/// `validate`, plus what a `.sdf` measures (bounds, counts), as info lines.
+pub fn validate_full(path: &Path) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    let mut info = Vec::new();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let (mut errors, mut warnings) = (Vec::new(), Vec::new());
     match ext.as_str() {
         "sdf" => match crate::sdf_file::SdfFile::from_json(&text) {
             Ok(f) => {
-                if crate::sdf_model::layer_fields(&f).iter().all(|l| l.distance([0.0; 3]).is_none()) {
-                    warnings.push("no layer has anything to draw".into());
-                }
+                let (i, w) = crate::sdf_spec::analyse(&f);
+                info = i;
+                warnings.extend(w);
             }
             Err(e) => errors.push(e),
         },
@@ -246,13 +253,13 @@ pub fn validate(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         "noisegraph" | "meshgraph" => {
             let g = match Graph::from_json(&text) {
                 Ok(g) => g,
-                Err(e) => return Ok((vec![e], warnings)),
+                Err(e) => return Ok((vec![e], warnings, info)),
             };
             check_graph(&g, ext == "meshgraph", path.parent().unwrap_or(Path::new(".")), &mut errors, &mut warnings);
         }
         _ => return Err(format!("{}: expected a .noisegraph, .meshgraph, .sdf or .landscape file", path.display())),
     }
-    Ok((errors, warnings))
+    Ok((errors, warnings, info))
 }
 
 /// Landscape project checks: missing files, unwired Layer and Stamp nodes, and the fit setting that misleads them.
@@ -376,17 +383,22 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
 
 /// `--preview FILE OUT.png [--size N] [--up y]`: a noise graph as a slice, a .sdf from the front, side and above, a mesh as shaded
 /// views (Z is up unless `--up y`, which OBJ files from the SDF side usually are).
-pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool) -> Result<String, String> {
+pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool, view: &SdfView) -> Result<String, String> {
+    let mut note = String::new();
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let img = match ext.as_str() {
         "noisegraph" => preview_noise(file, size)?,
         "landscape" => crate::landscape::preview_project(file, size)?,
-        "sdf" => preview_sdf(file, size)?,
+        "sdf" => {
+            let (img, text) = preview_sdf(file, size, view)?;
+            note = format!("; {text}");
+            img
+        }
         _ if crate::meshformats::is_mesh_file(file) => preview_mesh(file, size, y_up)?,
         _ => return Err(format!("{}: --preview takes a .noisegraph, .sdf or a mesh file (.obj, .ply, .glb, ...)", file.display())),
     };
     img.save(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(format!("wrote {}", out.display()))
+    Ok(format!("wrote {}{note}", out.display()))
 }
 
 fn preview_noise(file: &Path, size: u32) -> Result<image::RgbImage, String> {
@@ -406,31 +418,98 @@ fn preview_noise(file: &Path, size: u32) -> Result<image::RgbImage, String> {
     }))
 }
 
-/// Three views side by side, each a sphere-traced picture lit from the upper left.
-fn preview_sdf(file: &Path, size: u32) -> Result<image::RgbImage, String> {
+/// Which views `--preview` draws for a `.sdf` and what to mark in them.
+#[derive(Clone, Default)]
+pub struct SdfView {
+    /// `all` (default: front, side, top and iso), or one of `front`, `back`, `side`, `top`, `iso`; several with commas.
+    pub view: Option<String>,
+    /// The name of a shape or group to tint orange, to see which one it is.
+    pub highlight: Option<String>,
+}
+
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+    v.map(|x| x / l)
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The tree path of the first node called `name` (any case) in the first layer's assembly.
+fn find_node(file: &crate::sdf_file::SdfFile, name: &str) -> Option<Vec<usize>> {
+    fn walk(nodes: &[crate::sdf_file::Node], name: &str, path: &mut Vec<usize>) -> bool {
+        for (i, n) in nodes.iter().enumerate() {
+            path.push(i);
+            if n.name.eq_ignore_ascii_case(name) || walk(n.children(), name, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let a = file.layers.first().map_or(0, |l| l.assembly);
+    let mut path = Vec::new();
+    walk(&file.assemblies.get(a)?.shapes, name, &mut path).then_some(path)
+}
+
+/// Orthographic views side by side, each sphere-traced and lit from the upper left, with an axis gizmo (x red, y green, z blue)
+/// at the lower left and a scale bar (its length in file units is in the returned text) at the lower right.
+fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImage, String), String> {
     use rayon::prelude::*;
     let sdf = crate::sdf_file::SdfFile::load(file)?;
     let fields = crate::sdf_model::layer_fields(&sdf);
     let scene = crate::sdf_model::file_scene(&fields, None);
     let (lo, hi) = scene.bounds.ok_or("the file has nothing to draw")?;
-    let dist = |p: [f64; 3]| fields.iter().filter(|f| !f.hidden).filter_map(|f| f.distance(p)).fold(f64::MAX, f64::min);
+    let visible: Vec<&crate::sdf_model::LayerField> = fields.iter().filter(|f| !f.hidden).collect();
+    let dist = |p: [f64; 3]| visible.iter().filter_map(|f| f.distance(p)).fold(f64::MAX, f64::min);
+    let highlight: Option<Vec<usize>> = match &opts.highlight {
+        Some(name) => Some(find_node(&sdf, name).ok_or(format!("no shape named \"{name}\" (names are case-insensitive; --describe lists them)"))?),
+        None => None,
+    };
+    let owned_by_highlight = |p: [f64; 3]| -> bool {
+        let Some(path) = &highlight else { return false };
+        let best = visible.iter().filter_map(|f| f.distance(p).map(|d| (d, *f))).min_by(|a, b| a.0.total_cmp(&b.0));
+        best.and_then(|(_, f)| f.owner(f.to_assembly(p))).is_some_and(|o| o.starts_with(path))
+    };
     let c = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5);
     let r = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5 * 1.1;
     let n = size.clamp(64, 1024);
-    // (right, up, toward the viewer) for front (looking down -Z), side (looking down -X) and top (looking down -Y).
-    let views: [([f64; 3], [f64; 3], [f64; 3]); 3] = [([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]), ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0])];
-    let mut img = image::RgbImage::new(n * 3, n);
+    // (name, right, up, toward the viewer). Front looks down -Z, side down -X, top down -Y.
+    let iso_back = unit([0.62, 0.5, 0.62]);
+    let iso_right = unit(cross([0.0, 1.0, 0.0], iso_back));
+    let all: [(&str, [f64; 3], [f64; 3], [f64; 3]); 5] = [
+        ("front", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ("side", [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ("top", [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        ("iso", iso_right, cross(iso_back, iso_right), iso_back),
+        ("back", [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+    ];
+    let wanted = opts.view.clone().unwrap_or_else(|| "all".into());
+    let mut views = Vec::new();
+    for w in wanted.split(',') {
+        let w = w.trim();
+        if w == "all" {
+            views.extend(all.iter().take(4).cloned());
+        } else if let Some(v) = all.iter().find(|v| v.0 == w) {
+            views.push(*v);
+        } else {
+            return Err(format!("unknown view \"{w}\" (all, front, side, top, iso, back; separate several with commas)"));
+        }
+    }
+    let panels = views.len() as u32;
+    let mut img = image::RgbImage::new(n * panels, n);
     let rows: Vec<Vec<[u8; 3]>> = (0..n)
         .into_par_iter()
         .map(|y| {
-            let mut row = Vec::with_capacity(n as usize * 3);
-            for (right, up, back) in views {
+            let mut row = Vec::with_capacity((n * panels) as usize);
+            for (_, right, up, back) in &views {
                 for x in 0..n {
                     let (u, v) = ((x as f64 + 0.5) / n as f64 * 2.0 - 1.0, 1.0 - (y as f64 + 0.5) / n as f64 * 2.0);
                     let origin = [0, 1, 2].map(|a| c[a] + back[a] * r * 3.0 + right[a] * u * r + up[a] * v * r);
                     let dir = back.map(|b| -b);
                     let (mut t, mut hit) = (0.0, false);
-                    for _ in 0..160 {
+                    for _ in 0..200 {
                         let d = dist([0, 1, 2].map(|a| origin[a] + dir[a] * t));
                         if d < r * 1e-3 {
                             hit = true;
@@ -451,11 +530,14 @@ fn preview_sdf(file: &Path, size: u32) -> Result<image::RgbImage, String> {
                             dist(a_p) - dist(a_m)
                         });
                         let len = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().max(1e-12);
-                        let light = [-0.5, 0.7, 0.5];
-                        let ll = (light[0] * light[0] + light[1] * light[1] + light[2] * light[2] as f64).sqrt();
-                        let lit = ((g[0] * light[0] + g[1] * light[1] + g[2] * light[2]) / (len * ll)).clamp(0.0, 1.0);
-                        let s = (40.0 + 200.0 * (0.25 + 0.75 * lit)) as u8;
-                        [s, s, s]
+                        let light = unit([-0.5, 0.7, 0.5]);
+                        let lit = ((g[0] * light[0] + g[1] * light[1] + g[2] * light[2]) / len).clamp(0.0, 1.0);
+                        let s = 40.0 + 200.0 * (0.25 + 0.75 * lit);
+                        if owned_by_highlight(p) {
+                            [s.min(255.0) as u8, (s * 0.55) as u8, (s * 0.1) as u8]
+                        } else {
+                            [s as u8, s as u8, s as u8]
+                        }
                     } else {
                         [24, 28, 36]
                     });
@@ -469,7 +551,48 @@ fn preview_sdf(file: &Path, size: u32) -> Result<image::RgbImage, String> {
             img.put_pixel(x as u32, y as u32, image::Rgb(*px));
         }
     }
-    Ok(img)
+    // Axis gizmo and scale bar on every panel.
+    let line = |img: &mut image::RgbImage, x0: f64, y0: f64, x1: f64, y1: f64, col: [u8; 3]| {
+        let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as u32;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let (px, py) = ((x0 + (x1 - x0) * t).round() as i64, (y0 + (y1 - y0) * t).round() as i64);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+                let (qx, qy) = (px + dx, py + dy);
+                if qx >= 0 && qy >= 0 && (qx as u32) < img.width() && (qy as u32) < img.height() {
+                    img.put_pixel(qx as u32, qy as u32, image::Rgb(col));
+                }
+            }
+        }
+    };
+    let magnitude = 10f64.powf((r * 0.8).log10().floor());
+    let bar = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * magnitude).filter(|b| *b <= r * 0.9).fold(magnitude, f64::max);
+    for (i, (_, right, up, _)) in views.iter().enumerate() {
+        let ox = (i as u32 * n) as f64;
+        let (cx, cy, len) = (ox + n as f64 * 0.09, n as f64 * 0.91, n as f64 * 0.07);
+        for (axis, col) in [([1.0, 0.0, 0.0], [230, 70, 70]), ([0.0, 1.0, 0.0], [90, 210, 90]), ([0.0, 0.0, 1.0], [80, 130, 240])] {
+            let sx = axis[0] * right[0] + axis[1] * right[1] + axis[2] * right[2];
+            let sy = axis[0] * up[0] + axis[1] * up[1] + axis[2] * up[2];
+            line(&mut img, cx, cy, cx + sx * len, cy - sy * len, col);
+        }
+        let px = bar / (2.0 * r) * n as f64;
+        line(&mut img, ox + n as f64 * 0.95 - px, n as f64 * 0.95, ox + n as f64 * 0.95, n as f64 * 0.95, [240, 240, 240]);
+    }
+    let names: Vec<&str> = views.iter().map(|v| v.0).collect();
+    Ok((
+        img,
+        format!(
+            "panels left to right: {}; axes at lower left (x red, y green, z blue, y is up); white bar at lower right = {} units; shape bounds x {:.2}..{:.2}, y {:.2}..{:.2}, z {:.2}..{:.2}",
+            names.join(", "),
+            bar,
+            lo[0],
+            hi[0],
+            lo[1],
+            hi[1],
+            lo[2],
+            hi[2]
+        ),
+    ))
 }
 
 /// Front, side and top of a mesh: a z-buffer with flat shading, enough to see its shape. Z is up.
@@ -539,9 +662,26 @@ fn preview_mesh(file: &Path, size: u32, y_up: bool) -> Result<image::RgbImage, S
 
 // ---- command line -------------------------------------------------------------------------------------------------
 
+const HELP: &str = "geode: command line for agents and scripts (run without arguments to open the app)
+  --schema                       every node kind, the .sdf spec, enums and file formats, as JSON
+  --build SPEC.json OUT          write a .noisegraph, .meshgraph, .landscape or .sdf from a name-based spec
+  --describe FILE                print a graph, landscape or .sdf as a spec
+  --validate FILE                check a file; for a .sdf also bounds, buried shapes and floating pieces
+  --preview FILE OUT.png [--size N] [--up y] [--view iso|front|side|back|top|all] [--highlight NAME]
+                                 draw a .noisegraph, .sdf, .landscape or mesh
+  --headless --mesh-graph FILE.meshgraph [--runs N] [--seed S]   run a mesh graph
+  --headless --landscape-export P.landscape OUT.png              export a landscape
+  --terrain-graph OUT.png CHUNKS.meshgraph                        mesh graph that cuts an exported heightmap into chunks
+See AGENTS.md at the repo root.";
+
 /// Runs one of the commands above when the arguments ask for it; returns the exit code.
 pub fn try_run() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) && !args.iter().any(|a| a.starts_with("--headless")) {
+        crate::headless::attach_console();
+        println!("{HELP}");
+        return Some(0);
+    }
     let at = args.iter().position(|a| matches!(a.as_str(), "--schema" | "--describe" | "--build" | "--validate" | "--preview" | "--terrain-graph"))?;
     crate::headless::attach_console();
     let arg = |i: usize, what: &str| args.get(at + i).cloned().ok_or(format!("{} needs {what}", args[at]));
@@ -552,6 +692,10 @@ pub fn try_run() -> Option<i32> {
         }
         "--describe" => {
             let file = PathBuf::from(arg(1, "a .noisegraph or .meshgraph file")?);
+            if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("sdf")) {
+                println!("{}", serde_json::to_string_pretty(&crate::sdf_spec::describe(&crate::sdf_file::SdfFile::load(&file)?)).unwrap());
+                return Ok(0);
+            }
             let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             let (g, settings) = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("landscape")) {
                 let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -568,6 +712,15 @@ pub fn try_run() -> Option<i32> {
         }
         "--build" => {
             let (spec, out) = (PathBuf::from(arg(1, "a spec file")?), PathBuf::from(arg(2, "an output .noisegraph or .meshgraph")?));
+            if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("sdf")) {
+                let spec: Value = serde_json::from_str(&std::fs::read_to_string(&spec).map_err(|e| format!("{}: {e}", spec.display()))?).map_err(|e| format!("{}: {e}", spec.display()))?;
+                crate::sdf_spec::build(&spec)?.save(&out)?;
+                let (errors, warnings, info) = validate_full(&out)?;
+                report_info(&info);
+                report(&errors, &warnings);
+                println!("wrote {}", out.display());
+                return Ok(i32::from(!errors.is_empty()));
+            }
             let g = build(&serde_json::from_str(&std::fs::read_to_string(&spec).map_err(|e| format!("{}: {e}", spec.display()))?).map_err(|e| format!("{}: {e}", spec.display()))?)?;
             let text = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("landscape")) {
                 // A Landscape project: the graph, the spec's optional "settings" over the defaults, no painted masks.
@@ -602,7 +755,8 @@ pub fn try_run() -> Option<i32> {
             Ok(0)
         }
         "--validate" => {
-            let (errors, warnings) = validate(Path::new(&arg(1, "a file")?))?;
+            let (errors, warnings, info) = validate_full(Path::new(&arg(1, "a file")?))?;
+            report_info(&info);
             report(&errors, &warnings);
             if errors.is_empty() {
                 println!("ok");
@@ -613,7 +767,9 @@ pub fn try_run() -> Option<i32> {
             let (file, out) = (PathBuf::from(arg(1, "a file")?), PathBuf::from(arg(2, "an output .png")?));
             let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(384);
             let y_up = args.windows(2).any(|w| w[0] == "--up" && w[1].eq_ignore_ascii_case("y"));
-            println!("{}", preview(&file, &out, size, y_up)?);
+            let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+            let view = SdfView { view: after("--view"), highlight: after("--highlight") };
+            println!("{}", preview(&file, &out, size, y_up, &view)?);
             Ok(0)
         }
     })();
@@ -621,6 +777,12 @@ pub fn try_run() -> Option<i32> {
         eprintln!("error: {e}");
         2
     }))
+}
+
+fn report_info(info: &[String]) {
+    for i in info {
+        println!("info: {i}");
+    }
 }
 
 fn report(errors: &[String], warnings: &[String]) {
@@ -708,6 +870,16 @@ mod example_tests {
                 continue;
             }
             let spec: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if path.to_string_lossy().ends_with(".sdf.spec.json") {
+                let file = crate::sdf_spec::build(&spec).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                let built = path.with_file_name(format!("_built_{specs}.sdf"));
+                file.save(&built).unwrap();
+                let (errors, _) = validate(&built).unwrap();
+                std::fs::remove_file(&built).unwrap();
+                assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+                specs += 1;
+                continue;
+            }
             let g = build(&spec).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let ext = if g.nodes.values().any(|n| matches!(n.kind, NodeKind::OutDensity)) { "noisegraph" } else { "meshgraph" };
             let built = path.with_file_name(format!("_built_{specs}.{ext}"));
