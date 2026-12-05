@@ -64,3 +64,16 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - Step 2 (ablation) is running in exp-ablate.
 - FILL_PLAN steps 1-4 started in TileGarden (agent); its Geode side is exp-compare.
   Plan changed to match: step 3 is limited to `solve`, the filler is step 5, and TopoChallenge moved to step 6.
+- FILL_PLAN steps 1-4 done (TileGarden commits 7c06e8d..69901a7, local). The crate `C:\Dev\TileGarden\fill\` has a median gap of 0 to the best player on 51 levels with 5+ corners (Geode: 15-23).
+  It matches the player on Corner, Hook and Fork; weak on Open Ring, Ledger and House. Thresholds were tuned on the same levels.
+
+## Resume here (paused for the usage limit)
+Two agent branches are in flight. Each was asked to commit its work (WIP commits allowed) and to write a status note into its own copy of this file:
+- **Step 2, ablation:** `C:\Dev\Geode-ablate`, branch `exp-ablate`. Outputs are in `C:\Dev\shot\plan\abl_*\`.
+  Read its status note (`git -C C:/Dev/Geode-ablate log -3`, and its copy of this file), finish the remaining runs, decide what to remove, then merge.
+- **Step 5, filler into Geode:** `C:\Dev\Geode-tilefill`, branch `exp-tilefill`. Outputs are in `C:\Dev\shot\plan\tile_*\`.
+  Same: read its note, finish the on/off measurement, look at the sheets, merge with the switch off unless it wins.
+- Merge order: ablation first, then the filler (the filler touches `four_corners` only to skip it when the switch is on).
+- After both: rebuild the exe, re-run `C:\Dev\shot\plan\run_all.sh C:/Dev/Noiser <tag>`, look at every sheet, then step 3 (counts in `solve`) and step 4.
+- Other worktrees (`Geode-*` under C:\Dev) are old experiments and can be removed once these two are merged. `Geode-compare` belongs to the Tile Garden comparison: keep it.
+- main is 10 commits ahead of origin, not pushed (push only when asked).
