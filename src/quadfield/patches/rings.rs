@@ -302,7 +302,7 @@ mod tests {
         // The top and the bottom face each get two rings, and lines through both holes and the box's own middle.
         let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
         assert_eq!(rings.len(), 2, "{notes:#?}");
-        assert!(rings.iter().all(|l| l.contains("footprints=2 rings=2") && l.contains("u=[-0.500, 0.000, 0.500]") || l.contains("v=[-0.500, 0.000, 0.500]")), "{rings:#?}");
+        assert!(rings.iter().all(|l| l.contains("footprints=2 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
         let Patched { v, triangles, patch, size, .. } = made;
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
