@@ -49,15 +49,53 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 - Step 1 merged (exp-labels): the CPU and shader owner rules are the same (a tie keeps the earlier shape), and edges are bisected between the ends' own labels. TopoTest08's borders are smooth; it went from 23 flipped and 252 crossing to 2 and 22 at 0.08.
   TopoTest07 got worse: rim borders now sit exactly on hard creases, where the marching-cubes mesh scallops them. Left for step 4.
   Despeckle now only pulls true borders onto the triangle grid, so it is a candidate to drop (step 2).
-- Step 2 WIP status (exp-ablate): `GEODE_OFF=<stage,...>` switches (despeckle, dissolve, split, strips, fold, absorb, aimed,
-  junctions, even, grid; default all on, baseline `abl_base` identical to `labels_after`). Outputs in `C:\Dev\shot\plan\abl_*`
-  (`abl_cmp.py abl_base <tags>` diffs tables; `abl_t08\` holds TopoTest08 close-ups and Composer renders).
-  Measured at 0.08, one stage off at a time: split, strips, absorb, aimed, junctions, even and relax clearly help (keep).
-  grid never fires on any of the ten files nor on TopoChallenge (remove). fold off: TopoTest07 flipped 19->0, crossing 97->4,
-  bad 6.98->1.16, 09 better; 02 bad 0.19->0.57 (candidate to remove). despeckle off: 04/06/08 better, 01's sliver gone, but
-  TopoTest07's cylinder cap fills faceted (count problem) and 05/09 bad a little up (keep for now).
-  **The TopoTest08 green-circle line is removed by `dissolve`**: the sphere's fin (blend 1.0) above the right box is cut by
-  the sphere's axis plane into two 2-corner halves; dissolve joins them (same face), the result has no corners and is then
-  joined across shapes into the box top. Narrowing dissolve to same-face joins plus specks brings the line back and makes
-  08 flip/crossing-free at all edges, but hurts 07 (its cross-shape 2-corner joins help there). Next: refine (no cross-shape
-  join for a patch without corners), 3-edge runs of fold off and the combination, delete grid/fold as decided, final run.
+- Step 2 done (exp-ablate): see "Cleanup stages" below. Default changed: dissolve keeps cornerless patches (blend fins)
+  off other faces, fold joins only within one face and stretch tile (specks anywhere), the sphere/cylinder hole grid is
+  deleted. TopoTest07 flipped 13/19/17 -> 1/0/0, TopoTest08 5/2/2 -> 0/0/0 with crossing 0; every other model identical.
+
+## Cleanup stages (step 2)
+`GEODE_OFF=despeckle,dissolve,split,strips,fold,absorb,aimed,junctions,even` turns stages off (a comma list, read once;
+kept for measuring). Baseline `abl_base` (main 6efcfa5, identical to `labels_after`). Outputs: `C:\Dev\shot\plan\abl_<stage>`;
+`abl_cmp.py abl_base <tags>` diffs the tables; `abl_t08\` has TopoTest08 close-ups (`GEODE_PNG_SIZE=4000`) and Composer
+renders (`picture_of_the_patch_view`, `GEODE_YAW`).
+
+One stage off at a time, edge 0.08 (fold, dissolve and despeckle also at 0.05 and 0.1). Only models that change are listed,
+base -> off (patches, flipped, crossing pairs, folded edges, bad %; open and multi 0 unless said).
+
+| stage off | changes | verdict |
+|---|---|---|
+| despeckle | 01 28->27 (its rounded-edge sliver goes), 02 bad .19->.07, 04 crossing 302->121, 06 flipped 30->22, 08 crossing 22->6; but 07 crossing 97->175 (0.05: 38->165) and its cylinder cap fills faceted (rim arcs get 4.5x the target spacing), 04 at 0.05 crossing 854->1751, 05 and 09 bad up a little | mixed: **kept** |
+| dissolve | 04 155 patches, flipped 123->132, crossing 302->353; 09 a little worse; 07 a little better; 08 116 patches, flipped 2->0, crossing 22->0, bad 2.50->3.31 | **narrowed** (below) |
+| split (+ straighten) | 04, 06, 09 leave unfillable patches: open 408 / 236 / 340 | **kept** |
+| strips | 09 flipped 112->147, crossing 1049->1404; 04, 06, 07 worse; 01 bad .14->.46; 08 mixed | **kept** |
+| fold | 07 flipped 19->0, crossing 97->4, bad 6.98->1.16 (as good at 0.05 and 0.1); 09 crossing 1049->714; 02 66 patches, bad .19->.57 (0.1: .35->1.05); 05, 08 mixed | **narrowed** (below) |
+| absorb | 09 322 patches, flipped 112->129, crossing 1049->1184; 06 worse | **kept** |
+| aimed cuts (plain shortest cut instead) | 04 flipped 123->202, crossing 302->1411; 06 and 09 much worse; 07 better (19->11) | **kept** |
+| merge_close_junctions | every model worse: WaterBasin bad 0->4.65, 06 flipped 30->81, 09 112->225 | **kept** |
+| even_totals | 05, 07, 08, 09 leave patches unfilled (open 36 to 92) | **kept** |
+| sphere/cylinder hole grid | never fires on the nine, WaterBasin or TopoChallenge | **deleted** |
+| relax 60 -> 0 (reference; 0 turns the 100-round straighten on, so this is relax against straighten) | every model worse: 05 bad 3.95->6.52, 09 flipped 112->123 | kept |
+
+**The TopoTest08 green-circle line** (where the sphere's blend fin meets the top of the small right box) is removed by
+**dissolve**. The fin is the sphere's (blend 1.0); the sphere's axis plane cuts it into two halves of two corners; dissolve
+joins them (same face), and the joined fin, with no corners left, was joined in the next round across shapes into the box
+top. Rule now: a patch with no corners is a whole part of a shape, not a seam, and joins only a neighbour on its own face
+(or goes when it is a speck, under 30 squared triangle sides); the plane split then cuts it. Two-corner joins are unchanged:
+04, 07 and 09 need them (restricting every cross-shape join made 07 worse, crossing 97->128).
+**fold** joined thin bands across tile and cap borders (07's rounded-edge bands beside stretch tiles), which wrecked those
+fills. Rule now: a thin patch joins only a neighbour with the same layer, shape, face and stretch tile (it drops an axis cut
+that runs beside another border, like 02's blend bands); a speck (narrower than 1.5 triangle sides) joins any neighbour as
+before (without that, TopoTest05 got a flip at 0.08).
+
+Final default (`abl_final2`) against the baseline at 0.05 / 0.08 / 0.1. All other models (01-06, 09, WaterBasin) identical.
+
+| model | patches | flipped | crossing | folded | bad % |
+|---|---|---|---|---|---|
+| TopoTest07 | 136 -> 140 | 13/19/17 -> 1/0/0 | 38/97/178 -> 0/4/6 | 22/31/17 -> 0/0/0 | 3.48/6.98/9.44 -> 1.12/1.16/2.24 |
+| TopoTest08 | 103 -> 116 | 5/2/2 -> 0/0/0 | 62/22/2 -> 0/0/0 | 12/4/8 -> 0/0/0 | 1.34/2.50/2.58 -> 1.70/2.90/2.10 |
+
+Trade-off: TopoTest08's bad share is up at 0.05 and 0.08 (more, smaller patches round the fins). Without the speck rule in
+fold it was 1.23/2.30/1.84, but TopoTest05 gained a flip, and flips weigh more. Visually: the 07 and 08 sheets have no
+crossing faces left, and 08's fin is its own patch with its border on the box top, as in the Composer preview. Left: a thin
+cream sliver on 07's left box rounded edge (fold no longer takes it: it lies across a tile border); despeckle, worth
+dropping once step 3 makes counts follow length (that is what faceted 07's cap without it); 04, 06, 09 untouched here.
