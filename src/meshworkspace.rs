@@ -62,8 +62,10 @@ struct RayRequest {
     size: [u32; 2],
     /// Draw with Z up (a terrain) instead of Y up.
     z_up: bool,
-    /// The node whose value colours the surface (the one the editor previews), if any.
-    tint: Option<crate::graph::NodeId>,
+    max_steps: u32,
+    /// The node the editor previews, if any, and whether it colours the surface (else its own surface is drawn).
+    node: Option<crate::graph::NodeId>,
+    colour: bool,
 }
 
 /// What the worker sends back: the surface seen (`FieldView::surface`, normals turned Y-up as the views draw them) for a
@@ -176,6 +178,7 @@ fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: [u32; 2], z_up: 
         hit: 0.0008 * radius,
         gradient_step: 0.002 * radius,
         clip: None,
+        max_steps: crate::meshexport::MARCH_STEPS,
     }
 }
 
@@ -200,7 +203,7 @@ impl RayWorker {
                     current = None;
                     let mut quiet = |_: &str| {};
                     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        Runner { device: &device, queue: &queue, cache: &mut cache, base: req.base.clone(), seed: req.seed, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.tinted_view(&req.graph, req.tint)
+                        Runner { device: &device, queue: &queue, cache: &mut cache, base: req.base.clone(), seed: req.seed, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.view(&req.graph, req.node.filter(|_| !req.colour), req.node.filter(|_| req.colour))
                     }));
                     match built {
                         Ok(Ok(view)) => current = Some((req.key, view)),
@@ -218,6 +221,7 @@ impl RayWorker {
                 let (lo, hi) = view.bounds();
                 let mut cam = ray_camera(lo, hi, req.view, req.size, req.z_up);
                 cam.clip = view.trace_box();
+                cam.max_steps = req.max_steps;
                 let pixels = view.surface(&cam, req.size[0], req.size[1]).into_iter().map(|p| p.map(|(n, tint)| (view_space(n, req.z_up), tint))).collect();
                 let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }) });
             }
@@ -415,6 +419,11 @@ pub struct MeshWorkspace {
     /// The ray-marched view of the field beside the software view, its worker, last picture, last error, and what was
     /// last requested (graph key, view, size) with when the graph key last changed.
     pub field_view: bool,
+    /// The field view's quality: the fraction of its pane's pixels it renders, and the most steps a ray takes.
+    pub ray_scale: f32,
+    pub ray_steps: u32,
+    /// The view last drawn, as one number, to render coarser while it is being turned.
+    ray_moving: u64,
     /// Draw the mesh's edges over it.
     pub wireframe: bool,
     /// The mesh view's surface: 0 baked normal and occlusion lit (default), 1 smooth grey, 2 and up map k - 2 unlit.
@@ -430,7 +439,7 @@ pub struct MeshWorkspace {
     ray_look: Option<crate::Shading>,
     ray_tex: Option<egui::TextureHandle>,
     ray_error: Option<String>,
-    ray_sent: Option<(u64, [i32; 3], [u32; 2])>,
+    ray_sent: Option<(u64, [i32; 4], [u32; 2])>,
     ray_key: (u64, Option<std::time::Instant>),
     /// Redo the quick preview a moment after the graph (or the noise graph it uses) changes.
     pub auto_preview: bool,
@@ -603,7 +612,8 @@ impl Preview {
     }
 
     /// The mesh as a picture of `size` pixels, rasterized in software with the baked maps: `surface` 0 lights the
-    /// normal map and multiplies the occlusion map, 1 and up show map `surface - 1` as it is, without light.
+    /// normal map and multiplies the occlusion map, 2 and up show map `surface - 2` as it is, without light (1 is the
+    /// smooth grey view, which is not drawn here).
     /// None when there is nothing to texture (no UVs or maps).
     /// Lit with `shading` (the material colour `colour`), as the other tabs' views are, without shadows.
     #[allow(clippy::too_many_arguments)]
@@ -613,7 +623,7 @@ impl Preview {
         }
         let normal_map = self.maps.iter().find(|m| m.is("normal"));
         let occlusion = self.maps.iter().find(|m| m.is("occlusion"));
-        let unlit = surface.checked_sub(1).and_then(|k| self.maps.get(k));
+        let unlit = surface.checked_sub(2).and_then(|k| self.maps.get(k));
         let turn = turn(yaw, pitch);
         let view = |p: [f32; 3]| turn(view_space(p, z_up));
         // The sun and the sky's up stay put in the world while the view turns.
@@ -713,7 +723,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, wireframe: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, wireframe: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1187,6 +1197,8 @@ impl crate::App {
         let mut file = None;
         let mut undo = None;
         let mut wireframe = self.mesh_ws.wireframe;
+        let mut colour = self.mesh_ws.editor.colour_preview;
+        let (mut scale, mut steps) = (self.mesh_ws.ray_scale, self.mesh_ws.ray_steps);
         let (pv, mesh_ws) = (&mut self.pv, &mut self.mesh_ws);
         crate::toolbar::bar(ui, "mesh toolbar", |ui| {
             file = crate::toolbar::file_buttons(ui, "mesh graph");
@@ -1197,14 +1209,23 @@ impl crate::App {
             mesh_ws.activity(ui);
         }, |ui| {
             crate::props::look_button(ui, pv);
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps);
             if crate::icons::button(ui, "wireframe", "Wireframe", Some(wireframe), true)
                 .on_hover_text("Wireframe: the mesh's edges over it, in grey shading. A graph with a Quad Mesh node or quad output shows quads without their diagonals.")
                 .clicked()
             {
                 wireframe = !wireframe;
             }
+            if crate::icons::button(ui, "paint", "Colour preview", Some(colour), true)
+                .on_hover_text("What a field node's eye does. Off: the field view draws that node's own shape. On: it colours the final surface by that node's value (blue 0, green 0.5, red 1).")
+                .clicked()
+            {
+                colour = !colour;
+            }
         });
+        (self.mesh_ws.ray_scale, self.mesh_ws.ray_steps) = (scale, steps);
         self.mesh_ws.wireframe = wireframe;
+        self.mesh_ws.editor.colour_preview = colour;
         match file {
             Some(crate::toolbar::FileAction::New) => self.new_mesh_graph(),
             Some(crate::toolbar::FileAction::Open) => self.open_mesh_graph(),
@@ -1466,7 +1487,7 @@ impl crate::App {
             }
             let _p = crate::profile::scope("mesh: node editor");
             self.mesh_ws.editor.show(ui, &mut self.mesh_ws.graph, &Default::default());
-            // The eye colours the field view, so switching one on shows it.
+            // The eye shows in the field view, so switching one on shows that.
             if self.mesh_ws.editor.preview.is_some() && self.mesh_ws.editor.preview != before {
                 self.mesh_ws.field_view = true;
             }
@@ -1559,8 +1580,13 @@ impl crate::App {
                 let halves = view_rect.width() / 2.0;
                 let field_rect = egui::Rect::from_min_size(view_rect.min, egui::vec2(halves, view_rect.height()));
                 view_rect.min.x += halves;
-                // As much of the pane as there is, with the longer side at most 640 pixels.
-                let fit = (640.0 / halves.max(view_rect.height())).min(1.0);
+                // The pane's pixels at the chosen resolution (coarser while it turns), the longer side at most 1280: the whole
+                // picture is one compute pass, which a heavy field must finish before the driver gives up on it.
+                let ws = &mut self.mesh_ws;
+                let moved = (u64::from((ws.yaw * 100.0) as i32 as u32) << 40) ^ (u64::from((ws.pitch * 100.0) as i32 as u32) << 20) ^ u64::from((ws.zoom * 100.0) as i32 as u32);
+                let scale = crate::view::drag_scale(&ctx, ws.ray_scale, self.prefs.fast_drag, moved, &mut ws.ray_moving);
+                let ppp = ctx.pixels_per_point();
+                let fit = (1280.0 / (ppp * halves.max(view_rect.height()))).min(1.0) * ppp * scale;
                 let side = [halves, view_rect.height()].map(|d| ((d * fit) as u32 / 8 * 8).max(64));
                 if self.mesh_ws.ray.is_none() {
                     self.mesh_ws.ray = Some(RayWorker::spawn(self.rs.device.clone(), self.rs.queue.clone()));
@@ -1574,6 +1600,7 @@ impl crate::App {
                     self.mesh_ws.seed.hash(&mut h);
                     shapes_stamp(&graph).hash(&mut h);
                     self.mesh_ws.editor.preview.hash(&mut h);
+                    self.mesh_ws.editor.colour_preview.hash(&mut h);
                     h.finish()
                 };
                 let ws = &mut self.mesh_ws;
@@ -1584,12 +1611,12 @@ impl crate::App {
                 // view or size is drawn at once.
                 let settled = ws.ray_key.1.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(400));
                 let z_up = ws.terrain_up();
-                let quant = [(ws.yaw * 100.0) as i32, (ws.pitch * 100.0) as i32, (ws.zoom * 100.0) as i32];
+                let quant = [(ws.yaw * 100.0) as i32, (ws.pitch * 100.0) as i32, (ws.zoom * 100.0) as i32, ws.ray_steps as i32];
                 let first = ws.ray_sent.is_none();
                 let changed = ws.ray_sent.is_none_or(|(k, v, s)| k != ws.ray_key.0 || v != quant || s != side);
                 if changed && (settled || first) && !ui.input(|i| i.pointer.any_down() && ws.ray_sent.is_some_and(|(k, _, _)| k != ws.ray_key.0)) {
                     if let Some(w) = &mut ws.ray {
-                        let req = RayRequest { graph, key, base: ws.path.as_ref().and_then(|p| p.parent()).map_or(PathBuf::from("."), |p| p.to_path_buf()), seed: ws.seed, view: [ws.yaw, ws.pitch, ws.zoom], size: side, z_up, tint: ws.editor.preview };
+                        let req = RayRequest { graph, key, base: ws.path.as_ref().and_then(|p| p.parent()).map_or(PathBuf::from("."), |p| p.to_path_buf()), seed: ws.seed, view: [ws.yaw, ws.pitch, ws.zoom], size: side, z_up, max_steps: ws.ray_steps, node: ws.editor.preview, colour: ws.editor.colour_preview };
                         if w.tx.send(req).is_ok() {
                             w.outstanding += 1;
                         }
@@ -1802,5 +1829,24 @@ mod progress_tests {
         // The second of four chunks, half way through meshing it.
         let c = overall(&log(&["chunk 1 of 4: row 0, column 0", "wrote a.obj", "chunk 2 of 4: row 0, column 1", "meshing to about 10 triangles"]), 0.5).0;
         assert!((c - (1.0 + 0.375) / 4.0).abs() < 1e-6, "{c}");
+    }
+}
+
+#[cfg(test)]
+mod unlit_tests {
+    use super::*;
+
+    #[test]
+    fn each_unlit_view_shows_its_own_map() {
+        let positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        let mut p = Preview::from_raw(&crate::surface::RawMesh { positions, normals: vec![[0.0, 0.0, 1.0]; 3], triangles: vec![[0, 1, 2]] }, "triangle");
+        p.uvs = vec![[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]];
+        let map = |rgb: [u8; 3]| MapImage { name: "packed".into(), size: [1, 1], rgb: rgb.to_vec() };
+        p.maps = vec![map([200, 40, 10]), map([10, 40, 200])];
+        let shading = crate::Preview::default().shading();
+        for (surface, want) in [(2, [200, 40, 10]), (3, [10, 40, 200])] {
+            let c = p.render(32, 0.0, 0.0, 1.0, surface, false, &shading, [1.0; 3]).unwrap().pixels[16 * 32 + 16];
+            assert_eq!([c.r(), c.g(), c.b()], want, "surface {surface}");
+        }
     }
 }

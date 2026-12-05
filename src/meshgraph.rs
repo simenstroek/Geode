@@ -264,7 +264,7 @@ pub struct MeshCache {
     /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
     grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
     grids_used: std::collections::BTreeSet<u64>,
-    /// While the field view builds: the box its surface really takes up (`tinted_view`).
+    /// While the field view builds: the box its surface really takes up (`surface_box`).
     view_box: Option<([f32; 3], [f32; 3])>,
     /// The compiled field shaders of the last builds: an edit that changes only a value builds the same source again.
     shaders: crate::meshexport::ShaderCache,
@@ -331,7 +331,7 @@ fn marched_box(ev: &MeshEvaluator, d: Displace, lo: [f32; 3], hi: [f32; 3]) -> O
         origin[v] = lo[v] + 0.5 * step_y[v];
         origin[axis] = if sign > 0.0 { lo[axis] } else { hi[axis] };
         direction[axis] = sign;
-        let cam = crate::meshexport::MarchCamera { origin, step_x, step_y, direction, light: [0.0, 0.0, 1.0], t_max: hi[axis] - lo[axis], hit: 2e-4 * size, gradient_step: 1e-3 * size, clip: None };
+        let cam = crate::meshexport::MarchCamera { origin, step_x, step_y, direction, light: [0.0, 0.0, 1.0], t_max: hi[axis] - lo[axis], hit: 2e-4 * size, gradient_step: 1e-3 * size, clip: None, max_steps: crate::meshexport::MARCH_STEPS };
         for p in ev.march(d, &cam, N, N, crate::meshexport::MarchOut::Hits) {
             if p[3] > 0.5 {
                 for k in 0..3 {
@@ -829,11 +829,13 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// The field that feeds the first Remesh upstream of the first mesh output, ready to be drawn by ray marching.
     #[cfg(test)]
     pub fn field_view(&mut self, graph: &Graph) -> Result<FieldView, String> {
-        self.tinted_view(graph, None)
+        self.view(graph, None, None)
     }
 
-    /// `field_view`, with the surface coloured by the value of node `tint` (a mask being built), when there is one.
-    pub fn tinted_view(&mut self, graph: &Graph, tint: Option<NodeId>) -> Result<FieldView, String> {
+    /// `field_view`, of the field of node `shown` in place of the one the Remesh reads, when it makes one with a surface
+    /// to look for (a number, from a Load SDF or mesh), and with the surface coloured by the value of node `tint` (a mask
+    /// being built), when there is one.
+    pub fn view(&mut self, graph: &Graph, shown: Option<NodeId>, tint: Option<NodeId>) -> Result<FieldView, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
         let Some(out) = graph.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_))).map(|(id, _)| *id) else { return Err("the graph has no Mesh output node".into()) };
         let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
@@ -843,21 +845,21 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             }
             at = graph.input_from(at, 0).ok_or("the chain before the Mesh output has no Remesh node")?.0;
         }
-        let src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
+        let mut src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
         let mut fields: Fields = BTreeMap::new();
         // The bounds a mesher needs can be many times the shape's size (copies scattered on a surface), which would draw it
         // small and coarse here, so the view frames and caches what is there. A terrain keeps its own box.
-        let real = self.field(graph, &lowered, src, true, false, false)?;
-        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
-        // Each way of reading the field is a shader of its own to compile (seconds for a heavy graph), so look with the one
-        // that is built anyway: marching for the view itself, point reads for the bake of a cached node.
-        let (lo, hi) = (real.lo.map(|v| v - real.reach), real.hi.map(|v| v + real.reach));
-        self.cache.view_box = match real.land {
-            Some(_) => None,
-            None if graph.nodes.values().any(|n| n.cache.is_some() && !n.muted) => tight_box(lo, hi, |p| real.ev.distances(d, p)),
-            None => marched_box(&real.ev, d, lo, hi),
+        // The bounds a mesher needs can be many times the shape's size (copies scattered on a surface), which would draw it
+        // small and coarse here, so the view frames and caches what is there.
+        // A node that cannot be shown (a vector, a value with no surface in it) leaves the view as it was.
+        let asked = shown.filter(|id| graph.nodes.contains_key(id) && graph.output_type(*id) == crate::graph::PortType::Float).and_then(|id| Some(((id, 0), self.surface_box(graph, &lowered, (id, 0)).ok()??)));
+        self.cache.view_box = match asked {
+            Some((node, found)) => {
+                src = node;
+                found
+            }
+            None => self.surface_box(graph, &lowered, src)?.flatten(),
         };
-        drop(real);
         self.begin_grids();
         let field = self.field_for(graph, &lowered, src, true, true, &mut fields)?;
         let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
@@ -867,6 +869,21 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         };
         self.end_grids();
         Ok(FieldView(field, tint))
+    }
+
+    /// Where the surface of `src`'s field is: None when there is none to be found, Some(None) for a terrain, which keeps
+    /// its own box.
+    fn surface_box(&mut self, graph: &Graph, lowered: &Graph, src: (NodeId, usize)) -> Result<Option<Option<([f32; 3], [f32; 3])>>, String> {
+        let real = self.field(graph, lowered, src, true, false, false)?;
+        if real.land.is_some() {
+            return Ok(Some(None));
+        }
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        // Each way of reading the field is a shader of its own to compile (seconds for a heavy graph), so look with the one
+        // that is built anyway: marching for the view itself, point reads for the bake of a cached node.
+        let (lo, hi) = (real.lo.map(|v| v - real.reach), real.hi.map(|v| v + real.reach));
+        let found = if graph.nodes.values().any(|n| n.cache.is_some() && !n.muted) { tight_box(lo, hi, |p| real.ev.distances(d, p)) } else { marched_box(&real.ev, d, lo, hi) };
+        Ok(found.map(Some))
     }
 
     /// The range of every float and vector wire of `graph`, as the wire labels show it: the values sampled on a grid over
@@ -1771,12 +1788,15 @@ mod tint_tests {
         let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
         g.connect(mesh, remesh, 0);
         g.connect(remesh, out, 0);
+        // The ball grown by -0.4: a shape of its own that nothing reads.
+        let shrunk = g.add(NodeKind::Math { op: crate::graph::MathOp::Add, a: 0.0, b: 0.4, c: 0.0 }, [0.0; 2]);
+        g.connect(mesh, shrunk, 0);
         let mut cache = MeshCache::default();
         let mut quiet = |_: &str| {};
         let mut runner = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() };
-        let cam = crate::meshexport::MarchCamera { origin: [-1.5, 1.5, 3.0], step_x: [0.1, 0.0, 0.0], step_y: [0.0, -0.1, 0.0], direction: [0.0, 0.0, -1.0], light: [0.0, 0.0, 1.0], t_max: 6.0, hit: 1e-3, gradient_step: 2e-3, clip: None };
-        let plain = runner.tinted_view(&g, None).unwrap().march(&cam, 31, 31);
-        let tinted = runner.tinted_view(&g, Some(half)).unwrap().march(&cam, 31, 31);
+        let cam = crate::meshexport::MarchCamera { origin: [-1.5, 1.5, 3.0], step_x: [0.1, 0.0, 0.0], step_y: [0.0, -0.1, 0.0], direction: [0.0, 0.0, -1.0], light: [0.0, 0.0, 1.0], t_max: 6.0, hit: 1e-3, gradient_step: 2e-3, clip: None, max_steps: crate::meshexport::MARCH_STEPS };
+        let plain = runner.view(&g, None, None).unwrap().march(&cam, 31, 31);
+        let tinted = runner.view(&g, None, Some(half)).unwrap().march(&cam, 31, 31);
         let hits: Vec<usize> = (0..plain.len()).filter(|&i| plain[i][3] > 0.5).collect();
         assert!(hits.len() > 100, "the ball is in the picture");
         for &i in &hits {
@@ -1784,6 +1804,11 @@ mod tint_tests {
             assert!(gr > 0.1 && r < 0.02 && b < 0.02, "0.5 is green: {:?}", tinted[i]);
         }
         assert!((0..plain.len()).filter(|i| !hits.contains(i)).all(|i| tinted[i] == plain[i]), "the background is untouched");
+        // Shown instead: a node with no shape in it leaves the view as it was, a shape node is drawn by itself.
+        assert_eq!(runner.view(&g, Some(half), None).unwrap().march(&cam, 31, 31), plain);
+        let smaller = runner.view(&g, Some(shrunk), None).unwrap().march(&cam, 31, 31);
+        let count = smaller.iter().filter(|p| p[3] > 0.5).count();
+        assert!(count > 0 && count < hits.len(), "the shrunk ball is smaller: {count} of {}", hits.len());
     }
 }
 
@@ -1821,11 +1846,11 @@ mod cache_tests {
         {
             let mut log = |m: &str| lines.push(m.to_string());
             let mut runner = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut log, batch_file: None, max_triangles: None, tags: Default::default() };
-            cached = runner.tinted_view(&g, None).unwrap().0.ev.distances(d, &pts);
+            cached = runner.view(&g, None, None).unwrap().0.ev.distances(d, &pts);
             if let NodeKind::Math { b, .. } = &mut g.nodes.get_mut(&grow).unwrap().kind {
                 *b = 0.1;
             }
-            let again = runner.tinted_view(&g, None).unwrap().0.ev.distances(d, &pts);
+            let again = runner.view(&g, None, None).unwrap().0.ev.distances(d, &pts);
             for (a, b) in cached.iter().zip(&again) {
                 assert!((a - 0.05 - b).abs() < 1e-5, "the edit downstream shows: {a} then {b}");
             }

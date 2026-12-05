@@ -96,6 +96,8 @@ fn field_at(p: vec3f) -> f32 {
 }
 ";
 
+pub const MARCH_STEPS: u32 = 220;
+
 const MESH_EVAL_WGSL: &str = "
 struct X { grid_min: vec3f, h: f32, mesh_origin: vec3f, mesh_voxel: f32, nx: u32, ny: u32, z0: u32, count: u32, amount: f32, tile_size: f32, prim_size: f32, _pad: f32, mesh_lo: vec3f, mask_n: u32, mesh_hi: vec3f, band: f32, mask: array<vec4f, 12> };
 @group(0) @binding(4) var<uniform> x: X;
@@ -114,7 +116,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 // Sphere tracing of the field for a picture (an orthographic camera): pts[0] is the first ray origin and pts[1] and
 // pts[2] the world steps per pixel along the image's x and y; pts[3] the ray direction; pts[4] = (light dir, t_max);
 // pts[5] = (step scale, hit distance, gradient step, 0); pts[6] = (box low corner, 1 to trace only inside the box) and
-// pts[7] = (box high corner, 0); pts[5].w = 1 writes the hit points (alpha 1) instead of colours, 2 the normals. The picture is x.nx by x.ny in `samples`.
+// pts[7] = (box high corner, most steps); pts[5].w = 1 writes the hit points (alpha 1) instead of colours, 2 the normals. The picture is x.nx by x.ny in `samples`.
 @compute @workgroup_size(8, 8)
 fn march(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= x.nx || id.y >= x.ny) { return; }
@@ -143,7 +145,7 @@ fn march(@builtin(global_invocation_id) id: vec3u) {
         // Judged a hair inside the box, clear of the square's edge where the field jumps.
         outside = field_at(o + d * (t + hit_d)) >= hit_d;
     }
-    for (var i = 0; i < 220; i = i + 1) {
+    for (var i = 0u; i < u32(pts[7].w); i = i + 1u) {
         if (t > t_max) { break; }
         if (!outside) { break; }
         let v = field_at(o + d * t);
@@ -758,7 +760,7 @@ impl MeshEvaluator {
             Some((lo, hi)) => (lo, hi, 1.0),
             None => ([0.0; 3], [0.0; 3], 0.0),
         };
-        let input = [v4(cam.origin, 0.0), v4(cam.step_x, 0.0), v4(cam.step_y, 0.0), v4(cam.direction, 0.0), v4(cam.light, cam.t_max), [0.8, cam.hit, cam.gradient_step, out as u32 as f32], v4(clip_lo, clipped), v4(clip_hi, 0.0)];
+        let input = [v4(cam.origin, 0.0), v4(cam.step_x, 0.0), v4(cam.step_y, 0.0), v4(cam.direction, 0.0), v4(cam.light, cam.t_max), [0.8, cam.hit, cam.gradient_step, out as u32 as f32], v4(clip_lo, clipped), v4(clip_hi, cam.max_steps as f32)];
         let input = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&input), usage: wgpu::BufferUsages::STORAGE });
         let bytes = (w as u64) * (h as u64) * 16;
         let out = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
@@ -894,6 +896,8 @@ pub struct MarchCamera {
     /// its square is many times the true distance (see `land_dist`), so a ray tracing in from beside the square would
     /// jump straight through it.
     pub clip: Option<(V3, V3)>,
+    /// The most steps a ray takes (`MARCH_STEPS` unless the viewport's quality says otherwise).
+    pub max_steps: u32,
 }
 
 /// One export: what to evaluate and how.

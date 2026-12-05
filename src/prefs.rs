@@ -81,6 +81,9 @@ pub struct Prefs {
     /// Starting values of the SDF Composer's viewport.
     pub composer_render_scale: f32,
     pub composer_max_steps: u32,
+    /// Starting values of the Mesh graph's field view.
+    pub mesh_render_scale: f32,
+    pub mesh_max_steps: u32,
     /// Samples along the longest side when a `.sdf` file is turned into a mesh.
     pub sdf_mesh_resolution: u32,
     /// Starting value of the Composer's mesh export.
@@ -110,6 +113,8 @@ impl Default for Prefs {
             max_steps: 300,
             composer_render_scale: 1.0,
             composer_max_steps: 260,
+            mesh_render_scale: 1.0,
+            mesh_max_steps: crate::meshexport::MARCH_STEPS,
             sdf_mesh_resolution: 160,
             export_samples: 224,
         }
@@ -123,6 +128,8 @@ impl Prefs {
         self.max_steps = self.max_steps.clamp(32, 600);
         self.composer_render_scale = if [1.0, 0.5, 0.25].contains(&self.composer_render_scale) { self.composer_render_scale } else { 1.0 };
         self.composer_max_steps = self.composer_max_steps.clamp(32, 600);
+        self.mesh_render_scale = if [1.0, 0.5, 0.25].contains(&self.mesh_render_scale) { self.mesh_render_scale } else { 1.0 };
+        self.mesh_max_steps = self.mesh_max_steps.clamp(32, 600);
         self.sdf_mesh_resolution = self.sdf_mesh_resolution.clamp(32, 400);
         self.export_samples = self.export_samples.clamp(48, 640);
         if let Some(old) = self.legacy_library_key.take() {
@@ -291,8 +298,22 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                 ui.end_row();
             });
             ui.weak("The Composer ray marches the whole composition every frame: Half or Quarter resolution helps most when it gets sluggish. The viewport's own quality button changes it on the spot.");
+            heading(ui, "Mesh graph field view");
+            egui::Grid::new("prefs mesh preview").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                ui.label("Starting render resolution");
+                ui.horizontal(|ui| {
+                    for (scale, name) in [(1.0, "Full"), (0.5, "Half"), (0.25, "Quarter")] {
+                        ui.selectable_value(&mut prefs.mesh_render_scale, scale, name);
+                    }
+                });
+                ui.end_row();
+                let label = ui.label("Starting max ray steps");
+                ui.add(egui::Slider::new(&mut prefs.mesh_max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+                ui.end_row();
+            });
+            ui.weak("The ray-marched field beside the mesh. The mesh view itself is not affected.");
             heading(ui, "While dragging");
-            ui.checkbox(&mut prefs.fast_drag, "Halve the 3D views' resolution while dragging").on_hover_text("While you orbit the view, drag a slider or move a shape, the Noise graph preview and the Composer viewport draw at half their resolution, and sharpen again when you stop.");
+            ui.checkbox(&mut prefs.fast_drag, "Halve the 3D views' resolution while dragging").on_hover_text("While you orbit the view, drag a slider or move a shape, the Noise graph preview, the Composer viewport and the Mesh graph field view draw at half their resolution, and sharpen again when you stop.");
             heading(ui, "SDF files");
             egui::Grid::new("prefs sdf").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let label = ui.label("Mesh resolution");
