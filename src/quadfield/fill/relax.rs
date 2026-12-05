@@ -211,6 +211,227 @@ impl Quads<'_> {
     }
 }
 
+/// The corner deviation from a right angle, in radians, that a move may always take a quad to.
+const WORST_TURN: f64 = 0.7;
+
+/// How much the spread of a quad's edge lengths counts against its corners being off square in `irregularity`.
+const SPREAD_WEIGHT: f64 = 2.0;
+
+/// The squared distance of a quad's corners from a right angle (radians) plus the squared relative spread of its edge
+/// lengths: zero for a square.
+fn irregularity(p: &[V3]) -> f64 {
+    let n = p.len();
+    let lengths: Vec<f64> = (0..n).map(|k| len(sub(p[(k + 1) % n], p[k]))).collect();
+    let mean = lengths.iter().sum::<f64>() / n as f64;
+    let spread: f64 = lengths.iter().map(|l| (l / mean.max(1e-12) - 1.0).powi(2)).sum();
+    let turns: f64 = (0..n).map(|k| {
+        let [at, next, last] = [k, k + 1, k + n - 1].map(|j| p[j % n]);
+        let angle = dot(unit(sub(next, at)), unit(sub(last, at))).clamp(-1.0, 1.0).acos();
+        (angle - std::f64::consts::FRAC_PI_2).powi(2)
+    }).sum();
+    turns + SPREAD_WEIGHT * spread
+}
+
+/// The largest distance of a corner from a right angle among the quads, in radians.
+fn crookedest(quads: &[[V3; 4]]) -> f64 {
+    quads.iter().flat_map(|p| (0..4).map(move |k| {
+        let [at, next, last] = [k, k + 1, k + 3].map(|j| p[j % 4]);
+        (dot(unit(sub(next, at)), unit(sub(last, at))).clamp(-1.0, 1.0).acos() - std::f64::consts::FRAC_PI_2).abs()
+    })).fold(0.0, f64::max)
+}
+
+/// The smallest sine of a corner angle of the face, seen against `normal`: negative when a corner is turned over.
+fn flattest(p: &[V3], normal: V3) -> f64 {
+    let n = p.len();
+    (0..n).map(|k| {
+        let [at, next, last] = [k, k + 1, k + n - 1].map(|j| p[j % n]);
+        let (a, b) = (sub(next, at), sub(last, at));
+        dot(cross(a, b), normal) / (len(a) * len(b)).max(1e-18)
+    }).fold(f64::MAX, f64::min)
+}
+
+/// The square that fits a quad best (same middle, size and facing), as its four corners.
+fn square_of(p: &[V3; 4], normal: V3) -> [V3; 4] {
+    let middle = mul(p.iter().fold([0.0; 3], |s, &x| add(s, x)), 0.25);
+    let (d0, d1) = (sub(p[2], p[0]), sub(p[3], p[1]));
+    // In a square facing `normal`, the second diagonal is the first turned a quarter round.
+    let across = cross(normal, d1);
+    let half = mul(sub(d0, across), 0.25);
+    let side = cross(normal, half);
+    [sub(middle, half), sub(middle, side), add(middle, half), add(middle, side)]
+}
+
+impl Quads<'_> {
+    /// Relaxes the inside of each patch towards square quads of even size: every point that is not `held` (and has
+    /// closed quads about it) moves towards the mean of the corners it would have in the best-fitting squares of its
+    /// quads, and back onto the surface, up to `rounds` times or until nothing moves. A move is made only when it lowers
+    /// the irregularity of the point's faces and keeps all their corners turned the right way, makes no new crossing or
+    /// fold, and takes nothing further from the surface (`off`) than `OFF` or than it was. Points only look at the
+    /// faces they belong to, so a patch is relaxed on its own. Returns the rounds it took.
+    pub fn relax_patches(&mut self, held: &[bool], rounds: usize, normal: &dyn Fn(V3) -> V3, off: &dyn Fn(V3) -> f64, entering: &dyn Fn(usize)) -> usize {
+        let n = self.positions.len();
+        let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).chain(self.triangles.iter().map(|t| &t[..])).collect();
+        let quad_count = self.quads.len();
+        let mut around = vec![Vec::new(); n];
+        let mut across: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (i, q) in faces.iter().enumerate() {
+            for k in 0..q.len() {
+                let (a, b) = (q[k], q[(k + 1) % q.len()]);
+                across.entry((a.min(b), a.max(b))).or_default().push(i);
+                around[a as usize].push(i);
+            }
+        }
+        let mut open = vec![false; n];
+        for (&(a, b), on) in &across {
+            if on.len() != 2 {
+                open[a as usize] = true;
+                open[b as usize] = true;
+            }
+        }
+        let edge_length = {
+            let sum: f64 = across.keys().map(|&(a, b)| len(sub(self.positions[a as usize], self.positions[b as usize]))).sum();
+            sum / across.len().max(1) as f64
+        };
+        let mut grid = FaceGrid { cell: 1.0, cells: HashMap::new() };
+        let mut done = 0;
+        for round in 0..rounds {
+            if crate::sdf_quads::stop() {
+                break;
+            }
+            done = round + 1;
+            let facing: Vec<V3> = faces.iter().map(|q| normal(mul(q.iter().fold([0.0; 3], |s, &i| add(s, self.positions[i as usize])), 1.0 / q.len() as f64))).collect();
+            if round % 10 == 0 {
+                grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
+            }
+            let mut furthest: f64 = 0.0;
+            for i in 0..n {
+                if held[i] || open[i] || around[i].is_empty() || self.owner.get(i).is_none_or(|&o| o == usize::MAX) {
+                    continue;
+                }
+                let p = self.positions[i];
+                let positions = &self.positions;
+                let mut target = [0.0; 3];
+                let mut count = 0;
+                for &f in around[i].iter().filter(|&&f| f < quad_count) {
+                    let face = faces[f];
+                    let Some(k) = face.iter().position(|&j| j as usize == i) else { continue };
+                    let corners = [0, 1, 2, 3].map(|d| positions[face[d] as usize]);
+                    target = add(target, square_of(&corners, facing[f])[k]);
+                    count += 1;
+                }
+                if count == 0 {
+                    continue;
+                }
+                let target = mul(target, 1.0 / count as f64);
+                let moved = |f: usize, to: V3| {
+                    let mut q = [[0.0; 3]; 4];
+                    for (slot, &j) in q.iter_mut().zip(faces[f]) {
+                        *slot = if j as usize == i { to } else { positions[j as usize] };
+                    }
+                    (q, faces[f].len())
+                };
+                let energy = |to: V3| around[i].iter().filter(|&&f| f < quad_count).map(|&f| irregularity(&moved(f, to).0)).sum::<f64>();
+                let turned = |to: V3| around[i].iter().map(|&f| {
+                    let (q, n) = moved(f, to);
+                    flattest(&q[..n], facing[f])
+                }).fold(f64::MAX, f64::min);
+                let height = |f: usize, to: V3| {
+                    let (q, n) = moved(f, to);
+                    let k = faces[f].iter().position(|&j| j as usize == i).unwrap_or(0);
+                    let centre = off(mul(q[..n].iter().fold([0.0; 3], |s, &x| add(s, x)), 1.0 / n as f64));
+                    [1, n - 1].iter().fold(centre, |w, &d| w.max(off(mul(add(q[k], q[(k + d) % n]), 0.5))))
+                };
+                let face_normal = |f: usize, to: V3| {
+                    let (q, n) = if around[i].contains(&f) { moved(f, to) } else {
+                        let mut q = [[0.0; 3]; 4];
+                        for (slot, &j) in q.iter_mut().zip(faces[f]) {
+                            *slot = positions[j as usize];
+                        }
+                        (q, faces[f].len())
+                    };
+                    unit((0..n).fold([0.0; 3], |s, k| add(s, cross(q[k], q[(k + 1) % n]))))
+                };
+                let folds = |to: V3| {
+                    let mut count = 0;
+                    for &f in &around[i] {
+                        let face = faces[f];
+                        let mine = face_normal(f, to);
+                        for k in 0..face.len() {
+                            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+                            if let Some(&g) = across[&(a.min(b), a.max(b))].iter().find(|&&g| g != f) {
+                                count += (dot(mine, face_normal(g, to)) < FOLD_COS) as usize;
+                            }
+                        }
+                    }
+                    count
+                };
+                let crossed = |to: V3| {
+                    let moved = |f: usize| moved(f, to);
+                    crossings(positions, &faces, &grid, &around[i], &moved, 2.0 * edge_length)
+                };
+                entering(self.owner[i]);
+                let crooked = |to: V3| crookedest(&around[i].iter().filter(|&&f| f < quad_count).map(|&f| moved(f, to).0).collect::<Vec<_>>());
+                let (before, flat_before, crooked_before) = (energy(p), turned(p), crooked(p));
+                if before < 1e-9 {
+                    continue;
+                }
+                let reach = around[i].iter().map(|&f| faces[f].iter().map(|&j| len(sub(positions[j as usize], p))).sum::<f64>() / faces[f].len() as f64).sum::<f64>() / around[i].len() as f64;
+                // Candidates: the square fit, and a damped Newton step on the irregularity along the surface.
+                let mut aims = vec![add(p, mul(sub(target, p), 1.0)), add(p, mul(sub(target, p), 0.5))];
+                let n0 = facing[around[i][0]];
+                let helper = if n0[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                let u = unit(cross(n0, helper));
+                let w = cross(n0, u);
+                let h = 0.02 * reach;
+                let at = |a: f64, b: f64| add(p, add(mul(u, a * h), mul(w, b * h)));
+                let [e_p, e_u, e_mu, e_w, e_mw, e_uw] = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0)].map(|(a, b)| energy(at(a, b)));
+                let gradient = [(e_u - e_mu) / (2.0 * h), (e_w - e_mw) / (2.0 * h)];
+                let hessian = [[(e_u - 2.0 * e_p + e_mu) / (h * h), (e_uw - e_u - e_w + e_p) / (h * h)], [0.0, (e_w - 2.0 * e_p + e_mw) / (h * h)]];
+                let det = hessian[0][0] * hessian[1][1] - hessian[0][1] * hessian[0][1];
+                if hessian[0][0] > 0.0 && det > 1e-12 {
+                    let step = [-(hessian[1][1] * gradient[0] - hessian[0][1] * gradient[1]) / det, -(hessian[0][0] * gradient[1] - hessian[0][1] * gradient[0]) / det];
+                    let to = add(p, add(mul(u, step[0]), mul(w, step[1])));
+                    aims.push(to);
+                    aims.push(add(p, mul(sub(to, p), 0.5)));
+                }
+                let size = (gradient[0] * gradient[0] + gradient[1] * gradient[1]).sqrt().max(1e-18);
+                for s in [0.3, 0.1, 0.03] {
+                    aims.push(add(p, mul(add(mul(u, -gradient[0]), mul(w, -gradient[1])), s * reach / size)));
+                }
+                let mut chosen: Option<(f64, V3)> = None;
+                let (mut folds_before, mut crossings_before) = (None, None);
+                for aim in aims {
+                    let to = (self.project)(aim);
+                    let step = len(sub(to, p));
+                    if step > reach || step < STILL * reach {
+                        continue;
+                    }
+                    let after = energy(to);
+                    if after >= before - 1e-9 || chosen.is_some_and(|(best, _)| after >= best) {
+                        continue;
+                    }
+                    if crooked(to) > crooked_before.max(WORST_TURN) || turned(to) < flat_before.min(0.1) || !around[i].iter().all(|&f| height(f, to) <= OFF || height(f, to) <= height(f, p)) {
+                        continue;
+                    }
+                    if folds(to) > *folds_before.get_or_insert_with(|| folds(p)) || crossed(to) > *crossings_before.get_or_insert_with(|| crossed(p)) {
+                        continue;
+                    }
+                    chosen = Some((after, to));
+                }
+                let chosen = chosen.map(|(_, to)| to);
+                if let Some(to) = chosen {
+                    furthest = furthest.max(len(sub(to, p)));
+                    self.positions[i] = to;
+                }
+            }
+            if furthest < 1e-4 * edge_length {
+                break;
+            }
+        }
+        done
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

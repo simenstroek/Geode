@@ -26,6 +26,8 @@ pub(super) struct Options {
     /// How unequal opposite sides may be, as a share of the shorter, to end the surplus in triangles; 0 is all quads.
     pub tris: f64,
     pub rounds: usize,
+    /// Rounds of per-patch relaxation of the points inside each patch (0: none).
+    pub relax_rounds: usize,
     /// Fewer bad quads for less straight loops (docs/shape-quads-plan.md, M3 log).
     pub fix: bool,
     pub primitives: bool,
@@ -47,7 +49,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
     }
 }
 
@@ -1958,8 +1960,56 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     note(&format!("  {redone} patches filled again after smoothing"));
     note(&format!("  {}", quads.irregular_report()));
     let (pinned, loose) = pins(&quads);
-    let moves = quads.straighten(&pinned, 100, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
-    note(&format!("  straightening moved points {moves} times"));
+    let stats = |q: &fill::Quads| {
+        // Per patch: mean and worst corner deviation from 90 degrees, and mean and worst edge length ratio of a quad.
+        let (mut mean_off, mut max_off, mut mean_ratio, mut max_ratio, mut patches) = (0.0, 0.0f64, 0.0, 0.0f64, 0usize);
+        for &(first, end, _) in &q.spans {
+            if end <= first {
+                continue;
+            }
+            let (mut sum, mut worst, mut ratio_sum, mut ratio_worst) = (0.0, 0.0f64, 0.0, 0.0f64);
+            for f in &q.quads[first..end] {
+                let corners = f.map(|j| q.positions[j as usize]);
+                for k in 0..4 {
+                    let [p, n, b] = [k, k + 1, k + 3].map(|j| corners[j % 4]);
+                    let a = dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees();
+                    sum += (a - 90.0).abs() / 4.0;
+                    worst = worst.max((a - 90.0).abs());
+                }
+                let lengths = [0, 1, 2, 3].map(|k| len(sub(corners[(k + 1) % 4], corners[k])));
+                let ratio = lengths.iter().cloned().fold(0.0, f64::max) / lengths.iter().cloned().fold(f64::MAX, f64::min).max(1e-12);
+                ratio_sum += ratio;
+                ratio_worst = ratio_worst.max(ratio);
+            }
+            let count = (end - first) as f64;
+            mean_off += sum / count;
+            max_off = max_off.max(worst);
+            mean_ratio += ratio_sum / count;
+            max_ratio = max_ratio.max(ratio_worst);
+            patches += 1;
+        }
+        let patches_f = patches.max(1) as f64;
+        // The quads with no border point at all: only they are free to change shape.
+        let (mut inner_off, mut inner_ratio, mut inner_count) = (0.0, 0.0, 0usize);
+        for f in q.quads.iter().filter(|f| f.iter().all(|&j| !pinned[j as usize])) {
+            let corners = f.map(|j| q.positions[j as usize]);
+            for k in 0..4 {
+                let [p, n, b] = [k, k + 1, k + 3].map(|j| corners[j % 4]);
+                inner_off += (dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees() - 90.0).abs() / 4.0;
+            }
+            let lengths = [0, 1, 2, 3].map(|k| len(sub(corners[(k + 1) % 4], corners[k])));
+            inner_ratio += lengths.iter().cloned().fold(0.0, f64::max) / lengths.iter().cloned().fold(f64::MAX, f64::min).max(1e-12);
+            inner_count += 1;
+        }
+        let inner = inner_count.max(1) as f64;
+        format!("per patch: corner deviation mean {:.2} max {max_off:.1} degrees, edge ratio mean {:.3} max {max_ratio:.2}; {inner_count} quads without a border point: deviation {:.2}, edge ratio {:.3}", mean_off / patches_f, mean_ratio / patches_f, inner_off / inner, inner_ratio / inner)
+    };
+    note(&format!("  before relaxing the patches: {}", stats(&quads)));
+    let relaxed = if o.relax_rounds > 0 { quads.relax_patches(&pinned, o.relax_rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p)) } else { 0 };
+    note(&format!("  relaxed the inside of every patch in {relaxed} rounds: {}", stats(&quads)));
+    // The relaxation above leaves squarer quads and straighter lines than straightening does, which only runs without it.
+    let moves = quads.straighten(&pinned, if o.relax_rounds > 0 { 0 } else { 100 }, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    note(&format!("  straightening moved points {moves} times: {}", stats(&quads)));
     let (off, bad) = angles(&quads);
     note(&format!("  after {rounds} rounds: {off:.1} degrees from square on average, {bad:.1}% bad quads"));
     // A cancelled smoothing stops where it is.
@@ -2082,10 +2132,10 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curv
 }
 
 /// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
-pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     log(&format!("shape patch layout, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), patches_only: true, strips, thin, junctions, ..Default::default() };
+    let options = Options { edge: Some(edge), patches_only: true, strips, thin, junctions, relax_rounds, ..Default::default() };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
@@ -2099,7 +2149,7 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, t
 
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
-pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
+pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -2108,7 +2158,7 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, 
     // "meshing" is what makes the progress bar follow `progress`.
     // No count: area over edge squared is off by 2 times at 20k quads and by 14 at a coarse edge.
     log(&format!("meshing shape patch quads, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), strips, thin, junctions, ..Default::default() };
+    let options = Options { edge: Some(edge), strips, thin, junctions, relax_rounds, ..Default::default() };
     // shortcut: the pipeline is a spike that indexes and unwraps freely; a shape it cannot take is reported, not fixed.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape (an internal error): use Field-aligned".to_string())??
@@ -2137,7 +2187,7 @@ mod split_tests {
     fn a_shape_patches_box_has_border_edges_that_are_quad_edges() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf");
         let file = SdfFile::load(std::path::Path::new(path)).unwrap();
-        let (_, faces, borders) = shape_patches_file(&file, 0.1, "", true, 2.5, false, &mut |_| {}, &|_| {}).unwrap();
+        let (_, faces, borders) = shape_patches_file(&file, 0.1, "", true, 2.5, false, 60, &mut |_| {}, &|_| {}).unwrap();
         let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
         assert!(!borders.is_empty() && borders.len() < edges.len());
         assert!(borders.iter().all(|e| edges.contains(e)));
