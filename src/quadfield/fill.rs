@@ -108,6 +108,33 @@ fn narrowing(mut a: usize, c: usize) -> Vec<usize> {
     rows
 }
 
+/// A three- or four-sided patch with a corner sharper than this (radians) gets a wedge (`Quads::wedged`).
+const SHARP: f64 = 0.70;
+/// Wedges one inside the other.
+const MOST_WEDGES: usize = 2;
+
+/// The segment counts of the rungs of a wedge, from the base (`base` segments) towards the tip, `legs` segments away: each
+/// follows the width the wedge has there, at most three segments becoming one from rung to rung, the last rung being 2
+/// segments. None when the base is too wide for that.
+fn ladder_widths(base: usize, legs: usize) -> Option<Vec<usize>> {
+    if legs < 2 || base < 2 || base % 2 != 0 {
+        return None;
+    }
+    let most = |r: usize| 2 * 3usize.saturating_pow((legs - 1 - r) as u32);
+    if base > most(0) {
+        return None;
+    }
+    let mut widths = vec![base];
+    for r in 1..legs {
+        let before = widths[r - 1];
+        let wanted = 2 * (base as f64 * (legs - r) as f64 / legs as f64 / 2.0).round() as usize;
+        let least = before.div_ceil(3);
+        let least = least + least % 2;
+        widths.push(wanted.max(least).max(2).min(before).min(most(r)));
+    }
+    Some(widths)
+}
+
 /// How to fill four sides of `s` segments (opposite sides differing by even numbers) with transition rows: the quarter
 /// turns that bring the longer of an unequal pair to the bottom, and the rows there. None when there is too little
 /// height for them.
@@ -273,6 +300,8 @@ pub struct Quads<'a> {
     tris: f64,
     /// Set while the patch being filled takes triangles.
     ending: bool,
+    /// How many wedges deep the patch being filled is: what is left after one is cut off may have a sharp corner too.
+    depth: usize,
     /// For each patch, the range of `quads` it made and the way it was filled (None: not filled).
     pub spans: Vec<(usize, usize, Option<usize>)>,
     /// For each point, the patch whose fill made it; `usize::MAX` for the points on borders.
@@ -613,6 +642,16 @@ impl Quads<'_> {
             self.cut(sides);
             return Some(2);
         }
+        if (n == 3 || n == 4) && self.depth < MOST_WEDGES {
+            if let Some(corner) = self.sharp_corner(sides) {
+                self.depth += 1;
+                let done = self.wedged(sides, corner);
+                self.depth -= 1;
+                if let Some(way) = done {
+                    return Some(way);
+                }
+            }
+        }
         if n == 4 {
             let four = [0, 1, 2, 3].map(|k| s[k] as usize);
             self.ending = takes_triangles(four, self.tris);
@@ -635,6 +674,89 @@ impl Quads<'_> {
         }
         self.moved_corners(sides);
         Some(2)
+    }
+
+    /// The sharpest corner of three or four sides if it is under `SHARP`: the index of the side that starts there.
+    fn sharp_corner(&self, sides: &[Vec<u32>]) -> Option<usize> {
+        let n = sides.len();
+        let angle = |i: usize| {
+            let (after, before) = (&sides[i], &sides[(i + n - 1) % n]);
+            if after.len() < 3 || before.len() < 3 {
+                return f64::MAX;
+            }
+            let tip = self.positions[after[0] as usize];
+            let a = unit(sub(self.positions[after[2] as usize], tip));
+            let b = unit(sub(self.positions[before[before.len() - 3] as usize], tip));
+            dot(a, b).clamp(-1.0, 1.0).acos()
+        };
+        (0..n).map(|i| (angle(i), i)).filter(|&(a, _)| a < SHARP).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, i)| i)
+    }
+
+    /// A thin wedge at the sharp corner where side `i` starts: a strip of quads that narrows towards the tip, ending in one
+    /// quad, between the two sides and a line across (or the third side of a triangle). What is left is filled as a patch of
+    /// its own. None, and nothing added, when the wedge does not fit.
+    fn wedged(&mut self, sides: &[Vec<u32>], i: usize) -> Option<usize> {
+        let n = sides.len();
+        let (x, y) = (&sides[i], reversed(&sides[(i + n - 1) % n]));
+        let (p, q) = (x.len() - 1, y.len() - 1);
+        let w = p.min(q);
+        let at = |s: &Self, id: u32| s.positions[id as usize];
+        if n == 3 && p == q {
+            let base = &sides[(i + 1) % n];
+            ladder_widths(base.len() - 1, w)?;
+            self.wedge(&x[..=w], &y[..=w], base);
+            return Some(2);
+        }
+        let border: f64 = sides.iter().flat_map(|s| s.windows(2)).map(|v| len(sub(self.positions[v[1] as usize], self.positions[v[0] as usize]))).sum();
+        let segments = sides.iter().map(|s| s.len() - 1).sum::<usize>();
+        let across = len(sub(at(self, y[w]), at(self, x[w]))) * segments as f64 / border;
+        let c = 2 * ((across / 2.0).round() as usize).max(1);
+        let left_over = segments - 2 * w + c;
+        ladder_widths(c, w)?;
+        if left_over < 4 {
+            return None;
+        }
+        let cut = self.line(y[w], x[w], c);
+        self.wedge(&x[..=w], &y[..=w], &reversed(&cut));
+        let last = &sides[(i + n - 1) % n];
+        let mut rest: Vec<Vec<u32>> = Vec::new();
+        if p > w {
+            rest.push(x[w..].to_vec());
+        }
+        rest.extend((1..n - 1).map(|k| sides[(i + k) % n].clone()));
+        if q > w {
+            rest.push(last[..=last.len() - 1 - w].to_vec());
+        }
+        rest.push(cut);
+        self.patch(&rest);
+        Some(2)
+    }
+
+    /// The strip of a wedge: `left` and `right` run from the tip to the ends of `base`, as many segments each; rungs from
+    /// the base to the tip have the counts of `ladder_widths`.
+    fn wedge(&mut self, left: &[u32], right: &[u32], base: &[u32]) {
+        let w = left.len() - 1;
+        let widths = ladder_widths(base.len() - 1, w).expect("checked by ladder_widths");
+        let tip = left[0];
+        self.ending = false;
+        let mut lower = base.to_vec();
+        for r in 1..w {
+            let (a, b) = (left[w - r], right[w - r]);
+            let (from, to) = (self.positions[a as usize], self.positions[b as usize]);
+            let mut upper = vec![a];
+            for k in 1..widths[r] {
+                let mut p = add(from, mul(sub(to, from), k as f64 / widths[r] as f64));
+                if r + 1 == w {
+                    // The last rung's middle point bulges away from the tip, so that the quad at the tip stays convex.
+                    p = add(p, mul(unit(sub(p, self.positions[tip as usize])), 0.25 * len(sub(to, from))));
+                }
+                upper.push(self.point((self.project)(p)));
+            }
+            upper.push(b);
+            self.row(&lower, &upper);
+            lower = upper;
+        }
+        self.quads.push([tip, lower[0], lower[1], lower[2]]);
     }
 
     /// More than six sides: two disks, cut along the shortest line from a corner to the third one on.
@@ -699,7 +821,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / (2.0 * target)).collect();
     let m = solve(&wanted, patches, tris);
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = 2 * m[a] as usize;
@@ -758,7 +880,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -783,7 +905,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
@@ -804,13 +926,19 @@ mod tests {
     /// A flat patch with sides of these segment counts, filled: manifold, no quad with a point twice, and open exactly
     /// along the border segments, each once.
     fn check_patch(counts: &[usize], tris: f64) -> usize {
-        let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
-        let (n, total) = (counts.len(), counts.iter().sum::<usize>());
-        let corner = |k: usize| {
+        let n = counts.len();
+        let corners: Vec<V3> = (0..n).map(|k| {
             let a = k as f64 / n as f64 * std::f64::consts::TAU;
             [a.cos(), a.sin(), 0.0]
-        };
+        }).collect();
+        check_corners(&corners, counts, tris)
+    }
+
+    fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> usize {
+        let flat = |p: V3| p;
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat };
+        let (n, total) = (counts.len(), counts.iter().sum::<usize>());
+        let corner = |k: usize| corners[k % n];
         for k in 0..n {
             for i in 0..counts[k] {
                 out.point(along(&[corner(k), corner(k + 1)], i as f64 / counts[k] as f64));
@@ -869,6 +997,25 @@ mod tests {
         }
         // A surplus line each way ends in one triangle each; too large a difference, or none allowed, stays all quads.
         assert_eq!([check_patch(&[8, 6, 6, 6], 0.5), check_patch(&[8, 8, 6, 6], 0.5), check_patch(&[20, 6, 6, 6], 0.5), check_patch(&[8, 6, 6, 6], 0.0)], [2, 4, 0, 0]);
+    }
+
+    #[test]
+    fn sharp_corners_get_wedges() {
+        // Thin triangles (equal legs, unequal legs, a flat obtuse one) and quadrilaterals with a sharp corner.
+        let shapes: Vec<(Vec<V3>, Vec<usize>)> = vec![
+            (vec![[0.0, 0.0, 0.0], [10.0, 1.5, 0.0], [10.0, -1.5, 0.0]], vec![10, 4, 10]),
+            (vec![[0.0, 0.0, 0.0], [10.0, 1.5, 0.0], [6.0, -0.9, 0.0]], vec![10, 6, 6]),
+            (vec![[0.0, 0.0, 0.0], [26.0, 2.0, 0.0], [12.0, 5.0, 0.0]], vec![26, 12, 16]),
+            (vec![[0.0, 0.0, 0.0], [10.0, 2.0, 0.0], [10.0, 6.0, 0.0], [0.0, 4.0, 0.0]], vec![10, 4, 10, 4]),
+            (vec![[0.0, 0.0, 0.0], [12.0, 1.0, 0.0], [14.0, 6.0, 0.0], [6.0, 5.0, 0.0]], vec![12, 6, 8, 8]),
+            (vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 2.0, 0.0], [0.0, 1.0, 0.0]], vec![20, 2, 20, 2]),
+        ];
+        for (corners, counts) in &shapes {
+            check_corners(corners, counts, 0.0);
+        }
+        let widths = ladder_widths(10, 8).expect("fits");
+        assert!(widths[0] == 10 && widths[7] == 2 && widths.windows(2).all(|w| w[1] <= w[0] && 3 * w[1] >= w[0]), "{widths:?}");
+        assert!(ladder_widths(4, 2).is_some() && ladder_widths(8, 2).is_none() && ladder_widths(3, 4).is_none());
     }
 
     #[test]
