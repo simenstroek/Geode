@@ -53,49 +53,281 @@ fn takes_triangles(s: [usize; 4], tris: f64) -> bool {
         && transitions(s, true).is_some()
 }
 
-/// Half the segment count of each arc: near `target`, and fillable in as many patches as it finds (annealing). Counts
-/// are even, so every patch's total is.
+/// The weight of one violated constraint (a side of odd count, a step of opposite sides unequal, a missing spoke)
+/// against spacing costs, which are a fraction of a unit per segment.
+const CONSTRAINT: f64 = 30.0;
+/// The weight of a patch's cells being long where they should be wide, per side segment.
+const ASPECT: f64 = 0.05;
+
+/// What a patch's side counts `s` (of sides `lengths` long, in wanted segments) cost: the constraints broken (odd sides,
+/// unequal opposite sides, too few spokes), and, apart, for four sides the cells being wider than high or the other way.
+fn patch_cost(s: &[i64], lengths: &[f64], tris: f64) -> (f64, f64) {
+    let odd = s.iter().filter(|c| *c % 2 != 0).count() as f64;
+    let weight = if s.len() == 4 && takes_triangles([0, 1, 2, 3].map(|k| s[k].max(0) as usize), tris) { TRI_COST } else { CONSTRAINT };
+    let aspect = if s.len() == 4 && s.iter().all(|&c| c > 0) {
+        let wide = (lengths[0] + lengths[2]) / (s[0] + s[2]) as f64;
+        let high = (lengths[1] + lengths[3]) / (s[1] + s[3]) as f64;
+        ASPECT * (s[0] + s[1]) as f64 * (wide / high).ln().powi(2)
+    } else {
+        0.0
+    };
+    (CONSTRAINT * odd + weight * penalty(s), aspect)
+}
+
+/// The cost of `n` segments on an arc of `length` wanted segments: the squared log of the spacing against the wanted
+/// one, per segment, so that too wide and too narrow cost the same.
+fn spacing_cost(n: i64, length: f64) -> f64 {
+    n as f64 * (n as f64 / length.max(0.05)).ln().powi(2)
+}
+
+/// The integer problem of the arc counts. Arcs that must be equal (the opposite sides of a four-sided patch, one arc
+/// each) are one variable, so a ring of patches changes together.
+struct Counts<'a> {
+    target: &'a [f64],
+    patches: &'a [Patch],
+    tris: f64,
+    /// The variable of each arc.
+    slot: Vec<usize>,
+    members: Vec<Vec<usize>>,
+    /// A variable that is a whole side somewhere must be even: it counts in steps of two.
+    step: Vec<i64>,
+    /// The patches using each variable, and the variables of each patch.
+    of: Vec<Vec<usize>>,
+    groups: Vec<Vec<usize>>,
+}
+
+impl<'a> Counts<'a> {
+    fn new(target: &'a [f64], patches: &'a [Patch], tris: f64) -> Self {
+        fn root(parent: &mut [usize], mut a: usize) -> usize {
+            while parent[a] != a {
+                parent[a] = parent[parent[a]];
+                a = parent[a];
+            }
+            a
+        }
+        let count = target.len();
+        let mut parent: Vec<usize> = (0..count).collect();
+        let mut single = vec![false; count];
+        for patch in patches {
+            for side in patch {
+                if let [(a, _)] = side.as_slice() {
+                    single[*a] = true;
+                }
+            }
+            if let [[(a, _)], [(b, _)], [(c, _)], [(d, _)]] = patch.iter().map(Vec::as_slice).collect::<Vec<_>>().as_slice() {
+                for (x, y) in [(*a, *c), (*b, *d)] {
+                    let (x, y) = (root(&mut parent, x), root(&mut parent, y));
+                    parent[x.max(y)] = x.min(y);
+                }
+            }
+        }
+        let mut slot = vec![usize::MAX; count];
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        for a in 0..count {
+            let r = root(&mut parent, a);
+            if slot[r] == usize::MAX {
+                slot[r] = members.len();
+                members.push(Vec::new());
+            }
+            slot[a] = slot[r];
+            members[slot[a]].push(a);
+        }
+        let step: Vec<i64> = members.iter().map(|m| if m.iter().any(|&a| single[a]) { 2 } else { 1 }).collect();
+        let mut of = vec![Vec::new(); members.len()];
+        let mut groups = Vec::new();
+        for (p, patch) in patches.iter().enumerate() {
+            let mut list: Vec<usize> = patch.iter().flatten().map(|&(a, _)| slot[a]).collect();
+            list.sort_unstable();
+            list.dedup();
+            for &g in &list {
+                of[g].push(p);
+            }
+            groups.push(list);
+        }
+        Counts { target, patches, tris, slot, members, step, of, groups }
+    }
+
+    fn own(&self, g: usize, n: i64) -> f64 {
+        self.members[g].iter().map(|&a| spacing_cost(n, self.target[a])).sum()
+    }
+
+    /// What a patch costs: the constraints it breaks, and the shape of its cells.
+    fn costs(&self, n: &[i64], p: usize) -> (f64, f64) {
+        let sides: Vec<i64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| n[self.slot[a]]).sum()).collect();
+        let lengths: Vec<f64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| self.target[a]).sum()).collect();
+        patch_cost(&sides, &lengths, self.tris)
+    }
+
+    fn broken(&self, n: &[i64], p: usize) -> bool {
+        self.costs(n, p).0 > 1e-9
+    }
+
+    /// The cost of the variables `groups` and the patches `list`.
+    fn energy(&self, n: &[i64], groups: &[usize], list: &[usize]) -> f64 {
+        groups.iter().map(|&g| self.own(g, n[g])).sum::<f64>() + list.iter().map(|&p| { let c = self.costs(n, p); c.0 + c.1 }).sum::<f64>()
+    }
+
+    /// Applies steps (variable, change in steps of its size), logging the old values, and returns the change in cost.
+    fn apply(&self, n: &mut [i64], moves: &[(usize, i64)], log: &mut Vec<(usize, i64)>) -> f64 {
+        let mut groups: Vec<usize> = moves.iter().map(|m| m.0).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        let mut list: Vec<usize> = groups.iter().flat_map(|&g| self.of[g].iter().copied()).collect();
+        list.sort_unstable();
+        list.dedup();
+        let before = self.energy(n, &groups, &list);
+        for &(g, d) in moves {
+            log.push((g, n[g]));
+            n[g] += d * self.step[g];
+        }
+        self.energy(n, &groups, &list) - before
+    }
+
+    fn allowed(&self, n: &[i64], g: usize, d: i64) -> bool {
+        n[g] + d * self.step[g] >= self.step[g]
+    }
+
+    /// Steps of one variable, or two sharing a patch, that lower the cost, taken from the patches in `queue` (and those
+    /// of what they move) while a broken one has one. Variables in `frozen` stay. Returns the change in cost.
+    fn repair(&self, n: &mut [i64], mut queue: Vec<usize>, frozen: &[usize], log: &mut Vec<(usize, i64)>) -> f64 {
+        let mut total = 0.0;
+        let mut budget = 20 * queue.len() + 2000;
+        while let Some(p) = queue.pop() {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            if !self.broken(n, p) {
+                continue;
+            }
+            let groups: Vec<usize> = self.groups[p].iter().copied().filter(|g| !frozen.contains(g)).collect();
+            let mut best: Option<(f64, Vec<(usize, i64)>)> = None;
+            let mut consider = |n: &mut [i64], moves: Vec<(usize, i64)>, best: &mut Option<(f64, Vec<(usize, i64)>)>| {
+                if moves.iter().any(|&(g, d)| !self.allowed(n, g, d)) {
+                    return;
+                }
+                let delta = self.apply(n, &moves, &mut Vec::new());
+                for &(g, d) in &moves {
+                    n[g] -= d * self.step[g];
+                }
+                if delta < -1e-9 && best.as_ref().is_none_or(|b| delta < b.0) {
+                    *best = Some((delta, moves));
+                }
+            };
+            for (i, &g) in groups.iter().enumerate() {
+                for dg in [-1, 1] {
+                    consider(n, vec![(g, dg)], &mut best);
+                    for &h in &groups[i + 1..] {
+                        for dh in [-1, 1] {
+                            consider(n, vec![(g, dg), (h, dh)], &mut best);
+                        }
+                    }
+                }
+            }
+            if let Some((delta, moves)) = best {
+                self.apply(n, &moves, log);
+                total += delta;
+                for &(g, _) in &moves {
+                    queue.extend(self.of[g].iter().copied());
+                }
+            }
+        }
+        total
+    }
+}
+
+/// The segment count of each arc, `target` being its length in wanted segments: every side has an even count, opposite
+/// sides of four have equal counts, three, five and six have spokes, and the spacing strays least from the wanted one
+/// (and, for four sides, the cells stay as wide as high).
+/// Each variable starts at its best count. What the sums over several arcs break is repaired by steps that lower the cost,
+/// of one variable or two sharing a patch; where none helps, a kick of one or two variables of the broken patch followed by
+/// the same repairs is kept when it lowers the total. Nothing is random, so equal input gives equal counts.
 fn solve(target: &[f64], patches: &[Patch], tris: f64) -> Vec<i64> {
-    let mut m: Vec<i64> = target.iter().map(|t| (t.round() as i64).max(1)).collect();
-    let mut of = vec![Vec::new(); target.len()];
-    for (p, patch) in patches.iter().enumerate() {
-        for &(a, _) in patch.iter().flatten() {
-            if !of[a].contains(&p) {
-                of[a].push(p);
+    let problem = Counts::new(target, patches, tris);
+    let mut n: Vec<i64> = (0..problem.members.len()).map(|g| {
+        let step = problem.step[g];
+        let mean = problem.members[g].iter().map(|&a| target[a]).sum::<f64>() / problem.members[g].len() as f64;
+        let low = ((mean / step as f64).floor() as i64 - 1).max(1) * step;
+        (0..4).map(|k| low + k * step).min_by(|&x, &y| problem.own(g, x).total_cmp(&problem.own(g, y)).then(x.cmp(&y))).unwrap()
+    }).collect();
+    let everything: Vec<usize> = (0..patches.len()).collect();
+    problem.repair(&mut n, everything.clone(), &[], &mut Vec::new());
+    for _ in 0..3 {
+        let mut better = false;
+        for &p in &everything {
+            if crate::sdf_quads::stop() {
+                break;
+            }
+            if !problem.broken(&n, p) {
+                continue;
+            }
+            // Kicks: one variable of the patch either way, then two together.
+            let groups = &problem.groups[p];
+            let mut kicks: Vec<Vec<(usize, i64)>> = Vec::new();
+            for (i, &g) in groups.iter().enumerate() {
+                for dg in [-1, 1] {
+                    kicks.push(vec![(g, dg)]);
+                    for &h in &groups[i + 1..] {
+                        for dh in [-1, 1] {
+                            kicks.push(vec![(g, dg), (h, dh)]);
+                        }
+                    }
+                }
+            }
+            kicks.sort_by_key(Vec::len);
+            for kick in kicks {
+                if kick.iter().any(|&(g, d)| !problem.allowed(&n, g, d)) {
+                    continue;
+                }
+                let mut log = Vec::new();
+                let frozen: Vec<usize> = kick.iter().map(|k| k.0).collect();
+                let mut delta = problem.apply(&mut n, &kick, &mut log);
+                let queue: Vec<usize> = frozen.iter().flat_map(|&g| problem.of[g].iter().copied()).collect();
+                delta += problem.repair(&mut n, queue, &frozen, &mut log);
+                if delta < -1e-9 {
+                    better = true;
+                    break;
+                }
+                for &(g, old) in log.iter().rev() {
+                    n[g] = old;
+                }
+            }
+        }
+        if !better {
+            break;
+        }
+    }
+    if std::env::var_os("GEODE_DBG_PATCH").is_some() {
+        for p in 0..patches.len() {
+            if !problem.broken(&n, p) {
+                continue;
+            }
+            eprintln!("BROKEN patch {p}:");
+            for &g in &problem.groups[p] {
+                let lens: Vec<String> = problem.members[g].iter().map(|&a| format!("{}:{:.2}", a, target[a])).collect();
+                eprintln!("  group {g} n={} step={} members {lens:?}", n[g], problem.step[g]);
+                for &q in &problem.of[g] {
+                    let sides: Vec<String> = problem.patches[q].iter().map(|side| side.iter().map(|&(a, _)| format!("{}", n[problem.slot[a]])).collect::<Vec<_>>().join("+")).collect();
+                    eprintln!("     patch {q} sides {sides:?} arcs {:?}", problem.patches[q].iter().map(|s| s.iter().map(|x| x.0).collect::<Vec<_>>()).collect::<Vec<_>>());
+                }
+            }
+        }
+        for g in 0..problem.members.len() {
+            let lens: Vec<f64> = problem.members[g].iter().map(|&a| target[a]).collect();
+            let (low, high) = lens.iter().fold((f64::MAX, 0.0f64), |m, &l| (m.0.min(l), m.1.max(l)));
+            if high > 1.25 * low && !problem.of[g].is_empty() {
+                eprintln!("MIXED group {g} n={} lengths {:.2?} arcs {:?}", n[g], lens, problem.members[g]);
+            }
+        }
+        for a in 0..target.len() {
+            let g = problem.slot[a];
+            let ratio = target[a] / n[g] as f64;
+            if !problem.of[g].is_empty() && !(0.65..=1.5).contains(&ratio) {
+                eprintln!("COARSE arc {a} length {:.2} count {} ratio {ratio:.2} group {g} step {} patches {:?}", target[a], n[g], problem.step[g], problem.of[g].iter().map(|&p| (p, problem.patches[p].len())).collect::<Vec<_>>());
             }
         }
     }
-    let sides = |m: &[i64], p: usize| patches[p].iter().map(|side| side.iter().map(|&(a, _)| 2 * m[a]).sum()).collect::<Vec<i64>>();
-    let cost = |s: &[i64], w: f64| if s.len() == 4 && takes_triangles([0, 1, 2, 3].map(|k| s[k] as usize), tris) {
-        TRI_COST * penalty(s)
-    } else {
-        w * penalty(s)
-    };
-    let energy = |m: &[i64], a: usize, w: f64| of[a].iter().map(|&p| cost(&sides(m, p), w)).sum::<f64>() + (m[a] as f64 - target[a]).powi(2) / target[a].max(1.0);
-    let mut seed = 0x9e3779b97f4a7c15u64;
-    let mut random = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-    let steps = 4000 * m.len();
-    for step in 0..steps {
-        if step % 4096 == 0 && crate::sdf_quads::stop() {
-            break;
-        }
-        let through = step as f64 / steps as f64;
-        let (heat, w) = (4.0 * (0.005f64).powf(through), 4.0 + 40.0 * through);
-        let a = (random() % m.len() as u64) as usize;
-        let was = m[a];
-        let before = energy(&m, a, w);
-        m[a] = (was + if random() & 1 == 0 { 1 } else { -1 }).max(1);
-        let worse = energy(&m, a, w) - before;
-        if worse > 0.0 && (random() % 1_000_000) as f64 / 1e6 > (-worse / heat).exp() {
-            m[a] = was;
-        }
-    }
-    m
+    (0..target.len()).map(|a| if problem.of[problem.slot[a]].is_empty() { 2 } else { n[problem.slot[a]] }).collect()
 }
 
 /// The segment counts of the rows that take `a` segments down to `c`, a row at most to a third and by an even number.
@@ -902,12 +1134,20 @@ impl Quads<'_> {
 /// segment length. Also returns which patches were filled.
 pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, entering: &dyn Fn(usize), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
-    let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / (2.0 * target)).collect();
+    let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
     let m = solve(&wanted, patches, tris);
+    if std::env::var_os("GEODE_DBG_PATCH").is_some() {
+        for (p, patch) in patches.iter().enumerate() {
+            let counts: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();
+            let lengths: Vec<String> = patch.iter().map(|side| format!("{:.2}", side.iter().map(|&(a, _)| wanted[a]).sum::<f64>())).collect();
+            let broken = counts.iter().any(|c| c % 2 != 0) || penalty(&counts) > 0.0;
+            note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
+        }
+    }
     let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
-        let n = 2 * m[a] as usize;
+        let n = m[a] as usize;
         let mut end = |out: &mut Quads, id: u32| *ends.entry(id).or_insert_with(|| out.point(v[id as usize]));
         let mut ids = vec![end(&mut out, arc[0])];
         for k in 1..n {
