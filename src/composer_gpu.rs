@@ -687,7 +687,7 @@ mod file_tests {
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, layer_fields};
 
-    /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it.
+    /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it (GEODE_YAW: the camera's turn, 0.45).
     #[test]
     #[ignore = "reads a file named by GEODE_SDF"]
     fn picture_of_the_patch_view() {
@@ -698,7 +698,8 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.8, target };
+        let yaw = std::env::var("GEODE_YAW").ok().and_then(|y| y.parse().ok()).unwrap_or(0.45);
+        let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.8, target };
         let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_patches(true);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, [1200, 1200]);

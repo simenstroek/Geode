@@ -157,7 +157,8 @@ fn picture(mesh: &PolyMesh, path: &str) {
 
 /// `picture` from a chosen side; with `paint`, faces take its colours and no edges are drawn.
 fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -> [f32; 3]>, lines: &HashSet<(u32, u32)>) {
-    const SIZE: u32 = 1400;
+    // GEODE_PNG_SIZE: a larger picture, to look closely at a part.
+    let size: u32 = std::env::var("GEODE_PNG_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1400);
     let turn = |p: [f32; 3]| {
         let (s, c) = yaw.sin_cos();
         let (x, z) = (c * p[0] + s * p[2], -s * p[0] + c * p[2]);
@@ -167,14 +168,14 @@ fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -
     let p: Vec<[f32; 3]> = mesh.positions.iter().map(|&p| turn(p)).collect();
     let low = [0, 1].map(|a| p.iter().map(|p| p[a]).fold(f32::MAX, f32::min));
     let high = [0, 1].map(|a| p.iter().map(|p| p[a]).fold(f32::MIN, f32::max));
-    let zoom = (SIZE - 40) as f32 / (high[0] - low[0]).max(high[1] - low[1]);
+    let zoom = (size - 40) as f32 / (high[0] - low[0]).max(high[1] - low[1]);
     let screen = |v: u32| {
         let q = p[v as usize];
-        [SIZE as f32 / 2.0 + (q[0] - (low[0] + high[0]) / 2.0) * zoom, SIZE as f32 / 2.0 - (q[1] - (low[1] + high[1]) / 2.0) * zoom]
+        [size as f32 / 2.0 + (q[0] - (low[0] + high[0]) / 2.0) * zoom, size as f32 / 2.0 - (q[1] - (low[1] + high[1]) / 2.0) * zoom]
     };
     let mut order: Vec<(f32, usize)> = mesh.faces.iter().enumerate().map(|(i, f)| (f.iter().map(|&v| p[v as usize][2]).sum::<f32>() / f.len() as f32, i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut image = image::RgbImage::from_pixel(SIZE, SIZE, image::Rgb([40, 40, 45]));
+    let mut image = image::RgbImage::from_pixel(size, size, image::Rgb([40, 40, 45]));
     for (_, i) in order {
         let corners: Vec<[f32; 2]> = mesh.faces[i].iter().map(|&v| screen(v)).collect();
         let n = corners.len();
@@ -185,7 +186,7 @@ fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -
         }
         let shade = (130.0 + 110.0 * (-area / 2.0 / (zoom * zoom) / face_area(&p, &mesh.faces[i]).max(1e-12)).min(1.0)) as u8;
         let colour = if n == 4 { image::Rgb([shade, shade, shade]) } else { image::Rgb([shade, shade / 2, 40]) };
-        let bound = |a: usize, f: fn(f32, f32) -> f32, start: f32| corners.iter().map(|c| c[a]).fold(start, f).clamp(0.0, (SIZE - 1) as f32) as u32;
+        let bound = |a: usize, f: fn(f32, f32) -> f32, start: f32| corners.iter().map(|c| c[a]).fold(start, f).clamp(0.0, (size - 1) as f32) as u32;
         let colour = paint.map_or(colour, |paint| image::Rgb(paint(i).map(|c| (c * shade as f32) as u8)));
         for y in bound(1, f32::min, f32::MAX)..=bound(1, f32::max, f32::MIN) {
             for x in bound(0, f32::min, f32::MAX)..=bound(0, f32::max, f32::MIN) {
@@ -209,7 +210,7 @@ fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -
             for s in 0..=steps {
                 let t = s as f32 / steps as f32;
                 let (x, y) = ((a[0] + t * (b[0] - a[0])) as u32, (a[1] + t * (b[1] - a[1])) as u32);
-                if x < SIZE && y < SIZE {
+                if x < size && y < size {
                     image.put_pixel(x, y, image::Rgb([10, 10, 10]));
                 }
             }

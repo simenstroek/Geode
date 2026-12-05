@@ -22,6 +22,12 @@ use guide::Guides;
 
 type V3 = [f64; 3];
 
+/// GEODE_OFF=despeckle,dissolve,...: shape patch layout stages turned off, to measure what each one earns.
+fn stage_off(name: &str) -> bool {
+    static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| std::env::var("GEODE_OFF").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default()).iter().any(|s| s == name)
+}
+
 /// Constraint weight of a guide of full strength: on a shape's own surface, and on an intersection curve.
 const SURFACE_WEIGHT: f64 = 0.02;
 const CURVE_WEIGHT: f64 = 0.2;
