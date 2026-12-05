@@ -514,9 +514,22 @@ impl ComposerGpu {
     /// Distances of the uploaded scene at `points`, computed on the GPU. For tests.
     #[cfg(test)]
     pub fn evaluate_points(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]]) -> Vec<f32> {
+        self.evaluate(device, queue, scene, points, 0)
+    }
+
+    /// The index of the shape that owns each point (`owner_shape`, the patch view's rule), computed on the GPU. For tests.
+    #[cfg(test)]
+    pub fn owners_at(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]]) -> Vec<u32> {
+        self.evaluate(device, queue, scene, points, 3).into_iter().map(|v| v as u32).collect()
+    }
+
+    /// `cs_eval` at `points`: `mode` 0 the distances, 3 the owning shapes.
+    #[cfg(test)]
+    fn evaluate(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]], mode: u32) -> Vec<f32> {
         assert!(points.len() <= MAX_TEST_POINTS);
         let mut uniforms = Uniforms::new(&Camera::default(), 1.0, scene, false);
         uniforms.counts[2] = points.len() as u32;
+        uniforms.counts[3] = mode;
         self.write_uniforms(queue, &uniforms);
         let data: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
         queue.write_buffer(&self.buffers.points, 0, bytemuck::cast_slice(&data));
@@ -692,6 +705,88 @@ mod file_tests {
         gpu.queue.submit([encoder.finish()]);
         let ([w, h], pixels) = view.read_picture(&gpu.device, &gpu.queue);
         image::RgbaImage::from_raw(w, h, pixels).unwrap().save(out).unwrap();
+    }
+
+    /// The shader's owner rule has the patch builder's constants.
+    #[test]
+    fn the_owner_constants_are_shared() {
+        let source = include_str!("composer_view.wgsl");
+        let constant = |name: &str| -> f64 {
+            let line = source.lines().find(|l| l.starts_with(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("no {name} in the shader"));
+            line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap()
+        };
+        assert_eq!(constant("OWNER_STEP"), crate::sdf_model::OWNER_STEP);
+        assert_eq!(constant("OWNER_MARGIN"), crate::sdf_model::OWNER_MARGIN);
+    }
+
+    /// The patch view's owner (`owner_shape`, on the GPU) is the patch builder's (`LayerField::owner`) all over the surface
+    /// of a scene with smooth blends, one very wide, and two boxes whose front faces lie in one plane (an exact tie).
+    #[test]
+    fn the_patch_view_owner_is_the_patch_builders() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let shape = |brush: &str, at: [f64; 3], turn: f64, size: [f64; 3], blend: f64| format!(
+            r#"{{"name":"","hidden":false,"type":"shape","position":{at:?},"rotation":[0,0,{turn}],"scale":{size:?},"color":[1,1,1],
+            "mode":"add","chamfer":false,"blend":{blend},"blend_strength":0.0,"mirror_x":false,"mirror_y":false,"mirror_z":false,
+            "mirror_blend":0,"brush":"{brush}","bevel":0,"round":0.1,"thickness":1,"cone":0,"star":0,"points":6,
+            "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}"#);
+        let shapes = [
+            shape("cube", [0.0, -1.35, 0.0], 0.0, [1.0, 1.0, 1.0], 0.02),
+            shape("cube", [1.65, -0.2, 0.0], 0.0, [1.0, 1.0, 1.0], 0.02),
+            shape("cube", [0.5, 0.45, 0.0], -0.5235987755982988, [2.65, 1.0, 1.0], 0.09),
+            shape("cylinder", [0.8, -0.05, 0.0], 0.0, [1.4, 4.2, 1.4], 0.095),
+            shape("sphere", [1.0, -0.2, 0.0], 0.0, [1.35, 2.25, 0.75], 1.0),
+        ];
+        let json = format!(
+            r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
+            "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#,
+            shapes.join(",")
+        );
+        let fields = layer_fields(&SdfFile::from_json(&json).unwrap());
+        let field = &fields[0];
+        let scene = file_scene(&fields, None);
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        assert!(view.upload_for_test(&gpu.queue, &scene, 0));
+        // Surface points: rays from a sphere around the scene towards points near its middle.
+        let mut state = 0x2545F4914F6CDD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        while points.len() < 4000 {
+            let (z, turn) = (2.0 * next() - 1.0, std::f64::consts::TAU * next());
+            let r = (1.0 - z * z).sqrt();
+            let from = [0.8 + 4.0 * r * turn.cos(), -0.2 + 4.0 * z, 4.0 * r * turn.sin()];
+            let to = [0.8 + next() - 0.5, -0.2 + 2.0 * next() - 1.0, next() - 0.5];
+            let along = crate::sdf_model::sub(to, from);
+            let length = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+            let direction = along.map(|v| v / length);
+            let mut t = 0.0;
+            for _ in 0..300 {
+                let p = [0, 1, 2].map(|k| from[k] + direction[k] * t);
+                let d = field.distance(p).unwrap();
+                if d < 1e-7 {
+                    points.push(p.map(|v| v as f32));
+                    break;
+                }
+                t += d;
+                if t > 8.0 {
+                    break;
+                }
+            }
+        }
+        let gpu_owners = view.owners_at(&gpu.device, &gpu.queue, &scene, &points);
+        let differ: Vec<_> = points.iter().zip(&gpu_owners).filter(|(p, g)| {
+            let cpu = field.owner(field.to_assembly(p.map(f64::from))).unwrap();
+            cpu != vec![**g as usize]
+        }).collect();
+        eprintln!("{} of {} surface points owned differently: {:?}", differ.len(), points.len(), differ.iter().take(10).collect::<Vec<_>>());
+        assert!(differ.len() * 1000 <= points.len(), "{} of {} points differ", differ.len(), points.len());
     }
 
     /// A whole file (every layer, with its placement, united) on the GPU matches the CPU's union of the layers.

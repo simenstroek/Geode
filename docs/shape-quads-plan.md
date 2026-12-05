@@ -440,3 +440,32 @@ are `cap_axis`, `cap_offset`, `is_on_cap`, `stretch_of`, `stretch_tiles`, `stret
   The tile number sits above the three sign bits of `sides`; a face perpendicular to the long axis is not cut by it.
 - Prisms (`Brush::Prism`) are now `PrimitiveKind::Prism` in the patch builder (they were unlabelled): caps along Z, sides
   bottom / slanted left / slanted right, same axis cuts.
+## Label precision (branch exp-labels, TopoTests step 1)
+Cause of the ragged box/cylinder border on TopoTest08: the right box and the stretched box have their +z faces in one
+plane (z = 0.5), so on that face both distances are bit-identical and the owner of their join is an exact tie. The CPU
+rule (finite difference 1e-7, plus a "moves the surface by more than 0.005" guard that never engaged there, since a
+0.09 blend of equal values moves it by k/4 = 0.0225) decided that tie by rounding: 301 of ~5000 probe points on that face
+flipped between the two boxes. The shader's rule (step 1e-4, strict `>`) happened to keep the earlier box.
+Rule now, the same in `accumulate_owner` (sdf_model.rs) and `owner_shape` (composer_view.wgsl): step `OWNER_STEP` 1e-4,
+and the new side takes over only when the join is more than `OWNER_MARGIN` (1 %) more sensitive to it; a tie keeps the
+earlier shape. The 0.005 guard and `GEODE_LAYOUT_TIE` are gone. Tests: `the_owner_constants_are_shared` (reads the WGSL
+constants) and `the_patch_view_owner_is_the_patch_builders` (GPU `owner_shape` vs CPU owner at 4000 surface points of a
+TopoTest08-like scene: 0 differ; 1 differed before the margin).
+Cutting: each side whose ends differ is bisected between the ends' own labels (not the despeckle-voted ones, which made
+the bisection run to the 0.02/0.98 clamp); a side that differs only by the vote is cut in the middle. A triangle with
+three labels gets its inner point where the three meet on an 8x8 grid over it, else between its cuts.
+Known differences left between the preview and the patch builder: chamfers (the builder works on `without_chamfers`
+fields, the shader blends with chamfers: TopoTest01, 03, 04, 07 have them), tubes (the builder cuts by segment and bend
+side, the shader paints a spline one colour; no TopoTest has one), and mirror/repeat copies (nearest copy by
+`rough_distance` vs the fold sign / cell; TopoTest04, 06, 09 have repeats).
+Harness (`C:\Dev\shot\plan\labels_after` vs `base`): TopoTest08 flipped 53/23/11 -> 5/2/2, crossing 625/252/96 -> 62/22/2
+(edges 0.05/0.08/0.1); 01, 02, 03, 05 at most as bad (03 crossing 4 -> 0); WaterBasin unchanged (64, bad 0, flipped 0).
+Worse: TopoTest07 at 0.08/0.1 (crossing 40/60 -> 97/178) and TopoTest06 at 0.05/0.08, a little. Not the three-label
+point (07 is the same without it). The old 0.005 guard kept a thin band beside each hard crease on the earlier shape;
+now the border lies on the crease itself (07: hard intersects, chamfers made hard), where the marching-cubes mesh
+rounds the crease and vertices project to either face, so that border is scalloped per cell (it was scalloped one
+band over before as well). That is a crease problem for step 4, not an owner-rule one.
+Despeckle on TopoTest08 after the fix: 210 + 11 vertices voted (199 of 320k left on a label not their own), all single
+vertices along true borders (cap plane, axis planes), so the vote now moves borders onto the triangle grid rather than
+removing flicker. Off: flipped 1, crossing 6, bad 2.31 vs on: 2, 22, 2.50 (0.08). Dissolve joined 60 two-corner patches
+before the fix, 9 after (real seams); off it leaves 116 patches, bad 3.31 vs 103, 2.50.
