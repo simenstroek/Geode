@@ -2158,11 +2158,13 @@ pub struct QuadMeshParams {
     pub fold_narrow: f32,
     /// Shape patches only: the five and six cut counts T-junctions as corners.
     pub junction_corners: bool,
+    /// Shape patches only: rounds of relaxing the points inside each patch towards square quads (0: off). Border points never move.
+    pub relax_rounds: u32,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, junction_corners: false }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, junction_corners: false, relax_rounds: 60 }
     }
 }
 
@@ -2224,6 +2226,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
         crate::setting(ui, "show_patches", &mut p.show_patches, d.show_patches, |ui, v| _ = ui.checkbox(v, "show patches only").on_hover_text("Stops before any quads: the preview draws the borders between patches (blue where the surface bends sharply across them), and shades the patches that will fill badly or not at all. Works on shapes the quads fail on. Switch off to get quads again."));
         crate::setting(ui, "cut_strips", &mut p.cut_strips, d.cut_strips, |ui, v| _ = ui.checkbox(v, "cut thin strips").on_hover_text("Long thin patches are cut across where a junction faces a junction on the other side, so the neighbours' borders carry on across them."));
         crate::setting(ui, "fold_narrow", &mut p.fold_narrow, d.fold_narrow, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).prefix("fold narrower than ")).on_hover_text("A patch whose average width is under this joins a neighbour, after all the cutting, but never across a border on a sharp bend (blue in the patches preview). In triangles of the intermediate mesh (about 1/200 of a model this size each). 0 keeps every patch."));
+        crate::setting(ui, "relax_rounds", &mut p.relax_rounds, d.relax_rounds, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=500).speed(0.5).prefix("relax rounds ")).on_hover_text("Rounds of relaxing the points inside each patch so the quads get squarer and more even, never moving a point on a patch border. It stops early when nothing moves. 0: off (a lighter smoothing and straightening is used instead)."));
         crate::setting(ui, "junction_corners", &mut p.junction_corners, d.junction_corners, |ui, v| _ = ui.checkbox(v, "T-junctions are corners").on_hover_text("Every point where another border arrives counts as a corner when five and six cornered patches are cut, so a rectangle with a T on one side becomes two rectangles. Each patch is cut once. Off: only points where the outline turns count."));
     });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
