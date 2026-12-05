@@ -47,7 +47,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.25, rounds: 30, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.0, rounds: 30, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
     }
 }
 
