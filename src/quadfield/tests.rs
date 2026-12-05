@@ -620,6 +620,15 @@ fn patch_layout_of_a_file() {
                 bad_here += corner_bad(f) as usize;
                 flipped_here += turned(f) as usize;
             }
+            if std::env::var_os("GEODE_DBG_PATCH").is_some() {
+                let devs: Vec<f64> = faces[first..end].iter().flat_map(|f| (0..f.len()).map(|k| {
+                    let [p, n, b] = [k, k + 1, k + f.len() - 1].map(|j| positions_of_quads[f[j % f.len()] as usize]);
+                    (dot(unit(sub(n, p)), unit(sub(b, p))).clamp(-1.0, 1.0).acos().to_degrees() - 90.0).abs()
+                }).collect::<Vec<_>>()).collect();
+                let mean = devs.iter().sum::<f64>() / devs.len().max(1) as f64;
+                let max = devs.iter().cloned().fold(0.0, f64::max);
+                eprintln!("PSHEAR patch={id} sides={sides} quads={} mean={mean:.1} max={max:.1}", end - first);
+            }
             e[2] += bad_here;
             e[3] += flipped_here;
             if options.diagnose {

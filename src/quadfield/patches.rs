@@ -1848,21 +1848,47 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     if arcs.is_empty() {
         return Err("shape patches found no borders between patches on this shape".into());
     }
-    let (mut quads, filled) = fill::fill(&v, &arcs, &shapes, target, o.tris, &to_patch, &|p| current.set(p), note);
-    cancelled()?;
-    progress(800);
-    // A border is real where the owning shape or its face changes; the others are only our own cuts, and the quads
-    // may be smoothed straight across them.
+    // A border is real where the owning shape or its face changes; the others are only our own cuts.
     let real: Vec<bool> = arcs.iter().map(|arc| arc.windows(2).any(|w| {
         let faces = &edges[&(w[0].min(w[1]), w[0].max(w[1]))];
         let face = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
         faces.len() != 2 || face(faces[0]) != face(faces[1])
     })).collect();
+    // Arcs far shorter than a quad would still get two segments each and crowd their neighbours: where two junctions
+    // lie that close, they become one point.
+    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 0.5 * target, note) };
+    let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, &|p| current.set(p), note);
+    cancelled()?;
+    progress(800);
+    {
+        // Border spacing: segment length over target, per arc that some patch uses.
+        let used: HashSet<usize> = fill_shapes.iter().flatten().flatten().map(|&(a, _)| a).collect();
+        let (mut low, mut high, mut sum, mut count, mut odd) = (f64::MAX, 0.0f64, 0.0, 0usize, 0usize);
+        let (mut arc_low, mut arc_high) = (f64::MAX, 0.0f64);
+        for &a in &used {
+            let points = &quads.arcs[a];
+            odd += (points.len() % 2 == 0) as usize;
+            let lengths: Vec<f64> = points.windows(2).map(|w| len(sub(quads.positions[w[0] as usize], quads.positions[w[1] as usize])) / target).collect();
+            let mean = lengths.iter().sum::<f64>() / lengths.len() as f64;
+            arc_low = arc_low.min(mean);
+            arc_high = arc_high.max(mean);
+            for l in lengths {
+                low = low.min(l);
+                high = high.max(l);
+                sum += l;
+                count += 1;
+            }
+        }
+        note(&format!("BORDERS arcs={} even_point_counts={odd} segment/target min={low:.2} mean={:.2} max={high:.2}; per-arc mean min={arc_low:.2} max={arc_high:.2}", used.len(), sum / count.max(1) as f64));
+    }
+    // Every patch border is kept by default; GEODE_LOOSE_CUTS=1 lets the quads be smoothed across the cuts that are not
+    // real borders.
+    let keep_all = std::env::var_os("GEODE_LOOSE_CUTS").is_none();
     let pins = |quads: &fill::Quads| {
         let mut pinned = vec![false; quads.positions.len()];
         let mut loose = vec![false; quads.positions.len()];
         for (points, &real) in quads.arcs.iter().zip(&real) {
-            points.iter().for_each(|&p| if real || std::env::var_os("GEODE_PIN_ALL").is_some() { pinned[p as usize] = true } else { loose[p as usize] = true });
+            points.iter().for_each(|&p| if real || keep_all { pinned[p as usize] = true } else { loose[p as usize] = true });
         }
         (pinned, loose)
     };
@@ -1885,9 +1911,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (off, bad) = angles(&quads);
     note(&format!("  before smoothing: {off:.1} degrees from square on average, {bad:.1}% bad quads"));
     let rounds = o.rounds;
-    let rails: Vec<usize> = (0..arcs.len()).filter(|&a| real[a]).collect();
-    quads.smooth(&pinned, &rails, rounds, o.fix, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
-    let redone = quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    // Border points never move: smoothing only relaxes the inside of each patch. GEODE_GLOBAL_SMOOTH=1 brings back
+    // sliding along real borders, guarded rounds and refilling patches.
+    let global = std::env::var_os("GEODE_GLOBAL_SMOOTH").is_some();
+    let rails: Vec<usize> = (0..arcs.len()).filter(|&a| global && real[a]).collect();
+    quads.smooth(&pinned, &rails, rounds, o.fix && global, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    let redone = if global { quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p)) } else { 0 };
     note(&format!("  {redone} patches filled again after smoothing"));
     note(&format!("  {}", quads.irregular_report()));
     let (pinned, loose) = pins(&quads);
@@ -1913,6 +1942,71 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let positions = std::mem::take(&mut quads.positions);
     progress(1000);
     Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of, spans }))
+}
+
+/// Joins the two ends of every arc shorter than `shortest` into one point, so that no arc is forced to two segments over
+/// a stretch that holds none. An arc is left alone when it is a whole side of a patch, or when joining would make a
+/// patch touch itself. Returns the arcs with their ends moved to the joined points, and the patches' sides without the
+/// dropped arcs; the arcs keep their numbers.
+fn merge_close_junctions(v: &[V3], arcs: &[Vec<u32>], shapes: &[fill::Patch], shortest: f64, note: &dyn Fn(&str)) -> (Vec<Vec<u32>>, Vec<fill::Patch>) {
+    fn find(rep: &mut HashMap<u32, u32>, a: u32) -> u32 {
+        let mut r = a;
+        while let Some(&n) = rep.get(&r) {
+            r = n;
+        }
+        r
+    }
+    let length = |a: usize| arcs[a].windows(2).map(|w| len(sub(v[w[0] as usize], v[w[1] as usize]))).sum::<f64>();
+    let ends = |a: usize| (arcs[a][0], arcs[a][arcs[a].len() - 1]);
+    let mut order: Vec<usize> = (0..arcs.len()).filter(|&a| length(a) < shortest).collect();
+    order.sort_by(|&a, &b| length(a).total_cmp(&length(b)));
+    let mut rep: HashMap<u32, u32> = HashMap::default();
+    let mut dropped: HashSet<usize> = HashSet::default();
+    let mut whole = 0;
+    let mut touching = 0;
+    for a in order {
+        let (x, y) = ends(a);
+        let (x, y) = (find(&mut rep, x), find(&mut rep, y));
+        if x == y {
+            dropped.insert(a);
+            continue;
+        }
+        let mut blocked = false;
+        for patch in shapes {
+            let uses = patch.iter().flatten().any(|&(b, _)| b == a);
+            if uses && patch.iter().any(|side| side.len() == 1 && side[0].0 == a) {
+                whole += 1;
+                blocked = true;
+                break;
+            }
+            if !uses {
+                let nodes: HashSet<u32> = patch.iter().flatten().flat_map(|&(b, _)| [ends(b).0, ends(b).1]).map(|n| find(&mut rep, n)).collect();
+                if nodes.contains(&x) && nodes.contains(&y) {
+                    touching += 1;
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        if !blocked {
+            rep.insert(y, x);
+            dropped.insert(a);
+        }
+    }
+    let new_arcs: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
+        let mut arc = arc.clone();
+        let last = arc.len() - 1;
+        arc[0] = find(&mut rep, arc[0]);
+        arc[last] = find(&mut rep, arc[last]);
+        if dropped.contains(&a) {
+            arc.truncate(1);
+            arc.push(arc[0]);
+        }
+        arc
+    }).collect();
+    let new_shapes: Vec<fill::Patch> = shapes.iter().map(|patch| patch.iter().map(|side| side.iter().copied().filter(|(a, _)| !dropped.contains(a)).collect()).collect()).collect();
+    note(&format!("  joined junctions: {} short arcs dropped, {whole} kept as whole sides, {touching} kept to keep patches from touching themselves", dropped.len()));
+    (new_arcs, new_shapes)
 }
 
 /// The lines that show a patch layout: every border between two patches, and every side of the triangles of a patch the
