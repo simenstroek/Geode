@@ -190,3 +190,52 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   more irregular points with it. So the node default stays off; the switch is ready for step 4's per-model work.
   Open: the 09 regression (find which whole patches the crossings sit in: `KIND sides=.. way=Some(4)` lines in the run
   `.txt`); WaterBasin's extra irregular points; 7+ curved patches still go to the n > 6 cut.
+- Step 3 (exp-counts2), counts follow length. `solve` in `fill.rs`: no more union of opposite single-arc sides (one
+  variable per arc, steps of 2 for whole sides as before). Four sides are broken (CONSTRAINT 30) only for odd sides or
+  when no grid with transition rows fills them (`fills_four`: `takes_triangles || transitions`); opposite sides within
+  `NEAR_EQUAL` = 15% in length get a soft `NUDGE` of 1.0 per two segments of difference (counted as "broken" so repair
+  and the kicks act on it, but not in the BROKEN/COUNTS debug flags). 3/5/6 spokes, the `whole` switch rule,
+  `even_totals`, ASPECT and the search are unchanged. Of 2505 opposite pairs within 15% (c3_off, all edges), 110 still differ.
+  New always-on line `SPACING long_arcs short_arcs log_sd four_sided unequal_opposite` in `patches.rs` (measurement
+  only; arcs under 2 edges left out). Runs (prebuilt test exe, GEODE_DBG_PATCH=1, so the debug flag was checked not to
+  change results: c0_off == m1_off): `C:\Dev\shot\plan\c0_off`, `c0_on` (main) and `c3_off`, `c3_on` (this).
+  Patch counts identical before/after on every model and edge; TILEFILL asked/taken the same.
+  Before -> after, edge 0.08 (0.05 / 0.1 in brackets where the sign differs), switch off:
+
+  | model | flipped | crossing | bad % | irregular | seg/target max | long arcs | log sd | unequal 4-sided |
+  |---|---|---|---|---|---|---|---|---|
+  | 01 | 0 | 0 | .14->.82 | 33->88 | 1.85->1.53 | 12->2 | .31->.16 | 2->10 of 21 |
+  | 02 | 0 | 0 | .19->.76 (.63->.58; .35->3.49) | 72->302 | 2.31->1.57 | 35->12 | .30->.16 | 0->45 of 63 |
+  | 03 | 0 | 0 | .33->.68 (.48->.42) | 74->274 | 2.18->1.20 | 8->0 | .19->.09 | 0->24 of 24 |
+  | 04 | 123->118 | 302->133 | 7.52->5.76 | 830->1452 | 7.20->1.66 | 73->9 | .38->.15 | 3->88 of 97 |
+  | 05 | 0 (0.05: 0->1) | 2->0 (0.05: 0->13) | 3.95->4.77 | 95->316 | 4.20->1.37 | 42->0 | .46->.14 | 4->31 of 45 |
+  | 06 | 30 (0.05: 68->47) | 140->178 (0.05: 488->250) | 7.50->6.49 | 433->985 | 4.58->2.12 | 90->8 | .47->.13 | 22->84 of 133 |
+  | 07 | 0->2 (0.05: 1->0) | 4->10 | 1.16->1.84 (0.05, 0.1 better) | 173->362 | 2.89->2.37 | 48->9 | .28->.15 | 3->40 of 99 |
+  | 08 | 0 | 0 | 2.90->0.61 | 382->811 | 3.65->1.60 | 67->7 | .39->.13 | 5->56 of 86 |
+  | 09 | 112->83 | 1049->507 | 14.81->14.42 | 578->900 | 3.27->2.25 | 34->9 | .37->.23 | 34->103 of 225 |
+  | WaterBasin | 0 | 0 | 0->1.62 (0.35, 1.94) | 8->220 | 2.03->1.83 | 18->2 | .34->.10 | 0->16 of 60 |
+
+  Switch on (GEODE_TILE_FILL=1), 0.08: 01-05 as off; 06 flipped 35->23, crossing 107->118, bad 5.76->4.86; 07 0->2,
+  0->10, 1.09->1.71; 08 0/0, bad 1.30->0.31 (0.1: flipped 3->0, crossing 25->0); 09 flipped 156->82, crossing
+  1581->769, bad 15.10->13.75; **WaterBasin 0/0, bad 0.00 (0.05: 0.14), irregular 24->112**: the tile filler fills the
+  base plate's corner patches as plain grids, so the kites below do not occur there.
+  Seen in the sheets: spacing is even everywhere; 07's cylinder cap is round again (was a coarse polygon); 04's big
+  stretched/flipped regions are gone, defects are smaller and scattered; 09's rings round the bosses are a little
+  better. New: transition-row notches on every rounded rim (03 caps, WaterBasin lip), red quads on 02's hole wall and
+  01's thin rounded-edge strip, and (switch off) WaterBasin's plate top is a mess of transition rows.
+  **Conflict, not solved in `solve`:** with the current templates the length rule makes WaterBasin (switch off) bad
+  0 -> 0.35/1.62/1.94. Its plate patches are genuine 2:1 trapezoids in both directions (lengths 3.5/8.1 and 3.75/7.0),
+  so no rule-following count avoids it. Main should not take this default with the switch off until the fill handles it.
+  **For the fill track** (unequal 4-sided patches at 0.08 over all ten models, switch off; max corner deviation from 90):
+  - both pairs unequal ("kites", long sides adjacent): 202 patches, 137 over 60 degrees. Transition rows cascade in two
+    directions. E.g. WaterBasin 603183 [2,4,8,8], 04 532428 [2,2,4,4], 06 435626 [8,14,14,4], 09 452173 [6,4,2,10].
+  - plain trapezoids: 214 patches, 67 over 60. Worst where the short side is tiny against its opposite: 05 113908
+    [10,2,12,16] holds 05's flip at 0.05 (16 narrowing to 2 in 10 rows); 06 435718 [8,2,8,4]; 09 452345 [6,8,6,14].
+  - strips 2 high with a transition: 81 patches, 35 over 60. A row inside a two-row strip (WaterBasin lip 343791
+    [2,14,2,10], 04 152612 [2,18,2,20], 01 10740 [2,2,2,4], 07 518614 [4,2,2,2], 06 435575 [2,4,2,12]).
+  - 07's 2 new flips (0.08, 0.1) are in the tiny patches 518603/518614/518615 at the left saddle, which went from
+    [2,2,2,2]/[4,2,4,2] to [4,2,2,2]/[2,4,4,6]: transitions in 2x2 patches.
+  - 04: total flips down, but 95-166 of them now sit in transition-row patches on curved faces.
+  - 06 at 0.08: crossings 140->178 sit in 3-sided wedges (way 3, flipped 3->9) and transition rows (1->6).
+  Odd sides from `even_totals` still exist (07 390811 [1,9,2,8]), as before.
+  Equal pairs got cleaner (max shear mean 33 -> 18). Total test time per model about the same (overlapping runs).
