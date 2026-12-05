@@ -208,6 +208,17 @@ impl<'a> Layout<'a> {
 
     /// The vertices where those corners are.
     fn corner_points(&self, patch: &[u32], faces: &[usize]) -> Option<Vec<u32>> {
+        self.shared_points(patch, faces, std::f64::consts::FRAC_1_SQRT_2)
+    }
+
+    /// The same at any angle, T-junctions with it: what the five and six cut counts. The earlier cutting steps run in
+    /// rounds, and would count the Ts of their own last round.
+    fn junction_points(&self, patch: &[u32], faces: &[usize]) -> Option<Vec<u32>> {
+        self.shared_points(patch, faces, 2.0)
+    }
+
+    /// Junctions of a disk's border where the cosine of its turn is under `straight`.
+    fn shared_points(&self, patch: &[u32], faces: &[usize], straight: f64) -> Option<Vec<u32>> {
         let vertices: HashSet<u32> = faces.iter().flat_map(|&i| self.triangles[i]).collect();
         let sides: HashSet<(u32, u32)> = faces.iter().flat_map(|&i| (0..3).map(move |k| (i, k))).map(|(i, k)| {
             let (a, b) = (self.triangles[i][k], self.triangles[i][(k + 1) % 3]);
@@ -241,7 +252,7 @@ impl<'a> Layout<'a> {
         let turns: Vec<usize> = (0..n).filter(|&i| {
             let a = border[i] as usize;
             let patches: HashSet<u32> = self.around[a].iter().map(|&j| patch[j]).collect();
-            patches.len() >= 3 && dot(unit(sub(at(i), from(i, n - 1))), unit(sub(from(i, 1), at(i)))) < std::f64::consts::FRAC_1_SQRT_2
+            patches.len() >= 3 && dot(unit(sub(at(i), from(i, n - 1))), unit(sub(from(i, 1), at(i)))) < straight
         }).collect();
         // Several junctions at one rounded corner are one corner.
         let mut apart: Vec<u32> = (0..turns.len()).filter(|&k| (along[turns[k]] - along[turns[(k + turns.len() - 1) % turns.len()]]).rem_euclid(total) > reach / 2.0).map(|k| border[turns[k]]).collect();
@@ -664,10 +675,11 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
     }
 }
 
-/// Cuts five and six cornered patches into four cornered ones; three corners are left to the quad builder. Five: from one
-/// corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from an
-/// inward corner where there is one, else five from between its two shortest sides and six along the shortest way.
-/// Returns the corners of every patch with 3 to 6 of them as they now are, in order round it, and how many patches were
+/// Cuts five and six cornered patches (corners being junctions at any angle) into four cornered ones, each once; three corners are left to the quad builder.
+/// Five: from one corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from
+/// an inward corner where there is one, else five from a T (a nearly straight corner) or from between its two shortest
+/// sides, and six along the shortest way.
+/// Returns the corners of every patch with 3 or more of them as they now are, in order round it, and how many patches were
 /// cut and how many could not be. `sharp` edges that are split stay marked.
 #[allow(clippy::too_many_arguments)]
 fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
@@ -685,13 +697,15 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
         let edges = edges_of(triangles);
         let layout = Layout::new(v, triangles, &edges, size);
         for (&id, faces) in &members(patch) {
-            let Some(found) = layout.corner_points(patch, faces).filter(|c| (3..=6).contains(&c.len())) else { continue };
+            // A patch with more than six junctions goes by its sharp corners alone.
+            let usable = |c: &Vec<u32>| (3..=6).contains(&c.len());
+            let Some(found) = layout.junction_points(patch, faces).filter(usable).or_else(|| layout.corner_points(patch, faces).filter(usable)) else { continue };
             let border = layout.loops(patch, faces).remove(0);
             let (n, k) = (border.len(), found.len());
             let at: Vec<usize> = (0..n).filter(|&i| found.contains(&border[i])).collect();
             let corners: Vec<u32> = at.iter().map(|&i| border[i]).collect();
             corners_of.insert(id, corners.clone());
-            if k < 5 {
+            if k != 5 && k != 6 {
                 continue;
             }
             // Side `i` runs from corner `i` to the next.
@@ -719,7 +733,17 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             };
             let reflex = (0..k).find(|&i| inward(i));
             if k == 5 {
-                let i = reflex.unwrap_or_else(|| (0..5).min_by(|&a, &b| (length[(a + 4) % 5] + length[a]).total_cmp(&(length[(b + 4) % 5] + length[b]))).unwrap());
+                // A corner the outline runs nearly straight through is a T on one side of a rectangle: cut from there.
+                let turn = |i: usize| {
+                    let c = v[corners[i] as usize];
+                    let reach = |side: &mut dyn Iterator<Item = &u32>| side.map(|&a| v[a as usize]).find(|&p| len(sub(p, c)) > 3.0 * size);
+                    match (reach(&mut sides[(i + k - 1) % k].iter().rev()), reach(&mut sides[i].iter())) {
+                        (Some(before), Some(after)) => dot(unit(sub(c, before)), unit(sub(after, c))).clamp(-1.0, 1.0).acos(),
+                        _ => std::f64::consts::PI,
+                    }
+                };
+                let straight = (0..5).map(|i| (turn(i), i)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|t| t.0 < std::f64::consts::FRAC_PI_6).map(|t| t.1);
+                let i = reflex.or(straight).unwrap_or_else(|| (0..5).min_by(|&a, &b| (length[(a + 4) % 5] + length[a]).total_cmp(&(length[(b + 4) % 5] + length[b]))).unwrap());
                 match middle((i + 2) % 5) {
                     Some(m) => plans.push((id, Some(m), (corners[i], m))),
                     None => failed += 1,
@@ -1743,7 +1767,9 @@ mod split_tests {
         }).collect::<Vec<_>>();
         // An L, its inward corner the fourth.
         let ell = vec![[-0.5, -0.5], [1.5, -0.5], [1.5, 0.5], [0.5, 0.5], [0.5, 1.5], [-0.5, 1.5]];
-        for points in [regular(3), regular(5), regular(6), ell.clone()] {
+        // A square with a T in the middle of its lower side: longer halves than its other sides, so only the T is right.
+        let tee = vec![[-2.0, -0.5], [0.0, -0.5], [2.0, -0.5], [2.0, 0.5], [-2.0, 0.5]];
+        for points in [regular(3), regular(5), regular(6), ell.clone(), tee.clone()] {
             let k = points.len();
             let (across, rings) = (12usize, 8usize);
             let n = k * across;
@@ -1780,6 +1806,9 @@ mod split_tests {
             assert!(!inside.contains(&0), "{k} corners: not cut ({cut} cut, {uncut} not)");
             assert_eq!(inside.len(), 2, "{k} corners");
             assert!(inside.iter().all(|p| corners[p].len() == 4), "{k} corners");
+            if points == tee {
+                assert!(inside.iter().all(|p| corners[p].contains(&id(rings, across))), "T: {corners:?}");
+            }
             if points == ell {
                 // The cut runs from the inward corner to the one opposite.
                 assert!(inside.iter().all(|p| [3, 0].iter().all(|&c| corners[p].contains(&id(rings, c * across)))), "L: {corners:?}");
