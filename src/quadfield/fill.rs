@@ -3,7 +3,7 @@
 //! opposite sides get rows where three segments become one; whatever is left is one grid with corners moved along the
 //! border; more than six sides are cut in two first. So every disk with an even number of border segments is filled.
 
-use super::{V3, add, cross, dot, len, mul, sub};
+use super::{V3, add, cross, dot, len, mul, sub, unit};
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
@@ -154,6 +154,9 @@ const STILL: f64 = 0.005;
 const OFF: f64 = 0.1;
 /// What a face passing through another costs, as `cost` counts.
 const CROSSING: f64 = 1.0;
+/// What a fold between neighbouring faces costs, as `cost` counts, and the cosine of the angle between normals it starts at.
+const FOLDING: f64 = 0.5;
+const FOLD_COS: f64 = -0.866;
 /// A point whose quads cost more than this each searches for something better.
 const POOR: f64 = 0.05;
 
@@ -295,11 +298,13 @@ impl Quads<'_> {
         let mut around = vec![Vec::new(); n];
         // Ordered: the order of each point's neighbours reaches the last bits of its mean.
         let mut sides = std::collections::BTreeMap::new();
+        let mut across: std::collections::HashMap<(u32, u32), Vec<usize>> = std::collections::HashMap::new();
         let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).chain(self.triangles.iter().map(|t| &t[..])).collect();
         for (i, q) in faces.iter().enumerate() {
             for k in 0..q.len() {
                 let (a, b) = (q[k], q[(k + 1) % q.len()]);
                 *sides.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                across.entry((a.min(b), a.max(b))).or_default().push(i);
                 around[a as usize].push(i);
             }
         }
@@ -372,12 +377,37 @@ impl Quads<'_> {
                     let centre = off(mul(q[..n].iter().fold([0.0; 3], |s, &x| add(s, x)), 1.0 / n as f64));
                     [1, n - 1].iter().fold(centre, |w, &d| w.max(off(mul(add(q[k], q[(k + d) % n]), 0.5))))
                 };
+                // Neighbouring faces whose normals are more than 150 degrees apart, among the edges of the faces about the point.
+                let folds = |to: V3| {
+                    let normal = |f: usize| {
+                        let (q, n) = if around[i].contains(&f) { moved(f, to) } else {
+                            let mut q = [[0.0; 3]; 4];
+                            for (slot, &j) in q.iter_mut().zip(faces[f]) {
+                                *slot = positions[j as usize];
+                            }
+                            (q, faces[f].len())
+                        };
+                        unit((0..n).fold([0.0; 3], |s, k| add(s, cross(q[k], q[(k + 1) % n]))))
+                    };
+                    let mut count = 0;
+                    for &f in &around[i] {
+                        let face = faces[f];
+                        let mine = normal(f);
+                        for k in 0..face.len() {
+                            let (a, b) = (face[k], face[(k + 1) % face.len()]);
+                            if let Some(&g) = across[&(a.min(b), a.max(b))].iter().find(|&&g| g != f) {
+                                count += (dot(mine, normal(g)) < FOLD_COS) as usize;
+                            }
+                        }
+                    }
+                    count
+                };
                 // Faces passing through other faces count as much as a badly turned corner.
                 let score = |to: V3| if free {
                     judge(to)
                 } else {
                     let moved = |f: usize| moved(f, to);
-                    judge(to) + CROSSING * crossings(positions, &faces, &grid, &around[i], &moved, 2.0 * edge_length) as f64
+                    judge(to) + CROSSING * crossings(positions, &faces, &grid, &around[i], &moved, 2.0 * edge_length) as f64 + FOLDING * folds(to) as f64
                 };
                 let near_enough = |to: V3| around[i].iter().all(|&f| {
                     let high = height(f, to);
@@ -430,6 +460,16 @@ impl Quads<'_> {
                         for step in [0.2, -0.2] {
                             attempt(add(p, mul(sub(positions[j], p), step)), &mut best);
                         }
+                    }
+                    // Where the point would be for a square on its neighbours, on either side of it.
+                    for &f in &around[i] {
+                        let face = faces[f];
+                        let Some(k) = face.iter().position(|&j| j as usize == i).filter(|_| face.len() == 4) else { continue };
+                        let [v0, v2, v3] = [3, 1, 2].map(|d| positions[face[(k + d) % 4] as usize]);
+                        let n = facing[f];
+                        attempt(add(v2, cross(n, sub(v3, v2))), &mut best);
+                        attempt(add(v0, cross(n, sub(v0, v3))), &mut best);
+                        attempt(add(v0, sub(v2, v3)), &mut best);
                     }
                 }
                 if len(sub(best.1, p)) > STILL * reach {
