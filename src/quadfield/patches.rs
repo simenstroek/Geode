@@ -696,8 +696,7 @@ fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, no
     marked
 }
 
-/// A patch with two corners or fewer joins the neighbour across a flat border (one not in `sharp`), the longest one. So
-/// does a lens: narrow, one stretch of its border flat and the rest sharp, whatever arrives on the sharp side. Only
+/// A patch with two corners or fewer joins the neighbour across a flat border (one not in `sharp`), the longest one,
 /// where that leaves the neighbour its shape: in one piece, with no hole more or fewer and no new point where it touches
 /// itself. Returns how many joined, and how many such patches are left.
 fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, sharp: &[(u32, u32)]) -> (usize, usize) {
@@ -727,22 +726,7 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, shar
             }
             // Counted by its turns, or by junctions at any angle: a border may leave another without turning.
             let few = |c: Option<Vec<u32>>| c.is_some_and(|c| c.len() <= 2);
-            let lens = || {
-                let loops = layout.loops(patch, faces);
-                let [border] = &loops[..] else { return false };
-                let n = border.len();
-                let hard: Vec<bool> = (0..n).map(|i| sharp.contains(&(border[i].min(border[(i + 1) % n]), border[i].max(border[(i + 1) % n])))).collect();
-                if (0..n).filter(|&i| hard[i] && !hard[(i + 1) % n]).count() != 1 {
-                    return false;
-                }
-                let total: f64 = (0..n).map(|i| len(sub(v[border[(i + 1) % n] as usize], v[border[i] as usize]))).sum();
-                let area: f64 = faces.iter().map(|&i| {
-                    let [a, b, c] = triangles[i].map(|k| v[k as usize]);
-                    len(cross(sub(b, a), sub(c, a))) / 2.0
-                }).sum();
-                2.0 * area < 3.0 * size * total
-            };
-            if !few(layout.corner_points(patch, faces)) && !few(layout.junction_points(patch, faces)) && !lens() {
+            if !few(layout.corner_points(patch, faces)) && !few(layout.junction_points(patch, faces)) {
                 continue;
             }
             left += 1;
@@ -1462,7 +1446,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
         let sharp = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
         let (joined, left) = dissolve(&v, &triangles, &mut patch, size, &sharp);
-        note(&format!("  {joined} two-cornered or lens patches joined across a flat border, {left} left"));
+        note(&format!("  {joined} patches of two corners joined across a flat border, {left} left"));
     }
     cancelled()?;
     // All the cutting comes before any folding, the large cuts first: patches cut into squarer pieces, then the poor ones
