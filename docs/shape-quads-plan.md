@@ -72,7 +72,7 @@ come second. More than half of the sharp corners have a side that is no real bor
 - Two-cornered patches made by the later cuts or folds are not revisited.
 - `unpinch` leaves points in the same place; whether export or UVs weld them back together is unchecked.
 - No projection back onto chamfers yet (step 1).
-- Later: mirrored modelling for Remesh and Quad Mesh (for speed, not to hide asymmetry); how a spline or wire layer should
+- Mirrored modelling for Remesh and Quad Mesh (for speed, not to hide asymmetry): done as the `symmetry` setting, see `docs/symmetry-mode.md`; how a spline or wire layer should
   be meshed is undecided.
 
 ## Where we are (2026-12-03)

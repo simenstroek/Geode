@@ -2162,11 +2162,13 @@ pub struct QuadMeshParams {
     pub patch_borders: bool,
     /// Shape patches only: rounds of relaxing the points inside each patch towards square quads (0: off). Border points never move.
     pub relax_rounds: u32,
+    /// Mesh one half (quarter, eighth) of the file's shapes and mirror it (see `symmetry.rs`).
+    pub symmetry: crate::symmetry::SymmetryParams,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, junction_corners: false, patch_borders: true, relax_rounds: 60 }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, junction_corners: false, patch_borders: true, relax_rounds: 60, symmetry: Default::default() }
     }
 }
 
@@ -2232,6 +2234,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
         crate::setting(ui, "junction_corners", &mut p.junction_corners, d.junction_corners, |ui, v| _ = ui.checkbox(v, "T-junctions are corners").on_hover_text("Every point where another border arrives counts as a corner when five and six cornered patches are cut, so a rectangle with a T on one side becomes two rectangles. Each patch is cut once. Off: only points where the outline turns count."));
         crate::setting(ui, "patch_borders", &mut p.patch_borders, d.patch_borders, |ui, v| _ = ui.checkbox(v, "show patch borders").on_hover_text("The wireframe of the preview draws the quad edges between patches in blue, over the rest."));
     });
+    crate::symmetry::ui(ui, &mut p.symmetry, if p.method == QuadMethod::Patches { Err("The Patches method leaves holes of its own, and cutting a shape in half makes more of them: on a box with a cylinder on top the mirrored mesh had open edges and edges on four faces, on WaterBasin 124 open edges against 6 without symmetry. Use Field-aligned or Shape patches, which close.") } else { Ok(()) });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }
 

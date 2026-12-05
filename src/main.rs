@@ -33,6 +33,7 @@ mod landscape_gpu;
 mod mesh_gpu;
 mod polymesh;
 mod sdf_quads;
+mod symmetry;
 mod quadfield;
 mod landscape_terrain;
 mod landscape_layers;

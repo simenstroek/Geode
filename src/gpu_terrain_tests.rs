@@ -66,7 +66,7 @@ fn graph_with(png: &Path, chunks: u32, triangles: u32, detail: bool, bake: Optio
         g.connect(rough, sum, 1);
         field = sum;
     }
-    let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
     let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { planar: true, ..Default::default() }), [0.0; 2]);
     let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "terrain".into(), ..Default::default() }), [0.0; 2]);
     g.connect(field, remesh, 0);
@@ -506,7 +506,7 @@ fn a_paint_layer_bakes_per_chunk() {
     // The layer baked as a custom map: bright on the left of the picture, dark on the right.
     let mut g = Graph::default();
     let land = g.add(NodeKind::LoadMesh(land_params(&["west"])), [0.0; 2]);
-    let remesh = g.add(NodeKind::Remesh { triangles: 6000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 6000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
     let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { planar: true, ..Default::default() }), [0.0; 2]);
     let bake = g.add(NodeKind::Bake(Settings { size: 64, padding: 2, channels: vec![Channel::Normal], custom: vec!["west".into()], samples: 1, ..Default::default() }), [0.0; 2]);
     let layer = g.add(NodeKind::TerrainLayer { name: "west".into() }, [0.0; 2]);
@@ -553,7 +553,7 @@ fn a_paint_layer_scales_scatter_density() {
         let mut g = Graph::default();
         let land = g.add(NodeKind::LoadMesh(land_params(&["none", "all"])), [0.0; 2]);
         let scatter = g.add(NodeKind::Scatter(crate::scatter::ScatterParams { file: sdf.to_string_lossy().into_owned(), cell: 160.0, density: 1.0, size: [50.0, 50.0], density_map: map.into(), blend: 0.0, ..Default::default() }), [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 6000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 6000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), ..Default::default() }), [0.0; 2]);
         g.connect(land, scatter, 0);
         g.connect(scatter, remesh, 0);
@@ -591,7 +591,7 @@ fn a_positive_noise_graph_amplitude_pushes_the_surface_outward() {
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
         let noise = g.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { embedded: n.to_json(), frequency: 1.0, amplitude, ..Default::default() }), [0.0; 2]);
         let sum = g.add(NodeKind::Math { op: MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 3000, adaptivity: 1.0, mesher, auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 3000, adaptivity: 1.0, mesher, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let o = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), ..Default::default() }), [0.0; 2]);
         g.connect(mesh, sum, 0);
         g.connect(noise, sum, 1);
@@ -632,7 +632,7 @@ fn a_batch_without_meshes_makes_one_file_per_seed() {
     let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
     let rough = g.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { embedded: n.to_json(), frequency: 1.0, amplitude: 1.0, ..Default::default() }), [0.0; 2]);
     let sum = g.add(NodeKind::Math { op: MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
-    let remesh = g.add(NodeKind::Remesh { triangles: 800, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 800, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
     let o = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "{graph}_{seed}_{index}".into(), ..Default::default() }), [0.0; 2]);
     g.connect(mesh, sum, 0);
     g.connect(rough, sum, 1);
@@ -682,7 +682,7 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
             g.connect(rough, sum, 1);
             field = sum;
         }
-        let remesh = g.add(NodeKind::Remesh { triangles: 2000, adaptivity: 1.0, mesher, auto_detail: auto }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 2000, adaptivity: 1.0, mesher, auto_detail: auto, symmetry: Default::default() }, [0.0; 2]);
         let o = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), ..Default::default() }), [0.0; 2]);
         g.connect(field, remesh, 0);
         g.connect(remesh, o, 0);
@@ -767,7 +767,7 @@ fn subdivide_and_displace_nodes_run_in_a_graph() {
     let make = |field: Option<NodeKind>, subdivide: Option<SubdivideMethod>, name: &str| -> (usize, f32, f32) {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: name.into(), centre: false, ..Default::default() }), [0.0; 2]);
         g.connect(mesh, remesh, 0);
         let mut last = remesh;
@@ -821,7 +821,7 @@ fn displace_by_noise_roughens_a_subdivided_mesh() {
     let spread = |rough: bool, name: &str| -> f32 {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1500, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let sub = g.add(NodeKind::Subdivide(SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 0.08, ..Default::default() }), [0.0; 2]);
         let pos = g.add(NodeKind::position(), [0.0; 2]);
         let noise = g.add(NodeKind::Noise(NoiseParams { kind: NoiseKind::Perlin, scale: 3.0, octaves: 2, amount: 0.2, seed: Some(4), ..Default::default() }), [0.0; 2]);
@@ -854,7 +854,7 @@ fn a_preview_stops_at_the_chosen_step_without_a_triangle_limit() {
     crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
-    let remesh = g.add(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
     let sub = g.add(NodeKind::Subdivide(SubdivideParams { levels: 1, ..Default::default() }), [0.0; 2]);
     let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "unused".into(), ..Default::default() }), [0.0; 2]);
     g.connect(mesh, remesh, 0);
@@ -885,7 +885,7 @@ fn dual_contouring_quads_are_written_as_quads() {
     crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
-    let remesh = g.add(NodeKind::Remesh { triangles: 4000, adaptivity: 1.0, mesher: crate::graph::Mesher::DualContouringQuads, auto_detail: false }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 4000, adaptivity: 1.0, mesher: crate::graph::Mesher::DualContouringQuads, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
     let out = g.add(NodeKind::OutMesh(OutParams { folder: "out".into(), name: "quads".into(), quads: true, ..Default::default() }), [0.0; 2]);
     g.connect(mesh, remesh, 0);
     g.connect(remesh, out, 0);

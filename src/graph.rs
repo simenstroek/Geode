@@ -175,6 +175,9 @@ pub enum NodeKind {
         /// noise): `triangles` is then the count for a plain sphere-like shape.
         #[serde(default)]
         auto_detail: bool,
+        /// Mesh one half (quarter, eighth) and mirror it (see `symmetry.rs`).
+        #[serde(default)]
+        symmetry: crate::symmetry::SymmetryParams,
     },
     /// Mesh graph: UVs for a mesh.
     AutoUv(crate::uvgen::UvParams),
@@ -1781,7 +1784,7 @@ mod frame_tests {
     fn meshes_and_images_only_connect_to_their_own_kind() {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(Default::default()), [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let uv = g.add(NodeKind::AutoUv(Default::default()), [0.0; 2]);
         let bake = g.add(NodeKind::Bake(Default::default()), [0.0; 2]);
         let out_mesh = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);

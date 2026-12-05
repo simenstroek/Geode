@@ -17,7 +17,7 @@ mod fill;
 mod patches;
 mod cuts;
 mod simple;
-pub use patches::{shape_layout_file, shape_patches_file};
+pub use patches::{shape_layout_file_mirrored, shape_patches_file_mirrored};
 use guide::Guides;
 
 type V3 = [f64; 3];
@@ -1424,7 +1424,14 @@ fn nearest_direction(grid: &Directions, p: V3, edge: f64) -> Option<V3> {
 /// `sdf_quads::mesh_file`; `pure` asks for quads only, `guided` for loops that follow the shapes, `patches` for the directions
 /// of the patch method's grids, held firm where it has a quad.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: bool, patches: bool, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<RawMesh, String> {
+    mesh_file_mirrored(file, edge, layer, pure, guided, patches, &[], place, log, progress).map(|(mesh, _)| mesh)
+}
+
+/// `mesh_file` that also gives the faces (quads and the odd triangle) the triangles were made from. With `planes` (axis, coordinate)
+/// the file must already be cut to the positive side of them (`crate::symmetry::half_file`): the cap is dropped and the half mirrored.
+pub fn mesh_file_mirrored(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: bool, patches: bool, planes: &[(usize, f64)], place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     let area = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64;
     let expected = area / (edge * edge);
@@ -1466,6 +1473,14 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: boo
         _ => constraint(p),
     };
     let mut mesh = mesh_stretched(&distance, bounds, edge, pure, &held, &stretch, log, progress)?;
+    if !planes.is_empty() {
+        let half = mesh.faces.len();
+        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: Vec::new(), merge_twins: true };
+        let done = crate::symmetry::mirror_close(&mut cut, planes, edge);
+        (mesh.positions, mesh.faces) = (cut.positions, cut.faces);
+        let (open, many, one_way) = crate::symmetry::edge_defects(&mesh.faces);
+        log(&format!("symmetry: meshed {half} faces, {} cap faces dropped, {} points welded on the planes, {} faces in all ({open} open edges, {many} on 3 or more faces, {one_way} wound twice)", done.removed, done.welded, mesh.faces.len()));
+    }
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| place(*p).map(|v| v as f32)).collect();
@@ -1474,7 +1489,7 @@ pub fn mesh_file(file: &SdfFile, edge: f64, layer: &str, pure: bool, guided: boo
     }
     progress(1000);
     out.recompute_normals();
-    Ok(out)
+    Ok((out, mesh.faces))
 }
 
 #[cfg(test)]

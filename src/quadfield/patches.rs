@@ -2484,7 +2484,13 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curv
 }
 
 /// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
+#[cfg(test)]
 pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+    shape_layout_file_mirrored(file, edge, layer, strips, thin, junctions, relax_rounds, &[], log, progress)
+}
+
+/// `shape_layout_file` of a file cut to the positive side of `planes` (axis, coordinate): the layout is mirrored.
+pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     log(&format!("shape patch layout, edge {edge:.4}"));
     let options = Options { edge: Some(edge), patches_only: true, strips, thin, junctions, relax_rounds, ..Default::default() };
@@ -2496,12 +2502,35 @@ pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, t
     let mut out = RawMesh::default();
     out.positions = made.v.iter().map(|p| p.map(|x| x as f32)).collect();
     out.triangles = made.triangles;
+    let mut lines = lines;
+    if !planes.is_empty() {
+        let mut cut = crate::symmetry::PolyCut {
+            positions: made.v.clone(),
+            faces: out.triangles.iter().map(|t| t.to_vec()).collect(),
+            edges: lines.iter().filter(|l| l.len() == 2).map(|l| (l[0], l[1])).collect(),
+            merge_twins: false,
+        };
+        // The proxy's triangles are much smaller than the quads: the tolerance follows them.
+        let proxy_edge = crate::symmetry::mean_edge(&cut.positions, &cut.faces);
+        let done = crate::symmetry::mirror_close(&mut cut, planes, proxy_edge);
+        log(&format!("symmetry: {} cap triangles dropped, {} points welded on the planes", done.removed, done.welded));
+        out.positions = cut.positions.iter().map(|p| p.map(|x| x as f32)).collect();
+        out.triangles = cut.faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
+        lines = cut.edges.iter().map(|&(a, b)| vec![a, b]).collect();
+    }
     Ok((out, lines))
 }
 
 /// The Quad Mesh node's "Shape patches": quads of side `edge` (file units), a few triangles among them. The mesh comes
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
+#[cfg(test)]
 pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
+    shape_patches_file_mirrored(file, edge, layer, strips, thin, junctions, relax_rounds, &[], log, progress)
+}
+
+/// `shape_patches_file` of a file cut to the positive side of `planes` (axis, coordinate): the half is closed, then its cap is
+/// dropped and the quads mirrored, so the border arcs on a plane are shared by the two sides.
+pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -2523,8 +2552,43 @@ pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, 
     }
     log(&format!("  {} patches, {} quads and {} triangles, {:.1}% bad quads", made.patches, made.quads, made.faces.len() - made.quads, made.bad));
     let mut mesh = Polygons { positions: made.positions, faces: made.faces };
+    let mut borders = border_edges(&mesh.faces, &made.face_patch);
+    if !planes.is_empty() {
+        let half = mesh.faces.len();
+        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: borders.clone(), merge_twins: false };
+        // The cap of a plane is the patches that lie in it (most of their faces do): the cutting box's own surface.
+        let caps: Vec<Vec<bool>> = planes
+            .iter()
+            .map(|&(axis, c)| {
+                let flat = |f: &Vec<u32>| f.iter().all(|&i| (mesh.positions[i as usize][axis] - c).abs() < 0.25 * edge);
+                let mut tally: HashMap<u32, (usize, usize)> = HashMap::default();
+                for (index, f) in mesh.faces.iter().enumerate() {
+                    let patch = made.face_patch.get(index).copied().unwrap_or(u32::MAX);
+                    if patch != u32::MAX {
+                        let entry = tally.entry(patch).or_default();
+                        entry.0 += flat(f) as usize;
+                        entry.1 += 1;
+                    }
+                }
+                mesh.faces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, f)| match made.face_patch.get(index).copied().unwrap_or(u32::MAX) {
+                        u32::MAX => flat(f),
+                        patch => tally.get(&patch).is_some_and(|&(flat_faces, all)| 2 * flat_faces > all),
+                    })
+                    .collect()
+            })
+            .collect();
+        let done = crate::symmetry::mirror_close_with_caps(&mut cut, planes, edge, &caps);
+        (mesh.positions, mesh.faces, borders) = (cut.positions, cut.faces, cut.edges);
+        let (open, many, one_way) = edge_defects(&mesh.faces);
+        log(&format!("symmetry: meshed {half} faces, {} cap faces dropped, {} points welded on the planes, {} faces in all", done.removed, done.welded, mesh.faces.len()));
+        if open + many + one_way > 0 {
+            return Err(format!("shape patches with symmetry did not close ({open} open edges, {many} edges on 3 or more faces, {one_way} wound the wrong way): is the shape symmetric about the plane? Try another edge length or Symmetry None"));
+        }
+    }
     let faces = mesh.faces.clone();
-    let borders = border_edges(&faces, &made.face_patch);
     let mut out = RawMesh::default();
     triangulate(&mut mesh, &mut out);
     out.positions = mesh.positions.iter().map(|p| p.map(|v| v as f32)).collect();

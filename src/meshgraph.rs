@@ -997,6 +997,44 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         Ok(written)
     }
 
+    /// The field of `src` cut to the positive side of the planes (axis, coordinate): its maximum with `coordinate - x` for each. The box
+    /// the meshers search is cut to match (with a margin for the grid), so half the volume is meshed. The cap sits `nudge` inside the
+    /// kept side, so it does not lie exactly on the sample planes of a symmetric shape's grid; the border is snapped back to the
+    /// plane after meshing.
+    fn field_cut(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), planes: &[(usize, f64)], nudge: f32) -> Result<FieldSource, String> {
+        let mut probe = lowered.clone();
+        let mut cut = src;
+        let mut unit_nodes = Vec::new();
+        for &(axis, c) in planes {
+            let c = c + nudge as f64;
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            let position = probe.add(NodeKind::position(), [0.0; 2]);
+            let pick = probe.add(NodeKind::Vec3(unit), [0.0; 2]);
+            let along = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+            probe.connect(position, along, 0);
+            probe.connect(pick, along, 1);
+            // The distance into the removed side, negative on the kept one.
+            let beyond = probe.add(NodeKind::Math { op: crate::graph::MathOp::Subtract, a: c as f32, b: 0.0, c: 0.0 }, [0.0; 2]);
+            probe.connect(along, beyond, 1);
+            let max = probe.add(NodeKind::Math { op: crate::graph::MathOp::Max, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+            probe.connect_from(cut.0, cut.1, max, 0);
+            probe.connect(beyond, max, 1);
+            cut = (max, 0);
+            unit_nodes.push((axis, c));
+        }
+        let mut field = self.field(original, &probe, cut, true, false, false)?;
+        let longest = (0..3).map(|a| field.hi[a] - field.lo[a]).fold(0.0, f32::max);
+        for (axis, c) in unit_nodes {
+            // A margin on the removed side, so a grid has samples outside the cap and closes it.
+            field.lo[axis] = field.lo[axis].max(c as f32 - 0.06 * longest);
+            if field.hi[axis] < field.lo[axis] {
+                return Err(format!("symmetry: the plane at {c} is past the shape: nothing is left on its positive side"));
+            }
+        }
+        Ok(field)
+    }
+
     fn field_for(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), require_mesh: bool, cached: bool, fields: &mut Fields) -> Result<std::rc::Rc<FieldSource>, String> {
         if let Some(f) = fields.get(&(src.0, src.1, require_mesh)) {
             return Ok(f.clone());
@@ -1067,6 +1105,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let found = crate::sdf_node::resolve(&p.file);
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
+                let planes = p.symmetry.planes();
+                if !planes.is_empty() && p.method == crate::sdf_quads::QuadMethod::Patches {
+                    return Err(format!("node {id} (Quad Mesh): symmetry does not work with the Patches method (it leaves holes that the cut makes worse); use Field-aligned or Shape patches, or set symmetry to None"));
+                }
+                let nudge = if p.method == crate::sdf_quads::QuadMethod::ShapePatches { crate::symmetry::Nudge::Inside } else { crate::symmetry::Nudge::None };
+                let file = if planes.is_empty() { file } else { crate::symmetry::half_file(&file, &planes, nudge).map_err(|e| format!("node {id} (Quad Mesh): {e}"))? };
                 self.cache.faces.remove(&id);
                 self.cache.borders.remove(&id);
                 let mut mesh = {
@@ -1074,16 +1118,23 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     let tick = move |v| progress.store(v, std::sync::atomic::Ordering::Relaxed);
                     let edge = p.edge as f64;
                     match p.method {
-                        crate::sdf_quads::QuadMethod::FieldAligned => crate::quadfield::mesh_file(&file, edge, &p.layer, p.pure, true, p.patch_directions, &|q| q, self.log, &tick)?,
+                        crate::sdf_quads::QuadMethod::FieldAligned => {
+                            let (mesh, faces) = crate::quadfield::mesh_file_mirrored(&file, edge, &p.layer, p.pure, true, p.patch_directions, &planes, &|q| q, self.log, &tick)?;
+                            // Only a mirrored mesh keeps its quads this way: the writer would pair the triangles differently on each side.
+                            if !planes.is_empty() {
+                                self.cache.faces.insert(id, faces.into());
+                            }
+                            mesh
+                        }
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::ShapePatches if p.show_patches => {
                             // The "faces" are lines of two points, for the wireframe only: nothing writes them out.
-                            let (mesh, lines) = crate::quadfield::shape_layout_file(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, self.log, &tick)?;
+                            let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, &planes, self.log, &tick)?;
                             self.cache.faces.insert(id, lines.into());
                             mesh
                         }
                         crate::sdf_quads::QuadMethod::ShapePatches => {
-                            let (mesh, faces, borders) = crate::quadfield::shape_patches_file(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, self.log, &tick)?;
+                            let (mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, &planes, self.log, &tick)?;
                             self.cache.faces.insert(id, faces.into());
                             self.cache.borders.insert(id, borders.into());
                             mesh
@@ -1094,8 +1145,18 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 (self.log)(&format!("  {} triangles in all", mesh.triangles.len()));
                 Value::Mesh(mesh)
             }
-            NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail } => {
-                let field = self.field_for(original, lowered, input(0)?, true, false, fields)?;
+            NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail, symmetry } => {
+                let uncut = self.field_for(original, lowered, input(0)?, true, false, fields)?;
+                let planes = symmetry.planes();
+                if !planes.is_empty() && uncut.land.is_some() {
+                    return Err(format!("node {id} (Remesh): symmetry does not apply to a terrain (its chunks are cut from one lattice); set it to None"));
+                }
+                let field = if planes.is_empty() { uncut.clone() } else { {
+                    let longest = (0..3).map(|a| uncut.hi[a] - uncut.lo[a]).fold(0.0, f32::max);
+                    // Adaptive meshing shrinks its triangles along a cap's sharp rim: it meshes past the plane instead and the mesh is cut.
+                    let past = if *mesher == crate::graph::Mesher::Adaptive { -0.1 * longest } else { 0.0009 * longest };
+                    std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes, past)?)
+                } };
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.
                 let mut triangles = *triangles;
                 if let (true, None) = (*auto_detail, &field.land) {
@@ -1109,7 +1170,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     (self.log)(&format!("shape complexity {complexity:.2} (a sphere is 1): {triangles} x {factor:.2} = {scaled} triangles"));
                     triangles = scaled;
                 }
-                let triangles = &self.max_triangles.map_or(triangles, |m| triangles.min(m));
+                let triangles = self.max_triangles.map_or(triangles, |m| triangles.min(m));
+                // The part that is meshed gets its share of the triangles; the mirrored copies make up the rest.
+                // (The caps, or for Adaptive the margin past each plane, are dropped from what is meshed, so each plane asks for more than its share.)
+                let per_plane = if *mesher == crate::graph::Mesher::Adaptive { 1.5f32 } else { 1.3 };
+                let triangles = &if planes.is_empty() { triangles } else { ((triangles as f32 / symmetry.parts() as f32) * per_plane.powi(planes.len() as i32)) as u32 }.max(if planes.is_empty() { 0 } else { 100 });
                 if let Some(land) = &field.land {
                     Value::Mesh(self.terrain_chunk(&field, land, *triangles as usize))
                 } else {
@@ -1119,10 +1184,15 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let settings = Settings { remesh: Some(*triangles as usize), ..Default::default() };
                 let job = Job { ev: &field.ev, d, lo: field.lo, hi: field.hi, reach: field.reach, norm, settings };
                 let mut mesh = job.meshed(*mesher, *triangles as usize, *adaptivity, &self.progress);
+                if !planes.is_empty() {
+                    let half = mesh.triangles.len();
+                    let done = if *mesher == crate::graph::Mesher::Adaptive { crate::symmetry::mirror_triangles_clipped(&mut mesh, &planes) } else { crate::symmetry::mirror_triangles(&mut mesh, &planes) };
+                    (self.log)(&format!("symmetry {:?}: meshed {half} triangles, {} cap triangles dropped, {} points welded on the planes, {} triangles in all", symmetry.mode, done.removed, done.welded, mesh.triangles.len()));
+                }
                 mesh.recompute_normals();
                 // The numbers that say whether the remesh is any good: triangle shape, folds, distance from the field's surface.
-                let diagonal = (0..3).map(|a| (field.hi[a] - field.lo[a]).powi(2)).sum::<f32>().sqrt();
-                let report = crate::meshquality::report(&mesh).with_surface_error(&mesh, &mut |pts| field.ev.points(d, pts, 0.0005 * diagonal)).with_intersections(&mesh);
+                let diagonal = (0..3).map(|a| (uncut.hi[a] - uncut.lo[a]).powi(2)).sum::<f32>().sqrt();
+                let report = crate::meshquality::report(&mesh).with_surface_error(&mesh, &mut |pts| uncut.ev.points(d, pts, 0.0005 * diagonal)).with_intersections(&mesh);
                 for line in report.to_string().lines() {
                     (self.log)(&format!("  {line}"));
                 }
@@ -1454,7 +1524,7 @@ pub(crate) mod mask_tests {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: file.into(), resolution: 64, ..Default::default() }), [0.0; 2]);
         let split = g.add(NodeKind::Separate, [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
         g.connect_from(mesh, port, split, 0);
         g.connect_from(split, component, remesh, 0);
@@ -1562,7 +1632,7 @@ mod wire_range_tests {
         let two = g.add(NodeKind::Float(2.0), [0.0; 2]);
         let position = g.add(NodeKind::position(), [0.0; 2]);
         let sum = g.add(NodeKind::Math { op: crate::graph::MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
         g.connect(mesh, remesh, 0);
         g.connect(remesh, out, 0);
@@ -1591,7 +1661,7 @@ mod tint_tests {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
         let half = g.add(NodeKind::Float(0.5), [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
         g.connect(mesh, remesh, 0);
         g.connect(remesh, out, 0);
@@ -1627,7 +1697,7 @@ mod cache_tests {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
         let grow = g.add(NodeKind::Math { op: crate::graph::MathOp::Subtract, a: 0.0, b: 0.05, c: 0.0 }, [0.0; 2]);
-        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }, [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
         let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
         g.connect(mesh, grow, 0);
         g.connect(grow, remesh, 0);

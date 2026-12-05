@@ -390,7 +390,7 @@ fn mesh_palette() -> Vec<(&'static str, NodeKind)> {
         ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.02 }),
         ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
         ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
-        ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false }),
+        ("Remesh", NodeKind::Remesh { triangles: 5000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }),
         ("Quad Mesh", NodeKind::QuadMesh(Default::default())),
         ("Auto UVs", NodeKind::AutoUv(Default::default())),
         ("Transfer UVs", NodeKind::TransferUv),
