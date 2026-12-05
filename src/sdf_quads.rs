@@ -2234,7 +2234,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
         crate::setting(ui, "junction_corners", &mut p.junction_corners, d.junction_corners, |ui, v| _ = ui.checkbox(v, "T-junctions are corners").on_hover_text("Every point where another border arrives counts as a corner when five and six cornered patches are cut, so a rectangle with a T on one side becomes two rectangles. Each patch is cut once. Off: only points where the outline turns count."));
         crate::setting(ui, "patch_borders", &mut p.patch_borders, d.patch_borders, |ui, v| _ = ui.checkbox(v, "show patch borders").on_hover_text("The wireframe of the preview draws the quad edges between patches in blue, over the rest."));
     });
-    crate::symmetry::ui(ui, &mut p.symmetry, Ok(()));
+    crate::symmetry::ui(ui, &mut p.symmetry, if p.method == QuadMethod::Patches { Err("The Patches method leaves holes of its own, and cutting a shape in half makes more of them: on a box with a cylinder on top the mirrored mesh had open edges and edges on four faces, on WaterBasin 124 open edges against 6 without symmetry. Use Field-aligned or Shape patches, which close.") } else { Ok(()) });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }
 
@@ -2242,14 +2242,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
 /// own placement, as triangles (a quad is two, and the Mesh output writes them as a quad again). The polygons of five or more
 /// corners are fanned. `layer` picks one layer by name (empty: the visible ones); `place` takes a point of the file to where the
 /// result should be. `progress` is told how far along it is in thousandths.
-#[cfg(test)]
 pub fn mesh_file(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<crate::surface::RawMesh, String> {
-    mesh_file_mirrored(file, edge, layer, &[], place, log, progress)
-}
-
-/// `mesh_file` of a file cut to the positive side of `planes` (axis, coordinate; `crate::symmetry::half_file`): the cap is dropped
-/// and the half mirrored (the triangles, as the method writes triangles).
-pub fn mesh_file_mirrored(file: &crate::sdf_file::SdfFile, edge: f64, layer: &str, planes: &[(usize, f64)], place: &dyn Fn(V3) -> V3, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<crate::surface::RawMesh, String> {
     FORCE_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
     let edge_in_file = edge.max(1e-4);
     // How many quads that edge makes, from the surface area of a coarse mesh: refused when it would be absurd.
@@ -2336,19 +2329,6 @@ pub fn mesh_file_mirrored(file: &crate::sdf_file::SdfFile, edge: f64, layer: &st
         if std::env::var_os("GEODE_QUAD_TIMES").is_some() {
             eprintln!("  turned by the field, by height x10: {flipped:?}");
         }
-    }
-    if !planes.is_empty() && !mesh.triangles.is_empty() {
-        let half = mesh.triangles.len();
-        let mut cut = crate::symmetry::PolyCut {
-            positions: mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect(),
-            faces: mesh.triangles.iter().map(|t| t.to_vec()).collect(),
-            edges: Vec::new(),
-        };
-        let done = crate::symmetry::mirror_close(&mut cut, planes, edge_in_file);
-        mesh.positions = cut.positions.iter().map(|p| p.map(|v| v as f32)).collect();
-        mesh.triangles = cut.faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
-        let (open, many, one_way) = crate::symmetry::edge_defects(&cut.faces);
-        log(&format!("symmetry: meshed {half} triangles, {} cap triangles dropped, {} points welded on the planes, {} triangles in all ({open} open edges, {many} on 3 or more faces, {one_way} wound twice)", done.removed, done.welded, mesh.triangles.len()));
     }
     mesh.normals = vec![[0.0, 0.0, 1.0]; mesh.positions.len()];
     if mesh.triangles.is_empty() {

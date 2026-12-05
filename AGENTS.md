@@ -46,6 +46,8 @@ methods: **Field-aligned** (default, `docs/field-aligned-quads-plan.md`), **Patc
 **Shape patches** (`ShapePatches`; `src/quadfield/patches.rs` cuts the surface into patches, `fill.rs` fills them). Shape
 patches is where the work is now; read "Current state" at the top of `docs/shape-quads-plan.md` before changing it.
 
+Remesh and Quad Mesh both take `symmetry` (`{"mode": "XZ", "offset": [0,0,0]}`, default None): the positive half (quarter, eighth) is meshed and mirrored, so the result is exactly symmetric and closed; see `docs/symmetry-mode.md` for how, and for what is not supported.
+
 Shape patches settings (spec names, defaults): `edge` 0.1 (file units), `layer` "" (the visible ones), `show_patches` false
 (stop at the patch layout; in the app the preview draws borders and shades patches that will fill badly), `cut_strips` true,
 `fold_narrow` 2.5, `junction_corners` false (UI: "T-junctions are corners").

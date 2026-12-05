@@ -998,12 +998,15 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     }
 
     /// The field of `src` cut to the positive side of the planes (axis, coordinate): its maximum with `coordinate - x` for each. The box
-    /// the meshers search is cut to match (with a margin for the grid), so half the volume is meshed.
-    fn field_cut(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), planes: &[(usize, f64)]) -> Result<FieldSource, String> {
+    /// the meshers search is cut to match (with a margin for the grid), so half the volume is meshed. The cap sits `nudge` inside the
+    /// kept side, so it does not lie exactly on the sample planes of a symmetric shape's grid; the border is snapped back to the
+    /// plane after meshing.
+    fn field_cut(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), planes: &[(usize, f64)], nudge: f32) -> Result<FieldSource, String> {
         let mut probe = lowered.clone();
         let mut cut = src;
         let mut unit_nodes = Vec::new();
         for &(axis, c) in planes {
+            let c = c + nudge as f64;
             let mut unit = [0.0; 3];
             unit[axis] = 1.0;
             let position = probe.add(NodeKind::position(), [0.0; 2]);
@@ -1103,7 +1106,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let path = if std::path::Path::new(&found).is_file() { PathBuf::from(found) } else { self.resolve(&p.file) };
                 let file = crate::sdf_file::SdfFile::load(&path)?;
                 let planes = p.symmetry.planes();
-                let file = if planes.is_empty() { file } else { crate::symmetry::half_file(&file, &planes).map_err(|e| format!("node {id} (Quad Mesh): {e}"))? };
+                if !planes.is_empty() && p.method == crate::sdf_quads::QuadMethod::Patches {
+                    return Err(format!("node {id} (Quad Mesh): symmetry does not work with the Patches method (it leaves holes that the cut makes worse); use Field-aligned or Shape patches, or set symmetry to None"));
+                }
+                let nudge = if p.method == crate::sdf_quads::QuadMethod::ShapePatches { crate::symmetry::Nudge::Inside } else { crate::symmetry::Nudge::None };
+                let file = if planes.is_empty() { file } else { crate::symmetry::half_file(&file, &planes, nudge).map_err(|e| format!("node {id} (Quad Mesh): {e}"))? };
                 self.cache.faces.remove(&id);
                 self.cache.borders.remove(&id);
                 let mut mesh = {
@@ -1119,7 +1126,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                             }
                             mesh
                         }
-                        crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file_mirrored(&file, edge, &p.layer, &planes, &|q| q, self.log, &tick)?,
+                        crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::ShapePatches if p.show_patches => {
                             // The "faces" are lines of two points, for the wireframe only: nothing writes them out.
                             let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, &planes, self.log, &tick)?;
@@ -1144,7 +1151,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 if !planes.is_empty() && uncut.land.is_some() {
                     return Err(format!("node {id} (Remesh): symmetry does not apply to a terrain (its chunks are cut from one lattice); set it to None"));
                 }
-                let field = if planes.is_empty() { uncut.clone() } else { std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes)?) };
+                let field = if planes.is_empty() { uncut.clone() } else { std::rc::Rc::new(self.field_cut(original, lowered, input(0)?, &planes, 0.0009 * (0..3).map(|a| uncut.hi[a] - uncut.lo[a]).fold(0.0, f32::max))?) };
                 // A terrain keeps its own meshing (chunks cut from one lattice); the options below are for shapes.
                 let mut triangles = *triangles;
                 if let (true, None) = (*auto_detail, &field.land) {
@@ -1160,7 +1167,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 }
                 let triangles = self.max_triangles.map_or(triangles, |m| triangles.min(m));
                 // The part that is meshed gets its share of the triangles; the mirrored copies make up the rest.
-                let triangles = &(triangles / symmetry.parts() as u32).max(if planes.is_empty() { 0 } else { 100 });
+                // (The caps are dropped from what is meshed, so each plane asks for a third more than its share.)
+                let triangles = &if planes.is_empty() { triangles } else { ((triangles as f32 / symmetry.parts() as f32) * 1.3f32.powi(planes.len() as i32)) as u32 }.max(if planes.is_empty() { 0 } else { 100 });
                 if let Some(land) = &field.land {
                     Value::Mesh(self.terrain_chunk(&field, land, *triangles as usize))
                 } else {

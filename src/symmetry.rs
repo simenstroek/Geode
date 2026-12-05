@@ -83,32 +83,36 @@ impl SymmetryParams {
     }
 }
 
-/// The panel part shared by the nodes. `supported` false greys it out with `why` as the tooltip.
+/// The panel part shared by the nodes. With `Err(why)` the control is greyed out (it shows None) and `why` is its tooltip.
 pub fn ui(ui: &mut eframe::egui::Ui, p: &mut SymmetryParams, supported: Result<(), &str>) {
     use eframe::egui;
+    if let Err(why) = supported {
+        ui.add_enabled_ui(false, |ui| {
+            egui::ComboBox::from_label("symmetry").selected_text(Symmetry::None.label()).show_ui(ui, |_| {});
+        })
+        .response
+        .on_disabled_hover_text(format!("Not available for this node. {why}"));
+        return;
+    }
     let d = SymmetryParams::default();
-    ui.add_enabled_ui(supported.is_ok(), |ui| {
-        let response = ui.scope(|ui| {
-            crate::setting(ui, "symmetry", &mut p.mode, d.mode, |ui, v| {
-                egui::ComboBox::from_label("symmetry").selected_text(v.label()).show_ui(ui, |ui| {
-                    for m in Symmetry::ALL {
-                        ui.selectable_value(v, m, m.label());
-                    }
-                });
-            });
-        });
-        response.response.on_hover_text("Meshes only the half (quarter, eighth) of the shape on the positive side of the plane(s) and mirrors it, so the result is exactly symmetric, closed, and faster to make. The shape should be symmetric: otherwise its positive half is mirrored.");
-        if p.is_on() {
-            let on = p.mode.axes();
-            for (a, name) in ["x", "y", "z"].into_iter().enumerate() {
-                if on[a] {
-                    crate::setting(ui, &format!("symmetry_offset_{name}"), &mut p.offset[a], 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix(format!("plane {name} = "))).on_hover_text("Where the mirror plane crosses this axis."));
+    crate::setting(ui, "symmetry/mode", &mut p.mode, d.mode, |ui, v| {
+        egui::ComboBox::from_label("symmetry")
+            .selected_text(v.label())
+            .show_ui(ui, |ui| {
+                for m in Symmetry::ALL {
+                    ui.selectable_value(v, m, m.label());
                 }
+            })
+            .response
+            .on_hover_text("Meshes only the half (quarter, eighth) of the shape on the positive side of the plane(s) and mirrors it, so the result is exactly symmetric, closed, and faster to make. The shape should be symmetric: otherwise its positive half is mirrored. See docs/symmetry-mode.md.");
+    });
+    if p.is_on() {
+        let on = p.mode.axes();
+        for (a, name) in ["x", "y", "z"].into_iter().enumerate() {
+            if on[a] {
+                crate::setting(ui, &format!("symmetry/offset/{a}"), &mut p.offset[a], 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix(format!("plane {name} = "))).on_hover_text("Where the mirror plane crosses this axis, in the units of the node (the file's for Quad Mesh, the field's for Remesh). 0 is the origin."));
             }
         }
-    });
-    if let Err(why) = supported {
-        ui.weak("Symmetry: not available here.").on_hover_text(why);
     }
 }
 
@@ -119,6 +123,9 @@ pub struct PolyCut {
     pub positions: Vec<[f64; 3]>,
     pub faces: Vec<Vec<u32>>,
     pub edges: Vec<(u32, u32)>,
+    /// Merge points that end up in the same place on a plane (a mesh whose method parts coincident points on purpose, as Shape
+    /// patches does against edges on four faces, leaves them).
+    pub merge_twins: bool,
 }
 
 /// What `mirror_close` did.
@@ -148,29 +155,57 @@ fn newell(positions: &[[f64; 3]], face: &[u32]) -> [f64; 3] {
 }
 
 /// Removes the cap on each plane, then mirrors in each plane in turn, welding the border. `size` is the typical edge length of the
-/// mesh: a face is a cap when all its points are within 0.35 `size` of the plane and it faces along it (or is a sliver).
+/// mesh. A face is a cap when it lies in the plane (all its points within 0.15 `size`) and faces along it, or is a sliver; the cap
+/// then grows over neighbouring faces that face along the plane and stay within 0.6 `size` of it (a cap's corner next to the rim
+/// is often a little off the plane). Faces that only happen to lie parallel to the plane, not touching its cap, stay.
 pub fn mirror_close(mesh: &mut PolyCut, planes: &[(usize, f64)], size: f64) -> MirrorReport {
-    let mut report = MirrorReport::default();
-    // All caps go first: a cap on the second plane must not count as part of the first plane's open border.
     let mut caps: Vec<Vec<bool>> = Vec::new();
-    let tol = 0.35 * size;
     for &(axis, c) in planes {
-        let cap: Vec<bool> = mesh
+        let facing: Vec<(bool, bool)> = mesh
             .faces
             .iter()
             .map(|f| {
-                if !f.iter().all(|&i| (mesh.positions[i as usize][axis] - c).abs() < tol) {
-                    return false;
-                }
                 let n = newell(&mesh.positions, f);
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
                 // A sliver at the corner where a cap meets the surface has no normal worth reading: its place decides.
-                len < 0.1 * size * size || n[axis].abs() > 0.9 * len
+                (len < 0.1 * size * size, n[axis].abs() > 0.8 * len)
             })
             .collect();
+        let within = |f: &[u32], limit: f64| f.iter().all(|&i| (mesh.positions[i as usize][axis] - c).abs() < limit);
+        let mut cap: Vec<bool> = mesh.faces.iter().enumerate().map(|(i, f)| within(f, 0.15 * size) && (facing[i].0 || facing[i].1)).collect();
+        // Grow across shared edges.
+        let mut by_edge: std::collections::HashMap<(u32, u32), Vec<usize>> = Default::default();
+        for (i, f) in mesh.faces.iter().enumerate() {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                by_edge.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        let mut frontier: Vec<usize> = (0..cap.len()).filter(|&i| cap[i]).collect();
+        while let Some(i) = frontier.pop() {
+            let f = &mesh.faces[i];
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                for &j in &by_edge[&(a.min(b), a.max(b))] {
+                    if !cap[j] && within(&mesh.faces[j], 0.6 * size) && (facing[j].0 || facing[j].1) {
+                        cap[j] = true;
+                        frontier.push(j);
+                    }
+                }
+            }
+        }
         caps.push(cap);
     }
-    // Faces that are a cap of any plane are dropped now; the points of their rims are remembered per plane.
+    mirror_close_with_caps(mesh, planes, size, &caps)
+}
+
+/// `mirror_close` when the caller knows which faces are the cap of each plane (`caps[plane][face]`), as Shape patches does from
+/// its patches.
+pub fn mirror_close_with_caps(mesh: &mut PolyCut, planes: &[(usize, f64)], size: f64, caps: &[Vec<bool>]) -> MirrorReport {
+    let mut report = MirrorReport::default();
+    let tol = 0.35 * size;
+    // All caps go first: a cap on the second plane must not count as part of the first plane's open border. The points of their
+    // rims are remembered per plane.
     let mut on_cap: Vec<Vec<bool>> = vec![vec![false; mesh.positions.len()]; planes.len()];
     let mut kept = Vec::new();
     for (index, f) in mesh.faces.iter().enumerate() {
@@ -258,6 +293,45 @@ fn mirror_in(mesh: &mut PolyCut, axis: usize, c: f64, tol: f64, on_cap: &mut [Ve
             mesh.positions[i][axis] = c;
             report.welded += 1;
         }
+    }
+    if mesh.merge_twins {
+        // Points that are now in the same place on the plane are one point.
+        let mut at: std::collections::HashMap<[i64; 3], Vec<u32>> = Default::default();
+        let mut into: Vec<u32> = (0..n as u32).collect();
+        for i in 0..n {
+            if !weld[i] {
+                continue;
+            }
+            let p = mesh.positions[i];
+            let key = p.map(|v| (v / 2e-6).floor() as i64);
+            let mut found = None;
+            'cells: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for &j in at.get(&[key[0] + dx, key[1] + dy, key[2] + dz]).into_iter().flatten() {
+                            if (0..3).all(|a| (mesh.positions[j as usize][a] - p[a]).abs() < 1e-6) {
+                                found = Some(j);
+                                break 'cells;
+                            }
+                        }
+                    }
+                }
+            }
+            match found {
+                Some(j) => into[i] = j,
+                None => at.entry(key).or_default().push(i as u32),
+            }
+        }
+        for f in &mut mesh.faces {
+            for i in f.iter_mut() {
+                *i = into[*i as usize];
+            }
+        }
+        mesh.faces.retain(|f| (0..f.len()).all(|a| (a + 1..f.len()).all(|b| f[a] != f[b])));
+        for e in &mut mesh.edges {
+            *e = (into[e.0 as usize], into[e.1 as usize]);
+        }
+        mesh.edges.retain(|e| e.0 != e.1);
     }
     // Only the points that kept faces use (and cap-less edge rims) are carried over.
     let mut used = vec![false; n];
@@ -359,6 +433,7 @@ pub fn mirror_triangles(mesh: &mut crate::surface::RawMesh, planes: &[(usize, f6
         positions: mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect(),
         faces: mesh.triangles.iter().map(|t| t.to_vec()).collect(),
         edges: Vec::new(),
+        merge_twins: true,
     };
     let size = mean_edge(&cut.positions, &cut.faces);
     let report = mirror_close(&mut cut, planes, size);
@@ -369,10 +444,18 @@ pub fn mirror_triangles(mesh: &mut crate::surface::RawMesh, planes: &[(usize, f6
     report
 }
 
+/// Whether the cutting box's face sits exactly on the plane or a hair inside the kept side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nudge {
+    None,
+    /// For the Shape patches method, whose marching cubes proxy goes degenerate with a cap exactly on a sample plane.
+    Inside,
+}
+
 /// The `.sdf` file with every layer's assembly cut to the positive side of the planes (a copy of the assembly per layer, with an
 /// intersecting box added whose face lies in each plane). The planes are in the file's coordinates; a rotated layer cannot be cut
 /// along them and is refused.
-pub fn half_file(file: &crate::sdf_file::SdfFile, planes: &[(usize, f64)]) -> Result<crate::sdf_file::SdfFile, String> {
+pub fn half_file(file: &crate::sdf_file::SdfFile, planes: &[(usize, f64)], nudge: Nudge) -> Result<crate::sdf_file::SdfFile, String> {
     use serde_json::json;
     let mut out = file.clone();
     let fields = crate::sdf_model::layer_fields(file);
@@ -392,7 +475,10 @@ pub fn half_file(file: &crate::sdf_file::SdfFile, planes: &[(usize, f64)]) -> Re
             let s = if layer.scale[axis] == 0.0 { 1.0 } else { layer.scale[axis] };
             // The plane in the assembly's own frame. A mirrored layer (negative scale) keeps the other side of the file, which
             // mirrors to the same result.
-            let plane = (c - layer.position[axis]) / s;
+            // A hair inside the kept side: a cap exactly on the symmetric grids the meshers lay over a symmetric shape (the sample
+            // points of a marching cubes pass through the plane) makes their surface degenerate. The border is snapped back to the
+            // plane afterwards.
+            let plane = (c - layer.position[axis]) / s + if nudge == Nudge::Inside { 0.0009 * longest } else { 0.0 };
             if hi[axis] < plane {
                 return Err(format!("symmetry: the plane at {c} is past layer \"{}\": nothing is left on its positive side", layer.name));
             }
@@ -446,7 +532,7 @@ mod tests {
             vec![1, 2, 6, 5], // x = 1
             vec![0, 4, 7, 3], // x = 0: the cap
         ];
-        PolyCut { positions: p, faces, edges: Vec::new() }
+        PolyCut { positions: p, faces, edges: Vec::new(), merge_twins: false }
     }
 
     #[test]
@@ -512,14 +598,17 @@ mod tests {
         };
         let mut twins = 0;
         for p in &points {
-            twins += near(p).len() - 1;
+            // Only on a plane: a method may part coincident points elsewhere on purpose.
+            if planes.iter().any(|&(axis, c)| (p[axis] - c).abs() < 1e-6) {
+                twins += near(p).len() - 1;
+            }
             for &(axis, c) in planes {
                 let mut q = *p;
                 q[axis] = 2.0 * c - q[axis];
                 assert!(!near(&q).is_empty(), "no mirror image of {p:?} about axis {axis} at {c}");
             }
         }
-        assert!(twins <= allowed_twins, "{twins} points have another point within 1e-6 (at most {allowed_twins} allowed)");
+        assert!(twins <= allowed_twins, "{twins} points on a plane have another point within 1e-6 (at most {allowed_twins} allowed)");
         let (open, many, same_way) = edge_defects(faces);
         assert_eq!((open, many, same_way), (0, 0, 0), "open edges, edges on 3+ faces, edges wound twice");
     }
@@ -536,13 +625,13 @@ mod tests {
     fn half_file_cuts_every_layer_in_its_own_frame() {
         let mut file = load("boxcyl.sdf");
         file.layers[0].position = [0.5, 0.0, 0.0];
-        let half = half_file(&file, &[(0, 0.5)]).unwrap();
+        let half = half_file(&file, &[(0, 0.5)], Nudge::None).unwrap();
         let field = crate::sdf_model::layer_fields(&half).remove(0);
         // The plane x = 0.5 of the file is at x = 0 of the assembly: inside on the positive side only.
         assert!(field.distance([0.9, 0.0, 0.0]).unwrap() < 0.0);
         assert!(field.distance([0.2, 0.0, 0.0]).unwrap() > 0.0);
         file.layers[0].rotation = [0.0, 0.3, 0.0];
-        assert!(half_file(&file, &[(0, 0.5)]).is_err());
+        assert!(half_file(&file, &[(0, 0.5)], Nudge::None).is_err());
     }
 
     #[test]
@@ -550,14 +639,14 @@ mod tests {
         let file = load("boxcyl.sdf");
         let full = crate::quadfield::shape_patches_file_mirrored(&file, 0.1, "", true, 2.5, false, 60, &[], &mut quiet(), &|_| {}).unwrap().1.len();
         for planes in [vec![(0usize, 0.0f64)], vec![(0, 0.0), (2, 0.0)]] {
-            let half = half_file(&file, &planes).unwrap();
+            let half = half_file(&file, &planes, Nudge::Inside).unwrap();
             let (mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, &planes, &mut quiet(), &|_| {}).unwrap();
             let (positions, _) = polys(&mesh);
-            assert_mirrored(&positions, &faces, &planes, 8);
+            assert_mirrored(&positions, &faces, &planes, 0);
             let edges: std::collections::BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
             assert!(!borders.is_empty() && borders.iter().all(|&(a, b)| edges.contains(&(a.min(b), a.max(b)))));
             eprintln!("shape patches {planes:?}: {} faces against {full} without symmetry", faces.len());
-            assert!((faces.len() as f64 / full as f64 - 1.0).abs() < 0.35, "about the same number of faces as the whole shape");
+            assert!(faces.len() < full * 2 && faces.len() * 2 > full, "a mirrored mesh has about as many faces as the whole shape (a cut surface rounds its arcs up)");
         }
     }
 
@@ -565,7 +654,7 @@ mod tests {
     fn field_aligned_mirrored_is_closed_and_symmetric() {
         let file = load("boxcyl.sdf");
         let planes = vec![(0usize, 0.0f64), (2, 0.0)];
-        let half = half_file(&file, &planes).unwrap();
+        let half = half_file(&file, &planes, Nudge::None).unwrap();
         let (mesh, faces) = crate::quadfield::mesh_file_mirrored(&half, 0.1, "", false, true, true, &planes, &|p| p, &mut quiet(), &|_| {}).unwrap();
         let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect();
         assert_mirrored(&positions, &faces, &planes, 0);
@@ -573,27 +662,216 @@ mod tests {
         assert_mirrored(&positions, &triangles, &planes, 0);
     }
 
-    #[test]
-    fn patches_mirrored_is_symmetric() {
-        let file = load("boxcyl.sdf");
-        let planes = vec![(0usize, 0.0f64)];
-        let half = half_file(&file, &planes).unwrap();
-        let mesh = crate::sdf_quads::mesh_file_mirrored(&half, 0.1, "", &planes, &|p| p, &mut quiet(), &|_| {}).unwrap();
-        let (positions, triangles) = polys(&mesh);
-        assert_mirrored(&positions, &triangles, &planes, 0);
+    /// A Load SDF of a file into Remesh with the given mesher and symmetry, as the mesh the graph makes (None without a GPU).
+    fn remesh(file: &str, mesher: crate::graph::Mesher, symmetry: SymmetryParams, triangles: u32) -> Option<crate::surface::RawMesh> {
+        use crate::graph::{Graph, NodeKind};
+        let gpu = crate::gpu_tests::gpu()?;
+        let mut g = Graph::default();
+        let path = if std::path::Path::new(file).is_absolute() { file.to_string() } else { format!("{}/tests/shape_quads/{file}", env!("CARGO_MANIFEST_DIR")) };
+        let load = g.add(NodeKind::LoadSdf(crate::sdf_node::LoadSdfParams { file: path, fit: false, ..Default::default() }), [0.0; 2]);
+        let remesh = g.add(NodeKind::Remesh { triangles, adaptivity: 1.0, mesher, auto_detail: false, symmetry }, [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+        g.connect(load, remesh, 0);
+        g.connect(remesh, out, 0);
+        let mut cache = crate::meshgraph::MeshCache::default();
+        let mut log = Vec::new();
+        let mut note = |s: &str| log.push(s.to_string());
+        let started = std::time::Instant::now();
+        let mesh = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: std::env::temp_dir(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }
+            .preview(&g, None)
+            .unwrap_or_else(|e| panic!("{e}
+{log:?}"));
+        eprintln!("remesh {mesher:?} {:?}: {} triangles in {:.2} s; {}", symmetry.mode, mesh.triangles.len(), started.elapsed().as_secs_f32(), log.iter().filter(|l| l.contains("symmetry")).cloned().collect::<Vec<_>>().join(" / "));
+        Some(mesh)
     }
 
     #[test]
-    #[ignore = "prints sizes"]
-    fn sizes() {
-        let file = load("boxcyl.sdf");
-        let mut log = |_: &str| {};
-        for edge in [0.07, 0.1, 0.14, 0.2] {
-            let (_, f, _) = crate::quadfield::shape_patches_file_mirrored(&file, edge, "", true, 2.5, false, 60, &[], &mut log, &|_| {}).unwrap();
-            let planes = vec![(0usize, 0.0f64)];
-            let half = half_file(&file, &planes).unwrap();
-            let r = crate::quadfield::shape_patches_file_mirrored(&half, edge, "", true, 2.5, false, 60, &planes, &mut log, &|_| {});
-            eprintln!("SIZES edge {edge}: full {} mirrored {:?}", f.len(), r.map(|r| r.1.len()));
+    fn remesh_mirrored_is_closed_and_symmetric_with_every_mesher() {
+        use crate::graph::Mesher;
+        for mesher in [Mesher::Adaptive, Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouring, Mesher::DualContouringQuads] {
+            let symmetry = SymmetryParams { mode: Symmetry::XZ, offset: [0.0; 3] };
+            let Some(mesh) = remesh("boxcyl.sdf", mesher, symmetry, 4000) else { return eprintln!("no GPU adapter: skipped") };
+            let (positions, triangles) = polys(&mesh);
+            assert_mirrored(&positions, &triangles, &symmetry.planes(), 0);
+            assert!(mesh.triangles.len() > 2000 && mesh.triangles.len() < 9000, "{mesher:?}: {} triangles for 4000 asked", mesh.triangles.len());
         }
+    }
+
+    #[test]
+    fn remesh_without_symmetry_is_what_it_was() {
+        let Some(mesh) = remesh("boxcyl.sdf", crate::graph::Mesher::SurfaceNets, SymmetryParams::default(), 4000) else { return eprintln!("no GPU adapter: skipped") };
+        assert!(mesh.triangles.len() > 2000);
+    }
+
+    const WATER_BASIN: &str = "G:/My Drive/NoiserLibrary/SDFs/WaterBasin.sdf";
+
+    /// Mirror symmetric about the X and Z planes through its centre: both methods that support it, XZ.
+    #[test]
+    fn water_basin_is_mirrored_by_every_quad_method() {
+        let Ok(file) = SdfFile::load(std::path::Path::new(WATER_BASIN)) else { return eprintln!("{WATER_BASIN} is not here: skipped") };
+        let planes = vec![(0usize, 0.0f64), (2, 0.0)];
+        let edge = 0.12;
+        let half = half_file(&file, &planes, Nudge::None).unwrap();
+        let (mesh, faces) = crate::quadfield::mesh_file_mirrored(&half, edge, "", false, true, true, &planes, &|p| p, &mut quiet(), &|_| {}).unwrap();
+        let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect();
+        assert_mirrored(&positions, &faces, &planes, 0);
+        eprintln!("water basin field-aligned XZ: {} faces", faces.len());
+        let half = half_file(&file, &planes, Nudge::Inside).unwrap();
+        match crate::quadfield::shape_patches_file_mirrored(&half, edge, "", true, 2.5, false, 60, &planes, &mut quiet(), &|_| {}) {
+            Ok((mesh, faces, _)) => {
+                let (positions, _) = polys(&mesh);
+                assert_mirrored(&positions, &faces, &planes, 0);
+                eprintln!("water basin shape patches XZ: {} faces", faces.len());
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn water_basin_remesh_is_mirrored() {
+        if !std::path::Path::new(WATER_BASIN).is_file() {
+            return eprintln!("{WATER_BASIN} is not here: skipped");
+        }
+        let symmetry = SymmetryParams { mode: Symmetry::XZ, offset: [0.0; 3] };
+        for mesher in [crate::graph::Mesher::Adaptive, crate::graph::Mesher::SurfaceNets] {
+            let _ = remesh(WATER_BASIN, mesher, SymmetryParams::default(), 6000);
+            let Some(mesh) = remesh(WATER_BASIN, mesher, symmetry, 6000) else { return eprintln!("no GPU adapter: skipped") };
+            let (positions, triangles) = polys(&mesh);
+            assert_mirrored(&positions, &triangles, &symmetry.planes(), 0);
+        }
+    }
+
+    #[test]
+    fn old_graphs_load_with_no_symmetry() {
+        use crate::graph::NodeKind;
+        let old: NodeKind = serde_json::from_str(r#"{"Remesh":{"triangles":1000,"adaptivity":1.0,"mesher":"Adaptive","auto_detail":false}}"#).unwrap();
+        assert!(matches!(old, NodeKind::Remesh { symmetry, .. } if symmetry == SymmetryParams::default() && !symmetry.is_on()));
+        let old: NodeKind = serde_json::from_str(r#"{"QuadMesh":{"file":"a.sdf","edge":0.2}}"#).unwrap();
+        assert!(matches!(old, NodeKind::QuadMesh(p) if !p.symmetry.is_on()));
+    }
+
+    /// The Quad Mesh node in a graph, writing quads: closed (every edge once each way) and symmetric.
+    #[test]
+    fn quad_mesh_node_with_symmetry_writes_a_closed_symmetric_obj() {
+        use crate::graph::{Graph, NodeKind};
+        use crate::sdf_quads::{QuadMeshParams, QuadMethod};
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        for method in [QuadMethod::FieldAligned, QuadMethod::ShapePatches] {
+            let dir = std::env::temp_dir().join(format!("geode-symmetry-{method:?}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut g = Graph::default();
+            let file = format!("{}/tests/shape_quads/boxcyl.sdf", env!("CARGO_MANIFEST_DIR"));
+            let symmetry = SymmetryParams { mode: Symmetry::XZ, offset: [0.0; 3] };
+            let quads = g.add(NodeKind::QuadMesh(QuadMeshParams { file, edge: 0.1, method, symmetry, ..Default::default() }), [0.0; 2]);
+            let out = g.add(NodeKind::OutMesh(crate::meshgraph::OutParams { folder: dir.to_string_lossy().into_owned(), name: "mirrored".into(), quads: true, centre: false, ..Default::default() }), [0.0; 2]);
+            g.connect(quads, out, 0);
+            let mut cache = crate::meshgraph::MeshCache::default();
+            let mut log = Vec::new();
+            let mut note = |s: &str| log.push(s.to_string());
+            let written = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }
+                .run(&g)
+                .unwrap_or_else(|e| panic!("{e}
+{log:?}"));
+            let text = std::fs::read_to_string(&written[0]).unwrap();
+            let positions: Vec<[f64; 3]> = text.lines().filter_map(|l| l.strip_prefix("v ")).map(|l| { let v: Vec<f64> = l.split_whitespace().map(|n| n.parse().unwrap()).collect(); [v[0], v[1], v[2]] }).collect();
+            let faces: Vec<Vec<u32>> = text.lines().filter_map(|l| l.strip_prefix("f ")).map(|l| l.split_whitespace().map(|n| n.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
+            // The file is written to six digits, so the mirror images are checked to that.
+            let planes = [(0usize, 0.0f64), (2, 0.0)];
+            let (open, many, same_way) = edge_defects(&faces);
+            assert_eq!((open, many, same_way), (0, 0, 0), "{method:?}");
+            let quads = faces.iter().filter(|f| f.len() == 4).count();
+            assert!(quads * 10 > faces.len() * 8, "{method:?}: mostly quads");
+            for p in &positions {
+                for &(axis, c) in &planes {
+                    let mut q = *p;
+                    q[axis] = 2.0 * c - q[axis];
+                    assert!(positions.iter().any(|r| (0..3).all(|a| (r[a] - q[a]).abs() < 2e-6)), "{method:?}: no mirror image of {p:?}");
+                }
+            }
+            eprintln!("{method:?}: {} quads of {} faces, closed and symmetric", quads, faces.len());
+        }
+    }
+
+    /// The meshers' grids meet the plane differently at different sizes: closed and symmetric at every one.
+    #[test]
+    fn remesh_grid_meshers_are_closed_at_every_resolution() {
+        use crate::graph::Mesher;
+        let symmetry = SymmetryParams { mode: Symmetry::XZ, offset: [0.0; 3] };
+        for triangles in [700, 1000, 1500, 2300, 3100, 4700, 6000] {
+            // Dual contouring decimates what it meshes (seconds each): its first sizes are the ones that failed without the nudge.
+            let meshers: &[Mesher] = if triangles <= 1500 { &[Mesher::SurfaceNets, Mesher::DualContouring, Mesher::MarchingTets, Mesher::DualContouringQuads] } else { &[Mesher::SurfaceNets, Mesher::MarchingTets, Mesher::DualContouringQuads] };
+            for &mesher in meshers {
+                let Some(mesh) = remesh("boxcyl.sdf", mesher, symmetry, triangles) else { return eprintln!("no GPU adapter: skipped") };
+                let (positions, faces) = polys(&mesh);
+                assert_mirrored(&positions, &faces, &symmetry.planes(), 0);
+            }
+        }
+    }
+
+    /// A plane that is not at the origin: the shape moved 0.3 along x is mirrored about x = 0.3.
+    #[test]
+    fn a_plane_away_from_the_origin_is_where_the_mirror_is() {
+        use crate::graph::Mesher;
+        let symmetry = SymmetryParams { mode: Symmetry::X, offset: [0.3, 0.0, 0.0] };
+        let mut shifted = load("boxcyl.sdf");
+        shifted.layers[0].position = [0.3, 0.0, 0.0];
+        let moved = std::env::temp_dir().join("geode-symmetry-moved.sdf");
+        shifted.save(&moved).unwrap();
+        for mesher in [Mesher::Adaptive, Mesher::SurfaceNets] {
+            let Some(mesh) = remesh(&moved.to_string_lossy(), mesher, symmetry, 3000) else { return eprintln!("no GPU adapter: skipped") };
+            let (positions, faces) = polys(&mesh);
+            assert_mirrored(&positions, &faces, &symmetry.planes(), 0);
+            let lowest = positions.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+            assert!((lowest - (-0.2)).abs() < 0.05, "the box spans x from -0.2 to 0.8, not {lowest}");
+        }
+        // Quad Mesh: the layer moved 0.3, the plane at 0.3.
+        let mut file = load("boxcyl.sdf");
+        file.layers[0].position = [0.3, 0.0, 0.0];
+        let planes = vec![(0usize, 0.3f64)];
+        let half = half_file(&file, &planes, Nudge::Inside).unwrap();
+        let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, &planes, &mut quiet(), &|_| {}).unwrap();
+        let (positions, _) = polys(&mesh);
+        assert_mirrored(&positions, &faces, &planes, 0);
+        let half = half_file(&file, &planes, Nudge::None).unwrap();
+        let (mesh, faces) = crate::quadfield::mesh_file_mirrored(&half, 0.1, "", false, true, true, &planes, &|p| p, &mut quiet(), &|_| {}).unwrap();
+        let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect();
+        assert_mirrored(&positions, &faces, &planes, 0);
+    }
+
+    /// Y, and all three axes, on a box.
+    #[test]
+    fn y_and_xyz_on_a_box() {
+        use crate::graph::Mesher;
+        for mode in [Symmetry::Y, Symmetry::XYZ] {
+            let symmetry = SymmetryParams { mode, offset: [0.0; 3] };
+            let planes = symmetry.planes();
+            for mesher in [Mesher::Adaptive, Mesher::SurfaceNets] {
+                let Some(mesh) = remesh("box.sdf", mesher, symmetry, 3000) else { return eprintln!("no GPU adapter: skipped") };
+                let (positions, faces) = polys(&mesh);
+                assert_mirrored(&positions, &faces, &planes, 0);
+            }
+            let file = load("box.sdf");
+            let half = half_file(&file, &planes, Nudge::Inside).unwrap();
+            let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, &planes, &mut quiet(), &|_| {}).unwrap();
+            let (positions, _) = polys(&mesh);
+            assert_mirrored(&positions, &faces, &planes, 0);
+            let half = half_file(&file, &planes, Nudge::None).unwrap();
+            let (mesh, faces) = crate::quadfield::mesh_file_mirrored(&half, 0.1, "", false, true, true, &planes, &|p| p, &mut quiet(), &|_| {}).unwrap();
+            let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(|v| v as f64)).collect();
+            assert_mirrored(&positions, &faces, &planes, 0);
+        }
+    }
+
+    /// "Show patches only" with symmetry: the proxy mesh is mirrored with its border lines.
+    #[test]
+    fn the_patch_layout_is_mirrored_with_its_lines() {
+        let file = load("boxcyl.sdf");
+        let planes = vec![(0usize, 0.0f64), (2, 0.0)];
+        let half = half_file(&file, &planes, Nudge::Inside).unwrap();
+        let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, &planes, &mut quiet(), &|_| {}).unwrap();
+        let (positions, faces) = polys(&mesh);
+        // The layout mesh has parted points (where the surface touches itself), so twins on a plane may stay.
+        assert_mirrored(&positions, &faces, &planes, usize::MAX);
+        assert!(!lines.is_empty() && lines.iter().all(|l| l.len() == 2 && l.iter().all(|&i| (i as usize) < positions.len())));
     }
 }

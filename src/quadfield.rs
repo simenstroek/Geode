@@ -1475,7 +1475,7 @@ pub fn mesh_file_mirrored(file: &SdfFile, edge: f64, layer: &str, pure: bool, gu
     let mut mesh = mesh_stretched(&distance, bounds, edge, pure, &held, &stretch, log, progress)?;
     if !planes.is_empty() {
         let half = mesh.faces.len();
-        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: Vec::new() };
+        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: Vec::new(), merge_twins: true };
         let done = crate::symmetry::mirror_close(&mut cut, planes, edge);
         (mesh.positions, mesh.faces) = (cut.positions, cut.faces);
         let (open, many, one_way) = crate::symmetry::edge_defects(&mesh.faces);

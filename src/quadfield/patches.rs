@@ -2156,8 +2156,11 @@ pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips
             positions: made.v.clone(),
             faces: out.triangles.iter().map(|t| t.to_vec()).collect(),
             edges: lines.iter().filter(|l| l.len() == 2).map(|l| (l[0], l[1])).collect(),
+            merge_twins: false,
         };
-        let done = crate::symmetry::mirror_close(&mut cut, planes, edge);
+        // The proxy's triangles are much smaller than the quads: the tolerance follows them.
+        let proxy_edge = crate::symmetry::mean_edge(&cut.positions, &cut.faces);
+        let done = crate::symmetry::mirror_close(&mut cut, planes, proxy_edge);
         log(&format!("symmetry: {} cap triangles dropped, {} points welded on the planes", done.removed, done.welded));
         out.positions = cut.positions.iter().map(|p| p.map(|x| x as f32)).collect();
         out.triangles = cut.faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
@@ -2200,38 +2203,36 @@ pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strip
     let mut borders = border_edges(&mesh.faces, &made.face_patch);
     if !planes.is_empty() {
         let half = mesh.faces.len();
-        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: borders.clone() };
-        let (cut_faces_debug, cut_positions_debug) = (cut.faces.clone(), cut.positions.clone());
-        let done = crate::symmetry::mirror_close(&mut cut, planes, edge);
+        let mut cut = crate::symmetry::PolyCut { positions: mesh.positions.clone(), faces: mesh.faces.clone(), edges: borders.clone(), merge_twins: false };
+        // The cap of a plane is the patches that lie in it (most of their faces do): the cutting box's own surface.
+        let caps: Vec<Vec<bool>> = planes
+            .iter()
+            .map(|&(axis, c)| {
+                let flat = |f: &Vec<u32>| f.iter().all(|&i| (mesh.positions[i as usize][axis] - c).abs() < 0.25 * edge);
+                let mut tally: HashMap<u32, (usize, usize)> = HashMap::default();
+                for (index, f) in mesh.faces.iter().enumerate() {
+                    let patch = made.face_patch.get(index).copied().unwrap_or(u32::MAX);
+                    if patch != u32::MAX {
+                        let entry = tally.entry(patch).or_default();
+                        entry.0 += flat(f) as usize;
+                        entry.1 += 1;
+                    }
+                }
+                mesh.faces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, f)| match made.face_patch.get(index).copied().unwrap_or(u32::MAX) {
+                        u32::MAX => flat(f),
+                        patch => tally.get(&patch).is_some_and(|&(flat_faces, all)| 2 * flat_faces > all),
+                    })
+                    .collect()
+            })
+            .collect();
+        let done = crate::symmetry::mirror_close_with_caps(&mut cut, planes, edge, &caps);
         (mesh.positions, mesh.faces, borders) = (cut.positions, cut.faces, cut.edges);
         let (open, many, one_way) = edge_defects(&mesh.faces);
         log(&format!("symmetry: meshed {half} faces, {} cap faces dropped, {} points welded on the planes, {} faces in all", done.removed, done.welded, mesh.faces.len()));
         if open + many + one_way > 0 {
-            if std::env::var_os("GEODE_SYM_DEBUG").is_some() {
-                let directed: HashSet<(u32, u32)> = mesh.faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k], f[(k + 1) % f.len()]))).collect();
-                for &(a, b) in directed.iter().filter(|&&(a, b)| !directed.contains(&(b, a))) {
-                    eprintln!("open edge {:?} -> {:?}", mesh.positions[a as usize], mesh.positions[b as usize]);
-                }
-                eprintln!("report {done:?}");
-                let mut uses: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
-                for (fi, f) in mesh.faces.iter().enumerate() {
-                    for k in 0..f.len() {
-                        uses.entry((f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()]))).or_default().push(fi);
-                    }
-                }
-                for (&(a, b), fs) in uses.iter().filter(|(_, v)| v.len() > 2) {
-                    eprintln!("multi edge {:?} -> {:?} faces {}", mesh.positions[a as usize], mesh.positions[b as usize], fs.len());
-                    for &fi in fs {
-                        eprintln!("   face {:?}", mesh.faces[fi].iter().map(|&i| (i, mesh.positions[i as usize])).collect::<Vec<_>>());
-                    }
-                }
-                for f in &cut_faces_debug {
-                    let ps: Vec<[f64; 3]> = f.iter().map(|&i| cut_positions_debug[i as usize]).collect();
-                    if ps.iter().any(|p| p[0].abs() < 0.02 && p[2].abs() < 0.02 && p[1] < -0.45) {
-                        eprintln!("before: {ps:?}");
-                    }
-                }
-            }
             return Err(format!("shape patches with symmetry did not close ({open} open edges, {many} edges on 3 or more faces, {one_way} wound the wrong way): is the shape symmetric about the plane? Try another edge length or Symmetry None"));
         }
     }

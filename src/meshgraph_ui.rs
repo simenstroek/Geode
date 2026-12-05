@@ -175,6 +175,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             crate::setting(ui, "absorb_tiny", &mut uv.absorb_tiny, d.absorb_tiny, |ui, v| _ = ui.checkbox(v, "fold tiny islands into neighbours"));
             crate::setting(ui, "planar", &mut uv.planar, d.planar, |ui, v| _ = ui.checkbox(v, "planar from above (terrain chunks)").on_hover_text("Projects the chunk straight down onto its 0 to 1 square: instant at any size, and chunk i is UDIM tile 1001 + i. Only for a terrain (Load Mesh with a heightmap before the Remesh); on any other mesh the node unwraps as usual."));
             crate::setting(ui, "brute_force", &mut uv.brute_force, d.brute_force, |ui, v| _ = ui.checkbox(v, "best packing (slower; up to 50k triangles)"));
+            crate::symmetry::ui(ui, &mut Default::default(), Err("It unwraps a finished mesh into one atlas. Mirrored islands would lie on top of each other in the 0 to 1 square, which baked textures cannot use, so the whole mesh is unwrapped. Mirror the mesh upstream (Remesh or Quad Mesh symmetry) and unwrap after."));
             true
         }
         NodeKind::Bake(b) => {
@@ -239,6 +240,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 crate::setting(ui, "levels", &mut p.levels, d.levels, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=8).prefix("levels ")).on_hover_text("Each level makes four times the triangles."));
             }
             crate::setting(ui, "max_triangles", &mut p.max_triangles, d.max_triangles, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1000..=50_000_000).speed(1000.0).prefix("at most ").suffix(" triangles")).on_hover_text("A run that would make more triangles stops with an error instead."));
+            crate::symmetry::ui(ui, &mut Default::default(), Err("Subdivide works on a mesh it is given: a symmetric input gives a symmetric result by itself, and the input cannot be cut in half without knowing where it is symmetric."));
             true
         }
         NodeKind::Displace(p) => {
@@ -246,10 +248,12 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             ui.weak("Moves the vertices of the mesh (input 1) by a field (input 2). A number field (noise, Math) moves each vertex along its normal by (value - midlevel) x amount; a vector field moves it by the vector x amount. The mesh needs enough triangles for the detail: put a Subdivide before it.");
             crate::setting(ui, "amount", &mut p.amount, d.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).prefix("amount ")).on_hover_text("In the mesh's units per unit of the field's value."));
             crate::setting(ui, "midlevel", &mut p.midlevel, d.midlevel, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("midlevel ")).on_hover_text("The number that leaves a vertex where it is. A vector field has no midlevel."));
+            crate::symmetry::ui(ui, &mut Default::default(), Err("Displace moves the vertices of a finished mesh by a field: there is no half to mesh first, and the field is not known to be symmetric. Put the symmetry on the Remesh or Quad Mesh before it."));
             true
         }
         NodeKind::TransferUv => {
             ui.weak("Carries the UVs of a mesh file (the Mesh output of a Load Mesh whose file has UVs) or of an unwrapped mesh (Auto UVs, for a lower level of detail that shares the layout and the maps) onto another mesh that lies on the same surface, such as the Remesh output. Corners look for the closest point on the island under their triangle, so triangles are not stretched across seams; the new mesh's seams follow the source's.");
+            crate::symmetry::ui(ui, &mut Default::default(), Err("It copies UVs between two finished meshes vertex by vertex: nothing is meshed here."));
             true
         }
         NodeKind::ImageSplit => {
