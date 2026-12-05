@@ -47,7 +47,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 12.0, tris: 0.0, rounds: 30, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0 }
     }
 }
 
@@ -1856,7 +1856,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     })).collect();
     // Arcs far shorter than a quad would still get two segments each and crowd their neighbours: where two junctions
     // lie that close, they become one point.
-    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 0.5 * target, note) };
+    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, &|p| current.set(p), note);
     cancelled()?;
     progress(800);
