@@ -469,7 +469,7 @@ fn patch_layout_of_a_file() {
         chunk: var("GEODE_LAYOUT_CHUNK").unwrap_or(d.chunk),
         tris: var("GEODE_LAYOUT_TRIS").unwrap_or(d.tris),
         rounds: var("GEODE_LAYOUT_SMOOTH").unwrap_or(d.rounds),
-        fix: std::env::var("GEODE_LAYOUT_FIX").is_ok_and(|v| v == "1"),
+        fix: std::env::var("GEODE_LAYOUT_FIX").map_or(d.fix, |v| v == "1"),
         primitives: std::env::var_os("GEODE_LAYOUT_PRIMITIVES").is_some(),
         no_split: std::env::var_os("GEODE_LAYOUT_NO_SPLIT").is_some(),
         patches_only: false,

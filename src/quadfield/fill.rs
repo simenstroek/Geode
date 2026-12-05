@@ -152,6 +152,8 @@ const SLACK: f64 = 0.02;
 const STILL: f64 = 0.005;
 /// The distance from the surface, in quads, a move may always take a quad to.
 const OFF: f64 = 0.1;
+/// What a face passing through another costs, as `cost` counts.
+const CROSSING: f64 = 1.0;
 /// A point whose quads cost more than this each searches for something better.
 const POOR: f64 = 0.05;
 
@@ -170,6 +172,93 @@ fn cost(p: &[V3], normal: V3) -> f64 {
         // Only beyond 45 degrees: evening out good quads is left to the averaging, which keeps lines straight.
         8.0 * (off - 0.8).max(0.0).powi(2)
     }).sum()
+}
+
+/// Whether the segment from `p` to `q` goes through the inside of triangle `t` (Moller-Trumbore).
+fn segment_hits(p: V3, q: V3, t: [V3; 3]) -> bool {
+    let (e1, e2, d) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(q, p));
+    let h = cross(d, e2);
+    let det = dot(e1, h);
+    if det.abs() < 1e-18 {
+        return false;
+    }
+    let s = sub(p, t[0]);
+    let u = dot(s, h) / det;
+    let r = cross(s, e1);
+    let v = dot(d, r) / det;
+    let w = dot(e2, r) / det;
+    let eps = 1e-6;
+    u > eps && v > eps && u + v < 1.0 - eps && w > eps && w < 1.0 - eps
+}
+
+/// Whether two triangles that share no point pass through each other.
+fn triangles_cross(a: [V3; 3], b: [V3; 3]) -> bool {
+    (0..3).any(|k| segment_hits(a[k], a[(k + 1) % 3], b)) || (0..3).any(|k| segment_hits(b[k], b[(k + 1) % 3], a))
+}
+
+/// Faces by the cell of their middle, to find the ones near a moved face.
+struct FaceGrid {
+    cell: f64,
+    cells: std::collections::HashMap<[i64; 3], Vec<u32>>,
+}
+
+impl FaceGrid {
+    fn at(&self, p: V3) -> [i64; 3] {
+        p.map(|x| (x / self.cell).floor() as i64)
+    }
+
+    fn new(positions: &[V3], faces: &[&[u32]], cell: f64) -> Self {
+        let mut grid = FaceGrid { cell, cells: std::collections::HashMap::new() };
+        for (i, f) in faces.iter().enumerate() {
+            let middle = mul(f.iter().fold([0.0; 3], |s, &j| add(s, positions[j as usize])), 1.0 / f.len() as f64);
+            grid.cells.entry(grid.at(middle)).or_default().push(i as u32);
+        }
+        grid
+    }
+
+    /// The faces whose middle is within `reach` of the box round `corners`.
+    fn near(&self, corners: &[V3], reach: f64) -> Vec<u32> {
+        let low = [0, 1, 2].map(|k| corners.iter().map(|p| p[k]).fold(f64::MAX, f64::min) - reach);
+        let high = [0, 1, 2].map(|k| corners.iter().map(|p| p[k]).fold(f64::MIN, f64::max) + reach);
+        let (a, b) = (self.at(low), self.at(high));
+        let mut out = Vec::new();
+        for x in a[0]..=b[0] {
+            for y in a[1]..=b[1] {
+                for z in a[2]..=b[2] {
+                    if let Some(list) = self.cells.get(&[x, y, z]) {
+                        out.extend_from_slice(list);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How many faces of `corners` (one slice of points per face) pass through a face of `faces` that shares no point with
+/// them, looking only at the faces `grid` finds near them.
+fn crossings(positions: &[V3], faces: &[&[u32]], grid: &FaceGrid, own: &[usize], moved: &dyn Fn(usize) -> ([V3; 4], usize), reach: f64) -> usize {
+    let fan = |p: &[V3; 4], n: usize| (1..n - 1).map(|k| [p[0], p[k], p[k + 1]]).collect::<Vec<[V3; 3]>>();
+    let mut count = 0;
+    for &f in own {
+        let (p, n) = moved(f);
+        let mine = fan(&p, n);
+        let mut others = grid.near(&p[..n], reach);
+        others.sort_unstable();
+        others.dedup();
+        for g in others {
+            let g = g as usize;
+            if g == f || faces[g].iter().any(|j| faces[f].contains(j)) {
+                continue;
+            }
+            let theirs: Vec<V3> = faces[g].iter().map(|&j| positions[j as usize]).collect();
+            let others = (1..theirs.len() - 1).map(|k| [theirs[0], theirs[k], theirs[k + 1]]);
+            if others.into_iter().any(|b| mine.iter().any(|&a| triangles_cross(a, b))) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 pub struct Quads<'a> {
@@ -234,6 +323,11 @@ impl Quads<'_> {
         // Only points that moved, or have a neighbour that did, are looked at again.
         let mut stirred = vec![true; n];
         let mut facing: Vec<V3> = vec![[0.0; 3]; faces.len()];
+        let edge_length = {
+            let (sum, count) = sides.keys().fold((0.0, 0usize), |(s, c), &(a, b)| (s + len(sub(self.positions[a as usize], self.positions[b as usize])), c + 1));
+            sum / count.max(1) as f64
+        };
+        let mut grid = FaceGrid { cell: 1.0, cells: std::collections::HashMap::new() };
         for round in 0..rounds * (1 + fix as usize) {
             if crate::sdf_quads::stop() {
                 break;
@@ -246,6 +340,7 @@ impl Quads<'_> {
             // Only the guarded rounds judge faces, and their normals hardly change from round to round.
             if !free && (round - rounds) % 10 == 0 {
                 facing = faces.iter().map(|q| normal(mul(q.iter().fold([0.0; 3], |s, &i| add(s, self.positions[i as usize])), 1.0 / q.len() as f64))).collect();
+                grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
             }
             for i in 0..n {
                 let (p, near) = (self.positions[i], &near[i]);
@@ -272,11 +367,18 @@ impl Quads<'_> {
                     let centre = off(mul(q[..n].iter().fold([0.0; 3], |s, &x| add(s, x)), 1.0 / n as f64));
                     [1, n - 1].iter().fold(centre, |w, &d| w.max(off(mul(add(q[k], q[(k + d) % n]), 0.5))))
                 };
+                // Faces passing through other faces count as much as a badly turned corner.
+                let score = |to: V3| if free {
+                    judge(to)
+                } else {
+                    let moved = |f: usize| moved(f, to);
+                    judge(to) + CROSSING * crossings(positions, &faces, &grid, &around[i], &moved, 2.0 * edge_length) as f64
+                };
                 let near_enough = |to: V3| around[i].iter().all(|&f| {
                     let high = height(f, to);
                     high <= OFF || high <= height(f, p)
                 });
-                let now = judge(p);
+                let now = score(p);
                 let poor = !free && now > POOR * around[i].len() as f64;
                 let reach = near.iter().map(|&j| len(sub(positions[j], p))).sum::<f64>() / near.len() as f64;
                 let mut best = (now + SLACK, p);
@@ -293,7 +395,7 @@ impl Quads<'_> {
                         // Never past, or onto, the points either side.
                         let t = t.max(low + 0.2 * gap).min(high - 0.2 * gap);
                         let to = (self.project)(along(line, t));
-                        let c = judge(to);
+                        let c = score(to);
                         if len(sub(to, p)) < reach && (free && step == 0 || c < best.0 && near_enough(to)) {
                             (best, to_share) = ((c, to), t);
                         }
@@ -311,7 +413,7 @@ impl Quads<'_> {
                 let attempt = |aim: V3, best: &mut (f64, V3)| {
                     let to = (self.project)(aim);
                     if len(sub(to, p)) < reach {
-                        let c = judge(to);
+                        let c = score(to);
                         if free || c < best.0 && near_enough(to) {
                             *best = (c, to);
                         }
