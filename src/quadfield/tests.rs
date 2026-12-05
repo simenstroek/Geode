@@ -541,6 +541,23 @@ fn patch_layout_of_a_file() {
         "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
         done.len(), patches, faces.len()
     );
+    if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+        let mut count: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+        for (i, f) in faces.iter().enumerate() {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                count.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        let mut owners = BTreeSet::new();
+        for (&(a, b), on) in &count {
+            if on.len() == 1 {
+                let id = spans.iter().find(|s| (s.2..s.3).contains(&on[0])).map(|s| s.0);
+                owners.insert(id);
+            }
+        }
+        eprintln!("DIAG open edges belong to patches {owners:?}");
+    }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
     {
@@ -568,6 +585,9 @@ fn patch_layout_of_a_file() {
             }
             e[2] += bad_here;
             e[3] += flipped_here;
+            if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+                eprintln!("PATCHBAD patch={id} sides={sides} quads={} bad={bad_here} flipped={flipped_here}", end - first);
+            }
             if end > first {
                 worst.push(((bad_here + 2 * flipped_here) as f64 / (end - first) as f64, id, sides, end - first));
             }

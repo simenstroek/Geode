@@ -809,6 +809,77 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], wide: f64, sharp: &
     }
 }
 
+/// How much longer one side of a four-cornered patch may be than the opposite one, for a join to be taken.
+const ALIKE: f64 = 1.6;
+
+/// The lengths of the sides of a patch between its `corners`, in the order round the `border`.
+fn side_lengths(v: &[V3], border: &[u32], corners: &[u32]) -> Vec<f64> {
+    let n = border.len();
+    let at: Vec<usize> = (0..n).filter(|&i| corners.contains(&border[i])).collect();
+    (0..at.len()).map(|k| (at[k]..at[k] + (at[(k + 1) % at.len()] + n - at[k]) % n).map(|j| len(sub(v[border[j % n] as usize], v[border[(j + 1) % n] as usize]))).sum()).collect()
+}
+
+/// A three-cornered patch joins a neighbour across a border that is not on a sharp bend (an arbitrary seam, not a feature)
+/// when the two together are a disk with four corners. `corners_of` is updated for the joined patches. Returns how many
+/// joined.
+fn join_triangles(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, curved: &[(u32, u32)], corners_of: &mut HashMap<u32, Vec<u32>>) -> usize {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let curved: HashSet<(u32, u32)> = curved.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+    let mut joined = 0;
+    loop {
+        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+        let mut flat: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
+        for (&(a, b), faces) in &edges {
+            if let [i, j] = faces[..] {
+                if patch[i] != patch[j] && !curved.contains(&(a, b)) {
+                    let length = len(sub(v[a as usize], v[b as usize]));
+                    *flat.entry(patch[i]).or_default().entry(patch[j]).or_default() += length;
+                    *flat.entry(patch[j]).or_default().entry(patch[i]).or_default() += length;
+                }
+            }
+        }
+        let mut touched: HashSet<u32> = HashSet::default();
+        let mut round = 0;
+        for (&id, faces) in &members {
+            if touched.contains(&id) || corners_of.get(&id).map_or(true, |c| c.len() != 3) {
+                continue;
+            }
+            let mut across: Vec<(f64, u32)> = flat.get(&id).into_iter().flatten().filter(|(n, _)| !touched.contains(n)).map(|(&n, &l)| (l, n)).collect();
+            across.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (_, n) in across {
+                let both: Vec<usize> = faces.iter().chain(&members[&n]).copied().collect();
+                let mut trial = patch.to_vec();
+                faces.iter().for_each(|&i| trial[i] = n);
+                let Some(corners) = layout.corner_points(&trial, &both).filter(|c| c.len() == 4) else { continue };
+                let sides = side_lengths(v, &layout.loops(&trial, &both).remove(0), &corners);
+                if (0..2).any(|k| sides[k].max(sides[k + 2]) > ALIKE * sides[k].min(sides[k + 2])) {
+                    continue;
+                }
+                // A neighbour's corner on the joined border would stop being a point where three patches meet.
+                let inside: HashSet<usize> = both.iter().copied().collect();
+                let lost = corners_of.iter().filter(|(p, _)| **p != id && **p != n).flat_map(|(_, c)| c).any(|&a| {
+                    layout.around(a).iter().any(|i| inside.contains(i)) && layout.around(a).iter().map(|&i| trial[i]).collect::<BTreeSet<_>>().len() < 3
+                });
+                if lost {
+                    continue;
+                }
+                patch.copy_from_slice(&trial);
+                corners_of.remove(&id);
+                corners_of.insert(n, corners);
+                touched.extend([id, n]);
+                round += 1;
+                break;
+            }
+        }
+        joined += round;
+        if round == 0 {
+            return joined;
+        }
+    }
+}
+
 /// Cuts five and six cornered patches into four cornered ones, each once; with `junctions`, T-junctions are corners too;
 /// three corners are left to the quad builder.
 /// Five: from one corner to the middle of the opposite side. Six: from one corner to the opposite one. Both are cut from
@@ -1583,9 +1654,49 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (folded, left) = fold(&v, &triangles, &mut patch, wide, &curved);
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     cancelled()?;
-    let (corners_of, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, &normal, &on_surface);
+    let (mut corners_of, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, &normal, &on_surface);
     note(&format!("  {cut} patches with 5 or 6 corners cut in two, {uncut} could not be"));
+    if std::env::var("GEODE_LAYOUT_JOIN").map_or(true, |v| v != "0") {
+        let joined = join_triangles(&v, &triangles, &mut patch, size, &curved, &mut corners_of);
+        note(&format!("  {joined} three-cornered patches joined into a neighbour"));
+    }
     curved.sort_unstable();
+    if std::env::var_os("GEODE_LAYOUT_DIAG").is_some() {
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+        let face = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
+        for (&id, faces) in &members {
+            let Some(corners) = corners_of.get(&id) else { continue };
+            let border = layout.loops(&patch, faces).remove(0);
+            let n = border.len();
+            let at: Vec<usize> = (0..n).filter(|&i| corners.contains(&border[i])).collect();
+            let k = at.len();
+            if k == 0 {
+                continue;
+            }
+            let (mut lens, mut real) = (Vec::new(), Vec::new());
+            for i in 0..k {
+                let (mut length, mut real_length) = (0.0, 0.0);
+                for j in at[i]..at[i] + (at[(i + 1) % k] + n - at[i]) % n {
+                    let (a, b) = (border[j % n], border[(j + 1) % n]);
+                    let step = len(sub(v[a as usize], v[b as usize]));
+                    length += step;
+                    if let Some(f) = edges.get(&(a.min(b), a.max(b))) {
+                        if f.len() != 2 || face(f[0]) != face(f[1]) {
+                            real_length += step;
+                        }
+                    }
+                }
+                lens.push(length / size);
+                real.push(real_length / f64::max(length, 1e-12));
+            }
+            let middle = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
+            let kinds: BTreeSet<_> = faces.iter().map(|&i| (labels[i].1, labels[i].2)).collect();
+            eprintln!("DIAG patch={id} sides={k} tris={} lens={:.1?} real={:.1?} at={:.2?} kinds={:?}", faces.len(), lens, real, middle, kinds.iter().take(4).collect::<Vec<_>>());
+        }
+    }
     cancelled()?;
     if o.patches_only {
         let patches = patch.iter().collect::<BTreeSet<_>>().len();
