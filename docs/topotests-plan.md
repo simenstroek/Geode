@@ -40,3 +40,9 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
 
 ## Log
 - Plan written.
+- Step 0 done: harness `C:\Dev\shot\plan\run_all.sh <repo> <tag>`, baseline in `C:\Dev\shot\plan\base\`.
+  By numbers, only WaterBasin passes at every edge. TopoTest01 passes at 0.05 and 0.08 but has 4.48% bad at 0.1.
+  TopoTest02, 03 and 05 are near (bad 0.4 to 5%, a few crossings at one edge). 04, 06, 07, 08 and 09 have flips and crossings at every edge.
+  Visual check:
+  - TopoTest01 has a thin strip patch along a rounded edge (a sliver).
+  - TopoTest02's flat face with the hole is cut into diagonal wedges, giving needle quads. A hole in a flat face needs a ring of patches around it (step 4).
