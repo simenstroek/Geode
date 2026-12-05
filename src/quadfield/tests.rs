@@ -668,6 +668,34 @@ fn patch_layout_of_a_file() {
         for (n, yaw) in [0.45f32, 2.0].into_iter().enumerate() {
             painted(&mesh, &format!("{out}q{n}.png"), yaw, Some(&paint), &lines);
         }
+        // GEODE_CROP=<patch id>: a close view of that patch and its surroundings, seen from above its middle.
+        for id in std::env::var("GEODE_CROP").unwrap_or_default().split(',').filter_map(|v| v.parse::<u32>().ok()) {
+            let mine: Vec<usize> = spans.iter().filter(|s| s.0 == id).flat_map(|s| s.2..s.3).collect();
+            if !mine.is_empty() {
+                let mid = |i: usize| mul(faces_for_paint[i].iter().fold([0.0; 3], |s, &j| add(s, positions_of_quads[j as usize])), 1.0 / faces_for_paint[i].len() as f64);
+                let centre = mul(mine.iter().fold([0.0; 3], |s, &i| add(s, mid(i))), 1.0 / mine.len() as f64);
+                let reach = (2.0 * mine.iter().map(|&i| len(sub(mid(i), centre))).fold(0.0, f64::max)).max(4.0 * target).min(30.0 * target);
+                let keep: Vec<usize> = (0..count).filter(|&i| len(sub(mid(i), centre)) < reach).collect();
+                let n = unit(gradient(&distance, centre, target * 1e-3));
+                let up = if n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+                let x = unit(cross(up, n));
+                let y = cross(n, x);
+                // The painter looks along a direction tilted by 0.35 about x; put the surface normal there.
+                let (s, c) = (0.35f64.sin(), 0.35f64.cos());
+                let to = |p: V3| {
+                    let q = sub(p, centre);
+                    let (a, b, d) = (dot(q, x), dot(q, y), dot(q, n));
+                    [a, c * b + s * d, -s * b + c * d]
+                };
+                let mut used: Vec<u32> = keep.iter().flat_map(|&i| faces_for_paint[i].iter().copied()).collect();
+                used.sort_unstable();
+                used.dedup();
+                let local = PolyMesh { positions: used.iter().map(|&p| to(positions_of_quads[p as usize]).map(|v| v as f32)).collect(), faces: keep.iter().map(|&i| faces_for_paint[i].iter().map(|p| used.binary_search(p).unwrap() as u32).collect()).collect(), ..Default::default() };
+                let shown: HashSet<(u32, u32)> = local.faces.iter().flat_map(|q| (0..q.len()).map(move |k| (q[k].min(q[(k + 1) % q.len()]), q[k].max(q[(k + 1) % q.len()])))).collect();
+                let paint_crop = |k: usize| defect(keep[k]).unwrap_or(if mine.contains(&keep[k]) { [1.0; 3] } else { [0.7; 3] });
+                painted(&local, &format!("{out}crop{id}.png"), 0.0, Some(&paint_crop), &shown);
+            }
+        }
     }
     if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         let mesh = PolyMesh { positions: v.iter().map(|p| p.map(|x| x as f32)).collect(), faces: triangles.iter().map(|t| t.to_vec()).collect(), ..Default::default() };

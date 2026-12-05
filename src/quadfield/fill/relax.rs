@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn quads_of<'a>(positions: Vec<V3>, quads: Vec<[u32; 4]>, project: &'a dyn Fn(V3) -> V3) -> Quads<'a> {
-        Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project }
+        Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), redo: Default::default(), arcs: Vec::new(), lines: Vec::new(), project }
     }
 
     #[test]
