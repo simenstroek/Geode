@@ -5,6 +5,8 @@
 
 use super::{V3, add, cross, dot, len, mul, sub, unit};
 
+mod relax;
+
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
 

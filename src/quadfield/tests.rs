@@ -538,6 +538,38 @@ fn patch_layout_of_a_file() {
     let bends = bends(&positions_of_quads, &faces);
     let turned = bends.iter().map(|b| b.1).sum::<f64>() / bends.len().max(1) as f64;
     let wobbly = 100.0 * bends.iter().filter(|b| b.1 > 20.0).count() as f64 / bends.len().max(1) as f64;
+    {
+        // Bend by the number of edges to the nearest irregular point.
+        let mut valence: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for f in &faces {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                valence.entry(a).or_default().insert(b);
+                valence.entry(b).or_default().insert(a);
+            }
+        }
+        let mut dist: BTreeMap<u32, usize> = valence.iter().filter(|(_, n)| n.len() != 4).map(|(&a, _)| (a, 0)).collect();
+        let mut frontier: Vec<u32> = dist.keys().copied().collect();
+        for d in 1..=4 {
+            let mut next = Vec::new();
+            for a in frontier {
+                for &b in &valence[&a] {
+                    if !dist.contains_key(&b) {
+                        dist.insert(b, d);
+                        next.push(b);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        let mut table = [[0usize; 2]; 6];
+        for &(a, turn) in &bends {
+            let d = dist.get(&a).copied().unwrap_or(5);
+            table[d][0] += 1;
+            table[d][1] += (turn > 20.0) as usize;
+        }
+        eprintln!("BENDDIST (points, bent) by edges from an irregular point 0..4,far: {table:?}");
+    }
     let share = 100.0 * faces.iter().filter(|f| f.len() == 3).count() as f64 / faces.len().max(1) as f64;
     eprintln!(
         "SCORE bend={turned:.2} bent={wobbly:.2} tris={share:.2} filled={} patches={} quads={} open={open} multi={many} flipped={flipped} corner={off:.2} bad={bad:.2} irregular={irregular} dist_mean={dist_mean:.4} dist_max={dist_max:.4}",
