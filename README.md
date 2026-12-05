@@ -2,7 +2,7 @@
 
 Geode is a toolkit for math-based 3D content production, built around **signed distance fields (SDFs) and density fields**. In it, a shape, a noise, a terrain and a mesh are all the same thing: a function from a point in space to a value. You build those functions as graphs and compositions, combine them (add, blend, displace, warp), and only turn them into triangles, UVs and texture maps at the very end, at whatever resolution you ask for. Resolution never limits detail, because the field stays a function and exports sample it.
 
-Everything is evaluated on the GPU (Rust, egui, wgpu). The name comes from where it started, a node editor for tiling 3D noise; the noise graph is still one of its parts, but it is now one field source among several. The name may change.
+Everything is evaluated on the GPU (Rust, egui, wgpu).
 
 ![The SDF Composer with the move gizmo on a robot's head, and the library drawer with the example shapes](docs/screenshots/composer.png)
 ![The Mesh graph tab: an SDF shape plus a noise graph, remeshed](docs/screenshots/mesh-graph.png)
