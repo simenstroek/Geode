@@ -1883,6 +1883,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let rounds = o.rounds;
     let rails: Vec<usize> = (0..arcs.len()).filter(|&a| real[a]).collect();
     quads.smooth(&pinned, &rails, rounds, o.fix, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    let redone = quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    note(&format!("  {redone} patches filled again after smoothing"));
     let (off, bad) = angles(&quads);
     note(&format!("  after {rounds} rounds: {off:.1} degrees from square on average, {bad:.1}% bad quads"));
     // A cancelled smoothing stops where it is.
