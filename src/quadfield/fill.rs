@@ -472,6 +472,13 @@ fn tile_three() -> bool {
     *ON.get_or_init(|| std::env::var("GEODE_TILE_THREE").is_ok_and(|v| v == "1"))
 }
 
+/// What moving the corners costs in `Quads::four_best`, in mean squareness: its grid looks square before smoothing,
+/// but puts irregular points on the border and bends quads round the real corners. `GEODE_MOVED_PENALTY` (measuring).
+fn moved_penalty() -> f64 {
+    static PENALTY: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *PENALTY.get_or_init(|| std::env::var("GEODE_MOVED_PENALTY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
+}
+
 /// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
 /// `transitions`), or spread over the height there is, each row's count following a straight line from the longer
 /// side to the shorter (`Spread`).
@@ -1091,7 +1098,7 @@ impl Quads<'_> {
                 let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
                 let up = self.normal.map_or(border_up, |normal| normal(middle));
                 if tile::judge::bad(ps, up) { -1.0 } else { tile::judge::squareness(ps) }
-            }).sum::<f64>() / made.len().max(1) as f64;
+            }).sum::<f64>() / made.len().max(1) as f64 - if option.is_none() { moved_penalty() } else { 0.0 };
             if best.is_none_or(|b| score > b.0 + 1e-9) {
                 best = Some((score, index));
             }
