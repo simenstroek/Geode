@@ -473,7 +473,7 @@ fn patch_layout_of_a_file() {
         fix: std::env::var("GEODE_LAYOUT_FIX").map_or(d.fix, |v| v == "1"),
         primitives: std::env::var_os("GEODE_LAYOUT_PRIMITIVES").is_some(),
         no_split: std::env::var_os("GEODE_LAYOUT_NO_SPLIT").is_some(),
-        patches_only: false,
+        patches_only: std::env::var_os("GEODE_LAYOUT_ONLY").is_some(),
         strips: var::<u8>("GEODE_LAYOUT_STRIPS").map_or(d.strips, |v| v != 0),
         junctions: var::<u8>("GEODE_LAYOUT_JUNCTIONS").map_or(d.junctions, |v| v != 0),
         show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
