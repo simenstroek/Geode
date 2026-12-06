@@ -456,8 +456,8 @@ the bisection run to the 0.02/0.98 clamp); a side that differs only by the vote 
 three labels gets its inner point where the three meet on an 8x8 grid over it, else between its cuts.
 Known differences left between the preview and the patch builder: chamfers (the builder works on `without_chamfers`
 fields, the shader blends with chamfers: TopoTest01, 03, 04, 07 have them), tubes (the builder cuts by segment and bend
-side, the shader paints a spline one colour; no TopoTest has one), and mirror/repeat copies (nearest copy by
-`rough_distance` vs the fold sign / cell; TopoTest04, 06, 09 have repeats).
+side, the shader paints a spline one colour; no TopoTest has one). Mirror and repeat copies now match (exp-repeats:
+`shape_label` and `LayerField::shape_copy` port the shader's `shape_local`; see the TopoTests log).
 Harness (`C:\Dev\shot\plan\labels_after` vs `base`): TopoTest08 flipped 53/23/11 -> 5/2/2, crossing 625/252/96 -> 62/22/2
 (edges 0.05/0.08/0.1); 01, 02, 03, 05 at most as bad (03 crossing 4 -> 0); WaterBasin unchanged (64, bad 0, flipped 0).
 Worse: TopoTest07 at 0.08/0.1 (crossing 40/60 -> 97/178) and TopoTest06 at 0.05/0.08, a little. Not the three-label
