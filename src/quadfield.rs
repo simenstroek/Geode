@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 mod crease;
 mod guide;
 mod fill;
-mod patches;
+pub(crate) mod patches;
 mod cuts;
 mod simple;
 pub use patches::{shape_layout_file_mirrored, shape_patches_file_mirrored};

@@ -53,6 +53,11 @@ fn cs_eval(@builtin(global_invocation_id) id: vec3u) {
         test_points[id.x].w = f32(owner_shape(test_points[id.x].xyz));
         return;
     }
+    // counts.w 4: the patch label (shape, copy, face, sides), its bits in place of the point.
+    if (u.counts.w == 4u) {
+        test_points[id.x] = bitcast<vec4f>(patch_label(test_points[id.x].xyz));
+        return;
+    }
     test_points[id.x].w = map(test_points[id.x].xyz);
 }
 
@@ -192,93 +197,101 @@ fn stretch_of(e: vec3f) -> vec2u {
     return vec2u(axis, u32(clamp(ratio, 1.0, 32.0)));
 }
 
-// One colour per patch: the owning shape, its copy, the face of a box, cylinder, polygon or prism, and the side of each of
+// One patch per label: the owning shape, its copy, the face of a box, cylinder, polygon or prism, and the side of each of
 // its axis planes. The rules are those of `face_and_axis_sides` in quadfield/patches.rs (the quad mesher's patch builder);
 // change them in both.
 //  - A cap (the flat end of a cylinder, polygon, prism, or a stretched box's long ends) is everything beyond the cap plane,
 //    half the round width (at least 0.01) inside the cap face. The sides end at that plane.
 //  - A stretched shape (long extent / second longest rounds to n >= 2) has its long axis cut into n equal tiles (n + 1 when n is odd, so the middle plane stays a cut).
-fn patch_color(p: vec3f) -> vec3f {
-    var index = owner_shape(p);
+// The label at `p` as (shape, copy, face, sides); `patch_color` gives each label its own colour.
+fn patch_label(p: vec3f) -> vec4u {
+    let index = owner_shape(p);
     let kind = u32(shapes[index * STRIDE + 6u].x);
-    var key = 0u;
     if (kind == 5u) {
         // A spline's segments are one patch.
-        index = u32(shapes[index * STRIDE + 4u].x);
-    } else {
-        let local = shape_local(index, p);
-        let q = local.xyz;
-        let h = shapes[index * STRIDE + 7u].xyz;
-        let b = shapes[index * STRIDE + 8u];
-        var e = h;
-        if (kind == 4u) { e = vec3f(h.x, h.y, h.x); }
-        let stretch = stretch_of(e);
-        // The cap axis (3: none) and the width of the round edges around the cap.
-        var cap = 3u;
-        var round_width = 0.0;
-        if (kind == 1u) {
-            round_width = max(b.y, b.z);
-            if (stretch.y >= 2u) { cap = stretch.x; }
-        } else if (kind == 2u) {
-            round_width = min(b.x, 0.999 * min(h.x, h.z));
-            cap = 1u;
-        } else if (kind == 3u) {
-            round_width = b.x;
-            cap = 2u;
-        } else if (kind == 4u) {
-            round_width = b.x;
-            cap = 1u;
-        }
-        var on_cap = false;
-        if (cap < 3u) {
-            let offset = min(max(0.5 * round_width, 0.01), 0.5 * e[cap]);
-            on_cap = abs(q[cap]) > e[cap] - offset;
-        }
-        var face = 0u;
-        var across = 3u;
-        if (on_cap) {
-            across = cap;
-            face = 1u + select(0u, 1u, q[cap] > 0.0);
-            if (kind == 1u) { face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0); }
-        } else if (kind == 1u) {
-            let d = abs(q) - h;
-            var best = -1e30;
-            for (var k = 0u; k < 3u; k++) {
-                if (k != cap && d[k] > best) {
-                    best = d[k];
-                    across = k;
-                }
-            }
-            face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0);
-        } else if (kind == 3u) {
-            // The sides of the triangle: the bottom, then the slanted ones (+x, -x), whichever is furthest out.
-            let norm = max(sqrt(4.0 * h.y * h.y + h.x * h.x), 1e-12);
-            let n = vec2f(2.0 * h.y, h.x) / norm;
-            let up = q.y + h.y;
-            let right = n.x * (q.x - h.x) + n.y * up;
-            let left = n.x * (-q.x - h.x) + n.y * up;
-            face = 3u;
-            if (right > -up && right >= left) { face = 4u; }
-            if (left > -up && left > right) { face = 5u; }
-        } else if (kind == 4u) {
-            // The side between two neighbouring corners, counted round from +z.
-            let sides_count = floor(b.z + 0.5) * select(1.0, 2.0, b.w < 0.999);
-            let turns = atan2(q.x, q.z) / TAU;
-            let k = min(floor((turns - floor(turns)) * sides_count), sides_count - 1.0);
-            face = 3u + u32(min(k, 250.0));
-        }
-        var sides = 0u;
-        for (var k = 0u; k < 3u; k++) {
-            if (k != across && q[k] > 0.0) { sides |= 1u << k; }
-        }
-        if (stretch.y >= 2u && stretch.x != across) {
-            let tiles = max(2u, stretch.y + (stretch.y & 1u));
-            let at = floor((q[stretch.x] + e[stretch.x]) / (2.0 * e[stretch.x]) * f32(tiles));
-            sides |= min(u32(max(at, 0.0)), tiles - 1u) << 3u;
-        }
-        key = u32(local.w) * 64u + face * 8u + (sides & 7u) + (sides >> 3u) * 65536u;
+        return vec4u(u32(shapes[index * STRIDE + 4u].x), 0u, 0u, 0u);
     }
-    var h = (index * 7919u + key + 1u) * 2654435761u;
+    let local = shape_local(index, p);
+    let q = local.xyz;
+    let h = shapes[index * STRIDE + 7u].xyz;
+    let b = shapes[index * STRIDE + 8u];
+    var e = h;
+    if (kind == 4u) { e = vec3f(h.x, h.y, h.x); }
+    let stretch = stretch_of(e);
+    // The cap axis (3: none) and the width of the round edges around the cap.
+    var cap = 3u;
+    var round_width = 0.0;
+    if (kind == 1u) {
+        round_width = max(b.y, b.z);
+        if (stretch.y >= 2u) { cap = stretch.x; }
+    } else if (kind == 2u) {
+        round_width = min(b.x, 0.999 * min(h.x, h.z));
+        cap = 1u;
+    } else if (kind == 3u) {
+        round_width = b.x;
+        cap = 2u;
+    } else if (kind == 4u) {
+        round_width = b.x;
+        cap = 1u;
+    }
+    var on_cap = false;
+    if (cap < 3u) {
+        let offset = min(max(0.5 * round_width, 0.01), 0.5 * e[cap]);
+        on_cap = abs(q[cap]) > e[cap] - offset;
+    }
+    var face = 0u;
+    var across = 3u;
+    if (on_cap) {
+        across = cap;
+        face = 1u + select(0u, 1u, q[cap] > 0.0);
+        if (kind == 1u) { face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0); }
+    } else if (kind == 1u) {
+        let d = abs(q) - h;
+        var best = -1e30;
+        for (var k = 0u; k < 3u; k++) {
+            if (k != cap && d[k] > best) {
+                best = d[k];
+                across = k;
+            }
+        }
+        face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0);
+    } else if (kind == 3u) {
+        // The sides of the triangle: the bottom, then the slanted ones (+x, -x), whichever is furthest out.
+        let norm = max(sqrt(4.0 * h.y * h.y + h.x * h.x), 1e-12);
+        let n = vec2f(2.0 * h.y, h.x) / norm;
+        let up = q.y + h.y;
+        let right = n.x * (q.x - h.x) + n.y * up;
+        let left = n.x * (-q.x - h.x) + n.y * up;
+        face = 3u;
+        if (right > -up && right >= left) { face = 4u; }
+        if (left > -up && left > right) { face = 5u; }
+    } else if (kind == 4u) {
+        // The side between two neighbouring corners, counted round from +z.
+        let sides_count = floor(b.z + 0.5) * select(1.0, 2.0, b.w < 0.999);
+        let turns = atan2(q.x, q.z) / TAU;
+        let k = min(floor((turns - floor(turns)) * sides_count), sides_count - 1.0);
+        face = 3u + u32(min(k, 250.0));
+    }
+    var sides = 0u;
+    for (var k = 0u; k < 3u; k++) {
+        if (k != across && q[k] > 0.0) { sides |= 1u << k; }
+    }
+    if (stretch.y >= 2u && stretch.x != across) {
+        let tiles = max(2u, stretch.y + (stretch.y & 1u));
+        let at = floor((q[stretch.x] + e[stretch.x]) / (2.0 * e[stretch.x]) * f32(tiles));
+        sides |= min(u32(max(at, 0.0)), tiles - 1u) << 3u;
+    }
+    return vec4u(index, u32(local.w), face, sides);
+}
+
+fn patch_color(p: vec3f) -> vec3f {
+    let label = patch_label(p);
+    // Each part hashed in turn, so no two labels share a colour by their numbers overlapping.
+    var h = 2166136261u;
+    for (var k = 0u; k < 4u; k++) {
+        h = (h ^ label[k]) * 16777619u;
+        h = (h ^ (h >> 15u)) * 2654435761u;
+    }
     h = (h ^ (h >> 15u)) * 2246822519u;
     return 0.15 + 0.8 * vec3f(f32(h >> 24u), f32((h >> 16u) & 255u), f32((h >> 8u) & 255u)) / 255.0;
 }

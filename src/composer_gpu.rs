@@ -514,18 +514,24 @@ impl ComposerGpu {
     /// Distances of the uploaded scene at `points`, computed on the GPU. For tests.
     #[cfg(test)]
     pub fn evaluate_points(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]]) -> Vec<f32> {
-        self.evaluate(device, queue, scene, points, 0)
+        self.evaluate(device, queue, scene, points, 0).into_iter().map(|v| v[3]).collect()
     }
 
     /// The index of the shape that owns each point (`owner_shape`, the patch view's rule), computed on the GPU. For tests.
     #[cfg(test)]
     pub fn owners_at(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]]) -> Vec<u32> {
-        self.evaluate(device, queue, scene, points, 3).into_iter().map(|v| v as u32).collect()
+        self.evaluate(device, queue, scene, points, 3).into_iter().map(|v| v[3] as u32).collect()
     }
 
-    /// `cs_eval` at `points`: `mode` 0 the distances, 3 the owning shapes.
+    /// The patch view's label at each point (`patch_label`: shape, copy, face, sides), computed on the GPU. For tests.
     #[cfg(test)]
-    fn evaluate(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]], mode: u32) -> Vec<f32> {
+    pub fn patch_labels_at(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]]) -> Vec<[u32; 4]> {
+        self.evaluate(device, queue, scene, points, 4).into_iter().map(|v| v.map(f32::to_bits)).collect()
+    }
+
+    /// `cs_eval` at `points`: `mode` 0 the distances, 3 the owning shapes (both in the fourth value), 4 the patch labels.
+    #[cfg(test)]
+    fn evaluate(&self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &GpuScene, points: &[[f32; 3]], mode: u32) -> Vec<[f32; 4]> {
         assert!(points.len() <= MAX_TEST_POINTS);
         let mut uniforms = Uniforms::new(&Camera::default(), 1.0, scene, false);
         uniforms.counts[2] = points.len() as u32;
@@ -547,8 +553,7 @@ impl ComposerGpu {
         read.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let view = read.get_mapped_range(..).unwrap();
-        let out: Vec<[f32; 4]> = bytemuck::cast_slice::<u8, [f32; 4]>(&view[..]).to_vec();
-        out.iter().map(|v| v[3]).collect()
+        bytemuck::cast_slice::<u8, [f32; 4]>(&view[..]).to_vec()
     }
 }
 
@@ -788,6 +793,107 @@ mod file_tests {
         }).collect();
         eprintln!("{} of {} surface points owned differently: {:?}", differ.len(), points.len(), differ.iter().take(10).collect::<Vec<_>>());
         assert!(differ.len() * 1000 <= points.len(), "{} of {} points differ", differ.len(), points.len());
+    }
+
+    /// The patch view's labels (`patch_label`, on the GPU) cut the surface exactly as the patch builder's
+    /// (`shape_label`) do, copies of mirrors and repeats included: over surface points of a scene with a linear repeat cut
+    /// through a prism, a radial repeat, a mirror with a blend, and a mirrored, repeated shape in a turned, scaled group,
+    /// each CPU label goes with one GPU label and back. The numbering differs (box faces), the division must not.
+    #[test]
+    fn the_patch_view_labels_are_the_patch_builders() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        // `copies`: the mirror and repeat settings, `[mirror x, y, z]`, mirror blend, then the repeat's own.
+        let shape = |brush: &str, at: [f64; 3], turn: [f64; 3], size: [f64; 3], mode: &str, copies: &str| format!(
+            r#"{{"name":"","hidden":false,"type":"shape","position":{at:?},"rotation":{turn:?},"scale":{size:?},"color":[1,1,1],
+            "mode":"{mode}","chamfer":false,"blend":0.04,"blend_strength":0.0,"brush":"{brush}","bevel":0,"round":0.05,
+            "thickness":1,"cone":0,"star":0,"points":6,{copies}}}"#);
+        let copies = |mirror: [bool; 3], blend: f64, repeat: &str| format!(
+            r#""mirror_x":{},"mirror_y":{},"mirror_z":{},"mirror_blend":{blend},{repeat}"#, mirror[0], mirror[1], mirror[2]);
+        let linear = |counts: [u32; 3], steps: [f64; 3]| format!(
+            r#""repeat_mode":"linear","linear_repeats":{counts:?},"steps":{steps:?},"radial_repeats":1,"radius":1.5,"repeat_axis":"x""#);
+        let plain = copies([false; 3], 0.0, &linear([1, 1, 1], [1.5; 3]));
+        let slots = copies([false; 3], 0.0, &linear([2, 1, 3], [1.5, 1.5, 0.95]));
+        let ring = copies([false; 3], 0.0, r#""repeat_mode":"radial","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":6,"radius":1.1,"repeat_axis":"y""#);
+        let mirrored = copies([true, false, false], 0.3, &linear([1, 1, 1], [1.5; 3]));
+        let stacked = copies([false, false, true], 0.0, &linear([1, 3, 1], [1.5, 0.62, 1.5]));
+        let group = format!(
+            r#"{{"name":"","hidden":false,"type":"group","position":[0,0,-3.2],"rotation":[0,0.4,0],"scale":[0.8,0.8,0.8],"color":[1,1,1],
+            "mode":"add","chamfer":false,"blend":0.02,"blend_strength":0.0,"children":[{},{}]}}"#,
+            shape("cube", [0.0, 0.0, 0.0], [0.0; 3], [3.0, 0.5, 1.2], "add", &plain),
+            shape("cube", [0.4, 0.55, 0.9], [1.5707963, 0.0, 0.0], [0.8, 0.35, 0.8], "add", &stacked),
+        );
+        let shapes = [
+            shape("prism", [0.0, 0.0, 0.0], [0.0; 3], [3.2, 1.5, 2.9], "add", &plain),
+            shape("cube", [0.0, 0.0, 0.0], [0.0; 3], [1.0, 2.4, 0.6], "sub", &slots),
+            shape("cube", [3.6, 0.0, 0.0], [0.0, 0.3, 0.0], [0.5, 0.7, 0.9], "add", &ring),
+            shape("cube", [3.0, 0.0, 2.6], [0.0, 0.0, 0.2], [1.2, 0.8, 0.6], "add", &mirrored),
+            group,
+        ];
+        let json = format!(
+            r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
+            "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#,
+            shapes.join(",")
+        );
+        let fields = layer_fields(&SdfFile::from_json(&json).unwrap());
+        let field = &fields[0];
+        let primitives = field.primitives_with_polygons();
+        let scene = file_scene(&fields, None);
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        assert!(view.upload_for_test(&gpu.queue, &scene, 0));
+        let (lo, hi) = scene.bounds.unwrap();
+        let middle = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+        let reach = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
+        let mut state = 0x2545F4914F6CDD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Surface points: rays from a sphere around the scene towards points inside its box.
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        while points.len() < 8000 {
+            let (z, turn) = (2.0 * next() - 1.0, std::f64::consts::TAU * next());
+            let r = (1.0 - z * z).sqrt();
+            let from = [middle[0] + reach * r * turn.cos(), middle[1] + reach * z, middle[2] + reach * r * turn.sin()];
+            let to = [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) * next());
+            let along = crate::sdf_model::sub(to, from);
+            let length = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+            let direction = along.map(|v| v / length);
+            let mut t = 0.0;
+            for _ in 0..400 {
+                let p = [0, 1, 2].map(|k| from[k] + direction[k] * t);
+                let d = field.distance(p).unwrap();
+                if d < 1e-7 {
+                    points.push(p.map(|v| v as f32));
+                    break;
+                }
+                t += d;
+                if t > 3.0 * reach {
+                    break;
+                }
+            }
+        }
+        let gpu_labels = view.patch_labels_at(&gpu.device, &gpu.queue, &scene, &points);
+        let cpu_labels: Vec<(usize, u8, u32)> = points.iter().map(|p| crate::quadfield::patches::shape_label(field, &primitives, field.to_assembly(p.map(f64::from)))).collect();
+        // Each label on one side goes with the label it most often meets on the other; every other meeting is a difference.
+        fn strays<A: Ord + Copy, B: Ord + Copy>(pairs: &[(A, B)]) -> usize {
+            let mut count: std::collections::BTreeMap<A, std::collections::BTreeMap<B, usize>> = Default::default();
+            pairs.iter().for_each(|(a, b)| *count.entry(*a).or_default().entry(*b).or_default() += 1);
+            count.values().map(|m| m.values().sum::<usize>() - m.values().max().unwrap()).sum()
+        }
+        let pairs: Vec<((usize, u8, u32), [u32; 4])> = cpu_labels.iter().copied().zip(gpu_labels.iter().copied()).collect();
+        let swapped: Vec<([u32; 4], (usize, u8, u32))> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        let distinct: std::collections::BTreeSet<_> = cpu_labels.iter().collect();
+        let copies: std::collections::BTreeSet<_> = cpu_labels.iter().map(|l| l.0).collect();
+        let (one, other) = (strays(&pairs), strays(&swapped));
+        eprintln!("{} points, {} labels on {} primitive copies; {one} CPU and {other} GPU labels split", points.len(), distinct.len(), copies.len());
+        // The slots (6 copies), the ring (6), the mirrored box (2) and the group's stack (6) show, with the prism and the plate.
+        assert!(copies.len() >= 20, "only {} primitive copies seen: {copies:?}", copies.len());
+        assert!((one + other) * 1000 <= points.len(), "{one} + {other} of {} points labelled differently", points.len());
     }
 
     /// A whole file (every layer, with its placement, united) on the GPU matches the CPU's union of the layers.

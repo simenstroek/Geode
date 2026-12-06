@@ -164,6 +164,22 @@ fn face_and_axis_sides(s: &crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
     (face, sides)
 }
 
+/// The patch label of the assembly point `a`: the primitive copy that owns it (an index into `shapes`, `usize::MAX` for
+/// none), its face and its axis sides. The copy of a mirror or repeat is the one the Composer's patch view colours
+/// (`shape_local` in `composer_view.wgsl`: the fold sign, the linear cell, the nearer radial copy), in that copy's frame.
+pub(crate) fn shape_label(field: &crate::sdf_model::LayerField, shapes: &[crate::sdf_model::Primitive], a: V3) -> (usize, u8, u32) {
+    use crate::sdf_model::PrimitiveKind;
+    let Some(owner) = field.owner(a) else { return (usize::MAX, 0, 0) };
+    let copy = field.shape_copy(&owner, a);
+    let Some(best) = shapes.iter().position(|s| s.path == owner && copy.is_none_or(|c| c.1 == s.copy)) else { return (usize::MAX, 0, 0) };
+    let s = &shapes[best];
+    let (face, sides) = match copy {
+        Some((q, _)) if s.kind != PrimitiveKind::Tube => face_and_axis_sides(s, q.map(|v| v * s.scale)),
+        _ => (0, around_tube(s, a)),
+    };
+    (best, face, sides)
+}
+
 /// A tube's own axes: which Bezier segment of it `p` is by, which side of the plane the spline bends in, and whether it
 /// is on the inside or the outside of the bend.
 fn around_tube(s: &crate::sdf_model::Primitive, p: V3) -> u32 {
@@ -1737,7 +1753,7 @@ pub(super) fn on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
 /// along the patch borders and stops the run (Ok(None)) by returning true; `note` gets the diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnMut(&[V3], &[[u32; 3]], &[Label], f64) -> bool, note: &dyn Fn(&str), progress: &dyn Fn(u32)) -> Result<Option<Patched>, String> {
-    use crate::sdf_model::{PrimitiveKind, into_frame};
+    use crate::sdf_model::into_frame;
     let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
     cancelled()?;
     progress(0);
@@ -1799,16 +1815,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             let d = |f: &crate::sdf_model::LayerField| f.distance(p).map_or(f64::INFINITY, f64::abs);
             d(&a.1.0).total_cmp(&d(&b.1.0))
         }).unwrap();
-        let a = field.to_assembly(p);
-        // The owner's copy of a repeat or mirror: the nearest of them.
-        let owner = field.owner(a);
-        let best = shapes.iter().enumerate().filter(|(_, s)| Some(&s.path) == owner.as_ref())
-            .min_by(|x, y| super::guide::rough_distance(x.1, a).total_cmp(&super::guide::rough_distance(y.1, a)))
-            .map_or(usize::MAX, |(n, _)| n);
-        let Some(s) = shapes.get(best) else { return (l, usize::MAX, 0, 0) };
-        let q = into_frame(&s.frame, sub(a, s.centre));
-        let (face, sides) = if s.kind == PrimitiveKind::Tube { (0, around_tube(s, a)) } else { face_and_axis_sides(s, q) };
-        if o.primitives { (l, best, 0, 0) } else { (l, best, face, sides) }
+        let (best, face, sides) = shape_label(field, shapes, field.to_assembly(p));
+        if o.primitives || best == usize::MAX { (l, best, 0, 0) } else { (l, best, face, sides) }
     };
     cancelled()?;
     progress(150);
@@ -2735,7 +2743,7 @@ mod split_tests {
 
     fn primitive(kind: crate::sdf_model::PrimitiveKind, half: V3, round: f64, scale: f64) -> crate::sdf_model::Primitive {
         crate::sdf_model::Primitive {
-            path: vec![0], kind, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
+            path: vec![0], copy: 0, kind, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half, blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, round, round],
             round, scale,
@@ -2811,7 +2819,7 @@ mod split_tests {
     #[test]
     fn a_polygon_is_cut_across_its_extrusion_axis_on_every_side_face() {
         let hexagon = crate::sdf_model::Primitive {
-            path: vec![0], kind: crate::sdf_model::PrimitiveKind::Polygon, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
+            path: vec![0], copy: 0, kind: crate::sdf_model::PrimitiveKind::Polygon, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
             round: 0.0, scale: 1.0,
