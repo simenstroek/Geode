@@ -3,6 +3,46 @@
 Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives clean quad topology with Shape patches, checked
 **visually** as well as by numbers, at edges 0.05, 0.08 and 0.1. Then the same for `TopoChallenge.sdf`.
 
+## Handoff: start here on a new machine
+State at hand-over (main `8db523e` and later): all steps up to 6 are merged. Nothing is in flight in any branch.
+
+**How to measure**
+- `tools/topotests/run_all.sh <repo dir> <tag>` runs the nine TopoTests and WaterBasin at edges 0.05, 0.08 and 0.1.
+  It writes a table and one contact sheet per model (patches and quads, two views) to `~/topo-shots/<tag>`.
+- Set `TOPO_SDFS` if the SDF library is not at `G:/My Drive/NoiserLibrary/SDFs`.
+- Set `CARGO_TARGET_DIR` so the measuring build does not lock the app's exe.
+- Compare against `tools/topotests/baseline.txt`, the numbers at hand-over.
+- TopoChallenge on its own (several minutes per edge):
+  `GEODE_LAYOUT_TRIS=0 GEODE_SDF=<lib>/TopoChallenge.sdf GEODE_LAYOUT_EDGE=0.05 GEODE_QUAD_PNG=<prefix> GEODE_QUAD_DEFECTS=1 cargo test --release patch_layout_of_a_file -- --ignored --nocapture`
+- Debug switches: see the log below and `src/quadfield/tests.rs`. The main ones are
+  `GEODE_LAYOUT_DIAG`, `GEODE_DBG_PATCH`, `GEODE_TILE_DEBUG`, `GEODE_RINGS_DEBUG`, `GEODE_ATTR(_PATCH)`, `GEODE_CROP`, `GEODE_NEAR`, `GEODE_FOCUS`, `GEODE_PITCH`/`GEODE_YAW` and `GEODE_OFF=<stage,...>`.
+- Unit tests: `cargo test --release quadfield` (51 pass).
+
+**Where it stands** (numbers are in `tools/topotests/baseline.txt`)
+- All ten models are closed meshes, all quads.
+- Clean by the numbers (0 flipped, crossing and folded): 01, 02, 03, 05, 06, 08 and WaterBasin.
+- 07 has 0-2 flipped. 09 meets its closed-only bar.
+- 04 has 171/106/85 flipped and 0 crossing, all on the post's rounded chisel-top strips.
+- TopoChallenge:
+  - edge 0.05: flipped 5, crossing 23, folded 10, bad 2.07%;
+  - edge 0.1: 1, 9 and 2, bad 6.32%.
+
+**Remaining work, in order**
+1. **TopoChallenge emboss pad.** Shape 20 is a box embossed 0.035 on the body's -x face, and every remaining TopoChallenge flip, crossing and fold is on it.
+   - Two spots: its bottom wall strip (y about -0.345) and its upper -z corner.
+   - Its walls are strips as tall as the emboss depth: the raised twin of the groove's short walls (see the groove/deboss entry in the log).
+   - It gets no ring because it sits 0.035 from the face edge.
+2. **TopoChallenge leftovers:**
+   - the 5-corner wall cells beside the left slots, where their mirror images are filled whole;
+   - round slot ends at edge 0.1;
+   - the groove floor's junction corner on a 3D bend.
+     This breaks "junctions are never corners"; both fixes considered so far change rounded-edge patches globally.
+3. **05:** needle quads along the blend borders of its smooth shapes.
+4. **04:** the post's chisel-top strips fold from their shape. Equal counts did not help, so this needs a layout idea.
+5. **Visual pass on every sheet.** "Done means" is visual: look at all ten contact sheets and TopoChallenge from several angles before calling it done.
+
+**Working rules that still apply:** user rules above, never special-case a file, keep the Composer preview's patch colours equal to the builder's labels (GPU parity tests in `composer_gpu.rs`), commit per step.
+
 ## Done means (per model, per edge)
 - Numbers: open 0, multi 0, tris 0, flipped 0, crossing pairs 0, folded edges 0, bad quads under 1%.
 - Patch count the same at every edge.

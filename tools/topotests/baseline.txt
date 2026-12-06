@@ -1,0 +1,37 @@
+# Baseline at main bd9c8a0 (tile_fill on). Columns as written by run_all.sh.
+TopoTest01 0.05 patches=28 filled=28 quads=2035 open=0 multi=0 flipped=0 bad=0.00 irregular=132 crossing=0 folded=0
+TopoTest01 0.08 patches=28 filled=28 quads=788 open=0 multi=0 flipped=0 bad=0.25 irregular=81 crossing=0 folded=0
+TopoTest01 0.1 patches=28 filled=28 quads=448 open=0 multi=0 flipped=0 bad=1.79 irregular=65 crossing=0 folded=0
+TopoTest02 0.05 patches=51 filled=51 quads=4495 open=0 multi=0 flipped=0 bad=0.00 irregular=231 crossing=0 folded=0
+TopoTest02 0.08 patches=51 filled=51 quads=1815 open=0 multi=0 flipped=0 bad=0.00 irregular=138 crossing=0 folded=0
+TopoTest02 0.1 patches=51 filled=51 quads=1136 open=0 multi=0 flipped=0 bad=0.00 irregular=175 crossing=0 folded=0
+TopoTest03 0.05 patches=48 filled=48 quads=7210 open=0 multi=0 flipped=0 bad=0.17 irregular=474 crossing=0 folded=0
+TopoTest03 0.08 patches=48 filled=48 quads=2876 open=0 multi=0 flipped=0 bad=0.28 irregular=272 crossing=0 folded=0
+TopoTest03 0.1 patches=48 filled=48 quads=2146 open=0 multi=0 flipped=0 bad=0.93 irregular=242 crossing=0 folded=0
+TopoTest04 0.05 patches=254 filled=254 quads=18564 open=0 multi=0 flipped=171 bad=1.43 irregular=1063 crossing=0 folded=1
+TopoTest04 0.08 patches=254 filled=254 quads=7839 open=0 multi=0 flipped=106 bad=1.34 irregular=655 crossing=0 folded=1
+TopoTest04 0.1 patches=254 filled=254 quads=5679 open=0 multi=0 flipped=85 bad=1.16 irregular=511 crossing=0 folded=0
+TopoTest05 0.05 patches=60 filled=60 quads=3716 open=0 multi=0 flipped=0 bad=2.56 irregular=515 crossing=0 folded=0
+TopoTest05 0.08 patches=60 filled=60 quads=1618 open=0 multi=0 flipped=0 bad=3.21 irregular=311 crossing=0 folded=0
+TopoTest05 0.1 patches=60 filled=60 quads=1166 open=0 multi=0 flipped=0 bad=5.75 irregular=245 crossing=0 folded=0
+TopoTest06 0.05 patches=152 filled=152 quads=13403 open=0 multi=0 flipped=0 bad=0.01 irregular=337 crossing=0 folded=0
+TopoTest06 0.08 patches=152 filled=152 quads=4860 open=0 multi=0 flipped=0 bad=0.00 irregular=359 crossing=0 folded=0
+TopoTest06 0.1 patches=152 filled=152 quads=3401 open=0 multi=0 flipped=0 bad=0.03 irregular=120 crossing=0 folded=0
+TopoTest07 0.05 patches=145 filled=145 quads=7575 open=0 multi=0 flipped=2 bad=0.83 irregular=437 crossing=6 folded=5
+TopoTest07 0.08 patches=145 filled=145 quads=3377 open=0 multi=0 flipped=2 bad=1.15 irregular=246 crossing=10 folded=2
+TopoTest07 0.1 patches=145 filled=145 quads=2397 open=0 multi=0 flipped=0 bad=1.46 irregular=236 crossing=9 folded=0
+TopoTest08 0.05 patches=105 filled=105 quads=14560 open=0 multi=0 flipped=0 bad=0.12 irregular=572 crossing=0 folded=0
+TopoTest08 0.08 patches=105 filled=105 quads=5966 open=0 multi=0 flipped=0 bad=0.12 irregular=402 crossing=0 folded=0
+TopoTest08 0.1 patches=105 filled=105 quads=4022 open=0 multi=0 flipped=0 bad=0.27 irregular=302 crossing=0 folded=0
+TopoTest09 0.05 patches=342 filled=342 quads=8556 open=0 multi=0 flipped=3 bad=1.23 irregular=912 crossing=0 folded=8
+TopoTest09 0.08 patches=342 filled=342 quads=4783 open=0 multi=0 flipped=2 bad=3.64 irregular=735 crossing=2 folded=6
+TopoTest09 0.1 patches=342 filled=342 quads=3182 open=0 multi=0 flipped=8 bad=5.22 irregular=493 crossing=6 folded=24
+WaterBasin 0.05 patches=68 filled=68 quads=4364 open=0 multi=0 flipped=0 bad=0.00 irregular=180 crossing=0 folded=0
+WaterBasin 0.08 patches=68 filled=68 quads=1903 open=0 multi=0 flipped=0 bad=0.00 irregular=152 crossing=0 folded=0
+WaterBasin 0.1 patches=68 filled=68 quads=1230 open=0 multi=0 flipped=0 bad=0.00 irregular=96 crossing=0 folded=0
+
+# TopoChallenge (Base layer): edge 0.05 first, then 0.1
+SCORE bend=6.87 bent=9.16 tris=0.00 filled=302 patches=302 quads=6966 open=0 multi=0 flipped=5 corner=12.64 bad=2.07 irregular=824 dist_mean=0.0266 dist_max=0.6748
+OVERLAP crossing_pairs=23 folded_edges=10 faces_in_crossings=9
+SCORE bend=11.22 bent=16.47 tris=0.00 filled=302 patches=302 quads=2834 open=0 multi=0 flipped=1 corner=16.74 bad=6.32 irregular=620 dist_mean=0.0206 dist_max=0.3918
+OVERLAP crossing_pairs=9 folded_edges=2 faces_in_crossings=5
