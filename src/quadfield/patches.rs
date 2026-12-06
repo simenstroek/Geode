@@ -479,6 +479,13 @@ impl<'a> Layout<'a> {
     }
 }
 
+/// GEODE_STRIP_CHORD=n: the longest cut across a strip, in its widths. A chord much longer than the width runs diagonally
+/// from a junction to a far corner and cuts the strip into a triangle and a trapezoid.
+fn strip_chord() -> f64 {
+    static CHORD: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *CHORD.get_or_init(|| std::env::var("GEODE_STRIP_CHORD").ok().and_then(|v| v.parse().ok()).unwrap_or(1.8))
+}
+
 /// GEODE_SOFT_CORNER=degrees: the turn under which a corner beyond the fourth does not count (0: all count; default 60).
 fn soft_corner() -> f64 {
     static SOFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -687,7 +694,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
             // From one junction to another across the strip: a cut that ends on a plain border leaves a new T there.
             let junctions: Vec<usize> = (0..n).filter(|&i| node[i]).collect();
             let best = junctions.iter().flat_map(|&i| junctions.iter().map(move |&j| (i, j)))
-                .filter(|&(i, j)| i < j && apart(i, j) && !rejected.contains(&border[i]) && len(sub(at(j), at(i))) <= 2.5 * width)
+                .filter(|&(i, j)| i < j && apart(i, j) && !rejected.contains(&border[i]) && len(sub(at(j), at(i))) <= strip_chord() * width)
                 .map(|(i, j)| (len(sub(at(j), at(i))), i, j))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             let Some((length, i, j)) = best else { continue };
