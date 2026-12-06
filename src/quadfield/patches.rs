@@ -137,9 +137,16 @@ pub(super) fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
 /// A stretched shape (`Primitive::stretch`) has its long axis cut into `stretch_tiles(n)` tiles instead of two halves:
 /// the tile number is kept above the three sign bits.
 pub(super) fn face_and_axis_sides(s:&crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
+    face_and_axis_sides_at(s, q, 0.0)
+}
+
+/// `face_and_axis_sides` for a point `depth` inside the shape's own surface: as on the shape shrunk by `depth`
+/// (`Primitive::is_on_cap_at`). The floor of a deboss is its host's surface moved in by the mode's depth; without this
+/// a floor deeper than the cap plane took the side face's label across the whole cap, and ran round the rim in one piece.
+pub(super) fn face_and_axis_sides_at(s:&crate::sdf_model::Primitive, q: V3, depth: f64) -> (u8, u32) {
     use crate::sdf_model::PrimitiveKind;
     let h = s.half;
-    let cap = s.is_on_cap(q);
+    let cap = s.is_on_cap_at(q, depth);
     let (face, across) = match s.kind {
         PrimitiveKind::Box => {
             let k = match cap {
@@ -152,7 +159,7 @@ pub(super) fn face_and_axis_sides(s:&crate::sdf_model::Primitive, q: V3) -> (u8,
             Some(k) => (1 + (q[k] > 0.0) as u8, Some(k)),
             None => (0, None),
         },
-        PrimitiveKind::Polygon => (s.polygon_face(q), cap),
+        PrimitiveKind::Polygon => (s.polygon_face_at(q, depth), cap),
         PrimitiveKind::Prism => match cap {
             Some(k) => (1 + (q[k] > 0.0) as u8, Some(k)),
             None => (s.prism_wall(q), None),
@@ -172,11 +179,12 @@ pub(super) fn face_and_axis_sides(s:&crate::sdf_model::Primitive, q: V3) -> (u8,
 pub(crate) fn shape_label(field: &crate::sdf_model::LayerField, shapes: &[crate::sdf_model::Primitive], a: V3) -> (usize, u8, u32) {
     use crate::sdf_model::PrimitiveKind;
     let Some(owner) = field.owner(a) else { return (usize::MAX, 0, 0) };
-    let copy = field.shape_copy(&owner, a);
+    let copy = field.shape_copy_and_distance(&owner, a);
     let Some(best) = shapes.iter().position(|s| s.path == owner && copy.is_none_or(|c| c.1 == s.copy)) else { return (usize::MAX, 0, 0) };
     let s = &shapes[best];
     let (face, sides) = match copy {
-        Some((q, _)) if s.kind != PrimitiveKind::Tube => face_and_axis_sides(s, q.map(|v| v * s.scale)),
+        // A surface inside its owner's own (a deboss floor, a cut's blend) is cut as on the owner shrunk by that depth.
+        Some((q, _, d)) if s.kind != PrimitiveKind::Tube => face_and_axis_sides_at(s, q.map(|v| v * s.scale), (-d).max(0.0) * s.scale),
         _ => (0, around_tube(s, a)),
     };
     (best, face, sides)

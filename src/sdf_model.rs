@@ -1050,11 +1050,19 @@ impl LayerField {
     /// `Shape::local`); the coordinates are in the shape's brush units (times `Primitive::scale` for the assembly's).
     /// `None` when `path` is not a shape.
     pub fn shape_copy(&self, path: &[usize], p: V3) -> Option<(V3, u32)> {
+        self.shape_copy_and_distance(path, p).map(|(q, copy, _)| (q, copy))
+    }
+
+    /// `shape_copy` and the distance of the copy's own brush at its coordinates (in brush units; negative inside).
+    pub fn shape_copy_and_distance(&self, path: &[usize], p: V3) -> Option<(V3, u32, f64)> {
         let mut items = &self.items;
         let mut p = p;
         for (depth, &index) in path.iter().enumerate() {
             match items.get(index)? {
-                Item::Shape(shape) if depth + 1 == path.len() => return Some(shape.local(p)),
+                Item::Shape(shape) if depth + 1 == path.len() => {
+                    let (q, copy) = shape.local(p);
+                    return Some((q, copy, shape.brush.distance(q)));
+                }
                 Item::Group(group) => {
                     let local = into_frame(&group.rotation, sub(p, group.position));
                     p = [local[0] / group.scale, local[1] / group.scale, local[2] / group.scale];
@@ -1294,13 +1302,24 @@ impl Primitive {
     /// How far inside the cap face (along `axis`) the plane runs that cuts the cap off: half the round width, but at
     /// least `CAP_MARGIN` (in brush units), and never more than half the extent.
     pub fn cap_offset(&self, axis: usize) -> f64 {
-        (0.5 * self.round).max(CAP_MARGIN * self.scale).min(0.5 * self.half[axis])
+        self.cap_offset_at(axis, 0.0)
+    }
+
+    /// `cap_offset` of the shape shrunk by `depth`: its round edges are that much narrower.
+    pub fn cap_offset_at(&self, axis: usize, depth: f64) -> f64 {
+        (0.5 * (self.round - depth).max(0.0)).max(CAP_MARGIN * self.scale).min(0.5 * self.half[axis])
     }
 
     /// The cap axis if `q` (the shape's own frame) is on a cap: beyond the cap plane along it.
     pub fn is_on_cap(&self, q: V3) -> Option<usize> {
+        self.is_on_cap_at(q, 0.0)
+    }
+
+    /// `is_on_cap` for a point `depth` inside the shape's own surface, as on the shape shrunk by `depth`: the floor of a
+    /// deboss (the host's surface moved in by the mode's depth) has its cap where the host's own cap is.
+    pub fn is_on_cap_at(&self, q: V3, depth: f64) -> Option<usize> {
         let axis = self.cap_axis()?;
-        (q[axis].abs() > self.half[axis] - self.cap_offset(axis)).then_some(axis)
+        (q[axis].abs() > self.half[axis] - depth - self.cap_offset_at(axis, depth)).then_some(axis)
     }
 
     /// The long axis and the tile of it at `q`, when the shape is stretched (`n` of 2 or more): 0 to `stretch_tiles(n) - 1`.
@@ -1338,7 +1357,12 @@ impl Primitive {
     /// The face of a polygon at `q` (its own frame): 1 and 2 are the ends (-Y, +Y: beyond the cap plane), 3 onwards the
     /// sides between neighbouring corners.
     pub fn polygon_face(&self, q: V3) -> u8 {
-        if self.is_on_cap(q).is_some() {
+        self.polygon_face_at(q, 0.0)
+    }
+
+    /// `polygon_face` for a point `depth` inside the shape's own surface (see `is_on_cap_at`).
+    pub fn polygon_face_at(&self, q: V3, depth: f64) -> u8 {
+        if self.is_on_cap_at(q, depth).is_some() {
             return 1 + (q[1] > 0.0) as u8;
         }
         let [points, star, ..] = self.polygon;

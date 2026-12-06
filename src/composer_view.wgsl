@@ -201,7 +201,8 @@ fn stretch_of(e: vec3f) -> vec2u {
 // its axis planes. The rules are those of `face_and_axis_sides` in quadfield/patches.rs (the quad mesher's patch builder);
 // change them in both.
 //  - A cap (the flat end of a cylinder, polygon, prism, or a stretched box's long ends) is everything beyond the cap plane,
-//    half the round width (at least 0.01) inside the cap face. The sides end at that plane.
+//    half the round width (at least 0.01) inside the cap face. The sides end at that plane. A point inside the shape's own
+//    surface (a deboss floor) is measured on the shape shrunk by its depth.
 //  - A stretched shape (long extent / second longest rounds to n >= 2) has its long axis cut into n equal tiles (n + 1 when n is odd, so the middle plane stays a cut).
 // The label at `p` as (shape, copy, face, sides); `patch_color` gives each label its own colour.
 fn patch_label(p: vec3f) -> vec4u {
@@ -234,10 +235,13 @@ fn patch_label(p: vec3f) -> vec4u {
         round_width = b.x;
         cap = 1u;
     }
+    // A surface inside the shape's own (a deboss floor) is cut as on the shape shrunk by that depth: the cap plane moves
+    // in with it and the round edges narrow (`is_on_cap_at` in sdf_model.rs).
+    let depth = max(-brush_distance(kind, h, b, q), 0.0);
     var on_cap = false;
     if (cap < 3u) {
-        let offset = min(max(0.5 * round_width, 0.01), 0.5 * e[cap]);
-        on_cap = abs(q[cap]) > e[cap] - offset;
+        let offset = min(max(0.5 * max(round_width - depth, 0.0), 0.01), 0.5 * e[cap]);
+        on_cap = abs(q[cap]) > e[cap] - depth - offset;
     }
     var face = 0u;
     var across = 3u;
