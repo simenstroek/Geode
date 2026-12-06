@@ -9,7 +9,7 @@ pub(super) fn basis(n: V3) -> (V3, V3) {
     (u, cross(n, u))
 }
 
-pub(super) fn squareness(ps: [V3; 4]) -> f64 {
+pub(in crate::quadfield) fn squareness(ps: [V3; 4]) -> f64 {
     let sides: Vec<f64> = (0..4).map(|i| len(sub(ps[(i + 1) % 4], ps[i]))).collect();
     let normal = cross(sub(ps[2], ps[0]), sub(ps[3], ps[1]));
     let mut off = 0.0;
@@ -27,7 +27,7 @@ pub(super) fn squareness(ps: [V3; 4]) -> f64 {
 }
 
 /// A quad that is folded over, has a flat or needle corner, or faces away from `n`.
-pub(super) fn bad(ps: [V3; 4], n: V3) -> bool {
+pub(in crate::quadfield) fn bad(ps: [V3; 4], n: V3) -> bool {
     let mut convex = 0;
     for i in 0..4 {
         let (u, v) = (sub(ps[(i + 1) % 4], ps[i]), sub(ps[(i + 3) % 4], ps[i]));
@@ -92,7 +92,7 @@ fn inside(p: V3, ps: [V3; 4], n: V3) -> bool {
 /// The game's settle (geom.js `relax`), repeated until nothing moves more than 0.002 spacings, at most `rounds` times.
 /// The first `fixed` points (the border) never move. Every point is assumed to be inside a complete layout.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn relax(points: &mut [V3], quads: &[[u32; 4]], fixed: usize, spacing: f64, rounds: usize, project: &dyn Fn(V3) -> V3, normal: &dyn Fn(V3) -> V3) {
+pub(in crate::quadfield) fn relax(points: &mut [V3], quads: &[[u32; 4]], fixed: usize, spacing: f64, rounds: usize, project: &dyn Fn(V3) -> V3, normal: &dyn Fn(V3) -> V3) {
     let n = points.len();
     let mut mine: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut ring: Vec<Vec<u32>> = vec![Vec::new(); n];

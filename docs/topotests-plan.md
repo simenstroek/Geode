@@ -311,3 +311,54 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   it notches, so rings on the two faces meet at the edge. For 04 the slots lie on slanted prism walls: the face frame
   already handles that (u = the prism's Z, v = across the wall). 02's hole is in a polygon side face and is already
   clean with the tile filler, so check it does not get worse.
+- Fill work for unequal 4-sided patches (exp-uneven), **status: WIP, paused for the usage limit**.
+  Done (fill.rs, tile.rs; patches.rs only computes `patch_bend` for 3+ sides and keeps the TILEFILL_BEND counts 5+):
+  - `plan(s, style, turn)`: the transition plan of `transitions` with rows `Stacked` (as before) or `Spread` (each row's
+    count on a straight line from the long side to the short, `spread_rows`), and any first pair. `transitions` stays the
+    feasibility test, so `solve` and all counts are unchanged (SIDES lines identical to c3).
+  - `Quads::four_best`: four sides with unequal opposite counts are built every way `plan` has (and moved corners,
+    which pays `moved_penalty` 1.0 in mean squareness, so it only wins when every transition plan folds), the squarest
+    before smoothing kept. Off with `GEODE_OLD_TEMPLATES=1`. Moved corners without the penalty made 01 bad .13->.63.
+  - The searched filler also takes flat 4-sided patches with unequal opposite counts (after the wedge test, not with
+    triangles); the templates of `plan` and moved corners are candidates too and win unless a search fill beats them by
+    `TEMPLATE_MARGIN` 3 points. Off with `GEODE_TILE_FOUR=0`. New line `TILEFILL4 flat_unequal taken template_won`.
+  - 3-sided patches through the filler (`GEODE_TILE_THREE=1`): measured at 0.08, no gain (bad equal within .05, irregular
+    +2 to +33): left off.
+  - tile_fill is ON by default (user decision): Options, Quad Mesh node default; `GEODE_TILE_FILL=0` turns it off.
+  - Unit test `a_kite_fills_without_folds_and_a_two_row_strip_spreads_its_rows` (kites, 2-row strip, trapezoid, and plan
+    feasible exactly when transitions is).
+  Measured (prebuilt exe C:/Dev/target-uneven/h_final.exe, script `C:\Dev\shot\plan\u_tools\run_exe.sh`, runs `u_on`,
+  `u_off`; compare with `u_tools/cmp.py c3_on u_on`). On vs c3_on: bad down on every model and edge, crossings and folds
+  down or equal, irregular points down (07 321->253, 08 591->402 at 0.08); flips: 05 1->0, 06 27/23/20->14/20/14,
+  07 0.1 2->0, 09 about equal, WaterBasin clean (bad 0.13/0/0, irregular 164/120/107). **Exception: 04 flipped 244->307
+  at 0.05 (92->96 at 0.1).** Traced: the extra flips are in thin curved strips with transitions, e.g. 152612 [4,30,2,32]
+  44->74 flipped of 66->96 quads, 269541 [4,32,2,26] 46->64, 532405/532410 (+7, +8): `Spread` puts rows across the whole
+  length of a strip whose layout already folds; the pre-smoothing squareness does not see it.
+  Left: fix the 04 regression (candidate: score variants after a short settle with the surface normal, or no `Spread`
+  for strips under 4 rows on curved patches), curved 4-sided parametrisation (not tried), sheets look (02, 07, 08,
+  WaterBasin checked at 0.08: cleaner than c3_on; 01 strip still red, rim lip notches on WaterBasin still there), final log.
+- Unequal 4-sided fill, final (exp-uneven, harness run `C:\Dev\shot\plan\u_final`, exe `C:/Dev/target-uneven/h_final3.exe`,
+  switch on as the default; `u_tools/cmp.py c3_on u_final`).
+  The 04 regression at 0.05 (244 -> 307 flips) came from `Rows::Spread` in long thin curved strips that fold anyway
+  (152612 [4,30,2,32], 269541 [4,32,2,26], 532405 [12,4,18,2], 532410 [18,4,10,2]: nearly every quad flipped with any
+  template, and spread rows add quads). Tried, in order:
+  1. no spread in curved strips under 4 rows (across the rows only): 269. Not enough: the spread ran along the other pair.
+  2. judge each template after 20 settle rounds on the surface (`GEODE_SETTLE_ROUNDS`): 297-307. Failed: the patches
+     fold whatever the settle, so the ranking does not change; the global smoothing and repair decide.
+  3. count folded quads by number too (`GEODE_FOLDED_WEIGHT`): 285. Failed for the same reason, and it hurt 01.
+  4. no spread on any curved patch: 241, but 01, 03, 05 lost most of their gain (03 0.1 bad 1.90 -> 1.96).
+  5. kept: no spread in long thin curved strips (one pair under `THIN_STRIP` 4 segments, the other `LONG_STRIP` 10 or
+     more; `GEODE_THIN_RULE`, default 4). Settle 0 and folded weight 0 by default (both kept as measuring switches).
+  c3_on -> u_final (0.05 / 0.08 / 0.1): flipped 04 244/118/92 -> 241/121/95, 05 1/0/0 -> 0/0/0, 06 27/23/20 -> 14/20/14,
+  07 2/2/2 -> 2/2/0, 09 113/82/69 -> 111/79/69, all others 0. Bad %: 01 .48/.82/1.58 -> 0/.25/1.79, 02 .12/.29/1.28 -> 0/0/0,
+  03 .42/.68/1.90 -> .17/.28/.93, 04 6.19/5.53/7.21 -> 5.53/4.72/5.93, 05 3.52/4.77/6.06 -> 2.56/3.21/5.75,
+  06 2.49/4.86/5.73 -> 1.84/3.49/4.73, 07 .92/1.71/1.73 -> .93/1.29/1.47, 08 .17/.31/.63 -> .12/.12/.27,
+  09 10.3/13.8/15.3 -> 8.9/12.7/14.4, WaterBasin .14/0/0 -> .13/0/0 (flipped 0, irregular 164/120/107). Crossings down or
+  equal everywhere except 09 0.08/0.1 (+5, +3); irregular points down on every model but WaterBasin 0.08 (112 -> 120).
+  Every run closed (open 0, multi 0).
+  **Not met: 04 gains 3 flips at 0.08 and 0.1** (all its flips sit in strips whose layout folds; step 4), and 01's bad at
+  0.1 is 1.58 -> 1.79 (two quads on the thin rounded-edge strip). 07 0.05 bad .92 -> .93.
+  Sheets (0.08): 02 has no red quad left, 07 clearly fewer red quads, 06 fewer reds on the arches, 08 clean,
+  WaterBasin clean (its lip still has transition notches), 03's transition units moved off the cap rims into the side
+  faces, 04 about the same amount of red (moved: more on the left slot's sloped face, less on the post and right
+  side), 01's thin strip still red. 09 is closed; its defects are the layout's.

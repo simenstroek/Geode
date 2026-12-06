@@ -54,7 +54,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: false }
+        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true }
     }
 }
 
@@ -2282,15 +2282,15 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             sides.last_mut().unwrap().push((arc, back));
             from = k;
         }
-        let bend = (o.tile_fill && sides.len() >= 5).then(|| patch_bend(&v, &triangles, faces));
+        let bend = (o.tile_fill && sides.len() >= 3).then(|| patch_bend(&v, &triangles, faces));
         whole.push(bend.is_some_and(|b| b <= FLAT_ANGLE));
-        bends.extend(bend);
+        bends.extend(bend.filter(|_| sides.len() >= 5));
         shapes.push(sides);
         ids.push(id);
     }
     if o.tile_fill {
         bends.sort_by(f64::total_cmp);
-        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), whole.iter().filter(|&&w| w).count()));
+        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= FLAT_ANGLE).count()));
     }
     // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
     // wall.

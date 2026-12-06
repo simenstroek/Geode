@@ -481,7 +481,7 @@ fn patch_layout_of_a_file() {
         show_bad: std::env::var_os("GEODE_LAYOUT_SHOW_BAD").is_some(),
         join: std::env::var("GEODE_LAYOUT_JOIN").is_ok_and(|v| v == "1"),
         diagnose: std::env::var_os("GEODE_LAYOUT_DIAG").is_some(),
-        tile_fill: std::env::var("GEODE_TILE_FILL").is_ok_and(|v| v == "1"),
+        tile_fill: std::env::var("GEODE_TILE_FILL").map_or(d.tile_fill, |v| v != "0"),
         simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
     };
     let fields: Vec<_> = crate::sdf_model::layer_fields(&file).into_iter().filter(|f| !f.hidden).collect();
