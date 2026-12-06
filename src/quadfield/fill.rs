@@ -479,19 +479,26 @@ fn moved_penalty() -> f64 {
     *PENALTY.get_or_init(|| std::env::var("GEODE_MOVED_PENALTY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
 }
 
-/// Strips fewer rows high than this take no `Rows::Spread` when they are curved (`Quads::four_best`).
+/// With `GEODE_THIN_RULE=1`, curved strips fewer rows high than this take no `Rows::Spread` (`Quads::four_best`).
 const THIN_STRIP: usize = 4;
 
-/// `GEODE_THIN_RULE` (measuring): 0 spread rows everywhere, 1 none in curved thin strips, 2 none in any thin strip.
+/// `GEODE_THIN_RULE` (measuring): 0 spread rows everywhere, 1 none in curved strips under `THIN_STRIP` rows, 3 (the
+/// default) none on curved patches at all.
 fn thin_rule() -> u8 {
     static RULE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
+    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
 }
 
 /// Settle rounds before `Quads::four_best` judges a template (`GEODE_SETTLE_ROUNDS`, measuring; 0 judges as built).
 fn settle_rounds() -> usize {
     static ROUNDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *ROUNDS.get_or_init(|| std::env::var("GEODE_SETTLE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
+    *ROUNDS.get_or_init(|| std::env::var("GEODE_SETTLE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Weight of the number of folded quads in `Quads::settled_score` (`GEODE_FOLDED_WEIGHT`, measuring).
+fn folded_weight() -> f64 {
+    static WEIGHT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *WEIGHT.get_or_init(|| std::env::var("GEODE_FOLDED_WEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
 }
 
 /// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
@@ -1088,7 +1095,7 @@ impl Quads<'_> {
             for turn in 0..4 {
                 // Rows spread along a strip only a few rows high fold where the strip bends.
                 let height = s[(turn + 1) % 4].min(s[(turn + 3) % 4]);
-                if style == Rows::Spread && height < THIN_STRIP && (curved || thin_rule() == 2) && thin_rule() > 0 {
+                if style == Rows::Spread && curved && (height < THIN_STRIP || thin_rule() == 3) && thin_rule() > 0 {
                     continue;
                 }
                 if let Some((turns, rows)) = plan(s, style, Some(turn)) {
@@ -1167,11 +1174,13 @@ impl Quads<'_> {
             let spacing = (0..ring.len()).map(|k| len(sub(at[(k + 1) % ring.len()], at[k]))).sum::<f64>() / ring.len() as f64;
             tile::judge::relax(&mut at, &mapped, ring.len(), spacing, settle_rounds(), self.project, &nearest);
         }
-        mapped.iter().map(|q| {
+        let (sum, folded) = mapped.iter().fold((0.0, 0usize), |(sum, folded), q| {
             let ps = q.map(|i| at[i as usize]);
             let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
-            if tile::judge::bad(ps, nearest(middle)) { -1.0 } else { tile::judge::squareness(ps) }
-        }).sum::<f64>() / mapped.len() as f64
+            if tile::judge::bad(ps, nearest(middle)) { (sum - 1.0, folded + 1) } else { (sum + tile::judge::squareness(ps), folded) }
+        });
+        // Folded quads count by number too, against the border's length: where every way folds, the one with fewest.
+        sum / mapped.len() as f64 - folded_weight() * folded as f64 / ring.len() as f64
     }
 
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
