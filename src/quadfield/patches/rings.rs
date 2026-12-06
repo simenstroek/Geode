@@ -54,7 +54,10 @@ const ONE_CUTTER: f64 = 0.9;
 /// Label runs along a rim shorter than this many proxy triangle sides are noise, not a neighbour's patch.
 const LEAST_RUN: f64 = 3.0;
 /// A line continued from a rim within this share of the smallest footprint's half width of another line is that line.
-const LINE_SNAP: f64 = 0.5;
+const LINE_SNAP: f64 = 0.25;
+/// ... and lines closer than this many proxy triangle sides are one whatever the footprints: the triangles place a
+/// border no closer than that (the two ends of a narrow slot's middle plane come out a triangle apart).
+const LEAST_LINE_GAP: f64 = 2.0;
 /// Stretches of a face's outline along other shapes are notches only when they make up less than this share of it.
 const NOTCHED_SHARE: f64 = 0.5;
 /// Faces of fewer triangles than this are left alone.
@@ -422,7 +425,7 @@ impl Grids {
                     }
                 }
             }
-            let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).chain(notches.iter().copied()).fold(f64::INFINITY, f64::min);
+            let snap = (LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).chain(notches.iter().copied()).fold(f64::INFINITY, f64::min)).max(LEAST_LINE_GAP * size);
             let lines = [0, 1].map(|a| {
                 let centres: Vec<(f64, f64)> = prints.iter().filter(|p| p.width > 0.0).map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
