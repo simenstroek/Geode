@@ -399,3 +399,14 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   WaterBasin clean (its lip still has transition notches), 03's transition units moved off the cap rims into the side
   faces, 04 about the same amount of red (moved: more on the left slot's sloped face, less on the post and right
   side), 01's thin strip still red. 09 is closed; its defects are the layout's.
+
+## State at main cf3a707 (harness m3; tile_fill on by default; rings, repeat copies and uneven fills merged)
+- **Clean by the numbers (0 flipped, crossing and folded at every edge):** 01, 02, 03, 05, 06, 08 and WaterBasin.
+- **Nearly clean:**
+  - 07: 0-2 flipped, 6-10 crossing pairs.
+  - 09: closed, 2-8 flipped, which meets its "closed only" bar.
+- **Bad:** 04, with 465-987 flipped. The repeat-copies fix gives its slots the true layout, but the slots run through face edges. Agent on exp-t04.
+- Visual:
+  - 06 looks good. Only a few red quads remain where the ring corners meet at the arch feet.
+  - 05 is closed and clean by the numbers, but has needle quads along the blend borders of the smooth shapes (bad 2.6-5.8%).
+  - 02, 08 and WaterBasin are clean.
