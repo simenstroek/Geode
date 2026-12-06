@@ -513,3 +513,54 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   - A 3-quad speck on one wall where the groove's middle plane (z = 0.91, 0.018 under the cap) meets the tile line.
   - The disc's side quadrant beside each groove exit (542986, angles 23 and 34 degrees, 5 bad) is pinched between the groove
     and the polygon on top; it was like that before. The rings/bars rule does not run on curved faces.
+- Step 6, TopoChallenge hotspot (2), the slot field (exp-pockets; harness `C:\Dev\shot\plan\p_final` and `p_final_tc`,
+  exe-based `u_tools/run_exe.sh` on the copied test exe `C:/Dev/target-pockets/p_d.exe`; close-ups in `C:\Dev\shot\plan\p_dev`:
+  `base_*`/`basef_*` before, `c_*`, `d_*` after, `focus_*`, `slot_*`, `emboss_*`; new picture switch below).
+  **What the field is:** shape 10 (`path [7]`), a box sub with round 0.98 and a 2 x 2 linear repeat, cut 0.05 into the wall
+  of the notch (shape 7, face +x): four slots 0.3 long and 0.05 wide whose round edges fill their width (round 0.0245 against
+  a half width of 0.025), so the slot is a trough with a half-round floor and round ends.
+  **What the layout did there**, two causes:
+  1. The box face rule (furthest out of |q| - h) cut each trough lengthwise into a floor band (+-45 degrees of the half
+     round) and two wall bands, the floor quartered by the slot's middle planes. With the ends round too, each floor
+     quarter is a needle (three corners, its tip at the slot's end): 4 per slot, 3 to 5 bad quads each, the red fans
+     inside every slot. The bands have no flat part at all: they are only the rounding between the slot's two long walls.
+  2. The wall's rings rule treated the two rows of the same slots differently: the lower row measured a half width of
+     0.033 on the triangles, the upper 0.031, against the speck limit of 4 proxy triangles (0.0328). The lower row got rings
+     0.017 wide (they pass `LEAST_RING` by 0.0001), slivers along the slots; the upper row was no footprint at all, so its
+     quadrants had holes and the plane split cut them into thin vertical strips (the tangle in the picture).
+  **Rules:**
+  1. A box whose round edges fill an axis (edge round at least `FULL_ROUND` = 0.9 of its half extent there, measured on the box
+     shrunk by a deboss depth; the cap axis of a stretched box left out) has only the faces across that axis: the others have
+     no flat part and are the rounding between them (`Primitive::fully_rounded_at`, `edge_round` is the box's own edge round,
+     not the vertical bevel). A slot's inside is then 4 patches: each long wall continued round the half-round floor to its
+     middle line and round half of each end, split by the slot's middle plane along its length. The Composer's `patch_label`
+     does the same (`FULL_ROUND` in composer_view.wgsl); the GPU test scene has a pill (95 of 8000 points differ with the
+     shader rule taken out, 0 with it); the file check passes on TopoChallenge, 04, 06, 09 and WaterBasin.
+  2. The copies of one cutter on a face are alike: a footprint is a speck only when every copy of its cutter on the face is
+     one, and every copy gets a ring or none does (rings.rs). Here: four footprints, no rings, so the bars rule continues the
+     slots' own borders (their middle planes) across the wall: a grid of lines through the slot rows and columns.
+  3. Lines continued from rims closer than 2 proxy triangles are one (`LEAST_LINE_GAP`; was only 0.25 of the smallest
+     footprint's half width, 0.0077 here): the two ends of a slot's middle plane came out 0.008 apart and made a sliver band
+     across the wall. Tried first: `LINE_SNAP` 0.25 -> 0.5. It merged two real lines on TopoTest04's walls 0.136 apart (254 ->
+     245 patches, bad 0.08 1.34 -> 1.35): dropped.
+  Geometry only; the edge plays no part. Tests: `a_box_rounded_right_across_an_axis_has_only_the_faces_across_it`,
+  `a_field_of_rounded_slots_is_cut_alike_and_each_slot_in_four` (fails with the face rule off: 12 patches in a slot),
+  the GPU scene. `cargo test --release quadfield` 51 passed.
+  Picture switches (tests.rs): `GEODE_FOCUS=x,y,z,r` draws only the faces near the point, filling the picture, seen from
+  `GEODE_FOCUS_YAW` (radians; 1.5708 looks along +x); the ATTR lines now give each quad's position (`at [x, y, z]`). Rings
+  debug: `GEODE_RINGS_DEBUG=1` (faces, loops, continued lines).
+  **Measured.** TopoChallenge, g_depth_tc -> p_final_tc (edge 0.05 / 0.1): patches 352 -> 302 (equal at both edges), flipped
+  6 / 1 -> 5 / 1, crossing 31 / 16 -> 23 / 9, folded 14 / 2 -> 10 / 2, bad 3.02 / 7.07 -> 2.07 / 6.32 %, irregular 932 / 756 ->
+  824 / 620; closed, all quads. In the slot field itself (quads within 0.4 of (-0.2, -0.9, 0)): bad 75 -> 1, flipped 1 -> 0,
+  crossings 8 -> 0 at 0.05; bad 67 -> 13 at 0.1. TopoTests and WaterBasin (p_final vs g_depth, all three edges): identical
+  tables, irregular counts included.
+  Seen (`p_dev\c_0.05q0.png`, `c_0.050.png`, `d_0.1q0.png`, `p_final_tc\*`): the wall is an even grid with lines through the
+  slot rows and columns, each slot inside four quarter troughs filled as rows; one red quad left at 0.05 (the inner end of
+  the upper +z slot). At 0.1 the slots (0.05 wide, half an edge) still get a red kite at each round end.
+  **Where the rest are (all at 0.05: 23 crossings, 10 folds, 5 flips; at 0.1: 9, 2, 1): none in the slot field.** All sit on
+  the emboss pad (shape 20, the box embossed 0.035 on the -x face of the body, face (0, 2, 7); its footprint gets no ring,
+  0.035 from the edge): its bottom wall strip at y = -0.345, z = -0.07 to 0.09 (patches 197208 / 334572 at 0.1) and its
+  upper -z corner at y = -0.1 to -0.15, z = -0.2 to -0.27. The pad's walls are strips 0.035 tall (the emboss depth), the
+  outside case of the groove's short walls (`p_dev\emboss_0.1*.png`).
+  Left: the two wall cells beside the left slots' inner ends are cut diagonally (5 corners, curved enough for the aimed
+  cut), their mirror images on the right are not.
