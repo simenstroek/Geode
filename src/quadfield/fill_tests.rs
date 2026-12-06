@@ -41,8 +41,10 @@ pub struct Stats {
     pub flipped: usize,
     pub crossing: usize,
     pub folded: usize,
-    /// Interior points of valence 3, 5, 6 or more (and other valences than 4, 3, 5, 6+: none are counted separately).
+    /// Interior points of valence 3, 5, 6 or more.
     pub interior: [usize; 3],
+    /// Interior points with fewer than three faces (doublets).
+    pub interior_low: usize,
     pub border_irregular: usize,
     pub euler_ok: bool,
     /// |convex - reflex - 4|: the fewest irregular points any fill of this border can have.
@@ -55,7 +57,7 @@ pub struct Stats {
 
 impl Stats {
     pub fn irregular(&self) -> usize {
-        self.interior.iter().sum::<usize>() + self.border_irregular
+        self.interior.iter().sum::<usize>() + self.interior_low + self.border_irregular
     }
 }
 
@@ -117,7 +119,11 @@ pub fn stats(points: &[V3], quads: &[[u32; 4]], triangles: &[[u32; 3]], turn: &[
         } else {
             int_sum += 4 - v as i64;
             if v != 4 {
-                s.interior[match v { 3 => 0, 5 => 1, _ => 2 }] += 1;
+                if v < 3 {
+                    s.interior_low += 1;
+                } else {
+                    s.interior[match v { 3 => 0, 5 => 1, _ => 2 }] += 1;
+                }
                 irregular.insert(p);
             }
         }
@@ -159,26 +165,23 @@ pub fn stats(points: &[V3], quads: &[[u32; 4]], triangles: &[[u32; 3]], turn: &[
     s
 }
 
-/// Signed turn at each of `border` points in loop order (convex positive), the loop's interior being on the side the
-/// loop's area vector points away from `normal_at` (the same call the game's `odd_points` makes in its view plane).
+/// Signed turn at each of `border` points in loop order, convex positive: turns about the surface normal there, the whole
+/// loop flipped when its turns add up negative (a loop with its interior on the left turns about +360 degrees in all).
 pub fn turns(border: &[V3], normal_at: &dyn Fn(V3) -> V3) -> Vec<f64> {
     let n = border.len();
-    let mut area = [0.0; 3];
-    for i in 0..n {
-        area = add3(area, cross3(border[i], border[(i + 1) % n]));
-    }
-    let mean = border.iter().fold([0.0; 3], |m, &p| add3(m, normal_at(p)));
-    let sign = if dot3(area, mean) >= 0.0 { 1.0 } else { -1.0 };
-    (0..n).map(|k| {
+    let raw: Vec<f64> = (0..n).map(|k| {
         let (a, b, c) = (border[(k + n - 1) % n], border[k], border[(k + 1) % n]);
         let (u, w) = (sub3(b, a), sub3(c, b));
-        sign * dot3(cross3(u, w), normal_at(b)).atan2(dot3(u, w)).to_degrees()
-    }).collect()
+        dot3(cross3(u, w), normal_at(b)).atan2(dot3(u, w)).to_degrees()
+    }).collect();
+    let sign = if raw.iter().sum::<f64>() >= 0.0 { 1.0 } else { -1.0 };
+    raw.into_iter().map(|t| sign * t).collect()
 }
 
-fn layers_of(path: &str) -> Vec<LayerField> {
+/// `chamfers` false is what the patch pipeline lays out and projects on; true is the surface the harness measures against.
+fn layers_of(path: &str, chamfers: bool) -> Vec<LayerField> {
     let file = crate::sdf_file::SdfFile::load(std::path::Path::new(path)).unwrap_or_else(|e| panic!("{path}: {e:?}"));
-    layer_fields(&file).into_iter().filter(|f| !f.hidden).map(|f| f.without_chamfers()).collect()
+    layer_fields(&file).into_iter().filter(|f| !f.hidden).map(|f| if chamfers { f } else { f.without_chamfers() }).collect()
 }
 
 struct Row {
@@ -189,6 +192,8 @@ struct Row {
     alone: Alone,
     stats: Stats,
     matches: bool,
+    /// What the full run made: quads and way.
+    truth: (usize, Option<usize>),
     seconds: f64,
 }
 
@@ -207,37 +212,47 @@ fn fill_bank() {
     files.sort();
     let (started, d) = (std::time::Instant::now(), super::patches::Options::default());
     let mut all: Vec<Row> = Vec::new();
-    println!("model patch sides flat quads bad flip cross fold sq irr(i3,i5,i6+|border) min knot p90 euler ms replay");
+    println!("model patch sides flat quads bad flip cross fold sq irr(i3,i5,i6+,i2|border) min knot p90 euler ms replay");
     for file in &files {
         let bank = Bank::read(file);
         let model = file.file_stem().unwrap().to_string_lossy().into_owned();
-        let layers = layers_of(&bank.sdf);
+        let layers = layers_of(&bank.sdf, false);
         let distance = |p: V3| layers.iter().filter_map(|l| l.distance(p)).reduce(f64::min);
+        let measured = layers_of(&bank.sdf, true);
+        let measure = |p: V3| measured.iter().filter_map(|l| l.distance(p)).reduce(f64::min);
         let (size, target) = (bank.size, bank.target);
         let project = |p: V3| project_safe(&distance, p, size * 1e-2);
         let normal = |p: V3| unit3(gradient(&distance, p, target * 1e-3));
         let off = |p: V3| distance(p).map_or(0.0, f64::abs) / target;
+        let normal_measured = |p: V3| unit3(gradient(&measure, p, target * 1e-3));
         let rows: Vec<Row> = bank.entries.par_iter().map(|e| {
             let alone = fill_alone(&e.sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
             // Border points: the patch's own corners are convex or reflex by the turn there, all the others straight.
             let mut turn = vec![0.0; alone.border];
             let measured = turns(&alone.points[..alone.border], &normal);
-            alone.sides.iter().for_each(|side| turn[side[0] as usize] = if measured[side[0] as usize] >= 0.0 { 90.0 } else { -90.0 });
-            let stats = stats(&alone.points, &alone.quads, &alone.triangles, &turn, &normal, target);
+            // A turn near 180 is a needle's tip, convex whatever its sign; with 4 corners or fewer all are taken as convex (the turns
+            // measured on curved, twisted patches are too noisy to call one reflex).
+            // A turn near 180 is a needle's tip, convex whatever its sign; with 4 corners or fewer all are taken as convex (the turns
+            // measured on curved, twisted patches are too noisy to call one reflex).
+            if std::env::var_os("GEODE_BANK_TURNS").is_some() {
+                println!("TURNS {} {} {:?}", model, e.id, alone.sides.iter().map(|side| measured[side[0] as usize].round()).collect::<Vec<_>>());
+            }
+            alone.sides.iter().for_each(|side| turn[side[0] as usize] = if alone.sides.len() <= 4 || !(-150.0..0.0).contains(&measured[side[0] as usize]) { 90.0 } else { -90.0 });
+            let stats = stats(&alone.points, &alone.quads, &alone.triangles, &turn, &normal_measured, target);
             let matches = alone.before == e.truth_quads && alone.way == e.truth_way;
             let seconds = alone.seconds;
-            Row { model: model.clone(), id: e.id, sides: e.sides.len(), flat: e.whole, alone, stats, matches, seconds }
+            Row { model: model.clone(), id: e.id, sides: e.sides.len(), flat: e.whole, alone, stats, matches, truth: (e.truth_quads, e.truth_way), seconds }
         }).collect();
         let sum = |f: &dyn Fn(&Row) -> usize| rows.iter().map(f).sum::<usize>();
         let fine = rows.iter().filter(|r| r.alone.way.is_some()).count();
         let sq = rows.iter().map(|r| r.stats.squareness * r.stats.quads as f64).sum::<f64>() / sum(&|r| r.stats.quads).max(1) as f64;
         for r in &rows {
             let s = &r.stats;
-            println!("{} {} {} {} {} {} {} {} {} {:.3} ({},{},{}|{}) {} {} {:.2} {} {:.0} {}", r.model, r.id, r.sides, r.flat as u8, s.quads, s.bad, s.flipped, s.crossing, s.folded, s.squareness, s.interior[0], s.interior[1], s.interior[2], s.border_irregular, s.minimum, s.knot, s.ratio_p90, if s.euler_ok { "ok" } else if r.alone.way.is_none() { "unfilled" } else { "EULER" }, 1000.0 * r.seconds, if r.matches { "same" } else { "DIFF" });
+            println!("{} {} {} {} {} {} {} {} {} {:.3} ({},{},{},{}|{}) {} {} {:.2} {} {:.0} {}", r.model, r.id, r.sides, r.flat as u8, s.quads, s.bad, s.flipped, s.crossing, s.folded, s.squareness, s.interior[0], s.interior[1], s.interior[2], s.interior_low, s.border_irregular, s.minimum, s.knot, s.ratio_p90, if s.euler_ok { "ok" } else if r.alone.way.is_none() { "unfilled" } else { "EULER" }, 1000.0 * r.seconds, if r.matches { "same" } else { "DIFF" });
         }
-        println!("TOTAL {model}: patches={} filled={fine} quads={} bad={} ({:.2}%) flipped={} crossing={} folded={} sq={sq:.3} irr_int(3,5,6+)=({},{},{}) irr_border={} minimum={} euler_fail={} knot_max={} knot>=3={} p90_max={:.2} replay_diff={} seconds={:.1}",
+        println!("TOTAL {model}: patches={} filled={fine} quads={} bad={} ({:.2}%) flipped={} crossing={} folded={} sq={sq:.3} irr_int(3,5,6+,2)=({},{},{},{}) irr_border={} minimum={} euler_fail={} knot_max={} knot>=3={} p90_max={:.2} replay_diff={} seconds={:.1}",
             rows.len(), sum(&|r| r.stats.quads), sum(&|r| r.stats.bad), 100.0 * sum(&|r| r.stats.bad) as f64 / sum(&|r| r.stats.quads).max(1) as f64, sum(&|r| r.stats.flipped), sum(&|r| r.stats.crossing), sum(&|r| r.stats.folded),
-            sum(&|r| r.stats.interior[0]), sum(&|r| r.stats.interior[1]), sum(&|r| r.stats.interior[2]), sum(&|r| r.stats.border_irregular), sum(&|r| r.stats.minimum),
+            sum(&|r| r.stats.interior[0]), sum(&|r| r.stats.interior[1]), sum(&|r| r.stats.interior[2]), sum(&|r| r.stats.interior_low), sum(&|r| r.stats.border_irregular), sum(&|r| r.stats.minimum),
             rows.iter().filter(|r| r.alone.way.is_some() && !r.stats.euler_ok && r.stats.triangles == 0).count(), rows.iter().map(|r| r.stats.knot).max().unwrap_or(0), rows.iter().filter(|r| r.stats.knot >= 3).count(),
             rows.iter().map(|r| r.stats.ratio_p90).fold(0.0, f64::max), rows.iter().filter(|r| !r.matches).count(), rows.iter().map(|r| r.seconds).sum::<f64>());
         all.extend(rows);
@@ -248,8 +263,8 @@ fn fill_bank() {
         let bad: usize = rows.iter().map(|r| r.stats.bad).sum();
         let sq = rows.iter().map(|r| r.stats.squareness * r.stats.quads as f64).sum::<f64>() / q.max(1) as f64;
         let irr = |f: &dyn Fn(&Stats) -> usize| rows.iter().map(|r| f(&r.stats)).sum::<usize>();
-        format!("patches={} quads={q} bad={:.2}% flipped={} crossing={} folded={} sq={sq:.3} irr_int(3,5,6+)=({},{},{}) irr_border={} irr_total={} minimum={} excess={} knot>=3={} knot_max={} p90_mean={:.3} euler_fail={} replay_diff={} seconds={:.1}",
-            rows.len(), 100.0 * bad as f64 / q.max(1) as f64, irr(&|s| s.flipped), irr(&|s| s.crossing), irr(&|s| s.folded), irr(&|s| s.interior[0]), irr(&|s| s.interior[1]), irr(&|s| s.interior[2]), irr(&|s| s.border_irregular), irr(&|s| s.irregular()), irr(&|s| s.minimum),
+        format!("patches={} quads={q} bad={:.2}% flipped={} crossing={} folded={} sq={sq:.3} irr_int(3,5,6+,2)=({},{},{},{}) irr_border={} irr_total={} minimum={} excess={} knot>=3={} knot_max={} p90_mean={:.3} euler_fail={} replay_diff={} seconds={:.1}",
+            rows.len(), 100.0 * bad as f64 / q.max(1) as f64, irr(&|s| s.flipped), irr(&|s| s.crossing), irr(&|s| s.folded), irr(&|s| s.interior[0]), irr(&|s| s.interior[1]), irr(&|s| s.interior[2]), irr(&|s| s.interior_low), irr(&|s| s.border_irregular), irr(&|s| s.irregular()), irr(&|s| s.minimum),
             rows.iter().map(|r| r.stats.irregular().saturating_sub(r.stats.minimum)).sum::<usize>(), rows.iter().filter(|r| r.stats.knot >= 3).count(), rows.iter().map(|r| r.stats.knot).max().unwrap_or(0),
             rows.iter().map(|r| r.stats.ratio_p90).sum::<f64>() / rows.len().max(1) as f64, rows.iter().filter(|r| r.alone.way.is_some() && !r.stats.euler_ok && r.stats.triangles == 0).count(), rows.iter().filter(|r| !r.matches).count(), rows.iter().map(|r| r.seconds).sum::<f64>())
     };
@@ -262,12 +277,16 @@ fn fill_bank() {
         }
     }
     println!("BANK wall time {:.1} s for {} patches in {} banks", started.elapsed().as_secs_f64(), all.len(), files.len());
+    for r in all.iter().filter(|r| !r.matches) {
+        println!("REPLAY DIFF {} patch {}: full run {} quads way {:?}, alone {} quads way {:?}", r.model, r.id, r.truth.0, r.truth.1, r.alone.before, r.alone.way);
+    }
+    println!("check: patches of 4 sides or fewer with a reflex corner: {}", all.iter().filter(|r| r.sides <= 4 && r.stats.reflex > 0).count());
     let mut order: Vec<usize> = (0..all.len()).collect();
     order.sort_by(|&a, &b| key(&all[b]).total_cmp(&key(&all[a])).then(a.cmp(&b)));
     println!("WORST 20 (key = 3*(flipped+folded+crossing) + bad + 2*(irregular - minimum) + 30*(1 - squareness))");
     for &i in order.iter().take(20) {
         let (r, s) = (&all[i], &all[i].stats);
-        println!("  {} patch {} sides {} quads {} key {:.1} bad {} flipped {} fold {} sq {:.3} irregular {} (min {}) knot {}", r.model, r.id, r.sides, s.quads, key(r), s.bad, s.flipped, s.folded, s.squareness, s.irregular(), s.minimum, s.knot);
+        println!("  {} patch {} sides {} quads {} key {:.1} bad {} flipped {} fold {} sq {:.3} irregular {} (min {}) knot {}{}", r.model, r.id, r.sides, s.quads, key(r), s.bad, s.flipped, s.folded, s.squareness, s.irregular(), s.minimum, s.knot, if r.matches { "" } else { "  [REPLAY DIFF]" });
     }
     worst_picture(&all, &order[..20.min(order.len())], &dir.join("worst.png"), &dir);
 }
@@ -282,7 +301,7 @@ fn worst_picture(all: &[Row], pick: &[usize], path: &std::path::Path, dir: &std:
     for (slot, &i) in pick.iter().enumerate() {
         let r = &all[i];
         let bank = Bank::read(&dir.join(format!("{}.bank", r.model)));
-        let layers = layers_of(&bank.sdf);
+        let layers = layers_of(&bank.sdf, true);
         let distance = |p: V3| layers.iter().filter_map(|l| l.distance(p)).reduce(f64::min);
         let normal = |p: V3| unit3(gradient(&distance, p, bank.target * 1e-3));
         let a = &r.alone;
@@ -323,7 +342,7 @@ fn worst_picture(all: &[Row], pick: &[usize], path: &std::path::Path, dir: &std:
     }
     let mesh = PolyMesh { positions, faces, ..Default::default() };
     painted(&mesh, &path.to_string_lossy(), 0.0, Some(&|i| colours[i]), &lines);
-    println!("worst patches picture: {}", path.display());
+    println!("worst patches picture (in the order of the WORST list, left to right, top to bottom): {}", path.display());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -444,7 +463,7 @@ fn fill_game_levels() {
     let identity = |p: V3| p;
     let off = |_: V3| 0.0;
     let started = std::time::Instant::now();
-    println!("level corners sides quads way flipped bad sq irr(i3,i5,i6+|border) knot p90 euler ms");
+    println!("level corners sides quads way flipped bad sq irr(i3,i5,i6+,i2|border) knot p90 euler ms");
     let out: Vec<String> = files.par_iter().map(|path| {
         let text = std::fs::read_to_string(path).unwrap();
         let mut lines = text.lines();

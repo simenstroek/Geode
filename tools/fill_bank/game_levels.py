@@ -215,14 +215,21 @@ def score(out):
         rows.append(row)
     json.dump(rows, open(out / "game_table.json", "w"), indent=1, default=float)
     print(f"{'level':26s} {'cls':>5s} {'quads':>5s} {'par':>3s} | {'geode':>5s} {'irr':>3s} {'int':>3s} {'knot':>4s} | {'human':>5s} {'irr':>3s} {'int':>3s} {'knot':>4s} | gap")
-    for r in sorted(rows, key=lambda r: -r.get("gap", -99)):
+    ranked = sorted(rows, key=lambda r: -r.get("gap", -99))
+    for r in ranked:
         h = r.get("human")
         g = r["geode"]
         print(f"{r['id'][:26]:26s} {r['klass']:>5s} {r['quads']:5d} {r['par']:3d} | {r['score']:5.1f} {g['irr']:3d} {g['interior']:3d} {g['knot']:4d} | " + (f"{h['score']:5.1f} {h['irr']:3d} {h['interior']:3d} {h['knot']:4d} | {r['gap']:+5.1f}" if h else "    - (no completed solve)"))
+    print("\n10 worst levels for the filler (largest gap), round levels left out (their corners are forced, not faithful):")
+    for r in [r for r in ranked if r["klass"] != "round" and "human" in r][:10]:
+        print(f"  {r['id']:28s} {r['klass']:>3s} corners  Geode {r['score']:5.1f} ({r['geode']['irr']} irr, knot {r['geode']['knot']}, {r['quads']}q)  human {r['human']['score']:5.1f} ({r['human']['irr']} irr, knot {r['human']['knot']}, {r['human']['quads']}q)  gap {r['gap']:+.1f}")
+    print("worst round levels (corners forced by force_corners, NOT faithful: Geode absorbs such patches into a neighbour):")
+    for r in [r for r in ranked if r["klass"] == "round" and "human" in r][:4]:
+        print(f"  {r['id']:28s} Geode {r['score']:5.1f} human {r['human']['score']:5.1f} gap {r['gap']:+.1f}")
     print("\nBy corner class (levels with a completed player solve; gap = best human minus Geode filler):")
     print(f"{'class':>6s} {'n':>3s} {'median gap':>10s} {'mean gap':>8s} {'gap>5':>7s} {'gap>10':>7s} | irr Geode / human | knot Geode / human | Geode score / human score (medians)")
-    for k in ["3", "4", "5", "6", "7+", "round", "all"]:
-        sub = [r for r in rows if "human" in r and (k == "all" or r["klass"] == k)]
+    for k in ["3", "4", "5", "6", "7+", "5+", "round", "all"]:
+        sub = [r for r in rows if "human" in r and (k == "all" or r["klass"] == k or (k == "5+" and r["klass"] in ("5", "6", "7+")))]
         if not sub:
             continue
         gaps = np.array([r["gap"] for r in sub])
