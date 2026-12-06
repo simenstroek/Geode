@@ -9,9 +9,20 @@
 //!   point, taken at the cutter's middle along the axis nearest the face normal), so a round hole gets four pieces cut
 //!   by its own axis lines and a hexagon or a box one piece per wall patch, each four-sided.
 //! - **Grid.** The rest of the face is cut by straight lines along the face's own axes: the host's own axis planes and
-//!   stretch tiles where they cross the face, and a line through each footprint's centre. Footprint lines whose ring
-//!   extents overlap along the axis are merged (to the host's own line when one is among them, else their mean), so no
-//!   line grazes a ring it does not run through. Rings are above the grid: a line ends where it meets a ring.
+//!   stretch tiles where they cross the face, and a line through each ringed footprint's centre. Footprint lines whose
+//!   ring extents overlap along the axis are merged (to the host's own line when one is among them, else their mean), so
+//!   no line grazes a ring it does not run through. Rings are above the grid: a line ends where it meets a ring.
+//! - **Bars.** A footprint with no room for a ring (too near an edge or a neighbour, or with a rim of several cutters)
+//!   gets no ring and no centre line: instead every border of its neighbours' own patches that reaches its rim (a wall
+//!   patch's end, a box's corner, a middle plane) is continued straight across the face, along both axes where the rim
+//!   turns and across it where the rim runs straight. The same is done for notches: stretches of the face's outline along
+//!   other shapes, between the host's own faces (on faces that have footprints inside). So the bars between neighbouring
+//!   footprints, and between a footprint and an edge, are cut where the walls beside them are, into four-sided pieces.
+//!   Lines closer than a share of the smallest footprint are one (a real border point, never a mean), and a footprint's
+//!   own middle gives way to a host line across that footprint.
+//!
+//! Planar faces (a box, prism or polygon face, a cylinder cap) count as flat when half their area lies flat: rounded
+//! edges meeting at a sharp angle take much of it (TopoTest04's prism walls are 72% flat).
 //!
 //! The Composer's patch preview has no footprints (it would need every face's rims), so it does not show the rings or
 //! the grid; it still shows the host's own axis and tile cuts, which the grid keeps.
@@ -34,6 +45,18 @@ const THINNEST_RING: f64 = 0.15;
 /// A face is flat when this share of its area faces within `FLAT_DEGREES` of its mean normal.
 const FLAT_SHARE: f64 = 0.8;
 const FLAT_DEGREES: f64 = 10.0;
+/// A face that is a plane by construction (a box, prism or polygon face, a cylinder's cap) only needs this share: its
+/// rounded edges can take a third of it where they meet at a sharp angle.
+const PLANAR_FLAT_SHARE: f64 = 0.5;
+/// A ring continues one cutter's walls: a footprint whose rim is less than this share one shape copy's gets lines
+/// instead.
+const ONE_CUTTER: f64 = 0.9;
+/// Label runs along a rim shorter than this many proxy triangle sides are noise, not a neighbour's patch.
+const LEAST_RUN: f64 = 3.0;
+/// A line continued from a rim within this share of the smallest footprint's half width of another line is that line.
+const LINE_SNAP: f64 = 0.25;
+/// Stretches of a face's outline along other shapes are notches only when they make up less than this share of it.
+const NOTCHED_SHARE: f64 = 0.5;
 /// Faces of fewer triangles than this are left alone.
 const LEAST_FACE: usize = 100;
 
@@ -48,6 +71,102 @@ struct Footprint {
     /// The shape copy that owns most of the rim, and its axis nearest the face normal.
     cutter: usize,
     across: usize,
+    /// The index of its loop among the face's.
+    rim_loop: usize,
+    /// Whether one shape copy owns (nearly) all of the rim.
+    single: bool,
+}
+
+/// Whether a face of a primitive of `kind` is a plane by construction (the face numbers of `face_and_axis_sides`).
+fn planar_face(kind: crate::sdf_model::PrimitiveKind, face: u8) -> bool {
+    use crate::sdf_model::PrimitiveKind;
+    match kind {
+        PrimitiveKind::Box | PrimitiveKind::Prism | PrimitiveKind::Polygon => true,
+        PrimitiveKind::Cylinder => face != 0,
+        _ => false,
+    }
+}
+
+/// `rounds` rounds of smoothing of a closed polyline, which take the triangle steps out of a rim.
+fn smoothed(rim: &[[f64; 2]], rounds: usize) -> Vec<[f64; 2]> {
+    let mut rim = rim.to_vec();
+    for _ in 0..rounds {
+        let m = rim.len();
+        rim = (0..m).map(|k| {
+            let (a, b, c) = (rim[(k + m - 1) % m], rim[k], rim[(k + 1) % m]);
+            [0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0], 0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1]]
+        }).collect();
+    }
+    rim
+}
+
+/// Where the label beside a closed rim changes (None: the face's own host), with runs shorter than `least` along the
+/// rim taken into their longer neighbour: the points between the two vertices and the rim's direction there. Changes
+/// to or from None are left out.
+fn label_changes(rim: &[[f64; 2]], beside: &[Option<Label>], least: f64) -> Vec<([f64; 2], [f64; 2])> {
+    let m = rim.len();
+    if m < 8 {
+        return Vec::new();
+    }
+    let step = |k: usize| (rim[(k + 1) % m][0] - rim[k][0]).hypot(rim[(k + 1) % m][1] - rim[k][1]);
+    let mut beside = beside.to_vec();
+    loop {
+        let Some(first) = (0..m).find(|&k| beside[k] != beside[(k + m - 1) % m]) else { break };
+        // Runs as (start, count, length).
+        let mut found: Vec<(usize, usize, f64)> = Vec::new();
+        let mut k = first;
+        let mut seen = 0;
+        while seen < m {
+            let start = k;
+            let (mut count, mut length) = (0, 0.0);
+            while count == 0 || (beside[k] == beside[start] && seen + count < m) {
+                length += step(k);
+                count += 1;
+                k = (k + 1) % m;
+            }
+            seen += count;
+            found.push((start, count, length));
+        }
+        if found.len() < 2 {
+            break;
+        }
+        let Some(short) = (0..found.len()).filter(|&r| found[r].2 < least && beside[found[r].0].is_some()).min_by(|&a, &b| found[a].2.total_cmp(&found[b].2)) else { break };
+        let (before, after) = (found[(short + found.len() - 1) % found.len()], found[(short + 1) % found.len()]);
+        let into = if before.2 >= after.2 { beside[before.0] } else { beside[after.0] };
+        let (start, count, _) = found[short];
+        (0..count).for_each(|j| beside[(start + j) % m] = into);
+    }
+    (0..m).filter(|&k| beside[k].is_some() && beside[(k + 1) % m].is_some() && beside[k] != beside[(k + 1) % m]).map(|k| {
+        let (a, b) = (rim[k], rim[(k + 1) % m]);
+        let (p, q) = (rim[(k + m - 2) % m], rim[(k + 3) % m]);
+        let t = [q[0] - p[0], q[1] - p[1]];
+        let l = t[0].hypot(t[1]).max(1e-30);
+        ([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], [t[0] / l, t[1] / l])
+    }).collect()
+}
+
+/// Lines continued from rims (`extra`: where, and an extent in which a base line takes its place) join `base`: one
+/// within `snap` of a base line, or with a base line inside its extent, is that line, and a run of them within `snap`
+/// of each other is the one of them nearest the run's mean (a real border point, never a mean).
+fn snap_lines(base: &[f64], extra: &[(f64, [f64; 2])], snap: f64) -> Vec<f64> {
+    let mut extra: Vec<f64> = extra.iter().filter(|(_, within)| !base.iter().any(|&b| within[0] < b && b < within[1])).map(|e| e.0).collect();
+    extra.sort_by(f64::total_cmp);
+    let mut out = base.to_vec();
+    let mut k = 0;
+    while k < extra.len() {
+        let mut end = k + 1;
+        while end < extra.len() && extra[end] - extra[end - 1] < snap {
+            end += 1;
+        }
+        let run = &extra[k..end];
+        if !run.iter().any(|x| base.iter().any(|b| (x - b).abs() < snap)) {
+            let mean = run.iter().sum::<f64>() / run.len() as f64;
+            out.push(*run.iter().min_by(|a, b| (*a - mean).abs().total_cmp(&(*b - mean).abs())).unwrap());
+        }
+        k = end;
+    }
+    out.sort_by(f64::total_cmp);
+    out
 }
 
 struct FaceGrid {
@@ -141,7 +260,8 @@ impl Grids {
             let n = unit(normals.iter().fold([0.0; 3], |s, (m, _)| add(s, *m)));
             let area: f64 = normals.iter().map(|x| x.1).sum();
             let flat: f64 = normals.iter().filter(|(m, a)| *a > 0.0 && dot(unit(*m), n) > FLAT_DEGREES.to_radians().cos()).map(|x| x.1).sum();
-            if len(n) < 0.5 || flat < FLAT_SHARE * area {
+            let least = if planar_face(h.kind, key.2) { PLANAR_FLAT_SHARE } else { FLAT_SHARE };
+            if len(n) < 0.5 || flat < least * area {
                 continue;
             }
             let k = (0..3).min_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap();
@@ -163,6 +283,21 @@ impl Grids {
                 };
                 box_area(&flat_loops[i]).total_cmp(&box_area(&flat_loops[j]))
             }) else { continue };
+            // The label beside each rim vertex outside this face: the most common other shape's (None where only the
+            // host's own other faces are).
+            let beside: Vec<Vec<Option<Label>>> = loops.iter().map(|lp| lp.iter().map(|&a| {
+                let mut count: Vec<(Label, usize)> = Vec::new();
+                for &t in layout.around(a) {
+                    let b = labels[t];
+                    if b.0 == l && b.1 != host && b.1 != usize::MAX {
+                        match count.iter_mut().find(|c| c.0 == b) {
+                            Some(c) => c.1 += 1,
+                            None => count.push((b, 1)),
+                        }
+                    }
+                }
+                count.into_iter().max_by_key(|c| c.1).map(|c| c.0)
+            }).collect()).collect();
             let mut prints = Vec::new();
             for (i, rim) in flat_loops.iter().enumerate().filter(|&(i, _)| i != outer) {
                 let (low, high) = bounds(rim);
@@ -171,29 +306,50 @@ impl Grids {
                 }
                 // The shape that owns most of the triangles round the rim, other than the host.
                 let mut owners: BTreeMap<usize, usize> = BTreeMap::new();
-                for &a in &loops[i] {
-                    for &t in layout.around(a) {
-                        if labels[t].0 == l && labels[t].1 != host && labels[t].1 != usize::MAX {
-                            *owners.entry(labels[t].1).or_default() += 1;
-                        }
-                    }
-                }
-                let Some((&cutter, _)) = owners.iter().max_by_key(|e| *e.1) else { continue };
+                beside[i].iter().flatten().for_each(|b| *owners.entry(b.1).or_default() += 1);
+                let Some((&cutter, &most)) = owners.iter().max_by_key(|e| *e.1) else { continue };
+                let single = most as f64 >= ONE_CUTTER * owners.values().sum::<usize>() as f64;
                 let c = &shapes[cutter];
                 let normal: V3 = std::array::from_fn(|r| (0..3).map(|j| h.frame[r][j] * n[j]).sum());
                 let mine = into_frame(&c.frame, normal);
                 let across = (0..3).max_by(|&i, &j| mine[i].abs().total_cmp(&mine[j].abs())).unwrap();
-                // Rounds of smoothing take the triangle steps out of the rim.
-                let mut rim = rim.clone();
-                for _ in 0..4 {
-                    let m = rim.len();
-                    rim = (0..m).map(|k| {
-                        let (a, b, c) = (rim[(k + m - 1) % m], rim[k], rim[(k + 1) % m]);
-                        [0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0], 0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1]]
-                    }).collect();
-                }
-                prints.push(Footprint { rim, low, high, width: 0.0, cutter, across });
+                prints.push(Footprint { rim: smoothed(rim, 4), low, high, width: 0.0, cutter, across, rim_loop: i, single });
             }
+            // Notches: stretches of the outer border along other shapes, with the host's own other faces at both ends (a
+            // face whose whole outline runs along other shapes, like a cutter's wall, has none). Specks and thin bands
+            // (a blend along an edge) are not notches.
+            let mut notched = beside[outer].clone();
+            let mut notches: Vec<f64> = Vec::new();
+            let rim_length = |filter: &dyn Fn(usize) -> bool| {
+                let r = &flat_loops[outer];
+                (0..r.len()).filter(|&k| filter(k)).map(|k| (r[(k + 1) % r.len()][0] - r[k][0]).hypot(r[(k + 1) % r.len()][1] - r[k][1])).sum::<f64>()
+            };
+            // A face mostly outlined by other shapes is their cutter's (or a boss's) wall, not a notched face.
+            let mostly_own = rim_length(&|k| notched[k].is_some()) < NOTCHED_SHARE * rim_length(&|_| true);
+            if let Some(start) = (0..notched.len()).find(|&k| notched[k].is_none()).filter(|_| mostly_own) {
+                let m = notched.len();
+                let mut k = 0;
+                while k < m {
+                    let at = (start + k) % m;
+                    if notched[at].is_none() {
+                        k += 1;
+                        continue;
+                    }
+                    let run: Vec<usize> = (k..m).map(|j| (start + j) % m).take_while(|&j| notched[j].is_some()).collect();
+                    let (low, high) = bounds(&run.iter().map(|&j| flat_loops[outer][j]).collect::<Vec<_>>());
+                    let half = 0.5 * (high[0] - low[0]).min(high[1] - low[1]);
+                    if half < LEAST_FOOTPRINT * size {
+                        run.iter().for_each(|&j| notched[j] = None);
+                    } else {
+                        notches.push(half);
+                    }
+                    k += run.len();
+                }
+            } else {
+                notched.iter_mut().for_each(|b| *b = None);
+            }
+            // Only faces with footprints inside: a face with notches alone is left to the plain label (tried: a large
+            // cutter scooping a corner, as on TopoTest01, then cut its faces into thin bands along their rounded edges).
             if prints.is_empty() {
                 continue;
             }
@@ -202,10 +358,10 @@ impl Grids {
                 let edge = least_gap(&prints[i].rim, &flat_loops[outer]);
                 let half = 0.5 * (prints[i].high[0] - prints[i].low[0]).min(prints[i].high[1] - prints[i].low[1]);
                 let width = (RING_SHARE * half).min(GAP_SHARE * others).min(GAP_SHARE * edge);
-                prints[i].width = if width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
+                prints[i].width = if !prints[i].single || width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
                 let p = &prints[i];
-                note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
-                    p.cutter, shapes[p.cutter].kind, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));
+                note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} one_cutter={} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
+                    p.cutter, shapes[p.cutter].kind, p.single, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));
             }
             // The host's own lines on this face: its middle planes and stretch tiles, where they cross it straight
             // along one of the face's axes.
@@ -228,11 +384,32 @@ impl Grids {
                     }
                 }
             }
+            // Footprints without a ring, and the stretches of the outer border along other shapes (footprints that
+            // break through the face's edge): the borders of the neighbours' own patches are continued across the face,
+            // so the bars between footprints and edges are cut where the walls beside them are. A border where the rim
+            // turns (a box's corner) is continued along both axes, one on a straight stretch only across it.
+            // A border on a straight stretch of a footprint's rim (its own middle plane, say) gives way to a host line
+            // that crosses the same footprint, as a ring's middle line does: (where, and the extent it gives way in).
+            let mut continued: [Vec<(f64, [f64; 2])>; 2] = [Vec::new(), Vec::new()];
+            let open: Vec<(usize, &[Option<Label>], Option<([f64; 2], [f64; 2])>)> = prints.iter().filter(|p| p.width <= 0.0).map(|p| (p.rim_loop, beside[p.rim_loop].as_slice(), Some((p.low, p.high))))
+                .chain([(outer, notched.as_slice(), None)]).collect();
+            for &(i, labels_beside, extent) in &open {
+                for (p, t) in label_changes(&smoothed(&flat_loops[i], 4), labels_beside, LEAST_RUN * size) {
+                    let turn = t[0].abs() >= 0.5 && t[1].abs() >= 0.5;
+                    for a in 0..2 {
+                        if t[a].abs() >= 0.5 {
+                            let within = extent.filter(|_| !turn).map_or([p[a]; 2], |(low, high)| [low[a], high[a]]);
+                            continued[a].push((p[a], within));
+                        }
+                    }
+                }
+            }
+            let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).chain(notches.iter().copied()).fold(f64::INFINITY, f64::min);
             let lines = [0, 1].map(|a| {
-                let centres: Vec<(f64, f64)> = prints.iter().map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
-                merge_lines(&fixed[a], &centres)
+                let centres: Vec<(f64, f64)> = prints.iter().filter(|p| p.width > 0.0).map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
+                snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
-            note(&format!("RINGS face={key:?} footprints={} rings={} lines u={:.3?} v={:.3?}", prints.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
+            note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
             if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);
@@ -291,6 +468,74 @@ mod tests {
     }
 
     #[test]
+    fn rim_lines_snap_to_real_points_and_short_label_runs_are_noise() {
+        // Near a base line: dropped. A close pair: the one nearer their mean, never the mean itself.
+        assert_eq!(snap_lines(&[0.0], &[0.05, 1.0, 1.04, 2.0].map(|x| (x, [x; 2])), 0.1), vec![0.0, 1.0, 2.0]);
+        // A footprint's own middle gives way to a base line across the footprint.
+        assert_eq!(snap_lines(&[0.0], &[(0.3, [-0.1, 0.6]), (2.0, [1.5, 2.5])], 0.1), vec![0.0, 2.0]);
+        // A square rim with the label changing at two of its corners and a one-vertex speck on a side.
+        let mut rim = Vec::new();
+        for k in 0..40 {
+            let t = k as f64 / 10.0;
+            rim.push(match k / 10 {
+                0 => [t, 0.0],
+                1 => [1.0, t - 1.0],
+                2 => [3.0 - t, 1.0],
+                _ => [0.0, 4.0 - t],
+            });
+        }
+        let (a, b): (Label, Label) = ((0, 1, 0, 0), (0, 1, 1, 0));
+        let mut beside: Vec<Option<Label>> = (0..40).map(|k| Some(if k < 20 { a } else { b })).collect();
+        beside[5] = Some(b);
+        let changes = label_changes(&rim, &beside, 0.3);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        // At a corner the rim runs diagonally, so the change is continued along both axes.
+        assert!(changes.iter().all(|(_, t)| t[0].abs() >= 0.5 && t[1].abs() >= 0.5), "{changes:?}");
+    }
+
+    #[test]
+    fn a_notch_through_a_faces_edge_continues_its_walls_across_the_bars() {
+        // A slab with a slot too near its long edge for a ring, and a notch through its short edge: the slot's and the
+        // notch's walls carry on across the face, so the bars beside them are four-sided pieces.
+        let spec = serde_json::json!({"shapes": [
+            {"brush": "cube", "size": [2.0, 0.5, 1.0]},
+            {"brush": "cube", "at": [-0.4, 0.0, 0.15], "size": [0.6, 1.0, 0.5], "mode": "sub"},
+            {"brush": "cube", "at": [1.0, 0.0, 0.0], "size": [0.6, 1.0, 0.4], "mode": "sub"}]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let options = Options { edge: Some(0.1), resolution: 200, patches_only: true, ..Default::default() };
+        let notes = std::sync::Mutex::new(Vec::new());
+        let made = run(&file, "", &options, &mut |_, _, _, _| false, &|line| notes.lock().unwrap().push(line.to_string()), &|_| {}).unwrap().unwrap();
+        let notes = notes.into_inner().unwrap();
+        // The top and the bottom: the slot is a footprint without a ring, the notch a notch. The cutters' own walls are
+        // outlined by the slab, so they are not notched faces.
+        let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
+        for face in ["(0, 0, 2)", "(0, 0, 3)"] {
+            assert!(rings.iter().any(|l| l.contains(face) && l.contains("footprints=1 notches=1 rings=0")), "{face}: {rings:#?}");
+        }
+        assert!(rings.iter().all(|l| l.contains("face=(0, 0,")), "{rings:#?}");
+        let Patched { v, triangles, patch, size, .. } = made;
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        let middle = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+        let top: Vec<usize> = (0..triangles.len()).filter(|&i| middle(i)[1] > 0.24).collect();
+        let patch_at = |x: f64, z: f64| top.iter().copied().filter(|&i| (middle(i)[0] - x).hypot(middle(i)[2] - z) < 0.03).map(|i| patch[i]).collect::<BTreeSet<u32>>();
+        let corners_of = |id: u32| {
+            let all: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == id).collect();
+            layout.corners(&patch, &all)
+        };
+        // The bar between the slot and the long edge (cut also by the slot's own middle plane, at x = -0.4), and the
+        // two bars beside the notch: each a four-sided piece that ends where the walls beside it end.
+        for (x, z) in [(-0.25, 0.45), (0.85, 0.35), (0.85, -0.35)] {
+            let here = patch_at(x, z);
+            assert_eq!(here.len(), 1, "at ({x}, {z}): {here:?}");
+            let id = *here.first().unwrap();
+            assert_eq!(corners_of(id), Some(4), "the bar at ({x}, {z})");
+            let beyond = patch_at(x + if x < 0.0 { 0.35 } else { -0.3 }, z);
+            assert!(beyond.is_disjoint(&here), "the bar at ({x}, {z}) runs on past the wall beside it");
+        }
+    }
+
+    #[test]
     fn a_box_with_two_holes_gets_ring_patches_and_a_grid() {
         let spec = serde_json::json!({"shapes": [
             {"brush": "cube", "size": [2.0, 0.5, 1.0]},
@@ -304,7 +549,7 @@ mod tests {
         // The top and the bottom face each get two rings, and lines through both holes and the box's own middle.
         let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
         assert_eq!(rings.len(), 2, "{notes:#?}");
-        assert!(rings.iter().all(|l| l.contains("footprints=2 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
+        assert!(rings.iter().all(|l| l.contains("footprints=2 notches=0 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
         let Patched { v, triangles, patch, size, .. } = made;
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
