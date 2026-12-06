@@ -234,7 +234,6 @@ impl Grids {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         whole.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         let mut grids = Grids::default();
-        let mut notched_only: BTreeMap<(usize, usize, u8), FaceGrid> = BTreeMap::new();
         for faces in members.values().filter(|f| f.len() >= LEAST_FACE) {
             let key = keys[faces[0]];
             let (l, host, _) = key;
@@ -338,7 +337,9 @@ impl Grids {
             } else {
                 notched.iter_mut().for_each(|b| *b = None);
             }
-            if prints.is_empty() && notches.is_empty() {
+            // Only faces with footprints inside: a face with notches alone is left to the plain label (tried: a large
+            // cutter scooping a corner, as on TopoTest01, then cut its faces into thin bands along their rounded edges).
+            if prints.is_empty() {
                 continue;
             }
             for i in 0..prints.len() {
@@ -392,27 +393,18 @@ impl Grids {
                     }
                 }
             }
-            if prints.is_empty() && continued.iter().all(Vec::is_empty) {
-                continue;
-            }
             let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).chain(notches.iter().copied()).fold(f64::INFINITY, f64::min);
             let lines = [0, 1].map(|a| {
                 let centres: Vec<(f64, f64)> = prints.iter().filter(|p| p.width > 0.0).map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
             note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
-            if prints.is_empty() {
-                // A piece with notches only gives the face its lines when no piece of it has footprints.
-                notched_only.entry(key).or_insert(FaceGrid { u, v: w, lines, prints });
-            } else if let Some(old) = grids.faces.get_mut(&key) {
+            if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);
             } else {
                 grids.faces.insert(key, FaceGrid { u, v: w, lines, prints });
             }
-        }
-        for (key, grid) in notched_only {
-            grids.faces.entry(key).or_insert(grid);
         }
         grids
     }
