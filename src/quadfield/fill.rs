@@ -1209,6 +1209,79 @@ impl Quads<'_> {
     /// `patch_inner` on the canonical reading of the border (`canon`): the same patch rotated in its labels or mirrored is
     /// filled as the same mesh (reflected back), whichever corner the loop starts at.
     fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
+        let (first, first_point, triangles, variant) = (self.quads.len(), self.positions.len(), self.triangles.len(), self.redo.variant.is_some());
+        let way = self.patch_canon(sides);
+        if way.is_some() && !variant && triangles == self.triangles.len() && tile::clean::on() {
+            self.cleaned(sides, first, first_point);
+        }
+        way
+    }
+
+    /// The topological cleanup (`tile::clean`) of the patch just filled: its quads from `first`, its points from `first_point`.
+    /// The border points stay; the rest is settled again on the surface when anything changed.
+    fn cleaned(&mut self, sides: &[Vec<u32>], first: usize, first_point: usize) {
+        let ring: Vec<u32> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().copied()).collect();
+        let n = ring.len();
+        if self.quads.len() - first < 2 || ring.iter().any(|&i| i as usize >= first_point) {
+            return;
+        }
+        let local: std::collections::HashMap<u32, u32> = ring.iter().enumerate().map(|(k, &i)| (i, k as u32)).collect();
+        let into = |i: u32| if (i as usize) >= first_point { Some(n as u32 + i - first_point as u32) } else { local.get(&i).copied() };
+        let Some(mut quads) = self.quads[first..].iter().map(|q| { let mut out = [0u32; 4]; for k in 0..4 { out[k] = into(q[k])?; } Some(out) }).collect::<Option<Vec<[u32; 4]>>>() else { return };
+        let mut points: Vec<V3> = ring.iter().map(|&i| self.positions[i as usize]).collect();
+        points.extend_from_slice(&self.positions[first_point..]);
+        let at = |k: usize| points[k % n];
+        let middle = mul((0..n).fold([0.0; 3], |s, k| add(s, at(k))), 1.0 / n as f64);
+        let up = unit((0..n).fold([0.0; 3], |s, k| add(s, cross(sub(at(k), middle), sub(at(k + 1), middle)))));
+        let spacing = (0..n).map(|k| len(sub(at(k + 1), at(k)))).sum::<f64>() / n as f64;
+        let corners: Vec<usize> = sides.iter().scan(0, |at, s| { let k = *at; *at += s.len() - 1; Some(k) }).collect();
+        let usual = tile::obj::usual_of(&points[..n], &corners, up, sides.len() <= 4);
+        let (before_points, before_quads) = (points.clone(), quads.clone());
+        if !tile::clean::run(&mut points, &mut quads, n, &usual, spacing) {
+            return;
+        }
+        // The points still used, in order, renumbered; then settled on the surface against the border's plane.
+        let mut used = vec![false; points.len()];
+        quads.iter().flatten().for_each(|&i| used[i as usize] = true);
+        let mut renumber = vec![0u32; points.len()];
+        let mut kept: Vec<V3> = points[..n].to_vec();
+        for k in 0..n {
+            renumber[k] = k as u32;
+        }
+        for k in n..points.len() {
+            if used[k] {
+                renumber[k] = kept.len() as u32;
+                kept.push(self.project_point(points[k]));
+            }
+        }
+        let quads: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| renumber[i as usize])).collect();
+        tile::judge::relax(&mut kept, &quads, n, spacing, 60, self.project, &|_| up);
+        // Nothing may come out folded that was not before, as the surface sees it.
+        let folded = |points: &[V3], quads: &[[u32; 4]]| quads.iter().filter(|q| {
+            let ps = q.map(|i| points[i as usize]);
+            let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
+            tile::judge::bad(ps, self.normal.map_or(up, |f| f(middle)))
+        }).count();
+        let mut original = before_points;
+        original.truncate(n.max(0));
+        original.extend(self.positions[first_point..].iter().copied());
+        if folded(&kept, &quads) > 0 {
+            tile::judge::relax(&mut original, &before_quads, n, spacing, 60, self.project, &|_| up);
+            if folded(&kept, &quads) > folded(&original, &before_quads) {
+                return;
+            }
+        }
+        self.positions.truncate(first_point);
+        self.positions.extend_from_slice(&kept[n..]);
+        self.quads.truncate(first);
+        self.quads.extend(quads.iter().map(|q| q.map(|i| if (i as usize) < n { ring[i as usize] } else { first_point as u32 + i - n as u32 })));
+    }
+
+    fn project_point(&self, p: V3) -> V3 {
+        (self.project)(p)
+    }
+
+    fn patch_canon(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
         if self.prefetched.is_some() || sides.len() < 2 || !canon::on() {
             return self.patch_inner(sides);
         }

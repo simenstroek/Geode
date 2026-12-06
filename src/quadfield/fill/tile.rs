@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 pub(super) mod judge;
 pub(super) mod obj;
+pub(super) mod clean;
 
 /// What a point is to the piece it is on: a corner takes one quad, a side point two, an inward corner three.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
