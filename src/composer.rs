@@ -422,6 +422,17 @@ enum Action {
     /// Move a node next to, into, or (onto a shape) together with another; `None` means the end of the top level.
     Drop { from: Vec<usize>, onto: Option<Vec<usize>>, zone: DropZone },
     SetText { path: Vec<usize>, key: &'static str, value: String },
+    SwitchLayer(usize),
+    /// A node dragged onto a layer of the layer list.
+    DropOnLayer { from: Vec<usize>, to: usize },
+    Rename { target: Renaming, name: String },
+}
+
+/// What a double-click is renaming.
+#[derive(Clone, PartialEq)]
+enum Renaming {
+    Layer(usize),
+    Node(Vec<usize>),
 }
 
 struct Row {
@@ -443,6 +454,8 @@ pub struct Composer {
     path: Option<PathBuf>,
     layer: usize,
     selection: Option<Vec<usize>>,
+    /// The layer or node whose name is being typed, and the text so far.
+    renaming: Option<(Renaming, String)>,
     collapsed: HashSet<Vec<usize>>,
     last_committed: SdfFile,
     undo: Vec<SdfFile>,
@@ -498,6 +511,7 @@ impl Default for Composer {
             path: None,
             layer: 0,
             selection: None,
+            renaming: None,
             collapsed: HashSet::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -561,6 +575,7 @@ impl Composer {
         self.file = file;
         self.path = path;
         self.layer = 0;
+        self.renaming = None;
         self.select_only(None);
         self.collapsed.clear();
         self.undo.clear();
@@ -2175,6 +2190,34 @@ impl Composer {
 
     // ---- hierarchy ----
 
+    /// While `target` is being renamed, draws its text box in place of the name and returns the name once it is
+    /// accepted (Enter, or clicking away); Escape drops the change.
+    fn rename_box(&mut self, ui: &mut egui::Ui, target: &Renaming) -> Option<String> {
+        let (t, text) = self.renaming.as_mut()?;
+        if t != target {
+            return None;
+        }
+        let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width().max(80.0)));
+        if !edit.has_focus() && !edit.lost_focus() {
+            edit.request_focus();
+        }
+        if !edit.lost_focus() {
+            return None;
+        }
+        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let name = text.trim().to_string();
+        self.renaming = None;
+        (!cancelled).then_some(name)
+    }
+
+    fn switch_layer(&mut self, i: usize) {
+        self.layer = i;
+        self.select_only(None);
+        self.fields = None;
+        self.version += 1;
+        self.frame_pending = true;
+    }
+
     fn rows(&self) -> Vec<Row> {
         fn walk(nodes: &[Node], collapsed: &HashSet<Vec<usize>>, path: &mut Vec<usize>, out: &mut Vec<Row>) {
             for (index, node) in nodes.iter().enumerate() {
@@ -2231,30 +2274,9 @@ impl Composer {
 
     fn hierarchy(&mut self, ui: &mut egui::Ui) {
         let with_unsupported: Vec<bool> = self.fields().iter().map(|f| f.has_unsupported).collect();
+        let mut actions = Vec::new();
         ui.horizontal(|ui| {
-            let names: Vec<String> = self.file.layers.iter().enumerate().map(|(i, l)| if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", l.name) } else { l.name.clone() }).collect();
-            let heading = ui.label("Layer");
-            egui::ComboBox::from_id_salt("composer layer").selected_text(names.get(self.layer).cloned().unwrap_or_default()).show_ui(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    if ui.selectable_value(&mut self.layer, i, name).clicked() {
-                        self.select_only(None);
-                        self.fields = None;
-                        self.version += 1;
-                        self.frame_pending = true;
-                    }
-                }
-            }).response.labelled_by(heading.id);
-            let mut toggled = false;
-            if let Some(layer) = self.file.layers.get_mut(self.layer) {
-                let mut visible = !layer.hidden;
-                if ui.checkbox(&mut visible, "Visible").on_hover_text("Show this layer").changed() {
-                    layer.hidden = !visible;
-                    toggled = true;
-                }
-            }
-            if toggled {
-                self.touch();
-            }
+            ui.label("Layers");
             if crate::icons::button(ui, "add_layer", "Add layer", None, true).on_hover_text("Add a layer").clicked() {
                 self.add_layer();
             }
@@ -2262,21 +2284,49 @@ impl Composer {
                 self.delete_layer();
             }
         });
+        egui::ScrollArea::vertical().id_salt("composer layers").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
+            for i in 0..self.file.layers.len() {
+                ui.horizontal(|ui| {
+                    let mut visible = !self.file.layers[i].hidden;
+                    let toggle = ui.add(egui::Checkbox::without_text(&mut visible));
+                    toggle.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, visible, format!("Visible: {}", self.file.layers[i].name)));
+                    if toggle.on_hover_text("Show or hide this layer").changed() {
+                        self.file.layers[i].hidden = !visible;
+                        self.touch();
+                    }
+                    let target = Renaming::Layer(i);
+                    if let Some(name) = self.rename_box(ui, &target) {
+                        actions.push(Action::Rename { target, name });
+                        return;
+                    }
+                    if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
+                        return;
+                    }
+                    let layer = &self.file.layers[i];
+                    let mut text = egui::RichText::new(if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", layer.name) } else { layer.name.clone() });
+                    if layer.hidden {
+                        text = text.weak();
+                    }
+                    let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
+                    if response.double_clicked() {
+                        self.renaming = Some((target, layer.name.clone()));
+                        actions.push(Action::SwitchLayer(i));
+                    } else if response.clicked() && i != self.layer {
+                        actions.push(Action::SwitchLayer(i));
+                    }
+                    if response.dnd_hover_payload::<Vec<usize>>().is_some() && layer.assembly != self.assembly_index() {
+                        ui.painter().rect_stroke(response.rect, 3.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70)), egui::StrokeKind::Inside);
+                        if let Some(payload) = response.dnd_release_payload::<Vec<usize>>() {
+                            actions.push(Action::DropOnLayer { from: (*payload).clone(), to: i });
+                        }
+                    }
+                });
+            }
+        });
         if with_unsupported.get(self.layer).copied().unwrap_or(false) {
             ui.colored_label(crate::tone::WARNING, "This layer has nodes Geode cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
-        let mut renamed = false;
-        if let Some(layer) = self.file.layers.get_mut(self.layer) {
-            ui.horizontal(|ui| {
-                let name = ui.label("Name");
-                renamed = ui.text_edit_singleline(&mut layer.name).labelled_by(name.id).changed();
-            });
-        }
-        if renamed {
-            self.touch();
-        }
         ui.separator();
-        let mut actions = Vec::new();
         ui.horizontal_wrapped(|ui| {
             for (brush, name) in BRUSHES {
                 if crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Add {}", name.to_lowercase()), None, true).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
@@ -2370,6 +2420,14 @@ impl Composer {
                             }
                         });
                     }
+                    let target = Renaming::Node(row.path.clone());
+                    if let Some(name) = self.rename_box(ui, &target) {
+                        actions.push(Action::Rename { target, name });
+                        return;
+                    }
+                    if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
+                        return;
+                    }
                     let selected = self.is_selected(&row.path);
                     let text = format!("{}{}", row.label, if row.supported { "" } else { " (not supported)" });
                     let mut label = egui::RichText::new(text);
@@ -2377,7 +2435,9 @@ impl Composer {
                         label = label.weak();
                     }
                     let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
-                    if response.clicked() {
+                    if response.double_clicked() && row.supported {
+                        self.renaming = Some((target, row.label.clone()));
+                    } else if response.clicked() {
                         // Ctrl or Shift adds the row to the selection (or takes it out).
                         let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                         actions.push(if adding { Action::Toggle(row.path.clone()) } else { Action::Select(row.path.clone()) });
@@ -2422,6 +2482,26 @@ impl Composer {
                 Action::Drop { from, onto, zone } => self.move_node(&from, onto.as_deref(), zone),
                 Action::Select(path) => self.select_only(Some(path)),
                 Action::ToLayer(layer) => self.move_to_layer(layer),
+                Action::SwitchLayer(i) => self.switch_layer(i),
+                Action::DropOnLayer { from, to } => {
+                    if !self.is_selected(&from) {
+                        self.select_only(Some(from));
+                    }
+                    self.move_to_layer(to);
+                }
+                Action::Rename { target: Renaming::Layer(i), name } => {
+                    if let Some(layer) = self.file.layers.get_mut(i) {
+                        layer.name = name;
+                        self.touch();
+                    }
+                }
+                Action::Rename { target: Renaming::Node(path), name } => {
+                    let assembly = self.assembly_index();
+                    if let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) {
+                        node.name = name;
+                        self.touch();
+                    }
+                }
                 Action::Toggle(path) => self.toggle_selected(path),
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
