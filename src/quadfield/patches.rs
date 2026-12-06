@@ -361,7 +361,7 @@ impl<'a> Layout<'a> {
             }
         }
         let mut loops = Vec::new();
-        while let Some(&start) = next.keys().min() {
+        while let Some(&start) = next.keys().min_by_key(|&&a| (gkey(self.v[a as usize], self.size), a)) {
             let mut at = start;
             let mut walk = Vec::new();
             while let Some(to) = next.remove(&at) {
@@ -490,6 +490,23 @@ fn strip_chord() -> f64 {
 fn soft_corner() -> f64 {
     static SOFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *SOFT.get_or_init(|| std::env::var("GEODE_SOFT_CORNER").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0))
+}
+
+/// GEODE_TIE=0: break ties by vertex/patch index as before. Otherwise by position (see `gkey`).
+fn geo_ties() -> bool {
+    static TIE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TIE.get_or_init(|| std::env::var("GEODE_TIE").map_or(true, |s| s != "0"))
+}
+
+/// A tie-break key that a reflection in a coordinate plane through the origin leaves alone: the absolute coordinates in
+/// units of `q`. Mirror twins have the same key; index order tells them apart only when the key does not.
+fn gkey(p: V3, q: f64) -> [i64; 3] {
+    if geo_ties() { p.map(|x| (x.abs() / q).round() as i64) } else { [0; 3] }
+}
+
+/// A length or angle in steps of `q`, so that twins whose values differ by the proxy's noise tie.
+fn steps(x: f64, q: f64) -> i64 {
+    if geo_ties() { (x / q).round() as i64 } else { (x * 1e9).round() as i64 }
 }
 
 pub(super) type Label = (usize, usize, u8, u32);
@@ -870,7 +887,14 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32
         // A patch takes part in one join a round, as its corners change with it.
         let mut touched: HashSet<u32> = HashSet::default();
         let (mut round, mut left) = (0, 0);
-        for (&id, faces) in &members {
+        let mut order: Vec<(&u32, &Vec<usize>)> = members.iter().collect();
+        if geo_ties() {
+            // Patch ids are union-find roots: twins on either side of a plane get unrelated ids, and the round order decides
+            // which of them is joined first. Go by position instead.
+            let key = |faces: &Vec<usize>| gkey(mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64), size);
+            order.sort_by_cached_key(|e| (key(e.1), *e.0));
+        }
+        for (&id, faces) in order {
             if stop() {
                 return (joined, 0);
             }
@@ -1294,7 +1318,8 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                 let (Some(before), Some(after)) = (reach(&mut sides[(i + k - 1) % k].iter().rev()), reach(&mut sides[i].iter())) else { return false };
                 dot(cross(unit(sub(c, before)), unit(sub(after, c))), normal(c)) < -0.5
             };
-            let reflex = (0..k).find(|&i| inward(i));
+            let at_corner = |i: usize| gkey(v[corners[i] as usize], size);
+            let reflex = (0..k).filter(|&i| inward(i)).min_by_key(|&i| (at_corner(i), i));
             if k == 5 {
                 // Each corner could be cut to the middle of the side across from it; the shortest of those cuts is taken.
                 let cuts: Vec<(f64, usize, u32)> = (0..5).filter_map(|i| middle((i + 2) % 5).map(|m| (step(corners[i], m), i, m))).collect();
@@ -1305,7 +1330,8 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                 }
                 let i = (0..5).min_by(|&a, &b| {
                     let cost = |i: usize| cuts.iter().find(|c| c.1 == i).map_or(f64::MAX, |c| c.0);
-                    cost(a).total_cmp(&cost(b)).then(a.cmp(&b))
+                    // Costs within a fifth of a side tie (twins differ by the proxy's noise); then the corner's position.
+                    steps(cost(a), 0.2 * size).cmp(&steps(cost(b), 0.2 * size)).then(at_corner(a).cmp(&at_corner(b))).then(a.cmp(&b))
                 }).unwrap();
                 let plan = middle((i + 2) % 5).filter(|&m| stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], m, size, normal, on_surface));
                 match plan {
@@ -1323,7 +1349,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                     },
                 }
             } else if k == 6 {
-                let i = reflex.unwrap_or_else(|| (0..3).min_by(|&a, &b| step(corners[a], corners[a + 3]).total_cmp(&step(corners[b], corners[b + 3]))).unwrap());
+                let i = reflex.unwrap_or_else(|| (0..3).min_by(|&a, &b| steps(step(corners[a], corners[a + 3]), 0.2 * size).cmp(&steps(step(corners[b], corners[b + 3]), 0.2 * size)).then(at_corner(a).cmp(&at_corner(b)))).unwrap());
                 if stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], corners[(i + 3) % 6], size, normal, on_surface) {
                     kinds.insert(id, "cut6");
                     plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false));
@@ -1631,6 +1657,8 @@ fn aimed_best(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], sides: &[Vec<u3
     let beyond = |line: &mut dyn Iterator<Item = &u32>, from: V3| line.map(|&a| v[a as usize]).find(|&p| len(sub(p, from)) > reach);
     let angle = |a: V3, b: V3| dot(unit(a), unit(b)).clamp(-1.0, 1.0).acos();
     let mut best: Option<(f64, usize, u32)> = None;
+    // Scores within a hundredth of a radian tie; the cut's end points then decide.
+    let key = |score: f64, i: usize, t: u32| (-steps(score, 0.01), gkey(v[sides[i][0] as usize], size), gkey(v[t as usize], size), i, t);
     for &(i, j) in ways {
         let corner = sides[i][0];
         let tip = v[corner as usize];
@@ -1651,7 +1679,8 @@ fn aimed_best(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], sides: &[Vec<u3
             let (cut_out, cut_back) = (sub(out, tip), sub(back, end));
             let score = [angle(cut_out, sub(after, tip)), angle(cut_out, sub(before, tip)), angle(cut_back, sub(forward, end)), angle(cut_back, sub(behind, end))]
                 .into_iter().fold(f64::MAX, f64::min);
-            if score >= LEAST_ANGLE && best.is_none_or(|b| score > b.0 + 1e-9) {
+            let better = |b: (f64, usize, u32)| if geo_ties() { key(score, i, target) < key(b.0, b.1, b.2) } else { score > b.0 + 1e-9 };
+            if score >= LEAST_ANGLE && best.is_none_or(better) {
                 best = Some((score, i, target));
             }
         }
@@ -2156,7 +2185,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         for k in 0..3 {
             let mut values: Vec<f64> = at.iter().map(|p| p[k]).collect();
             values.sort_by(f64::total_cmp);
-            let mut cuts = vec![values[values.len() / 2]];
+            // The middle of an even count is between its two middle values, so that a flipped axis finds the same plane.
+            let mut cuts = vec![if geo_ties() && values.len() % 2 == 0 { (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0 } else { values[values.len() / 2] }];
             if holes.len() > 1 {
                 cuts.extend(holes.iter().map(|h| h[k]));
             }
@@ -2178,7 +2208,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                     }
                 }
                 let score = (slivers, bad, pieces.len());
-                if best.as_ref().is_none_or(|b| score < b.0) {
+                // Equal scores: the cut nearest the shape's middle, then the lower axis.
+                let nearer = best.as_ref().is_some_and(|b| score == b.0 && geo_ties() && steps(cut.abs(), 0.5 * size) < steps(b.3.abs(), 0.5 * size));
+                if best.as_ref().is_none_or(|b| score < b.0) || nearer {
                     let sides = pieces.iter().map(|p| (trial[p[0]], side[&p[0]])).collect();
                     best = Some((score, faces.iter().map(|&i| (i, trial[i])).collect(), k, cut, sides));
                 }
