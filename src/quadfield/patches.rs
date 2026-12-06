@@ -1833,7 +1833,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         labels.iter().for_each(|l| *count.entry((l.0, l.1, l.2)).or_default() += 1);
         for (l, (_, shapes)) in layers.iter().enumerate() {
             for (n, s) in shapes.iter().enumerate() {
-                eprintln!("SHAPE layer={l} n={n} path={:?} kind={:?} centre={:.2?} half={:.2?} complicated={}", s.path, s.kind, s.centre, s.half, s.complicated);
+                eprintln!("SHAPE layer={l} n={n} path={:?} kind={:?} centre={:.2?} half={:.2?} round={:.3} strength={:.3} scale={:.3} complicated={}", s.path, s.kind, s.centre, s.half, s.round, s.strength, s.scale, s.complicated);
             }
         }
         eprintln!("LABELS {count:?}");

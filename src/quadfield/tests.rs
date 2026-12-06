@@ -649,6 +649,19 @@ fn patch_layout_of_a_file() {
         for (score, id, sides, count) in worst.iter().take(12) {
             eprintln!("WORST patch={id} sides={sides} quads={count} badness={score:.2}");
         }
+        // GEODE_NEAR=x,y,z,r: the patches with a quad within r of the point (mesh frame), with their middles.
+        let near: Vec<f64> = std::env::var("GEODE_NEAR").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+        if near.len() == 4 {
+            let mid = |f: &Vec<u32>| mul(f.iter().fold([0.0; 3], |s, &j| add(s, positions_of_quads[j as usize])), 1.0 / f.len() as f64);
+            for &(id, sides, first, end, way) in &spans {
+                let here = faces[first..end].iter().filter(|f| len(sub(mid(f), [near[0], near[1], near[2]])) < near[3]).count();
+                if here > 0 {
+                    let centre = mul(faces[first..end].iter().fold([0.0; 3], |s, f| add(s, mid(f))), 1.0 / (end - first) as f64);
+                    let (bad_here, flipped_here) = faces[first..end].iter().fold((0, 0), |(b, f), q| (b + corner_bad(q) as usize, f + turned(q) as usize));
+                    eprintln!("NEAR patch={id} sides={sides} way={way:?} quads={} near={here} bad={bad_here} flipped={flipped_here} centre={centre:.3?}", end - first);
+                }
+            }
+        }
     }
     if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         // The quads with their edges, and what is left unfilled as red triangles.
