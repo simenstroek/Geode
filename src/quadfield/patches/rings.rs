@@ -414,6 +414,68 @@ mod tests {
     }
 
     #[test]
+    fn rim_lines_snap_to_real_points_and_short_label_runs_are_noise() {
+        // Near a base line: dropped. A close pair: the one nearer their mean, never the mean itself.
+        assert_eq!(snap_lines(&[0.0], &[0.05, 1.0, 1.04, 2.0], 0.1), vec![0.0, 1.0, 2.0]);
+        // A square rim with the label changing at two of its corners and a one-vertex speck on a side.
+        let mut rim = Vec::new();
+        for k in 0..40 {
+            let t = k as f64 / 10.0;
+            rim.push(match k / 10 {
+                0 => [t, 0.0],
+                1 => [1.0, t - 1.0],
+                2 => [3.0 - t, 1.0],
+                _ => [0.0, 4.0 - t],
+            });
+        }
+        let (a, b): (Label, Label) = ((0, 1, 0, 0), (0, 1, 1, 0));
+        let mut beside: Vec<Option<Label>> = (0..40).map(|k| Some(if k < 20 { a } else { b })).collect();
+        beside[5] = Some(b);
+        let changes = label_changes(&rim, &beside, 0.3);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        // At a corner the rim runs diagonally, so the change is continued along both axes.
+        assert!(changes.iter().all(|(_, t)| t[0].abs() >= 0.5 && t[1].abs() >= 0.5), "{changes:?}");
+    }
+
+    #[test]
+    fn a_notch_through_a_faces_edge_continues_its_walls_across_the_bars() {
+        // A slab with a slot too near its long edge for a ring, and a notch through its short edge: the slot's and the
+        // notch's walls carry on across the face, so the bars beside them are four-sided pieces.
+        let spec = serde_json::json!({"shapes": [
+            {"brush": "cube", "size": [2.0, 0.5, 1.0]},
+            {"brush": "cube", "at": [-0.4, 0.0, 0.15], "size": [0.6, 1.0, 0.5], "mode": "sub"},
+            {"brush": "cube", "at": [1.0, 0.0, 0.0], "size": [0.6, 1.0, 0.4], "mode": "sub"}]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let options = Options { edge: Some(0.1), resolution: 200, patches_only: true, ..Default::default() };
+        let notes = std::sync::Mutex::new(Vec::new());
+        let made = run(&file, "", &options, &mut |_, _, _, _| false, &|line| notes.lock().unwrap().push(line.to_string()), &|_| {}).unwrap().unwrap();
+        let notes = notes.into_inner().unwrap();
+        let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
+        assert_eq!(rings.len(), 2, "{notes:#?}");
+        assert!(rings.iter().all(|l| l.contains("footprints=1 rings=0")), "{rings:#?}");
+        let Patched { v, triangles, patch, size, .. } = made;
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        let middle = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+        let top: Vec<usize> = (0..triangles.len()).filter(|&i| middle(i)[1] > 0.24).collect();
+        let patch_at = |x: f64, z: f64| top.iter().copied().filter(|&i| (middle(i)[0] - x).hypot(middle(i)[2] - z) < 0.03).map(|i| patch[i]).collect::<BTreeSet<u32>>();
+        let corners_of = |id: u32| {
+            let all: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == id).collect();
+            layout.corners(&patch, &all)
+        };
+        // The bar between the slot and the long edge (cut also by the slot's own middle plane, at x = -0.4), and the
+        // two bars beside the notch: each a four-sided piece that ends where the walls beside it end.
+        for (x, z) in [(-0.25, 0.45), (0.85, 0.35), (0.85, -0.35)] {
+            let here = patch_at(x, z);
+            assert_eq!(here.len(), 1, "at ({x}, {z}): {here:?}");
+            let id = *here.first().unwrap();
+            assert_eq!(corners_of(id), Some(4), "the bar at ({x}, {z})");
+            let beyond = patch_at(x + if x < 0.0 { 0.35 } else { -0.3 }, z);
+            assert!(beyond.is_disjoint(&here), "the bar at ({x}, {z}) runs on past the wall beside it");
+        }
+    }
+
+    #[test]
     fn a_box_with_two_holes_gets_ring_patches_and_a_grid() {
         let spec = serde_json::json!({"shapes": [
             {"brush": "cube", "size": [2.0, 0.5, 1.0]},
