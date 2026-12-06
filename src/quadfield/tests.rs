@@ -159,22 +159,29 @@ fn picture(mesh: &PolyMesh, path: &str) {
 fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -> [f32; 3]>, lines: &HashSet<(u32, u32)>) {
     // GEODE_PNG_SIZE: a larger picture, to look closely at a part.
     let size: u32 = std::env::var("GEODE_PNG_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1400);
-    let turn = |p: [f32; 3]| {
+    // GEODE_PITCH: how far the view looks down (radians, 0.35 by default; 1.57 is from above).
+    // GEODE_FOCUS=x,y,z,r: only the faces with a corner within r of the point (file axes), filling the picture; the
+    // yaw then comes from GEODE_FOCUS_YAW (radians) when set.
+    let focus: Vec<f32> = std::env::var("GEODE_FOCUS").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+    let yaw = if focus.len() == 4 { std::env::var("GEODE_FOCUS_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(yaw) } else { yaw };
+    let turn = |q: [f32; 3]| {
         let (s, c) = yaw.sin_cos();
-        let (x, z) = (c * p[0] + s * p[2], -s * p[0] + c * p[2]);
-        // GEODE_PITCH: how far the view looks down (radians, 0.35 by default; 1.57 is from above).
+        let (x, z) = (c * q[0] + s * q[2], -s * q[0] + c * q[2]);
         let (s, c) = std::env::var("GEODE_PITCH").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.35).sin_cos();
-        [x, c * p[1] - s * z, s * p[1] + c * z]
+        [x, c * q[1] - s * z, s * q[1] + c * z]
     };
+    let near = |q: [f32; 3]| focus.len() != 4 || ((q[0] - focus[0]).powi(2) + (q[1] - focus[1]).powi(2) + (q[2] - focus[2]).powi(2)).sqrt() < focus[3];
+    let kept: Vec<bool> = mesh.faces.iter().map(|f| f.iter().any(|&v| near(mesh.positions[v as usize]))).collect();
     let p: Vec<[f32; 3]> = mesh.positions.iter().map(|&p| turn(p)).collect();
-    let low = [0, 1].map(|a| p.iter().map(|p| p[a]).fold(f32::MAX, f32::min));
-    let high = [0, 1].map(|a| p.iter().map(|p| p[a]).fold(f32::MIN, f32::max));
+    let shown: Vec<usize> = mesh.faces.iter().enumerate().filter(|(i, _)| kept[*i]).flat_map(|(_, f)| f.iter().map(|&v| v as usize)).collect();
+    let low = [0, 1].map(|a| shown.iter().map(|&v| p[v][a]).fold(f32::MAX, f32::min));
+    let high = [0, 1].map(|a| shown.iter().map(|&v| p[v][a]).fold(f32::MIN, f32::max));
     let zoom = (size - 40) as f32 / (high[0] - low[0]).max(high[1] - low[1]);
     let screen = |v: u32| {
         let q = p[v as usize];
         [size as f32 / 2.0 + (q[0] - (low[0] + high[0]) / 2.0) * zoom, size as f32 / 2.0 - (q[1] - (low[1] + high[1]) / 2.0) * zoom]
     };
-    let mut order: Vec<(f32, usize)> = mesh.faces.iter().enumerate().map(|(i, f)| (f.iter().map(|&v| p[v as usize][2]).sum::<f32>() / f.len() as f32, i)).collect();
+    let mut order: Vec<(f32, usize)> = mesh.faces.iter().enumerate().filter(|(i, _)| kept[*i]).map(|(i, f)| (f.iter().map(|&v| p[v as usize][2]).sum::<f32>() / f.len() as f32, i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut image = image::RgbImage::from_pixel(size, size, image::Rgb([40, 40, 45]));
     for (_, i) in order {
@@ -1048,7 +1055,7 @@ fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, 
     let describe = |i: usize| {
         let id = owner[i];
         let b = faces[i].iter().filter(|&&p| border(p)).count();
-        format!("p{id}(s{} q{} w{:.2}{})", sides.get(&id).copied().unwrap_or(0), size.get(&id).copied().unwrap_or(0), edge_share.get(&id).copied().unwrap_or(0.0), if b > 0 { format!(" b{b}") } else { String::new() })
+        format!("p{id}(s{} q{} w{:.2}{} at {:.3?})", sides.get(&id).copied().unwrap_or(0), size.get(&id).copied().unwrap_or(0), edge_share.get(&id).copied().unwrap_or(0.0), if b > 0 { format!(" b{b}") } else { String::new() }, centre(&faces[i]))
     };
     let mut table: BTreeMap<String, usize> = BTreeMap::new();
     let mut bump = |k: String| *table.entry(k).or_default() += 1;

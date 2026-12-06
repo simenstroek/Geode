@@ -302,6 +302,7 @@ impl Grids {
             for (i, rim) in flat_loops.iter().enumerate().filter(|&(i, _)| i != outer) {
                 let (low, high) = bounds(rim);
                 if 0.5 * (high[0] - low[0]).min(high[1] - low[1]) < LEAST_FOOTPRINT * size {
+                    note(&format!("SPECK face={key:?} half=[{:.3}, {:.3}] size={size:.4}", 0.5 * (high[0] - low[0]), 0.5 * (high[1] - low[1])));
                     continue;
                 }
                 // The shape that owns most of the triangles round the rim, other than the host.
