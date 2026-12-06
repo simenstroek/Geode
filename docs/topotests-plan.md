@@ -266,6 +266,43 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   - 06 at 0.08: crossings 140->178 sit in 3-sided wedges (way 3, flipped 3->9) and transition rows (1->6).
   Odd sides from `even_totals` still exist (07 390811 [1,9,2,8]), as before.
   Equal pairs got cleaner (max shear mean 33 -> 18). Total test time per model about the same (overlapping runs).
+- Repeat and mirror copies (exp-repeats, harness `rep_on` vs `c3_on`, GEODE_TILE_FILL=1). **What was wrong:** a linear
+  repeat was one primitive at the array's centre (`complicated`), so `face_and_axis_sides` measured every copy from the
+  middle of the array: TopoTest04's six slots (cube 2x1x3, steps 1.5/0.95) got faces by `|q|-h` from the origin and
+  one constant side per copy, and each slot wall became one big patch. Radial copies were picked by `rough_distance`
+  (nearest centre), mirrors inside groups were reflected about the assembly's origin. **Now:**
+  `LayerField::shape_copy` / `Shape::local` port the shader's `shape_local` line for line (fold sign with smooth_abs,
+  clamped linear cell with odd cells reflected, the nearer of the two radial candidates by brush distance), and
+  `primitives_with_polygons` lists every copy with its own frame and `copy` number (linear copies too; mirrors reflect
+  in the parent's frame). `shape_label` (patches.rs) takes the owner's copy by that number and cuts in that copy's
+  frame (`face_and_axis_sides(s, q * scale)`); no nearest-copy search, nothing scaled by the edge. `complicated` is
+  unchanged, so the other quad methods still skip linear repeats. Shader: `patch_color` split into `patch_label` (shape,
+  copy, face, sides) and a hash of the four in turn; the old packed key (`copy*64 + face*8 + sides + tile*65536`)
+  overlapped once a polygon face reached 8 or a copy number 1024 (04's copies go to 15384), so two patches could share a
+  colour. Every preview colour changes with the new hash. `cs_eval` mode 4 returns the label.
+  Tests: `every_copy_has_the_frame_its_points_are_measured_in` (CPU: each listed copy's frame gives `shape_copy`'s
+  coordinates; linear, radial, mirrored, in a turned scaled group), `the_patch_view_labels_are_the_patch_builders`
+  (GPU vs CPU label partition at 8000 surface points of a scene with a linear repeat cut through a prism, a radial
+  repeat, a mirror with blend 0.3 and a mirrored repeat in a turned, scaled group: 0 differ; with the copy choice
+  removed 3180 differ) and `the_patch_view_labels_of_a_file_are_the_patch_builders` (ignored, GEODE_SDF): 0 differ on
+  TopoTest04, 06, 09, TopoChallenge, ToriiGate, ZenBridge. Left: copy ids collide at 32+ copies per axis (as before, CPU
+  and GPU alike); inside a mirror's blend band the copy frame (used by the plane split) is the plain reflection.
+
+  | model | patches | flipped 0.05/0.08/0.1 | crossing | bad % |
+  |---|---|---|---|---|
+  | 01, 02, 03, 05, 07, 08, WaterBasin | same | same | same | same (identical tables) |
+  | 04 | 138 -> 213 | 244/118/92 -> 1018/590/465 | 338/135/67 -> 15555/8764/6359 | 6.19/5.53/7.21 -> 10.18/13.81/14.81 |
+  | 06 | 145 -> 142 | 27/23/20 -> 44/34/36 | 112/118/118 -> 273/229/225 | 2.49/4.86/5.73 -> 2.89/5.80/7.70 |
+  | 09 | 239 -> 240 | 113/82/69 -> 109/85/74 | 1088/769/525 -> 1022/800/547 | 10.33/13.75/15.30 -> 9.24/13.91/15.10 |
+
+  Open 0 and multi 0 everywhere; patch counts equal at all three edges. Sheets: 04's slot walls are now cut in
+  quarters by each slot's own axis planes, as the Composer shows them; 06's arch faces are clean quadrants (were
+  diagonal wedges from the wrong copy); 09 barely changes (its radial copies were mostly right already).
+  **Not avoidable here, new flips on 04 and 06:** the layout is now the faithful one, and it is harder to fill. On 04
+  most flips (about 470 of 590 at 0.08) sit in 5- and 6-sided flat patches of the prism's bottom bars around the six
+  through-holes, which now border per-copy wall quarters; the tile filler refused 11 of 15 such patches and the old
+  fill (way 2) took them. The fill charts orient themselves (`chart` flips a clockwise uv), so the reflected frames of odd
+  cells are not the cause. This is the hole/boss ring rule (step 4, exp-rings), not a label problem.
 - Step 4, first item (exp-rings, WIP, paused for the usage limit): **rings and grids on flat faces with footprints**
   (`src/quadfield/patches/rings.rs`, wired into `run` as a refinement of the label; `GEODE_OFF=rings` turns it off).
   Rule: a flat face (80% of its area within 10 degrees of its mean normal; any primitive but sphere and tube) whose
