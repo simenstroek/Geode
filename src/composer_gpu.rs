@@ -834,7 +834,8 @@ mod file_tests {
             // A slot debossed across a cylinder's cap and out through its side, deeper than the cap plane.
             shape("cylinder", [0.0, 0.0, 3.4], [0.0; 3], [1.6, 1.2, 1.6], "add", &plain),
             shape("cube", [0.5, 0.6, 3.4], [0.0; 3], [1.4, 0.6, 0.3], "deboss", &plain).replace(r#""blend_strength":0.0"#, r#""blend_strength":0.1"#),
-            // A pill: a box rounded right across its thickness, whose only faces are its top and bottom.
+            // A pill: a box rounded right across its thickness (stretched along x, so its ends are caps): its sides are
+            // the rounding between its top and bottom.
             shape("cube", [-3.4, 0.0, 0.0], [0.0, 0.5, 0.0], [1.6, 0.4, 0.9], "add", &plain).replace(r#""round":0.05"#, r#""round":0.98"#),
         ];
         let json = format!(

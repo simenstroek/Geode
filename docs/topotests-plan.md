@@ -516,7 +516,7 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
 - Step 6, TopoChallenge hotspot (2), the slot field (exp-pockets; harness `C:\Dev\shot\plan\p_final` and `p_final_tc`,
   exe-based `u_tools/run_exe.sh` on the copied test exe `C:/Dev/target-pockets/p_d.exe`; close-ups in `C:\Dev\shot\plan\p_dev`:
   `base_*`/`basef_*` before, `c_*`, `d_*` after, `focus_*`, `slot_*`, `emboss_*`; new picture switch below).
-  **What the field is:** shape 10 (`path [7]`), a box sub with round 0.98 and a 2 x 2 linear repeat, cut 0.05 into the wall
+  **What the field is:** the box sub at `path [7]` (primitive copies 11 to 14), a box sub with round 0.98 and a 2 x 2 linear repeat, cut 0.05 into the wall
   of the notch (shape 7, face +x): four slots 0.3 long and 0.05 wide whose round edges fill their width (round 0.0245 against
   a half width of 0.025), so the slot is a trough with a half-round floor and round ends.
   **What the layout did there**, two causes:
