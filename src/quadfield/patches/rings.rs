@@ -29,6 +29,8 @@ const GAP_SHARE: f64 = 0.3;
 const LEAST_FOOTPRINT: f64 = 4.0;
 /// A ring narrower than this many proxy triangle sides is not made (the footprint still gets its grid lines).
 const LEAST_RING: f64 = 2.0;
+/// A ring squeezed under this share of the footprint's half width (by a near edge or neighbour) is not made either.
+const THINNEST_RING: f64 = 0.15;
 /// A face is flat when this share of its area faces within `FLAT_DEGREES` of its mean normal.
 const FLAT_SHARE: f64 = 0.8;
 const FLAT_DEGREES: f64 = 10.0;
@@ -200,7 +202,7 @@ impl Grids {
                 let edge = least_gap(&prints[i].rim, &flat_loops[outer]);
                 let half = 0.5 * (prints[i].high[0] - prints[i].low[0]).min(prints[i].high[1] - prints[i].low[1]);
                 let width = (RING_SHARE * half).min(GAP_SHARE * others).min(GAP_SHARE * edge);
-                prints[i].width = if width < LEAST_RING * size { 0.0 } else { width };
+                prints[i].width = if width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
                 let p = &prints[i];
                 note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
                     p.cutter, shapes[p.cutter].kind, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));

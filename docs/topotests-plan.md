@@ -248,3 +248,32 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   - 06 at 0.08: crossings 140->178 sit in 3-sided wedges (way 3, flipped 3->9) and transition rows (1->6).
   Odd sides from `even_totals` still exist (07 390811 [1,9,2,8]), as before.
   Equal pairs got cleaner (max shear mean 33 -> 18). Total test time per model about the same (overlapping runs).
+- Step 4, first item (exp-rings, WIP, paused for the usage limit): **rings and grids on flat faces with footprints**
+  (`src/quadfield/patches/rings.rs`, wired into `run` as a refinement of the label; `GEODE_OFF=rings` turns it off).
+  Rule: a flat face (80% of its area within 10 degrees of its mean normal; any primitive but sphere and tube) whose
+  label region has inner border loops (holes, recesses, boss footprints; half width at least 4 proxy triangles) gets
+  - a ring per footprint: points within `width` of the (smoothed) rim, in the face plane; width = min(0.5 x half width,
+    0.3 x gap to the nearest other footprint, 0.3 x gap to the face's outer border); no ring under 2 proxy triangles or
+    under 0.15 x half width (a ring squeezed by a near edge: TopoTest07's box faces). Geometry only, never the edge.
+  - ring pieces = the cutter's own wall patches continued outward (its `face_and_axis_sides` at the point, with its axis
+    nearest the face normal set to 0): a round hole gets 4 pieces cut by its own axis lines, a hexagon or a box one per
+    wall patch, each 4-sided. (Differs from "cut by the hole's axis lines" for non-round cutters on purpose: axis
+    quarters of a hexagon ring would have 5-6 corners.)
+  - the rest: cells between lines along the face's own axes (the axis the face normal is least along, and its cross):
+    the host's middle planes and stretch tiles where they cross the face straight, plus a line per footprint centre;
+    footprint lines whose ring reaches overlap merge (to the host's own line if one is in the run, else the mean).
+    Rings are above the grid. Bits: ring `1<<31 | index<<24 | cutter face<<16 | cutter sides`, cell `1<<30 | row<<20 |
+    column<<9 | own sides`; `fold`'s place key then keeps rings and cells apart.
+  - Not detected: footprints that break through the face's outer border (notches; 02's hole, 04's slots on the prism
+    walls), so 02 and 04 are unchanged. The Composer preview does not show rings or grid (it has no rims); documented in
+    rings.rs.
+  Measured (harness `r_on` / `r_off` vs `c3_on` / `c3_off`, all three edges, before the 0.15 thin-ring cutoff):
+  01, 02, 03, 04, 05, 08 identical. On: 06 145->152 patches, flipped 27/23/20 -> 1/0/1, crossing 112/118/118 -> 3/0/26,
+  bad 2.49/4.86/5.73 -> 0.77/1.68/2.44; 09 239->343, flipped 113/82/69 -> 3/2/8, crossing 1088/769/525 -> 1/1/1,
+  bad 10.3/13.8/15.3 -> 2.2/5.3/6.7 (closed: open 0, multi 0); WaterBasin 60->68, 0 flips, bad 0.14/0/0 -> 0/0/0 (stem
+  ring in 4 pieces, the 4 corner cuts to the circle kept); 07 136->157, bad .92/1.71/1.73 -> 1.40/1.67/3.44, flipped
+  2/2/2 -> 2/4/2. Off: 06 and 09 as much better, WaterBasin bad 0.35/1.62/1.94 -> 0.59/0.83/1.26, 07 a little worse.
+  With the 0.15 cutoff (07 only, on): 145 patches, bad 0.80/1.68/1.90, flipped 2/2/2, crossing 6/10/9: back to c3.
+  Left: re-run the full harness with the cutoff (r2_on, r2_off), look at the 06/09/WaterBasin sheets again, notches
+  (02, 04), unit test `a_box_with_two_holes_gets_ring_patches_and_a_grid` passes, `cargo test --release quadfield` passed
+  before the cutoff.
