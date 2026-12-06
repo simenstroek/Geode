@@ -476,3 +476,37 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   Measured with `u_tools/run_exe.sh` on a copied test exe (not run_all.sh, so the code could change during runs); eight
   models came out byte-identical to m3, so the two harnesses agree. `t04_d` is the run of record (`t04_a` older build,
   `t04_c` corrupted by two runs writing at once).
+- Step 6, TopoChallenge hotspot (1), the groove across the big disc (exp-groove, harness `C:\Dev\shot\plan\g_depth` and
+  `g_depth_tc`, exe-based `u_tools/run_exe.sh` on the copied test exe `C:/Dev/target-groove/g_depth.exe`; close-ups in
+  `C:\Dev\shot\plan\g_dev`: `base05crop*` before, `a05crop*` after, `zoom_*`).
+  **What the layout did there.** The groove is a `deboss` box (shape 5, two linear copies at z = +-0.91, one per disc face):
+  the floor is the disc's own surface moved in by the mode's depth (0.055), and the walls are only that tall. The owner rule
+  gives the floor to the disc. The disc's cap plane lies half its round width (0.0445) under the cap, so the floor (0.055
+  under it) was labelled the **side** face (0, 0) across the whole cap, and one floor patch ran from the groove's end over
+  the rounded rim and down the side: an L-shaped strip of four corners, one at the bend ([10, 10, 2, 16], angles 89/124/97/87),
+  filled with transition rows that fold: patches 481573 / 515205 at 0.05 held 28 bad and 5 flipped quads, and the same on the
+  back face. The walls (fold already joins the strip the groove box's own middle plane cuts off them) were fine.
+  **Rule:** a surface inside its owner's own (its brush distance negative there, as on a deboss floor) is cut as on the owner
+  shrunk by that depth: the cap plane moves in by the depth and the round width narrows by it
+  (`Primitive::is_on_cap_at`, `cap_offset_at`, `polygon_face_at`, `face_and_axis_sides_at`; `shape_label` takes the
+  depth from `LayerField::shape_copy_and_distance`). The Composer's `patch_label` does the same (`brush_distance` at the
+  copy's coordinates), so the patch view still matches: 0 of 8000 points differ in the GPU test, whose scene now has a slot
+  debossed across a cylinder's cap and through its side (16 + 16 differ with the shader rule taken out); TopoChallenge's
+  file check passes. Geometry only; the edge plays no part. Points outside their owner (an emboss top) are left as they were.
+  Now the floor under the cap is cap, split by the disc's own axis planes; down the side it is side; each 3- or 4-sided.
+  Test `a_deboss_floor_is_cut_where_its_hosts_cap_and_side_are` (fails without the rule). `cargo test --release quadfield` 49 passed.
+  TopoChallenge, tc1 -> g_depth_tc (edge 0.05 / 0.1): patches 345 -> 352 (equal at both edges), flipped 18 / 5 -> 6 / 1,
+  crossing 34 / 16 -> 31 / 16, folded 20 / 8 -> 14 / 2, bad 3.72 / 8.09 -> 3.02 / 7.07; closed, all quads.
+  TopoTests and WaterBasin (g_depth vs m3 + the 04 fix): identical tables except 04: flipped 171/106/85 and crossing 0 as
+  before, bad 1.42/1.34/1.14 -> 1.43/1.34/1.16 (one or two quads; its subtract blends sit a little inside their hosts, so a few
+  rim lines moved by about 0.005), irregular 1050/654/509 -> 1063/655/511.
+  Seen: both grooves are clean at 0.05 (no red on the floor or the walls on either face); at 0.1 a few red quads are left on
+  the bottom wall, a strip 0.055 tall (half an edge), at its two ends.
+  Left, not done:
+  - The lower floor half of each groove is cut once more, diagonally (bad 0): it has five corners, because the groove box's
+    stretch tile line (x = 0.775) meets the wall 0.015 from the floor's own cap/side corner, and that T-junction counts as a
+    corner where the border bends over the rounded rim. Not changed: corner finding by the turn in the surface's tangent plane
+    would drop it, but many patches that wrap a rounded edge get their corners from that 3D bend (not tried, global).
+  - A 3-quad speck on one wall where the groove's middle plane (z = 0.91, 0.018 under the cap) meets the tile line.
+  - The disc's side quadrant beside each groove exit (542986, angles 23 and 34 degrees, 5 bad) is pinched between the groove
+    and the polygon on top; it was like that before. The rings/bars rule does not run on curved faces.
