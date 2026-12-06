@@ -134,10 +134,11 @@ fn label_changes(rim: &[[f64; 2]], beside: &[Option<Label>], least: f64) -> Vec<
     }).collect()
 }
 
-/// Lines continued from rims (`extra`) join `base`: one within `snap` of a base line is that line, and a run of them
-/// within `snap` of each other is the one of them nearest the run's mean (a real border point, never a mean).
-fn snap_lines(base: &[f64], extra: &[f64], snap: f64) -> Vec<f64> {
-    let mut extra = extra.to_vec();
+/// Lines continued from rims (`extra`: where, and an extent in which a base line takes its place) join `base`: one
+/// within `snap` of a base line, or with a base line inside its extent, is that line, and a run of them within `snap`
+/// of each other is the one of them nearest the run's mean (a real border point, never a mean).
+fn snap_lines(base: &[f64], extra: &[(f64, [f64; 2])], snap: f64) -> Vec<f64> {
+    let mut extra: Vec<f64> = extra.iter().filter(|(_, within)| !base.iter().any(|&b| within[0] < b && b < within[1])).map(|e| e.0).collect();
     extra.sort_by(f64::total_cmp);
     let mut out = base.to_vec();
     let mut k = 0;
@@ -233,6 +234,7 @@ impl Grids {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         whole.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
         let mut grids = Grids::default();
+        let mut notched_only: BTreeMap<(usize, usize, u8), FaceGrid> = BTreeMap::new();
         for faces in members.values().filter(|f| f.len() >= LEAST_FACE) {
             let key = keys[faces[0]];
             let (l, host, _) = key;
@@ -374,13 +376,18 @@ impl Grids {
             // break through the face's edge): the borders of the neighbours' own patches are continued across the face,
             // so the bars between footprints and edges are cut where the walls beside them are. A border where the rim
             // turns (a box's corner) is continued along both axes, one on a straight stretch only across it.
-            let mut continued: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-            let open: Vec<(usize, &[Option<Label>])> = prints.iter().filter(|p| p.width <= 0.0).map(|p| (p.rim_loop, beside[p.rim_loop].as_slice())).chain([(outer, notched.as_slice())]).collect();
-            for &(i, labels_beside) in &open {
+            // A border on a straight stretch of a footprint's rim (its own middle plane, say) gives way to a host line
+            // that crosses the same footprint, as a ring's middle line does: (where, and the extent it gives way in).
+            let mut continued: [Vec<(f64, [f64; 2])>; 2] = [Vec::new(), Vec::new()];
+            let open: Vec<(usize, &[Option<Label>], Option<([f64; 2], [f64; 2])>)> = prints.iter().filter(|p| p.width <= 0.0).map(|p| (p.rim_loop, beside[p.rim_loop].as_slice(), Some((p.low, p.high))))
+                .chain([(outer, notched.as_slice(), None)]).collect();
+            for &(i, labels_beside, extent) in &open {
                 for (p, t) in label_changes(&smoothed(&flat_loops[i], 4), labels_beside, LEAST_RUN * size) {
+                    let turn = t[0].abs() >= 0.5 && t[1].abs() >= 0.5;
                     for a in 0..2 {
                         if t[a].abs() >= 0.5 {
-                            continued[a].push(p[a]);
+                            let within = extent.filter(|_| !turn).map_or([p[a]; 2], |(low, high)| [low[a], high[a]]);
+                            continued[a].push((p[a], within));
                         }
                     }
                 }
@@ -394,12 +401,18 @@ impl Grids {
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
             note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
-            if let Some(old) = grids.faces.get_mut(&key) {
+            if prints.is_empty() {
+                // A piece with notches only gives the face its lines when no piece of it has footprints.
+                notched_only.entry(key).or_insert(FaceGrid { u, v: w, lines, prints });
+            } else if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);
             } else {
                 grids.faces.insert(key, FaceGrid { u, v: w, lines, prints });
             }
+        }
+        for (key, grid) in notched_only {
+            grids.faces.entry(key).or_insert(grid);
         }
         grids
     }
@@ -454,7 +467,9 @@ mod tests {
     #[test]
     fn rim_lines_snap_to_real_points_and_short_label_runs_are_noise() {
         // Near a base line: dropped. A close pair: the one nearer their mean, never the mean itself.
-        assert_eq!(snap_lines(&[0.0], &[0.05, 1.0, 1.04, 2.0], 0.1), vec![0.0, 1.0, 2.0]);
+        assert_eq!(snap_lines(&[0.0], &[0.05, 1.0, 1.04, 2.0].map(|x| (x, [x; 2])), 0.1), vec![0.0, 1.0, 2.0]);
+        // A footprint's own middle gives way to a base line across the footprint.
+        assert_eq!(snap_lines(&[0.0], &[(0.3, [-0.1, 0.6]), (2.0, [1.5, 2.5])], 0.1), vec![0.0, 2.0]);
         // A square rim with the label changing at two of its corners and a one-vertex speck on a side.
         let mut rim = Vec::new();
         for k in 0..40 {
