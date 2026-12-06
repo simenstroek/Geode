@@ -479,14 +479,17 @@ fn moved_penalty() -> f64 {
     *PENALTY.get_or_init(|| std::env::var("GEODE_MOVED_PENALTY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
 }
 
-/// With `GEODE_THIN_RULE=1`, curved strips fewer rows high than this take no `Rows::Spread` (`Quads::four_best`).
+/// Curved strips fewer rows high than this, and at least `LONG_STRIP` long, take no `Rows::Spread` (`Quads::four_best`).
 const THIN_STRIP: usize = 4;
+const LONG_STRIP: usize = 10;
 
-/// `GEODE_THIN_RULE` (measuring): 0 spread rows everywhere, 1 none in curved strips under `THIN_STRIP` rows, 3 (the
-/// default) none on curved patches at all.
+/// `GEODE_THIN_RULE` (measuring), where curved patches take no `Rows::Spread`: 0 nowhere, 1 rows across a strip under
+/// `THIN_STRIP` rows high, 3 everywhere, 4 (the default) in long thin curved strips (a pair of sides under
+/// `THIN_STRIP` segments, the other `LONG_STRIP` or more), whose layout tends to fold already: more rows there meant
+/// more folded quads on TopoTest04, while short ones (TopoTest01's) come out squarer with them.
 fn thin_rule() -> u8 {
     static RULE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
+    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(4))
 }
 
 /// Settle rounds before `Quads::four_best` judges a template (`GEODE_SETTLE_ROUNDS`, measuring; 0 judges as built).
@@ -1095,7 +1098,16 @@ impl Quads<'_> {
             for turn in 0..4 {
                 // Rows spread along a strip only a few rows high fold where the strip bends.
                 let height = s[(turn + 1) % 4].min(s[(turn + 3) % 4]);
-                if style == Rows::Spread && curved && (height < THIN_STRIP || thin_rule() == 3) && thin_rule() > 0 {
+                // A long thin strip: one pair of sides under `THIN_STRIP` segments, the other at least `LONG_STRIP`.
+                let (narrow, long) = { let (x, y) = (s[0].min(s[2]), s[1].min(s[3])); (x.min(y), x.max(y)) };
+                let strip = narrow < THIN_STRIP && long >= LONG_STRIP;
+                let skip = match thin_rule() {
+                    0 => false,
+                    1 => height < THIN_STRIP,
+                    3 => true,
+                    _ => strip,
+                };
+                if style == Rows::Spread && curved && skip {
                     continue;
                 }
                 if let Some((turns, rows)) = plan(s, style, Some(turn)) {
