@@ -713,7 +713,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
-        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
         let sdf = dir.join("hole.sdf");
         std::fs::write(&sdf, SPHERE.replace(r#""scale":[2,2,2]"#, r#""scale":[1,1,1]"#)).unwrap();
 

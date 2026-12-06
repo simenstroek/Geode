@@ -2,7 +2,16 @@
 //! the price of a flipped, crossing or folded quad or a bad corner.
 
 use super::*;
-use std::collections::HashMap;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap};
+
+/// Counts the rounds of `relax_patches`, so a thread knows whether its copy of the points is from this round.
+static SNAPSHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// A thread's own copy of the points, and the round it was taken in.
+    static SCRATCH: std::cell::RefCell<(u64, Vec<V3>)> = const { std::cell::RefCell::new((u64::MAX, Vec::new())) };
+}
 
 /// For every point with exactly four quads about it, its four neighbours in the order round it.
 pub(super) fn crosses(quads: &[[u32; 4]], points: usize) -> Vec<Option<[u32; 4]>> {
@@ -268,7 +277,7 @@ impl Quads<'_> {
     /// the irregularity of the point's faces and keeps all their corners turned the right way, makes no new crossing or
     /// fold, and takes nothing further from the surface (`off`) than `OFF` or than it was. Points only look at the
     /// faces they belong to, so a patch is relaxed on its own. Returns the rounds it took.
-    pub fn relax_patches(&mut self, held: &[bool], rounds: usize, normal: &dyn Fn(V3) -> V3, off: &dyn Fn(V3) -> f64, entering: &dyn Fn(usize)) -> usize {
+    pub fn relax_patches(&mut self, held: &[bool], rounds: usize, normal: &(dyn Fn(V3) -> V3 + Sync), off: &(dyn Fn(V3) -> f64 + Sync), entering: &(dyn Fn(usize) + Sync)) -> usize {
         let n = self.positions.len();
         let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).chain(self.triangles.iter().map(|t| &t[..])).collect();
         let quad_count = self.quads.len();
@@ -294,22 +303,40 @@ impl Quads<'_> {
         };
         let mut grid = FaceGrid { cell: 1.0, cells: HashMap::new() };
         let mut done = 0;
+        // The points each patch moves, in index order. Patches are relaxed side by side, each seeing the others as they were at
+        // the start of the round.
+        let mut by_patch: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..n {
+            if !(held[i] || open[i] || around[i].is_empty()) && self.owner.get(i).is_some_and(|&o| o != usize::MAX) {
+                by_patch.entry(self.owner[i]).or_default().push(i);
+            }
+        }
+        let by_patch: Vec<Vec<usize>> = by_patch.into_values().collect();
+        let project = self.project;
+        let owner = &self.owner;
         for round in 0..rounds {
             if crate::sdf_quads::stop() {
                 break;
             }
             done = round + 1;
-            let facing: Vec<V3> = faces.iter().map(|q| normal(mul(q.iter().fold([0.0; 3], |s, &i| add(s, self.positions[i as usize])), 1.0 / q.len() as f64))).collect();
+            let facing: Vec<V3> = faces.par_iter().map(|q| normal(mul(q.iter().fold([0.0; 3], |s, &i| add(s, self.positions[i as usize])), 1.0 / q.len() as f64))).collect();
             if round % 10 == 0 {
                 grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
             }
-            let mut furthest: f64 = 0.0;
-            for i in 0..n {
-                if held[i] || open[i] || around[i].is_empty() || self.owner.get(i).is_none_or(|&o| o == usize::MAX) {
-                    continue;
+            let stamp = SNAPSHOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let start = &self.positions;
+            let moves: Vec<Vec<(usize, V3)>> = by_patch.par_iter().map(|points| SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.0 != stamp {
+                    scratch.0 = stamp;
+                    scratch.1.clear();
+                    scratch.1.extend_from_slice(start);
                 }
-                let p = self.positions[i];
-                let positions = &self.positions;
+                let local = &mut scratch.1;
+                let mut moved_here: Vec<(usize, V3)> = Vec::new();
+            for &i in points {
+                let p = local[i];
+                let positions: &[V3] = &local[..];
                 let mut target = [0.0; 3];
                 let mut count = 0;
                 for &f in around[i].iter().filter(|&&f| f < quad_count) {
@@ -369,7 +396,7 @@ impl Quads<'_> {
                     let moved = |f: usize| moved(f, to);
                     crossings(positions, &faces, &grid, &around[i], &moved, 2.0 * edge_length)
                 };
-                entering(self.owner[i]);
+                entering(owner[i]);
                 let crooked = |to: V3| crookedest(&around[i].iter().filter(|&&f| f < quad_count).map(|&f| moved(f, to).0).collect::<Vec<_>>());
                 let (before, flat_before, crooked_before) = (energy(p), turned(p), crooked(p));
                 if before < 1e-9 {
@@ -401,7 +428,7 @@ impl Quads<'_> {
                 let mut chosen: Option<(f64, V3)> = None;
                 let (mut folds_before, mut crossings_before) = (None, None);
                 for aim in aims {
-                    let to = (self.project)(aim);
+                    let to = project(aim);
                     let step = len(sub(to, p));
                     if step > reach || step < STILL * reach {
                         continue;
@@ -420,9 +447,20 @@ impl Quads<'_> {
                 }
                 let chosen = chosen.map(|(_, to)| to);
                 if let Some(to) = chosen {
-                    furthest = furthest.max(len(sub(to, p)));
-                    self.positions[i] = to;
+                    local[i] = to;
+                    moved_here.push((i, to));
                 }
+            }
+            // Put the patch's points back, so the next patch this thread takes sees the start of the round.
+            for &(i, _) in &moved_here {
+                local[i] = start[i];
+            }
+            moved_here
+            })).collect();
+            let mut furthest: f64 = 0.0;
+            for (i, to) in moves.into_iter().flatten() {
+                furthest = furthest.max(len(sub(to, self.positions[i])));
+                self.positions[i] = to;
             }
             if furthest < 1e-4 * edge_length {
                 break;
@@ -449,8 +487,8 @@ mod tests {
         (positions, quads)
     }
 
-    fn quads_of<'a>(positions: Vec<V3>, quads: Vec<[u32; 4]>, project: &'a dyn Fn(V3) -> V3) -> Quads<'a> {
-        Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), redo: Default::default(), arcs: Vec::new(), lines: Vec::new(), project, normal: None, whole: false, tiled: Vec::new() }
+    fn quads_of<'a>(positions: Vec<V3>, quads: Vec<[u32; 4]>, project: &'a (dyn Fn(V3) -> V3 + Sync)) -> Quads<'a> {
+        Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), redo: Default::default(), arcs: Vec::new(), lines: Vec::new(), project, normal: None, whole: false, tiled: Vec::new(), prefetched: None }
     }
 
     #[test]

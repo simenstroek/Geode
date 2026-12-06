@@ -38,8 +38,6 @@ pub(super) struct Options {
     pub patches_only: bool,
     /// Cut long thin patches across from junction to junction, before narrow patches are folded.
     pub strips: bool,
-    /// The five and six cut counts every junction as a corner, T-junctions too, not only those on a turn.
-    pub junctions: bool,
     pub show_bad: bool,
     /// Join patches the filler is expected to do badly into a neighbour across a border that is not a sharp bend.
     pub join: bool,
@@ -54,7 +52,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, junctions: false, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true }
+        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true }
     }
 }
 
@@ -1188,14 +1186,14 @@ const POOR: f64 = 0.15;
 /// The fewest bad quads per quad that a join has to save.
 const GAIN: f64 = 0.03;
 
-/// Cuts five and six cornered patches into four cornered ones, each once; with `junctions`, T-junctions are corners too;
+/// Cuts five and six cornered patches into four cornered ones, each once;
 /// three corners are left to the quad builder.
 /// Five: from a corner to the middle of the side across from it, whichever such cut is shortest. Six: from one corner to
 /// the opposite one, from an inward corner where there is one, else along the shortest way.
 /// Returns the corners of every patch with 3 to 6 of them as they now are, in order round it, and how many patches were
 /// cut and how many could not be. `sharp` edges that are split stay marked.
 #[allow(clippy::too_many_arguments)]
-fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, junctions: bool, mut whole: Option<&mut usize>, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
+fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sharp: &mut Vec<(u32, u32)>, size: f64, mut whole: Option<&mut usize>, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> (HashMap<u32, Vec<u32>>, usize, usize) {
     let members = |patch: &[u32]| {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
@@ -1213,7 +1211,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
         for (&id, faces) in &members(patch) {
             // A patch with more than six junctions goes by its sharp corners alone.
             let usable = |c: &Vec<u32>| c.len() >= 3;
-            let Some(found) = junctions.then(|| layout.junction_points(patch, faces)).flatten().filter(usable).or_else(|| layout.corner_points(patch, faces).filter(usable)) else { continue };
+            let Some(found) = layout.corner_points(patch, faces).filter(usable) else { continue };
             let border = layout.loops(patch, faces).remove(0);
             let (n, k) = (border.len(), found.len());
             let at: Vec<usize> = (0..n).filter(|&i| found.contains(&border[i])).collect();
@@ -1769,11 +1767,22 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     use crate::sdf_model::into_frame;
     let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
     cancelled()?;
+    // Each stage says how long it took, for finding where the time goes.
+    let lap_from = std::cell::Cell::new(std::time::Instant::now());
+    let lap = |what: &str| {
+        note(&format!("  took: {:.2} s {what}", lap_from.get().elapsed().as_secs_f32()));
+        lap_from.set(std::time::Instant::now());
+    };
+    let progress = |p: u32| {
+        lap(&format!("up to progress mark {p}"));
+        progress(p)
+    };
     progress(0);
     // Patches are laid out without chamfers. shortcut: the quads stay on that sharp surface too, until a projection step
     // puts them back on the real one.
     let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
     let raw = crate::sdf_mesh::raw_mesh_from_fields(&fields, o.resolution, &stop)?;
+    lap("for the marching cubes proxy");
     cancelled()?;
     // Fewer triangles that keep the sharp edges, for the export experiment.
     let raw = match o.decimate {
@@ -1789,6 +1798,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     })).collect();
     let mut triangles: Vec<[u32; 3]> = raw.triangles.iter().map(|t| t.map(|i| weld[i as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
     let parted = unpinch(&mut v, &mut triangles);
+    lap("to weld and part pinches");
     if parted > 0 {
         note(&format!("  {parted} edges where the surface touches itself parted"));
     }
@@ -1822,6 +1832,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             }).collect();
         }
     }
+    lap("to even out the triangles");
     // (layer, primitive copy, face, side of each of its axis planes)
     let plain_label = |p: V3| -> (usize, usize, u8, u32) {
         let (l, (field, shapes)) = layers.iter().enumerate().min_by(|a, b| {
@@ -1835,10 +1846,13 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     progress(150);
     let middle_of = |t: &[u32; 3]| mul(add(add(v[t[0] as usize], v[t[1] as usize]), v[t[2] as usize]), 1.0 / 3.0);
     let labels: Vec<_> = triangles.par_iter().map(|t| plain_label(middle_of(t))).collect();
+    lap("to label the triangles");
     // Flat faces with holes or footprints of other shapes on them get a ring round each and a grid on the rest.
     let grids = if o.primitives || stage_off("rings") { rings::Grids::default() } else { rings::Grids::of(&v, &triangles, &labels, &layers, mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>()), note) };
+    lap("for the rings");
     let label = |p: V3| grids.refine(&layers, p, plain_label(p));
     let labels: Vec<_> = if grids.is_empty() { labels } else { triangles.par_iter().map(|t| label(middle_of(t))).collect() };
+    lap("to label the triangles again with the rings");
     if std::env::var_os("GEODE_DBG_OPEN").is_some() {
         let mut count: BTreeMap<(usize, usize, u8), usize> = BTreeMap::new();
         labels.iter().for_each(|l| *count.entry((l.0, l.1, l.2)).or_default() += 1);
@@ -1857,6 +1871,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let size = mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
     let on_surface = |p: V3| project_safe(&distance, p, size * 1e-2);
     let own: Vec<_> = v.par_iter().map(|&p| label(p)).collect();
+    lap("to label the vertices");
     let mut at_vertex = own.clone();
     // Where two owners tie (inside a smooth blend) the label flickers from vertex to vertex. A vertex that two thirds of its
     // neighbours disagree with, all on one label, takes that label; straight borders have half their neighbours on a side.
@@ -1907,6 +1922,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         // Kept off the ends, so no triangle has two corners in one place.
         ((a, b), along(t.clamp(0.02, 0.98)), !(0.02..=0.98).contains(&t))
     }).collect();
+    lap("to find where the cuts go");
     note(&format!("  {} sides cut, {} of them at an end", split.len(), split.iter().filter(|s| s.2).count()));
     let mut v = v.clone();
     let cut: HashMap<(u32, u32), u32> = split.into_iter().map(|(e, p, _)| {
@@ -1991,6 +2007,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     note(&format!("  cut {} triangles into {}; {} with three labels met inside, {} more put between their cuts", triangles.len(), pieces.len(), met[0], met[1]));
     let mut triangles = pieces;
     let edges = edges_of(&triangles);
+    lap("to cut the triangles");
     if on_cut(&v, &triangles, &labels, size) {
         return Ok(None);
     }
@@ -2113,6 +2130,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
     }
     report(&layout, &patch, "after splitting");
+    lap("to split patches by planes");
     let (mut v, mut triangles, mut labels) = (v, triangles, labels);
     // Where the dense mesh touches itself (an edge on three triangles or more) borders are hard to trace: left alone.
     let pinched: HashSet<u32> = edges_of(&triangles).iter().filter(|(_, faces)| faces.len() > 2).flat_map(|(&(a, b), _)| [a, b]).collect();
@@ -2124,6 +2142,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         ragged += !straighten(&mut v, &mut triangles, &mut labels, &mut patch, sides, &value, 0.1 * size, &on_surface, &pinched) as usize;
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
+    lap("to straighten the split borders");
     if o.strips && !stage_off("strips") {
         strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
         cancelled()?;
@@ -2132,16 +2151,19 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // Borders on sharp bends are marked now, and folding leaves them standing.
     let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
     let mut curved = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
+    lap("to mark the curved borders");
     let wide = o.thin * size;
     note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
     let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), &mut patch, wide, &curved, Some(size)) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
+    lap("to fold thin patches");
     cancelled()?;
     let (absorbed, few) = if stage_off("absorb") { (0, 0) } else { absorb(&v, &triangles, &mut patch, size, &curved) };
     note(&format!("  {absorbed} patches of two corners or fewer joined into a neighbour, {few} left"));
+    lap("to absorb patches of two corners");
     cancelled()?;
     let mut bent = 0;
-    let (mut corners_of, mut cut, mut uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
+    let (mut corners_of, mut cut, mut uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
     // Seven corners and more are cut in two, which can leave five or six: cut again until nothing is cut.
     let mut last = cut;
     for _ in 0..8 {
@@ -2149,11 +2171,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             break;
         }
         let again;
-        (corners_of, again, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.junctions, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
+        (corners_of, again, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
         cut += again;
         last = again;
     }
     note(&format!("  {cut} patches with 5 or 6 corners cut in two, {uncut} could not be"));
+    lap("to cut patches of five and six corners");
     if o.tile_fill {
         note(&format!("TILEFILL_CUT curved_cut={bent}"));
     }
@@ -2233,12 +2256,16 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
-    let turned = triangles.iter().filter(|t| {
-        let [a, b, c] = t.map(|i| v[i as usize]);
-        let middle = mul(add(add(a, b), c), 1.0 / 3.0);
-        dot(unit(cross(sub(b, a), sub(c, a))), unit(gradient(&distance, middle, size * 1e-2))) < -0.2
-    });
-    note(&format!("  {} of {} triangles turned", turned.count(), triangles.len()));
+    // A count for the notes only, and a field lookup per triangle: made when asked for.
+    if std::env::var_os("GEODE_DBG_TURNED").is_some() {
+        let turned = triangles.iter().filter(|t| {
+            let [a, b, c] = t.map(|i| v[i as usize]);
+            let middle = mul(add(add(a, b), c), 1.0 / 3.0);
+            dot(unit(cross(sub(b, a), sub(c, a))), unit(gradient(&distance, middle, size * 1e-2))) < -0.2
+        });
+        note(&format!("  {} of {} triangles turned", turned.count(), triangles.len()));
+    }
+    lap("to count the turned triangles");
     if o.simple > 0 {
         let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
         let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
@@ -2307,6 +2334,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         shapes.push(sides);
         ids.push(id);
     }
+    lap("to trace the arcs of the patches");
     if o.tile_fill {
         bends.sort_by(f64::total_cmp);
         note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= FLAT_ANGLE).count()));
@@ -2314,11 +2342,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
     // wall.
     let own: Vec<Vec<usize>> = ids.iter().map(|id| members[id].clone()).collect();
-    let current = std::cell::Cell::new(usize::MAX);
     let to_patch = |p: V3| {
         let there = on_surface(p);
         // A short way to the surface cannot have crossed a wall worth the search.
-        let Some(faces) = own.get(current.get()).filter(|_| len(sub(there, p)) > 0.1 * target) else { return there };
+        let Some(faces) = own.get(super::patch_now()).filter(|_| len(sub(there, p)) > 0.1 * target) else { return there };
         let near = faces.iter().map(|&i| {
             let [a, b, c] = triangles[i].map(|k| v[k as usize]);
             on_triangle(p, a, b, c)
@@ -2343,8 +2370,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // Arcs far shorter than a quad would still get two segments each and crowd their neighbours: where two junctions
     // lie that close, they become one point.
     let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() || stage_off("junctions") { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
+    lap("to check and join the arcs");
     let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
-    let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &dyn Fn(V3) -> V3), &whole, &|p| current.set(p), note);
+    let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &(dyn Fn(V3) -> V3 + Sync)), &whole, &|p| super::set_patch(p), note);
     cancelled()?;
     progress(800);
     {
@@ -2443,8 +2471,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // sliding along real borders, guarded rounds and refilling patches.
     let global = std::env::var_os("GEODE_GLOBAL_SMOOTH").is_some();
     let rails: Vec<usize> = (0..arcs.len()).filter(|&a| global && real[a]).collect();
-    quads.smooth(&pinned, &rails, rounds, o.fix && global, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
-    let redone = if global { quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p)) } else { 0 };
+    lap("to measure the quads before smoothing");
+    quads.smooth(&pinned, &rails, rounds, o.fix && global, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p));
+    let redone = if global { quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p)) } else { 0 };
+    lap("to smooth (and repair)");
     note(&format!("  {redone} patches filled again after smoothing"));
     note(&format!("  {}", quads.irregular_report()));
     let (pinned, loose) = pins(&quads);
@@ -2493,10 +2523,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         format!("per patch: corner deviation mean {:.2} max {max_off:.1} degrees, edge ratio mean {:.3} max {max_ratio:.2}; {inner_count} quads without a border point: deviation {:.2}, edge ratio {:.3}", mean_off / patches_f, mean_ratio / patches_f, inner_off / inner, inner_ratio / inner)
     };
     note(&format!("  before relaxing the patches: {}", stats(&quads)));
-    let relaxed = if o.relax_rounds > 0 { quads.relax_patches(&pinned, o.relax_rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p)) } else { 0 };
+    let relaxed = if o.relax_rounds > 0 { quads.relax_patches(&pinned, o.relax_rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p)) } else { 0 };
+    lap("to relax the inside of the patches");
     note(&format!("  relaxed the inside of every patch in {relaxed} rounds: {}", stats(&quads)));
     // The relaxation above leaves squarer quads and straighter lines than straightening does, which only runs without it.
-    let moves = quads.straighten(&pinned, if o.relax_rounds > 0 { 0 } else { 100 }, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| current.set(p));
+    let moves = quads.straighten(&pinned, if o.relax_rounds > 0 { 0 } else { 100 }, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p));
+    lap("to straighten");
     note(&format!("  straightening moved points {moves} times: {}", stats(&quads)));
     let (off, bad) = angles(&quads);
     note(&format!("  after {rounds} rounds: {off:.1} degrees from square on average, {bad:.1}% bad quads"));
@@ -2526,6 +2558,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     let positions = std::mem::take(&mut quads.positions);
     progress(1000);
+    lap("after the last mark (borders, quads copied out)");
     Ok(Some(Patched { v, triangles, patch, done, patches, positions, faces, quads: count, target, corner: off, bad, size, curved: Vec::new(), corners: corners_of, spans, face_patch }))
 }
 
@@ -2622,16 +2655,16 @@ fn layout_lines(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, curv
 /// "Shape patches" stopped before any quads: the cut triangle mesh, and the lines of `layout_lines` to draw on it.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, tile_fill: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
-    shape_layout_file_mirrored(file, edge, layer, strips, thin, junctions, relax_rounds, tile_fill, &[], log, progress)
+pub fn shape_layout_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, relax_rounds: usize, tile_fill: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+    shape_layout_file_mirrored(file, edge, layer, strips, thin, relax_rounds, tile_fill, &[], log, progress)
 }
 
 /// `shape_layout_file` of a file cut to the positive side of `planes` (axis, coordinate): the layout is mirrored.
 #[allow(clippy::too_many_arguments)]
-pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, tile_fill: bool, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
+pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, relax_rounds: usize, tile_fill: bool, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>), String> {
     let edge = edge.max(1e-4);
     log(&format!("shape patch layout, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), patches_only: true, strips, thin, junctions, relax_rounds, tile_fill, ..Default::default() };
+    let options = Options { edge: Some(edge), patches_only: true, strips, thin, relax_rounds, tile_fill, ..Default::default() };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
         .map_err(|_| "shape patches failed on this shape before it had patches (an internal error)".to_string())??
         .ok_or("shape patches made nothing")?;
@@ -2663,14 +2696,14 @@ pub fn shape_layout_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips
 /// as triangles with the faces they were split from; anything but a closed manifold is an error.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, tile_fill: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
-    shape_patches_file_mirrored(file, edge, layer, strips, thin, junctions, relax_rounds, tile_fill, &[], log, progress)
+pub fn shape_patches_file(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, relax_rounds: usize, tile_fill: bool, log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
+    shape_patches_file_mirrored(file, edge, layer, strips, thin, relax_rounds, tile_fill, &[], log, progress)
 }
 
 /// `shape_patches_file` of a file cut to the positive side of `planes` (axis, coordinate): the half is closed, then its cap is
 /// dropped and the quads mirrored, so the border arcs on a plane are shared by the two sides.
 #[allow(clippy::too_many_arguments)]
-pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, junctions: bool, relax_rounds: usize, tile_fill: bool, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
+pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strips: bool, thin: f64, relax_rounds: usize, tile_fill: bool, planes: &[(usize, f64)], log: &mut dyn FnMut(&str), progress: &dyn Fn(u32)) -> Result<(RawMesh, Vec<Vec<u32>>, Vec<(u32, u32)>), String> {
     let edge = edge.max(1e-4);
     let expected = crate::sdf_mesh::raw_mesh_from_file(file, 48)?.surface_area() as f64 / (edge * edge);
     if expected > MOST_QUADS {
@@ -2679,11 +2712,21 @@ pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strip
     // "meshing" is what makes the progress bar follow `progress`.
     // No count: area over edge squared is off by 2 times at 20k quads and by 14 at a coarse edge.
     log(&format!("meshing shape patch quads, edge {edge:.4}"));
-    let options = Options { edge: Some(edge), strips, thin, junctions, relax_rounds, tile_fill, ..Default::default() };
+    let options = Options { edge: Some(edge), strips, thin, relax_rounds, tile_fill, ..Default::default() };
     // shortcut: the pipeline is a spike that indexes and unwraps freely; a shape it cannot take is reported, not fixed.
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &|_| {}, progress)))
+    // Only the timings of the stages reach the log; the pipeline's other notes are for the tests.
+    let timings = std::sync::Mutex::new(Vec::<String>::new());
+    let note = |line: &str| {
+        if line.contains("took:") {
+            timings.lock().unwrap().push(line.to_string());
+        }
+    };
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(file, layer, &options, &mut |_, _, _, _| false, &note, progress)))
         .map_err(|_| "shape patches failed on this shape (an internal error): use Field-aligned".to_string())??
         .ok_or("shape patches made nothing")?;
+    for line in timings.lock().unwrap().iter() {
+        log(line);
+    }
     let (open, many, one_way) = edge_defects(&made.faces);
     let unfilled = made.patches - made.done.len();
     let pinched = made.faces.iter().filter(|f| (0..f.len()).any(|k| f[k + 1..].contains(&f[k]))).count();
@@ -2910,7 +2953,7 @@ mod split_tests {
     fn a_shape_patches_box_has_border_edges_that_are_quad_edges() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf");
         let file = SdfFile::load(std::path::Path::new(path)).unwrap();
-        let (_, faces, borders) = shape_patches_file(&file, 0.1, "", true, 2.5, false, 60, false, &mut |_| {}, &|_| {}).unwrap();
+        let (_, faces, borders) = shape_patches_file(&file, 0.1, "", true, 2.5, 60, false, &mut |_| {}, &|_| {}).unwrap();
         let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
         assert!(!borders.is_empty() && borders.len() < edges.len());
         assert!(borders.iter().all(|e| edges.contains(e)));
@@ -3026,9 +3069,7 @@ mod split_tests {
         }).collect::<Vec<_>>();
         // An L, its inward corner the fourth.
         let ell = vec![[-0.5, -0.5], [1.5, -0.5], [1.5, 0.5], [0.5, 0.5], [0.5, 1.5], [-0.5, 1.5]];
-        // A square with a T in the middle of its lower side: longer halves than its other sides, so only the T is right.
-        let tee = vec![[-2.0, -0.5], [0.0, -0.5], [2.0, -0.5], [2.0, 0.5], [-2.0, 0.5]];
-        for points in [regular(3), regular(5), regular(6), ell.clone(), tee.clone()] {
+        for points in [regular(3), regular(5), regular(6), ell.clone()] {
             let k = points.len();
             let (across, rings) = (12usize, 8usize);
             let n = k * across;
@@ -3055,7 +3096,7 @@ mod split_tests {
             }
             let mut labels = vec![(0, 0, 0, 0); triangles.len()];
             let flat = |p: V3| [p[0], p[1], 0.0];
-            let (corners, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut Vec::new(), 1.0 / rings as f64, points == tee, None, &|_| [0.0, 0.0, 1.0], &flat);
+            let (corners, cut, uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut Vec::new(), 1.0 / rings as f64, None, &|_| [0.0, 0.0, 1.0], &flat);
             // The surrounding patches have corners of their own and may be left as they are; the k-gon is what is tried.
             let inside: BTreeSet<u32> = patch.iter().copied().filter(|&p| p == 0 || p > k as u32).collect();
             if k == 3 {
@@ -3065,9 +3106,6 @@ mod split_tests {
             assert!(!inside.contains(&0), "{k} corners: not cut ({cut} cut, {uncut} not)");
             assert_eq!(inside.len(), 2, "{k} corners");
             assert!(inside.iter().all(|p| corners[p].len() == 4), "{k} corners");
-            if points == tee {
-                assert!(inside.iter().all(|p| corners[p].contains(&id(rings, across))), "T: {corners:?}");
-            }
             if points == ell {
                 // The cut runs from the inward corner to the one opposite.
                 assert!(inside.iter().all(|p| [3, 0].iter().all(|&c| corners[p].contains(&id(rings, c * across)))), "L: {corners:?}");

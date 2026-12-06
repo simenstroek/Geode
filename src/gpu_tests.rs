@@ -1761,7 +1761,7 @@ fn a_mesh_graph_runs_from_a_mesh_file_to_files() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let rough = noise_graph(NoiseParams { kind: NoiseKind::Perlin, scale: 6.0, octaves: 3, seed: Some(2), ..Default::default() });
     let smooth = noise_graph(NoiseParams { kind: NoiseKind::Perlin, scale: 2.0, octaves: 1, seed: Some(5), ..Default::default() });
     std::fs::write(dir.join("rough.noisegraph"), rough.to_json()).unwrap();
@@ -1850,7 +1850,7 @@ fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 2);
-    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
     let remesh = g.add(NodeKind::Remesh { triangles: 50_000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
@@ -1875,7 +1875,7 @@ fn a_mesh_graph_transfers_the_uvs_of_its_mesh_to_the_remeshed_result() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
-    let raw = crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles };
+    let raw = crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() };
     crate::uvgen::generate(&raw, &crate::uvgen::UvParams { resolution: 512, ..Default::default() }).unwrap().write_obj(&dir.join("ball_uv.obj")).unwrap();
     // The file has UVs and the loader reads them.
     let loaded = crate::meshformats::load(&dir.join("ball_uv.obj")).unwrap();
@@ -1936,7 +1936,7 @@ fn a_coarser_remesh_takes_the_uvs_of_an_unwrapped_one_through_transfer_uvs() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let sphere = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
     let lod0 = g.add(NodeKind::Remesh { triangles: 3000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
@@ -2017,7 +2017,7 @@ mod batch_tests {
 
     fn write_sphere_obj(path: &std::path::Path, radius: f32) {
         let m = shapes::icosphere(radius, 2);
-        let raw = RawMesh { normals: vec![[0.0, 0.0, 1.0]; m.positions.len()], positions: m.positions, triangles: m.triangles };
+        let raw = RawMesh { normals: vec![[0.0, 0.0, 1.0]; m.positions.len()], positions: m.positions, triangles: m.triangles, ..Default::default() };
         raw.write_obj(path).unwrap();
     }
 

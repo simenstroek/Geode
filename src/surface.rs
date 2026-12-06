@@ -10,6 +10,9 @@ pub struct RawMesh {
     pub positions: Vec<V3>,
     pub normals: Vec<V3>,
     pub triangles: Vec<[u32; 3]>,
+    /// The edges between patches, as vertex pairs (smaller index first): set by a Quad Mesh with Shape patches, carried by
+    /// the nodes that keep or split edges (Subdivide, Displace) and read by Auto UVs. Empty when nothing marks any.
+    pub patch_edges: Vec<(u32, u32)>,
 }
 
 fn unit(a: V3) -> V3 {
@@ -571,7 +574,8 @@ impl RawMesh {
                 remap[v as usize]
             }));
         }
-        *self = RawMesh { positions, normals, triangles };
+        let patch_edges = self.patch_edges.iter().filter(|e| remap[e.0 as usize] != u32::MAX && remap[e.1 as usize] != u32::MAX).map(|e| (remap[e.0 as usize].min(remap[e.1 as usize]), remap[e.0 as usize].max(remap[e.1 as usize]))).collect();
+        *self = RawMesh { positions, normals, triangles, patch_edges };
         removed
     }
 
@@ -904,7 +908,7 @@ mod tests {
                     triangles.push([b, c, d]);
                 }
             }
-            RawMesh { normals: Vec::new(), positions, triangles }
+            RawMesh { normals: Vec::new(), positions, triangles, ..Default::default() }
         };
         let plain = sphere(0.0).complexity().0;
         assert!((plain - 1.0).abs() < 0.1, "a sphere is about 1: {plain}");

@@ -80,8 +80,7 @@ pub fn subdivide(mesh: &RawMesh, params: &SubdivideParams) -> Result<RawMesh, St
                 if current.triangles.len() * 4 > limit {
                     return Err(too_many(current.triangles.len() * 4));
                 }
-                current = if params.method == SubdivideMethod::Smooth { smooth_level(&current) } else { midpoint_level(&current).0 };
-            }
+                current = if params.method == SubdivideMethod::Smooth { smooth_level(&current) } else { midpoint_level(&current).0 };            }
             Ok(current)
         }
         SubdivideMethod::EdgeLength => {
@@ -104,7 +103,7 @@ pub fn subdivide(mesh: &RawMesh, params: &SubdivideParams) -> Result<RawMesh, St
 
 /// Every triangle in four, with the new vertices at the edges' midpoints; also the index of the vertex of each edge.
 fn midpoint_level(mesh: &RawMesh) -> (RawMesh, HashMap<(u32, u32), u32>) {
-    let mut out = RawMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), triangles: Vec::with_capacity(mesh.triangles.len() * 4) };
+    let mut out = RawMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), triangles: Vec::with_capacity(mesh.triangles.len() * 4), ..Default::default() };
     let mut mids: HashMap<(u32, u32), u32> = HashMap::with_capacity(mesh.triangles.len() * 3 / 2);
     let mut mid = |out: &mut RawMesh, a: u32, b: u32| -> u32 {
         *mids.entry(edge_key(a, b)).or_insert_with(|| {
@@ -119,7 +118,16 @@ fn midpoint_level(mesh: &RawMesh) -> (RawMesh, HashMap<(u32, u32), u32>) {
         let (ab, bc, ca) = (mid(&mut out, a, b), mid(&mut out, b, c), mid(&mut out, c, a));
         out.triangles.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
     }
+    out.patch_edges = halve_edges(&mesh.patch_edges, &mids);
     (out, mids)
+}
+
+/// The marked edges after some were split at a new vertex (`splits`): each split one becomes its two halves.
+fn halve_edges(marked: &[(u32, u32)], splits: &HashMap<(u32, u32), u32>) -> Vec<(u32, u32)> {
+    marked.iter().flat_map(|&(a, b)| match splits.get(&edge_key(a, b)) {
+        Some(&m) => vec![edge_key(a, m), edge_key(m, b)],
+        None => vec![edge_key(a, b)],
+    }).collect()
 }
 
 /// Loop subdivision: the midpoint topology with the vertices moved by Loop's rules (boundaries stay curves, vertices
@@ -171,7 +179,7 @@ fn smooth_level(mesh: &RawMesh) -> RawMesh {
 /// `None` when no edge is too long.
 pub(crate) fn split_long_edges(mesh: &RawMesh, longest: f32) -> Option<RawMesh> {
     let mut splits: HashMap<(u32, u32), u32> = HashMap::new();
-    let mut out = RawMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), triangles: Vec::with_capacity(mesh.triangles.len() + mesh.triangles.len() / 2) };
+    let mut out = RawMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), triangles: Vec::with_capacity(mesh.triangles.len() + mesh.triangles.len() / 2), ..Default::default() };
     let mut split = |out: &mut RawMesh, a: u32, b: u32| -> Option<u32> {
         let key = edge_key(a, b);
         if let Some(&m) = splits.get(&key) {
@@ -224,6 +232,7 @@ pub(crate) fn split_long_edges(mesh: &RawMesh, longest: f32) -> Option<RawMesh> 
             }
         }
     }
+    out.patch_edges = halve_edges(&mesh.patch_edges, &splits);
     (!splits.is_empty()).then_some(out)
 }
 
@@ -233,7 +242,7 @@ mod tests {
 
     fn ball(level: u32) -> RawMesh {
         let ball = crate::mesh::shapes::icosphere(1.0, level);
-        RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }
+        RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }
     }
 
     fn area(mesh: &RawMesh) -> f64 {
@@ -285,7 +294,7 @@ mod tests {
     #[test]
     fn smooth_keeps_the_border_of_an_open_mesh_a_curve() {
         // A flat square of two triangles has four border vertices: they must not move off the square's edges.
-        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]] };
+        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]], ..Default::default() };
         let out = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::Smooth, ..Default::default() }).unwrap();
         assert!(out.positions.iter().all(|p| p[2].abs() < 1e-6 && (-1e-6..=1.0 + 1e-6).contains(&p[0]) && (-1e-6..=1.0 + 1e-6).contains(&p[1])));
     }
@@ -306,7 +315,7 @@ mod tests {
     #[test]
     fn edge_length_only_splits_where_it_is_needed() {
         // One long triangle next to small ones: the small ones keep their vertices.
-        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 1.0, 0.0], [4.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [1, 3, 2]] };
+        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 1.0, 0.0], [4.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [1, 3, 2]], ..Default::default() };
         let out = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 2.5, ..Default::default() }).unwrap();
         assert!(out.triangles.len() > 2 && out.triangles.len() < 12, "{} triangles", out.triangles.len());
         assert!((area(&out) - 4.0).abs() < 1e-6);

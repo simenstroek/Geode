@@ -477,7 +477,7 @@ mod tests {
     use super::*;
 
     fn mesh(positions: Vec<V3>, triangles: Vec<[u32; 3]>) -> RawMesh {
-        RawMesh { normals: vec![[0.0; 3]; positions.len()], positions, triangles }
+        RawMesh { normals: vec![[0.0; 3]; positions.len()], positions, triangles, ..Default::default() }
     }
 
     #[test]

@@ -160,13 +160,13 @@ mod tests {
 
     #[test]
     fn a_bent_pair_stays_two_triangles() {
-        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]] };
+        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]], ..Default::default() };
         assert_eq!(PolyMesh::from_triangles(&mesh).faces.len(), 2);
     }
 
     #[test]
     fn a_long_thin_pair_is_not_a_good_quad_but_still_pairs_when_flat() {
-        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 1.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]] };
+        let mesh = RawMesh { positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 1.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 4], triangles: vec![[0, 1, 2], [0, 2, 3]], ..Default::default() };
         let poly = PolyMesh::from_triangles(&mesh);
         assert_eq!(poly.faces.len(), 1);
     }

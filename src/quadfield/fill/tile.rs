@@ -7,6 +7,7 @@
 //! The angle and crossing tests work in one plane fitted to the border: patches that wrap round a surface are refused.
 
 use super::*;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -65,6 +66,16 @@ pub(super) struct Found {
     pub points: Vec<V3>,
     pub quads: Vec<[u32; 4]>,
     pub report: Report,
+}
+
+impl Found {
+    /// A fill made with its new points numbered from `AHEAD`, renumbered from `first`.
+    pub fn relocate(mut self, first: u32) -> Found {
+        for q in &mut self.quads {
+            *q = q.map(|i| if i >= AHEAD { i - AHEAD + first } else { i });
+        }
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -474,7 +485,15 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// along `normal`), as `Quads::patch` takes them. Nothing in `positions` moves; the new points come back apart, numbered
 /// on from `positions.len()`. None when the border is odd or shorter than four segments, uses a point twice, does not lie
 /// flat in its plane (crossing itself or turned against the surface there), or when every candidate comes out folded.
-pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) -> V3, normal: &dyn Fn(V3) -> V3) -> Option<Found> {
+pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync)) -> Option<Found> {
+    fill_numbered(positions, sides, project, normal, positions.len() as u32)
+}
+
+/// The ids that stand for the first new point of a fill made ahead of its turn (`Found::relocate` puts the real ones in).
+pub(super) const AHEAD: u32 = 1 << 31;
+
+/// `fill`, with the new points numbered on from `first` instead of from `positions.len()`.
+pub(super) fn fill_numbered(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), first: u32) -> Option<Found> {
     let started = std::time::Instant::now();
     let mut border: Vec<u32> = Vec::new();
     let mut corner_at = Vec::new();
@@ -533,6 +552,7 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
         normal: None,
         whole: false,
         tiled: Vec::new(),
+        prefetched: None,
     };
     let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0 };
     let ids: Vec<u32> = (0..n as u32).collect();
@@ -589,32 +609,40 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     }
     let searched = started.elapsed().as_secs_f64();
     let par = (search.area(&root).abs() / (spacing * spacing)).round().max(1.0);
-    // (score, quads, settled points, the candidate's points in local ids, rank; None for a template)
-    let mut clean: Vec<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>)> = Vec::new();
-    for (rank, quads) in candidates.into_iter().map(|c| c.quads).chain(templates).enumerate() {
-        let rank = (rank < found).then_some(rank);
-        // The candidate's own points, the border first.
-        let mut mine: HashMap<u32, u32> = (0..n as u32).map(|k| (k, k)).collect();
-        let mut order: Vec<u32> = ids.clone();
-        for q in &quads {
-            for &i in q {
-                mine.entry(i).or_insert_with(|| {
-                    order.push(i);
-                    order.len() as u32 - 1
-                });
+    // (score, quads, settled points, the candidate's points in local ids, rank; None for a template). The candidates are
+    // settled side by side: each reads the border and settles its own points.
+    let built = &search.build.positions;
+    let scope = crate::quadfield::patch_now();
+    let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
+    let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>)>> = layouts
+        .into_par_iter()
+        .map(|(rank, quads)| {
+            crate::quadfield::set_patch(scope);
+            let rank = (rank < found).then_some(rank);
+            // The candidate's own points, the border first.
+            let mut mine: HashMap<u32, u32> = (0..n as u32).map(|k| (k, k)).collect();
+            let mut order: Vec<u32> = ids.clone();
+            for q in &quads {
+                for &i in q {
+                    mine.entry(i).or_insert_with(|| {
+                        order.push(i);
+                        order.len() as u32 - 1
+                    });
+                }
             }
-        }
-        let mut points: Vec<V3> = order.iter().map(|&i| search.build.positions[i as usize]).collect();
-        points[n..].iter_mut().for_each(|p| *p = project(*p));
-        let mapped: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| mine[&i])).collect();
-        // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
-        judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
-        if judge::any_bad(&points, &mapped, normal) {
-            continue;
-        }
-        let score = judge::score(&points, &mapped, par);
-        clean.push((score, mapped, points, order, rank));
-    }
+            let mut points: Vec<V3> = order.iter().map(|&i| built[i as usize]).collect();
+            points[n..].iter_mut().for_each(|p| *p = project(*p));
+            let mapped: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| mine[&i])).collect();
+            // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
+            judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
+            if judge::any_bad(&points, &mapped, normal) {
+                return None;
+            }
+            let score = judge::score(&points, &mapped, par);
+            Some((score, mapped, points, order, rank))
+        })
+        .collect();
+    let mut clean: Vec<_> = evaluated.into_iter().flatten().collect();
     // The squarest, and among near ties the one whose quad count is nearest the wanted one. Four sides keep the best
     // template unless a search fill beats it by `TEMPLATE_MARGIN`.
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
@@ -628,7 +656,7 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
         eprintln!("TILE refused border={n} sides={:?}: every candidate folds", sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     }
     let (score, quads, points, _, rank) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
-    let base = positions.len() as u32;
+    let base = first;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };
     if std::env::var_os("GEODE_TILE_DEBUG").is_some() {
         eprintln!("TILE border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par}", search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());

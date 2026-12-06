@@ -246,6 +246,22 @@ pub struct LoadedMesh {
     land: Option<std::sync::Arc<crate::landscape_field::Heights>>,
 }
 
+/// A node's result kept for the next run or preview, with what the node leaves for the nodes after it in the cache.
+struct CachedValue {
+    value: Value,
+    faces: Option<std::sync::Arc<[Vec<u32>]>>,
+    borders: Option<std::sync::Arc<[(u32, u32)]>>,
+    triangles: usize,
+    used: u64,
+}
+
+/// A mesh the view shows: with or without UVs.
+#[derive(Clone)]
+pub enum Shown {
+    Mesh(RawMesh),
+    Uv(crate::uvgen::UvMesh),
+}
+
 #[derive(Default)]
 pub struct MeshCache {
     /// The faces behind the triangles of a Quad Mesh node that knows them (Shape patches), and those of the last preview.
@@ -268,7 +284,13 @@ pub struct MeshCache {
     view_box: Option<([f32; 3], [f32; 3])>,
     /// The compiled field shaders of the last builds: an edit that changes only a value builds the same source again.
     shaders: crate::meshexport::ShaderCache,
-    /// What the last run made at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
+    /// What mesh-making nodes made, by node and what its result depends on (`value_key`): an edit downstream of a node, or
+    /// of the whole graph, does not make it again. `used` counts up, to drop the oldest.
+    values: BTreeMap<(NodeId, u64), CachedValue>,
+    values_used: u64,
+    /// What the last run wrote at its first mesh output, as the view shows it (not read back from the file).
+    pub last_shown: Option<Shown>,
+    /// What the last run wrote at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
     /// Shared on its own: a run holds the cache, and the labels are read while it goes.
     pub summaries: std::sync::Arc<std::sync::Mutex<BTreeMap<(NodeId, usize), String>>>,
 }
@@ -516,7 +538,7 @@ impl Runner<'_> {
         }
         let raw = crate::meshformats::load(&path)?;
         let (mesh, norm) = raw.normalized();
-        let topology = crate::meshquality::report(&crate::surface::RawMesh { positions: mesh.positions.clone(), normals: Vec::new(), triangles: mesh.triangles.clone() });
+        let topology = crate::meshquality::report(&crate::surface::RawMesh { positions: mesh.positions.clone(), normals: Vec::new(), triangles: mesh.triangles.clone(), ..Default::default() });
         if !topology.watertight() {
             (self.log)(&format!("  warning: this mesh is not closed ({} open edge(s), {} non-manifold): the inside of the field is unreliable near them, and thin open sheets give a thin shell", topology.boundary_edges, topology.non_manifold_edges));
         }
@@ -957,8 +979,16 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// The mesh `step` (a Remesh, Subdivide or Displace) makes, or with no step the first Remesh result upstream of the
     /// first mesh output: a quick look while the noise graphs are being tuned.
     pub fn preview(&mut self, graph: &Graph, step: Option<NodeId>) -> Result<RawMesh, String> {
+        Ok(match self.preview_shown(graph, step)? {
+            Shown::Mesh(m) => m,
+            Shown::Uv(u) => RawMesh { positions: u.positions, normals: u.normals, triangles: u.triangles, patch_edges: Vec::new() },
+        })
+    }
+
+    /// `preview`, keeping the UVs when the step makes them (Auto UVs, Transfer UVs).
+    pub fn preview_shown(&mut self, graph: &Graph, step: Option<NodeId>) -> Result<Shown, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
-        let step = step.filter(|id| graph.nodes.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_))));
+        let step = step.filter(|id| graph.nodes.get(id).is_some_and(|n| matches!(n.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::AutoUv(_) | NodeKind::TransferUv)));
         let at = match step {
             Some(id) => id,
             None => {
@@ -979,16 +1009,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         self.begin_grids();
         let value = self.value(graph, &lowered, at, &mut memo, &mut fields)?;
         self.end_grids();
+        self.trim_values(graph);
         self.cache.preview_faces = self.cache.faces.get(&at).filter(|_| matches!(graph.nodes[&at].kind, NodeKind::QuadMesh(_))).cloned();
-        if let (Some(faces), Some(borders), NodeKind::QuadMesh(p)) = (&self.cache.preview_faces, self.cache.borders.get(&at), &graph.nodes[&at].kind) {
-            if p.patch_borders {
-                // A "face" of two points and u32::MAX is a marked edge: drawn over the wireframe in blue.
-                let marked = borders.iter().map(|&(a, b)| vec![a, b, u32::MAX]);
-                self.cache.preview_faces = Some(faces.iter().cloned().chain(marked).collect());
-            }
-        }
         match value {
-            Value::Mesh(m) => Ok(m),
+            Value::Mesh(m) => Ok(Shown::Mesh(m)),
+            Value::Uv(u) => Ok(Shown::Uv(u)),
             _ => Err("no Remesh node found upstream of the Mesh output".into()),
         }
     }
@@ -1037,6 +1062,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         for key in std::mem::take(&mut self.cache.batch_keys) {
             self.cache.meshes.remove(&key);
         }
+        self.cache.last_shown = None;
+        self.cache.preview_faces = None;
         let lowered = lowered_mesh(graph, &self.base)?;
         let outputs: Vec<NodeId> = graph.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_) | NodeKind::OutImage(_)) && !n.muted).map(|(id, _)| *id).collect();
         if outputs.is_empty() {
@@ -1055,14 +1082,26 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     if o.centre && !terrain {
                         centre_on_origin(&mut uv.positions);
                     }
+                    if self.cache.last_shown.is_none() {
+                        self.cache.last_shown = Some(Shown::Uv(uv.clone()));
+                    }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
+                    if o.quads && !o.glb && !o.ply {
+                        let (quads, triangles) = uv.write_obj_quads(&path, &crate::surface::material_name(&path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                        (self.log)(&format!("{quads} quads and {triangles} triangles"));
+                    } else {
                     (if o.glb { crate::meshformats::write_glb(&path, &uv.positions, &uv.normals, Some(&uv.uvs), &uv.triangles) } else if o.ply { uv.write_ply(&path) } else { uv.write_obj(&path) }).map_err(|e| format!("{}: {e}", path.display()))?;
+                    }
                     (self.log)(&format!("wrote {}", path.display()));
                     written.push(path);
                 }
                 (NodeKind::OutMesh(o), Value::Mesh(mut mesh)) => {
                     if o.centre && !terrain {
                         centre_on_origin(&mut mesh.positions);
+                    }
+                    if self.cache.last_shown.is_none() {
+                        self.cache.last_shown = Some(Shown::Mesh(mesh.clone()));
+                        self.cache.preview_faces = self.cache.faces.get(&src).filter(|f| matches!(graph.nodes[&src].kind, NodeKind::QuadMesh(_)) && f.first().is_none_or(|f| f.len() > 2)).cloned();
                     }
                     let path = self.output_path(o, "", if o.glb { "glb" } else if o.ply { "ply" } else { "obj" });
                     let quads = o.quads && !o.glb && !o.ply;
@@ -1092,6 +1131,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             }
         }
         self.end_grids();
+        self.trim_values(graph);
         Ok(written)
     }
 
@@ -1169,7 +1209,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         match self.value(original, lowered, src, memo, fields)? {
             Value::Mesh(m) => Ok(m),
             Value::Source(s) => {
-                let mut m = RawMesh { normals: vec![[0.0; 3]; s.positions.len()], positions: s.positions.clone(), triangles: s.triangles.clone() };
+                let mut m = RawMesh { normals: vec![[0.0; 3]; s.positions.len()], positions: s.positions.clone(), triangles: s.triangles.clone(), ..Default::default() };
                 m.recompute_normals();
                 Ok(m)
             }
@@ -1208,8 +1248,15 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         }
         let node = original.nodes.get(&id).ok_or("a wire reads a missing node")?;
         let input = |port: usize| original.input_from(id, port).ok_or_else(|| format!("node {id} has input {} unconnected", port + 1));
-        let v = match &node.kind {
+        // A node that makes a mesh and has made this one before, from the same settings and the same inputs, is not run again.
+        let key = (matches!(node.kind, NodeKind::QuadMesh(_) | NodeKind::Remesh { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::TransferUv | NodeKind::AutoUv(_)) && self.cache.chunk.is_none()).then(|| self.value_key(original, id));
+        let reused = key.and_then(|k| self.reuse(id, k));
+        if reused.is_some() {
+            (self.log)(&format!("node {id}: reused what it made last time"));
+        }
+        let v = match reused { Some(v) => v, None => match &node.kind {
             NodeKind::QuadMesh(p) => {
+                let node_started = std::time::Instant::now();
                 if p.file.is_empty() {
                     return Err(format!("node {id} (Quad Mesh) has no file chosen"));
                 }
@@ -1240,12 +1287,13 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::ShapePatches if p.show_patches => {
                             // The "faces" are lines of two points, for the wireframe only: nothing writes them out.
-                            let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
+                            let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
                             self.cache.faces.insert(id, lines.into());
                             mesh
                         }
                         crate::sdf_quads::QuadMethod::ShapePatches => {
-                            let (mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.junction_corners, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
+                            let (mut mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
+                            mesh.patch_edges = borders.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
                             self.cache.faces.insert(id, faces.into());
                             self.cache.borders.insert(id, borders.into());
                             mesh
@@ -1254,6 +1302,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 };
                 mesh.recompute_normals();
                 (self.log)(&format!("  {} triangles in all", mesh.triangles.len()));
+                (self.log)(&format!("  took: {:.2} s to make the quad mesh", node_started.elapsed().as_secs_f32()));
                 Value::Mesh(mesh)
             }
             NodeKind::Remesh { triangles, adaptivity, mesher, auto_detail, symmetry } => {
@@ -1324,7 +1373,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     _ => return Err(format!("node {id} (Transfer UVs): the UV source must be a Load Mesh's mesh output or a mesh with UVs")),
                 };
                 (self.log)("transferring UVs");
-                let (uv, stats) = crate::uvtransfer::transfer(&target, &source)?;
+                let (mut uv, stats) = crate::uvtransfer::transfer(&target, &source)?;
+                uv.patch_edges = target.patch_edges.clone();
                 (self.log)(&format!("  {} island(s) used; {} corner(s) farther than 2% of the mesh size from the source surface", stats.islands, stats.far_corners));
                 for line in crate::meshquality::uv_report(&uv, 512).to_string().lines() {
                     (self.log)(&format!("  {line}"));
@@ -1334,7 +1384,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             NodeKind::AutoUv(params) => {
                 let (src, _) = input(0)?;
                 let Value::Mesh(mesh) = self.value(original, lowered, src, memo, fields)? else { return Err(format!("node {id} (Auto UVs) needs a mesh")) };
-                let uv = match (params.planar, self.cache.chunk_box) {
+                let mut uv = match (params.planar, self.cache.chunk_box) {
                     (true, Some((x0, y0, size))) => {
                         (self.log)("planar UVs from above");
                         crate::uvgen::planar(&mesh, x0, y0, size)
@@ -1344,21 +1394,30 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                             (self.log)("note: planar UVs are for terrain chunks (a Load Mesh with a heightmap before the Remesh); unwrapping this mesh instead");
                         }
                         (self.log)("unwrapping");
-                        crate::uvgen::generate(&mesh, params)?
+                        let started = std::time::Instant::now();
+                        let uv = crate::uvgen::generate_logged(&mesh, params, self.log)?;
+                        (self.log)(&format!("  took: {:.2} s to unwrap", started.elapsed().as_secs_f32()));
+                        uv
                     }
                 };
-                for line in crate::meshquality::uv_report(&uv, params.resolution as usize).to_string().lines() {
+                uv.patch_edges = mesh.patch_edges.clone();
+                let started = std::time::Instant::now();
+                let report = crate::meshquality::uv_report(&uv, params.resolution as usize).to_string();
+                for line in report.lines() {
                     (self.log)(&format!("  {line}"));
                 }
+                (self.log)(&format!("  took: {:.2} s for the UV report", started.elapsed().as_secs_f32()));
                 Value::Uv(uv)
             }
             NodeKind::Subdivide(params) => {
                 let (src, _) = input(0)?;
                 let mesh = self.mesh_in(original, lowered, src, memo, fields, id, "Subdivide")?;
                 (self.log)(&format!("subdividing {} triangles ({})", mesh.triangles.len(), params.method.label()));
+                let started = std::time::Instant::now();
                 let mut out = crate::subdivide::subdivide(&mesh, params).map_err(|e| format!("node {id} (Subdivide): {e}"))?;
                 out.recompute_normals();
                 (self.log)(&format!("  {} triangles", out.triangles.len()));
+                (self.log)(&format!("  took: {:.2} s to subdivide", started.elapsed().as_secs_f32()));
                 Value::Mesh(out)
             }
             NodeKind::Displace(params) => {
@@ -1446,7 +1505,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 Value::Images(vec![image])
             }
             _ => return Err(format!("node {id} cannot be run: it is not an operation (Remesh, Auto UVs or Bake)")),
-        };
+        }};
         if let Ok(mut summaries) = self.cache.summaries.lock() {
             match &v {
                 Value::Mesh(m) => _ = summaries.insert((id, 0), format!("{} tri", m.triangles.len())),
@@ -1460,10 +1519,74 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 }
             }
         }
+        if let Some(key) = key {
+            self.remember(id, key, &v);
+        }
         memo.insert(id, v.clone());
         Ok(v)
     }
+
+    /// What node `id`'s mesh depends on, beyond its own settings and its inputs' (`cone_key`): how many triangles a preview
+    /// is cut to, and which file a batch reads.
+    fn value_key(&self, g: &Graph, id: NodeId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.cone_key(g, id, 7), self.max_triangles, &self.batch_file).hash(&mut h);
+        h.finish()
+    }
+
+    /// A node's result from an earlier run or preview, with what it left in the cache for the nodes after it.
+    fn reuse(&mut self, id: NodeId, key: u64) -> Option<Value> {
+        self.cache.values_used += 1;
+        let used = self.cache.values_used;
+        let entry = self.cache.values.get_mut(&(id, key))?;
+        entry.used = used;
+        let (value, faces, borders) = (entry.value.clone(), entry.faces.clone(), entry.borders.clone());
+        match faces {
+            Some(f) => _ = self.cache.faces.insert(id, f),
+            None => _ = self.cache.faces.remove(&id),
+        }
+        match borders {
+            Some(b) => _ = self.cache.borders.insert(id, b),
+            None => _ = self.cache.borders.remove(&id),
+        }
+        Some(value)
+    }
+
+    fn remember(&mut self, id: NodeId, key: u64, value: &Value) {
+        self.cache.values_used += 1;
+        let triangles = match value {
+            Value::Mesh(m) => m.triangles.len(),
+            Value::Uv(m) => m.triangles.len(),
+            _ => return,
+        };
+        let entry = CachedValue { value: value.clone(), faces: self.cache.faces.get(&id).cloned(), borders: self.cache.borders.get(&id).cloned(), triangles, used: self.cache.values_used };
+        self.cache.values.insert((id, key), entry);
+    }
+
+    /// Keeps what the graph still has: the two newest results of each node, and not more than `MOST_CACHED` triangles in all.
+    fn trim_values(&mut self, graph: &Graph) {
+        self.cache.values.retain(|(id, _), _| graph.nodes.contains_key(id));
+        let mut by_node: BTreeMap<NodeId, Vec<(u64, u64)>> = BTreeMap::new();
+        for ((id, key), e) in &self.cache.values {
+            by_node.entry(*id).or_default().push((e.used, *key));
+        }
+        for (id, mut list) in by_node {
+            list.sort_unstable_by(|a, b| b.cmp(a));
+            for (_, key) in list.into_iter().skip(2) {
+                self.cache.values.remove(&(id, key));
+            }
+        }
+        let mut total: usize = self.cache.values.values().map(|e| e.triangles).sum();
+        while total > MOST_CACHED {
+            let Some(oldest) = self.cache.values.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| *k) else { break };
+            total -= self.cache.values.remove(&oldest).map_or(0, |e| e.triangles);
+        }
+    }
 }
+
+/// The most triangles the kept results may add up to.
+const MOST_CACHED: usize = 30_000_000;
 
 /// The field sources built so far in a run, by source node and output, and whether they need a mesh.
 type Fields = BTreeMap<(NodeId, usize, bool), std::rc::Rc<FieldSource>>;
@@ -1719,6 +1842,103 @@ mod wire_range_tests {
         assert!(faces.iter().filter(|f| f.len() == 4).count() * 10 > faces.len() * 9);
     }
 
+    /// Quad Mesh (Shape patches) into Subdivide into Auto UVs with the patches as islands: the patch borders ride along.
+    fn patch_uvs(file: String, join: bool) -> Option<(Vec<String>, String)> {
+        patch_uvs_with(file, join, 1.3)
+    }
+
+    fn patch_uvs_with(file: String, join: bool, max_stretch: f32) -> Option<(Vec<String>, String)> {
+        let gpu = crate::gpu_tests::gpu()?;
+        let dir = std::env::temp_dir().join("geode-patch-uvs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::default();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, ..Default::default() }), [0.0; 2]);
+        let sub = g.add(NodeKind::Subdivide(Default::default()), [0.0; 2]);
+        let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { patches: std::env::var_os("GEODE_UV_AUTO").is_none(), smoothing: std::env::var("GEODE_UV_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(3), join_patches: join, max_stretch, min_border: std::env::var("GEODE_UV_BORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0), resolution: 2048, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "patches".into(), ..Default::default() }), [0.0; 2]);
+        g.connect(quads, sub, 0);
+        g.connect(sub, uv, 0);
+        g.connect(uv, out, 0);
+        let mut cache = MeshCache::default();
+        let mut lines = Vec::new();
+        let mut note = |s: &str| lines.push(s.to_string());
+        let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        Some((lines, std::fs::read_to_string(&written[0]).unwrap()))
+    }
+
+    #[test]
+    fn a_second_run_reuses_what_nodes_made_and_an_edit_remakes_only_what_follows_it() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("geode-reuse");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::default();
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, ..Default::default() }), [0.0; 2]);
+        let sub = g.add(NodeKind::Subdivide(Default::default()), [0.0; 2]);
+        let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { patches: true, resolution: 512, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "reuse".into(), ..Default::default() }), [0.0; 2]);
+        g.connect(quads, sub, 0);
+        g.connect(sub, uv, 0);
+        g.connect(uv, out, 0);
+        let mut cache = MeshCache::default();
+        let mut run = |g: &Graph| {
+            let mut lines = Vec::new();
+            let mut note = |s: &str| lines.push(s.to_string());
+            Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(g).unwrap();
+            let reused = [quads, sub, uv].map(|id| lines.iter().any(|l| l.contains(&format!("node {id}: reused"))));
+            (reused, cache.last_shown.take())
+        };
+        let (reused, shown) = run(&g);
+        assert_eq!(reused, [false, false, false]);
+        // What the run wrote is kept for the view, with its UVs and the borders between patches.
+        let Some(Shown::Uv(first)) = shown else { panic!("the view gets the mesh with UVs") };
+        assert!(!first.patch_edges.is_empty());
+        // The last node's result is reused, so nothing before it is asked for.
+        let (reused, _) = run(&g);
+        assert_eq!(reused, [false, false, true]);
+        // A change to the Auto UVs settings leaves the nodes before it as they were.
+
+        if let NodeKind::AutoUv(p) = &mut g.nodes.get_mut(&uv).unwrap().kind {
+            p.join_patches = false;
+        }
+        let (reused, shown) = run(&g);
+        assert_eq!(reused, [false, true, false]);
+        let Some(Shown::Uv(second)) = shown else { panic!("UVs") };
+        assert!(second.positions.len() > first.positions.len() || second.positions.len() != first.positions.len() || second.uvs != first.uvs, "not joining makes other islands");
+        // A change upstream of everything makes everything again.
+        if let NodeKind::QuadMesh(p) = &mut g.nodes.get_mut(&quads).unwrap().kind {
+            p.edge = 0.12;
+        }
+        let (reused, _) = run(&g);
+        assert_eq!(reused, [false, false, false]);
+    }
+
+    #[test]
+    fn shape_patches_become_uv_islands_after_a_subdivide() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
+        let Some((lines, obj)) = patch_uvs(file, true) else { return eprintln!("no GPU adapter: skipped") };
+        assert!(obj.lines().any(|l| l.starts_with("vt ")), "no UVs written");
+        let line = lines.iter().find(|l| l.contains("patches joined into")).expect("the node says what the islands came to");
+        eprintln!("{line}");
+    }
+
+    /// `GEODE_PANEL_SDF=file.sdf cargo test --release patch_uvs_of_a_file -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads a file named by GEODE_PANEL_SDF"]
+    fn patch_uvs_of_a_file() {
+        let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
+        let only: Option<usize> = std::env::var("GEODE_UV_RUN").ok().and_then(|v| v.parse().ok());
+        for (k, (join, limit)) in [(false, 1.3), (true, 1.0001), (true, 1.3)].into_iter().enumerate() {
+            if only.is_some_and(|o| o != k) {
+                continue;
+            }
+            let t = std::time::Instant::now();
+            let Some((lines, _)) = patch_uvs_with(file.clone(), join, limit) else { return eprintln!("no GPU adapter: skipped") };
+            eprintln!("join {join} limit {limit}: {:?}", t.elapsed());
+            lines.iter().filter(|l| l.contains("took") || l.contains("islands") || l.contains("UVs") || l.contains("stretch") || l.contains("coverage") || l.contains("xatlas")).for_each(|l| eprintln!("{l}"));
+        }
+    }
+
     /// `GEODE_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
     /// background workers do with a graph that has a Quad Mesh node (the wire labels, the preview), and how long they take.
     #[test]
@@ -1749,7 +1969,7 @@ mod wire_range_tests {
         let dir = std::env::temp_dir().join("geode-wire-ranges");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
-        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
         let two = g.add(NodeKind::Float(2.0), [0.0; 2]);
@@ -1780,7 +2000,7 @@ mod tint_tests {
         let dir = std::env::temp_dir().join("geode-tint");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
-        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
         let half = g.add(NodeKind::Float(0.5), [0.0; 2]);
@@ -1824,7 +2044,7 @@ mod cache_tests {
         let dir = std::env::temp_dir().join("geode-cache");
         std::fs::create_dir_all(&dir).unwrap();
         let ball = crate::mesh::shapes::icosphere(1.0, 3);
-        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+        crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 48, ..Default::default() }), [0.0; 2]);
         let grow = g.add(NodeKind::Math { op: crate::graph::MathOp::Subtract, a: 0.0, b: 0.05, c: 0.0 }, [0.0; 2]);

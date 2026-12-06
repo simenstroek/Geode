@@ -706,7 +706,7 @@ mod tests {
 
     fn sphere_uv(subdivisions: u32) -> UvMesh {
         let m = crate::mesh::shapes::icosphere(1.0, subdivisions);
-        let raw = RawMesh { normals: m.positions.clone(), positions: m.positions, triangles: m.triangles };
+        let raw = RawMesh { normals: m.positions.clone(), positions: m.positions, triangles: m.triangles, ..Default::default() };
         crate::uvgen::generate(&raw, &crate::uvgen::UvParams { resolution: 256, padding: 2, ..Default::default() }).unwrap()
     }
 

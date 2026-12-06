@@ -803,8 +803,8 @@ impl Editor {
                 Some(Tiling::Broken(why)) => Some(why.clone()),
                 _ => None,
             };
-            // In the mesh graph, a Remesh, Subdivide or Displace can be the step the mesh view shows.
-            let mesh_step = self.mesh_mode && matches!(node.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_));
+            // In the mesh graph, a Remesh, Subdivide, Displace or a UV node can be the step the mesh view shows.
+            let mesh_step = self.mesh_mode && matches!(node.kind, NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::AutoUv(_) | NodeKind::TransferUv);
             let previewing = if mesh_step { self.mesh_preview == Some(id) } else { self.preview == Some(id) };
             let r = CornerRadius::same((5.0 * z) as u8);
             painter.rect_filled(l.rect, r, Color32::from_gray(48));

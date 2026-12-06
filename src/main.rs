@@ -22,6 +22,7 @@ mod decimate;
 mod subdivide;
 mod displace_mesh;
 mod uvgen;
+mod uvpatch;
 mod bake;
 mod meshgraph;
 mod meshgraph_ui;

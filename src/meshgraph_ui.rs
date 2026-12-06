@@ -169,12 +169,44 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
         NodeKind::AutoUv(uv) => {
             let d = crate::uvgen::UvParams::default();
             ui.weak("An overlap-free atlas of islands in the 0 to 1 square.");
+            use crate::uvgen::UvMethod;
+            let mut method = uv.method();
+            crate::setting(ui, "method", &mut method, d.method(), |ui, v| {
+                egui::ComboBox::from_label("unwrap")
+                    .selected_text(match v {
+                        UvMethod::Automatic => "Automatic",
+                        UvMethod::Patches => "Patches",
+                        UvMethod::Planar => "Planar (terrain)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(v, UvMethod::Automatic, "Automatic").on_hover_text("xatlas cuts the islands where the surface bends, on any mesh.");
+                        ui.selectable_value(v, UvMethod::Patches, "Patches").on_hover_text("The patches of a Quad Mesh with Shape patches are the islands (Subdivide and Displace keep them), neighbours joined where they flatten together. Remesh and the other meshers mark no patches.");
+                        ui.selectable_value(v, UvMethod::Planar, "Planar (terrain)").on_hover_text("Projects a terrain chunk straight down onto its 0 to 1 square: instant at any size, and chunk i is UDIM tile 1001 + i. Only for a terrain (Load Mesh with a heightmap before the Remesh).");
+                    });
+            });
+            uv.set_method(method);
             crate::setting(ui, "resolution", &mut uv.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(256..=8192).speed(32.0).suffix(" px atlas")));
-            crate::setting(ui, "padding", &mut uv.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
-            crate::setting(ui, "smoothing", &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from; the UVs still map the true surface. A few rounds merge small islands on a bumpy surface; many rounds stretch the texture on bumps."));
-            crate::setting(ui, "absorb_tiny", &mut uv.absorb_tiny, d.absorb_tiny, |ui, v| _ = ui.checkbox(v, "fold tiny islands into neighbours"));
-            crate::setting(ui, "planar", &mut uv.planar, d.planar, |ui, v| _ = ui.checkbox(v, "planar from above (terrain chunks)").on_hover_text("Projects the chunk straight down onto its 0 to 1 square: instant at any size, and chunk i is UDIM tile 1001 + i. Only for a terrain (Load Mesh with a heightmap before the Remesh); on any other mesh the node unwraps as usual."));
-            crate::setting(ui, "brute_force", &mut uv.brute_force, d.brute_force, |ui, v| _ = ui.checkbox(v, "best packing (slower; up to 50k triangles)"));
+            if method != UvMethod::Planar {
+                crate::setting(ui, "padding", &mut uv.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
+            }
+            match method {
+                UvMethod::Automatic => {
+                    crate::setting(ui, "smoothing", &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from, and flattened from. A few rounds merge small bumps into larger islands on a noisy surface, but round the creases of a clean one: 0 for a quad mesh or anything with sharp edges."));
+                    crate::setting(ui, "absorb_tiny", &mut uv.absorb_tiny, d.absorb_tiny, |ui, v| _ = ui.checkbox(v, "fold tiny islands into neighbours"));
+                    crate::setting(ui, "relax", &mut uv.relax, d.relax, |ui, v| _ = ui.checkbox(v, "relax islands").on_hover_text("Flattens each island again on the surface as it is, so the chart smoothing above only decides where the islands are cut and does not bend them; an island keeps the first layout where that is less stretched. The atlas is packed again with the shape of each island. Off: xatlas's own layout and packing."));
+    if !uv.relax {
+    crate::setting(ui, "brute_force", &mut uv.brute_force, d.brute_force, |ui, v| _ = ui.checkbox(v, "best packing (slower; up to 50k triangles)"));
+    }
+                }
+                UvMethod::Patches => {
+                    crate::setting(ui, "join_patches", &mut uv.join_patches, d.join_patches, |ui, v| _ = ui.checkbox(v, "join neighbouring patches").on_hover_text("Two neighbouring patches become one island when they flatten together with no triangle turned over, no overlap and no more stretch than the limit below. Fewer seams, bigger islands. Tried pair by pair; slower on meshes with hundreds of patches."));
+                    ui.add_enabled_ui(uv.join_patches, |ui| {
+                        crate::setting(ui, "max_stretch", &mut uv.max_stretch, d.max_stretch, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0..=4.0).speed(0.01).prefix("stretch up to ")).on_hover_text("The most a joined island may be stretched: 95% of its area stays within this, and so does the average. 1 is none (a surface that unrolls flat, like a cylinder wall or two faces of a box). 1.3: a visible but mild stretch (the Stretch view in the mesh view's options shows it); raise it for fewer, larger islands."));
+                        crate::setting(ui, "min_border", &mut uv.min_border, d.min_border, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=50.0).speed(0.5).prefix("shared border at least ").suffix(" %")).on_hover_text("Two patches join only along a border that is at least this share of the boundary of each, so islands do not grow long strips on thin bridges (which pack badly). 0 joins wherever it flattens; higher keeps more, smaller islands."));
+                    });
+                }
+                UvMethod::Planar => {}
+            }
             crate::symmetry::ui(ui, &mut Default::default(), Err("It unwraps a finished mesh into one atlas. Mirrored islands would lie on top of each other in the 0 to 1 square, which baked textures cannot use, so the whole mesh is unwrapped. Mirror the mesh upstream (Remesh or Quad Mesh symmetry) and unwrap after."));
             true
         }

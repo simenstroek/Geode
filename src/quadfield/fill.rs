@@ -4,6 +4,7 @@
 //! border; more than six sides are cut in two first. So every disk with an even number of border segments is filled.
 
 use super::{V3, add, cross, dot, len, mul, sub, unit};
+use rayon::prelude::*;
 
 mod relax;
 mod tile;
@@ -719,13 +720,16 @@ pub struct Quads<'a> {
     /// The line each arc was laid along.
     pub lines: Vec<Vec<V3>>,
     redo: Redo,
-    project: &'a dyn Fn(V3) -> V3,
+    project: &'a (dyn Fn(V3) -> V3 + Sync),
     /// The surface normal, for the filler of whole patches (`tile`); None leaves every patch to the usual fills.
-    normal: Option<&'a dyn Fn(V3) -> V3>,
+    normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>,
     /// Set for the next call of `patch`: fill the patch whole with `tile` if it has five sides or more.
     whole: bool,
     /// How each patch `tile` filled came out.
     pub tiled: Vec<tile::Report>,
+    /// The searched filler's answer for the patch about to be filled, made ahead on another thread (`fill` does that for the
+    /// patches of five sides or more): `Some(None)` is "it refused".
+    prefetched: Option<Option<tile::Found>>,
 }
 
 /// How a patch can be filled other than the usual way.
@@ -1208,9 +1212,14 @@ impl Quads<'_> {
         }
         let n = s.len();
         // Filled whole by the searched filler (`tile`); a refill of `repair` goes the usual way.
+        let ahead = self.prefetched.take();
         if whole && n >= 5 && variant.is_none() {
             if let Some(normal) = self.normal {
-                if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
+                let found = match ahead {
+                    Some(made) => made.map(|f| f.relocate(self.positions.len() as u32)),
+                    None => tile::fill(&self.positions, sides, self.project, normal),
+                };
+                if let Some(found) = found {
                     self.tiled.push(found.report);
                     self.positions.extend(found.points);
                     self.quads.extend(found.quads);
@@ -1464,10 +1473,12 @@ impl Quads<'_> {
 /// `whole` marks the patches of five sides or more that the searched filler (`tile`) fills whole, with `normal`; their
 /// counts need not split from the middle.
 #[allow(clippy::too_many_arguments)]
-pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a dyn Fn(V3) -> V3, normal: Option<&'a dyn Fn(V3) -> V3>, whole: &[bool], entering: &dyn Fn(usize), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
+pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a (dyn Fn(V3) -> V3 + Sync), normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>, whole: &[bool], entering: &(dyn Fn(usize) + Sync), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
+    let solve_started = std::time::Instant::now();
     let m = solve(&wanted, patches, tris, whole);
+    note(&format!("  took: {:.2} s to solve the segment counts", solve_started.elapsed().as_secs_f32()));
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for (p, patch) in patches.iter().enumerate() {
             let counts: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();
@@ -1479,7 +1490,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
         }
     }
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project, normal, whole: false, tiled: Vec::new() };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project, normal, whole: false, tiled: Vec::new(), prefetched: None };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = m[a] as usize;
@@ -1492,15 +1503,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         ids.push(end(&mut out, arc[arc.len() - 1]));
         ids
     }).collect();
-    let mut ways = [0; 5];
-    let started = std::time::Instant::now();
-    let mut tile_time = 0.0;
-    let filled = patches.iter().enumerate().map(|(p, patch)| {
-        if crate::sdf_quads::stop() {
-            return false;
-        }
-        entering(p);
-        let sides: Vec<Vec<u32>> = patch.iter().map(|side| {
+    // The searched filler's work on patches of five sides or more does not depend on the others (it reads only the points of
+    // the borders, which all exist by now), so it is done side by side first and handed over when each patch's turn comes.
+    let sides_of = |patch: &Patch| -> Vec<Vec<u32>> {
+        patch.iter().map(|side| {
             let mut ids: Vec<u32> = Vec::new();
             for &(a, back) in side {
                 let mut run = points[a].clone();
@@ -1511,13 +1517,48 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
                 ids.extend(run);
             }
             ids
-        }).collect();
+        }).collect()
+    };
+    let mut ahead: Vec<Option<Option<tile::Found>>> = match out.normal {
+        Some(normal) => {
+            let border_points = &out.positions;
+            let project = out.project;
+            patches.par_iter().enumerate().map(|(p, patch)| {
+                if patch.len() < 5 || !whole.get(p).copied().unwrap_or(false) || crate::sdf_quads::stop() {
+                    return None;
+                }
+                entering(p);
+                Some(tile::fill_numbered(border_points, &sides_of(patch), project, normal, tile::AHEAD))
+            }).collect()
+        }
+        None => Vec::new(),
+    };
+    let mut ways = [0; 5];
+    let mut way_time = [0.0f64; 5];
+    let mut way_slowest = (0.0f64, 0usize, 0usize);
+    let started = std::time::Instant::now();
+    let mut tile_time = 0.0;
+    let filled = patches.iter().enumerate().map(|(p, patch)| {
+        if crate::sdf_quads::stop() {
+            return false;
+        }
+        entering(p);
+        let sides = sides_of(patch);
+        out.prefetched = ahead.get_mut(p).and_then(Option::take);
         out.redo.borders.push(sides.clone());
         out.redo.arcs.push(patch.iter().flatten().map(|&(a, _)| a).collect());
         let first = out.quads.len();
         let first_point = out.positions.len();
         out.whole = whole.get(p).copied().unwrap_or(false);
+        let patch_started = std::time::Instant::now();
         let way = out.patch(&sides);
+        if let Some(w) = way {
+            let took = patch_started.elapsed().as_secs_f64();
+            way_time[w] += took;
+            if took > way_slowest.0 {
+                way_slowest = (took, p, sides.len());
+            }
+        }
         out.owner.resize(first_point, usize::MAX);
         out.owner.resize(out.positions.len(), p);
         if way == Some(4) {
@@ -1528,6 +1569,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         way.is_some()
     }).collect();
     entering(usize::MAX);
+    note(&format!("  took: {:.2} s filling the patches one by one: grids {:.2}, transition rows {:.2}, moved corners or cut {:.2}, wedges {:.2}, searched filler {:.2}; the slowest patch {:.2} s ({} sides)", started.elapsed().as_secs_f32(), way_time[0], way_time[1], way_time[2], way_time[3], way_time[4], way_slowest.0, way_slowest.2));
     note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}, whole by the searched filler {}", ways[0], ways[1], ways[2], ways[3], ways[4]));
     if whole.iter().any(|&w| w) {
         // Four-sided patches (flat, unequal opposite counts) are reported apart, below.
@@ -1807,7 +1849,7 @@ impl Quads<'_> {
             project: self.project,
             normal: None,
             whole: false,
-            tiled: Vec::new(),
+            tiled: Vec::new(), prefetched: None,
         };
         let now = sub.judge(0, normal, edge_length);
         if now < 100.0 {
@@ -1909,7 +1951,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -1934,7 +1976,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
@@ -1965,7 +2007,7 @@ mod tests {
 
     fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> (usize, usize) {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| corners[k % n];
         for k in 0..n {
@@ -2045,7 +2087,7 @@ mod tests {
     fn four_unfolded(corners: [[f64; 2]; 4], counts: [usize; 4]) -> (usize, usize) {
         let corners: Vec<V3> = corners.iter().map(|c| [c[0], c[1], 0.0]).collect();
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
         let total: usize = counts.iter().sum();
         for k in 0..4 {
             for i in 0..counts[k] {

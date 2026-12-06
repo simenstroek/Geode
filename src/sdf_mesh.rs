@@ -80,7 +80,7 @@ pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution:
         })
         .collect();
     let normals = raw.normals.iter().map(|n| [n[0], -n[2], n[1]]).collect();
-    Ok(RawMesh { positions, normals, triangles: raw.triangles })
+    Ok(RawMesh { positions, normals, triangles: raw.triangles, ..Default::default() })
 }
 
 #[cfg(test)]

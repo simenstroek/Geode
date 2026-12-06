@@ -424,8 +424,9 @@ pub struct MeshWorkspace {
     pub ray_steps: u32,
     /// The view last drawn, as one number, to render coarser while it is being turned.
     ray_moving: u64,
-    /// Draw the mesh's edges over it.
-    pub wireframe: bool,
+    /// What the mesh view draws over and on the surface.
+    pub view: ViewOptions,
+    checker_tex: Option<egui::TextureHandle>,
     /// The mesh view's surface: 0 baked normal and occlusion lit (default), 1 smooth grey, 2 and up map k - 2 unlit.
     surface: usize,
     surface_tex: Option<egui::TextureHandle>,
@@ -487,11 +488,30 @@ fn smooth_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3
     normals
 }
 
-/// The mesh in the layout the GPU view takes, with a key of its own: the view uploads a mesh once per key.
-fn gpu_mesh(positions: &[[f32; 3]], normals: &[[f32; 3]], triangles: &[[u32; 3]]) -> Arc<crate::mesh_gpu::GpuMesh> {
+/// The mesh in the layout the GPU view takes, with a key of its own: the view uploads a mesh once per key. `uvs` (V up) and
+/// `stretch` are per vertex, or empty.
+fn gpu_mesh(positions: &[[f32; 3]], normals: &[[f32; 3]], triangles: &[[u32; 3]], uvs: &[[f32; 2]], stretch: &[f32]) -> Arc<crate::mesh_gpu::GpuMesh> {
     static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let vertices = positions.iter().zip(normals).flat_map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
+    let vertices = crate::mesh_gpu::GpuMesh::vertices_of(positions, normals, uvs, stretch);
     Arc::new(crate::mesh_gpu::GpuMesh::new(NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed), vertices, triangles.iter().flatten().copied().collect()))
+}
+
+/// What the mesh view draws: the mesh's edges, the borders between patches (blue) and between UV islands (red), the UV
+/// stretch as colour, and a checker pattern on the UVs, in cells to a unit of UV.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewOptions {
+    pub wireframe: bool,
+    pub patch_borders: bool,
+    pub uv_borders: bool,
+    pub stretch: bool,
+    pub checkers: bool,
+    pub checker_size: f32,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        ViewOptions { wireframe: false, patch_borders: true, uv_borders: false, stretch: false, checkers: false, checker_size: 16.0 }
+    }
 }
 
 /// A mesh to look at: positions centred and scaled to a unit radius, with triangles.
@@ -511,6 +531,20 @@ struct Preview {
     gpu: Arc<crate::mesh_gpu::GpuMesh>,
     /// The wireframe is all there is to see (a patch layout).
     lines_only: bool,
+    /// How distorted each triangle's UVs are (1: not at all), for the UV layout; empty without UVs.
+    stretch: Vec<f32>,
+    /// The mesh marks the borders between patches.
+    has_patches: bool,
+}
+
+/// Blue where the UVs keep the surface's shape (1), through green and yellow to red where they stretch it (1.6 or more):
+/// the shader's `stretch_colour`.
+fn stretch_colour(s: f32) -> egui::Color32 {
+    let t = ((s - 1.0) / 0.6).clamp(0.0, 1.0);
+    let (blue, green, yellow, red) = ([0.1, 0.25, 0.95], [0.1, 0.85, 0.3], [0.95, 0.9, 0.1], [0.95, 0.15, 0.1]);
+    let mix = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
+    let c = if t < 0.333 { mix(blue, green, t / 0.333) } else if t < 0.666 { mix(green, yellow, (t - 0.333) / 0.333) } else { mix(yellow, red, (t - 0.666) / 0.334) };
+    egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
 }
 
 /// A baked map kept in memory for the textured mesh view.
@@ -551,51 +585,125 @@ impl MapImage {
 impl Preview {
     fn load(path: &std::path::Path) -> Result<Preview, String> {
         let mesh = crate::meshformats::load(path)?;
-        let (lo, hi) = mesh.bounds();
-        let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
-        let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
-        let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect();
-        let island = if mesh.uvs.len() == mesh.triangles.len() && !mesh.uvs.is_empty() { crate::uvtransfer::islands(&mesh) } else { Vec::new() };
-        let normals = smooth_normals(&positions, &mesh.triangles);
-        let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
-        Ok(Preview { normals, positions, triangles: mesh.triangles, name: path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), uvs: if island.is_empty() { Vec::new() } else { mesh.uvs }, island, maps: Vec::new(), green_up: false, gpu, lines_only: false })
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let normals = smooth_normals(&mesh.positions, &mesh.triangles);
+        if mesh.uvs.len() == mesh.triangles.len() && !mesh.uvs.is_empty() {
+            // A file has a UV per corner; the view wants one per vertex, so a vertex on an island border is split.
+            let mut split: std::collections::HashMap<(u32, [u32; 2]), u32> = std::collections::HashMap::new();
+            let mut uv = crate::uvgen::UvMesh::default();
+            for (t, tri) in mesh.triangles.iter().enumerate() {
+                let corners = [0, 1, 2].map(|k| {
+                    let (v, q) = (tri[k], mesh.uvs[t][k]);
+                    *split.entry((v, q.map(f32::to_bits))).or_insert_with(|| {
+                        uv.positions.push(mesh.positions[v as usize]);
+                        uv.normals.push(normals[v as usize]);
+                        uv.uvs.push([q[0], 1.0 - q[1]]);
+                        uv.source.push(v);
+                        uv.positions.len() as u32 - 1
+                    })
+                });
+                uv.triangles.push(corners);
+            }
+            return Ok(Preview::from_uv(&uv, &name));
+        }
+        let mut shown = Preview::from_raw(&crate::surface::RawMesh { positions: mesh.positions, normals, triangles: mesh.triangles, ..Default::default() }, &name);
+        shown.name = name;
+        Ok(shown)
     }
 
-    /// A mesh straight from a graph run (no file, no UVs or maps).
-    fn from_raw(mesh: &crate::surface::RawMesh, name: &str) -> Preview {
+    fn from_shown(shown: &crate::meshgraph::Shown, name: &str) -> Preview {
+        match shown {
+            crate::meshgraph::Shown::Mesh(m) => Preview::from_raw(m, name),
+            crate::meshgraph::Shown::Uv(u) => Preview::from_uv(u, name),
+        }
+    }
+
+    /// The points moved to the middle and scaled to a unit radius.
+    fn fitted(points: &[[f32; 3]]) -> Vec<[f32; 3]> {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for p in &mesh.positions {
+        for p in points {
             for a in 0..3 {
                 lo[a] = lo[a].min(p[a]);
                 hi[a] = hi[a].max(p[a]);
             }
         }
-        if mesh.positions.is_empty() {
+        if points.is_empty() {
             (lo, hi) = ([0.0; 3], [0.0; 3]);
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
-        let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect();
+        points.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect()
+    }
+
+    /// A mesh straight from a graph run (no UVs or maps), with the borders between its patches if it marks any.
+    fn from_raw(mesh: &crate::surface::RawMesh, name: &str) -> Preview {
+        let positions = Preview::fitted(&mesh.positions);
         let normals = smooth_normals(&positions, &mesh.triangles);
-        let gpu = gpu_mesh(&positions, &normals, &mesh.triangles);
-        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu, lines_only: false }
+        let gpu = gpu_mesh(&positions, &normals, &mesh.triangles, &[], &[]);
+        gpu.set_borders(&mesh.patch_edges, &[]);
+        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu, lines_only: false, stretch: Vec::new(), has_patches: !mesh.patch_edges.is_empty() }
+    }
+
+    /// A mesh with UVs, one per vertex (vertices on an island border are one vertex for each island): its UV layout, the
+    /// stretch of every triangle, and the borders between patches and between islands.
+    fn from_uv(uv: &crate::uvgen::UvMesh, name: &str) -> Preview {
+        let positions = Preview::fitted(&uv.positions);
+        let normals: Vec<[f32; 3]> = if uv.normals.len() == positions.len() { uv.normals.clone() } else { smooth_normals(&positions, &uv.triangles) };
+        // V up, as the layout and the file loader have it.
+        let vertex_uv: Vec<[f32; 2]> = uv.uvs.iter().map(|t| [t[0], 1.0 - t[1]]).collect();
+        let island = crate::uvpatch::islands_of(&uv.triangles, positions.len());
+        let stretch = crate::uvpatch::triangle_stretch(&positions, &vertex_uv, &uv.triangles, &island);
+        let (mut sum, mut count) = (vec![0.0f32; positions.len()], vec![0u32; positions.len()]);
+        for (t, tri) in uv.triangles.iter().enumerate() {
+            for &i in tri {
+                sum[i as usize] += stretch[t];
+                count[i as usize] += 1;
+            }
+        }
+        let vertex_stretch: Vec<f32> = sum.iter().zip(&count).map(|(s, &c)| if c > 0 { s / c as f32 } else { 1.0 }).collect();
+        let gpu = gpu_mesh(&positions, &normals, &uv.triangles, &vertex_uv, &vertex_stretch);
+        // One vertex stands for each point of the input mesh when borders are drawn.
+        let mut first: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for (v, &source) in uv.source.iter().enumerate() {
+            first.entry(source).or_insert(v as u32);
+        }
+        let patches: Vec<(u32, u32)> = uv.patch_edges.iter().filter_map(|(a, b)| Some((*first.get(a)?, *first.get(b)?))).collect();
+        let mut owners: std::collections::HashMap<(u32, u32), (u32, bool)> = std::collections::HashMap::new();
+        for (t, tri) in uv.triangles.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (uv.source[tri[k] as usize], uv.source[tri[(k + 1) % 3] as usize]);
+                let entry = owners.entry((a.min(b), a.max(b))).or_insert((island[t], false));
+                entry.1 |= entry.0 != island[t];
+            }
+        }
+        let mut seams: Vec<(u32, u32)> = owners.into_iter().filter(|(_, (_, different))| *different).map(|((a, b), _)| (first[&a], first[&b])).collect();
+        seams.sort_unstable();
+        gpu.set_borders(&patches, &seams);
+        let corner_uvs = uv.triangles.iter().map(|t| t.map(|i| vertex_uv[i as usize])).collect();
+        Preview { normals, positions, triangles: uv.triangles.clone(), name: name.into(), uvs: corner_uvs, island, maps: Vec::new(), green_up: false, gpu, lines_only: false, stretch, has_patches: !patches.is_empty() }
     }
 
     /// The UV layout: the 0 to 1 square with every triangle, filled by island.
-    fn paint_uv(&self, painter: &egui::Painter, rect: egui::Rect) {
+    fn paint_uv(&self, painter: &egui::Painter, rect: egui::Rect, stretch: bool, checkers: Option<(f32, &egui::TextureHandle)>) {
         let side = (rect.width().min(rect.height()) - 24.0).max(50.0);
         let square = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
         painter.rect_filled(square, 0.0, egui::Color32::from_gray(40));
         let at = |uv: [f32; 2]| egui::pos2(square.left() + uv[0] * side, square.bottom() - uv[1] * side);
-        let mut mesh = egui::epaint::Mesh::default();
+        let mut mesh = checkers.map_or_else(egui::epaint::Mesh::default, |(_, tex)| egui::epaint::Mesh::with_texture(tex.id()));
         let mut lines = Vec::new();
         for (t, uv) in self.uvs.iter().enumerate() {
             let h = self.island[t].wrapping_mul(2_654_435_761);
-            let colour = egui::Color32::from_rgb(90 + (h & 0x7f) as u8, 90 + ((h >> 8) & 0x7f) as u8, 90 + ((h >> 16) & 0x7f) as u8);
+            let colour = if stretch && let Some(&s) = self.stretch.get(t) {
+                stretch_colour(s)
+            } else {
+                egui::Color32::from_rgb(90 + (h & 0x7f) as u8, 90 + ((h >> 8) & 0x7f) as u8, 90 + ((h >> 16) & 0x7f) as u8)
+            };
             let p = uv.map(at);
             let base = mesh.vertices.len() as u32;
-            for q in p {
-                mesh.vertices.push(egui::epaint::Vertex { pos: q, uv: egui::epaint::WHITE_UV, color: colour });
+            for (k, q) in p.into_iter().enumerate() {
+                // The 2 by 2 checker texture covers two cells and repeats.
+                let texel = checkers.map_or(egui::epaint::WHITE_UV, |(cells, _)| egui::pos2(uv[k][0] * cells * 0.5, (1.0 - uv[k][1]) * cells * 0.5));
+                mesh.vertices.push(egui::epaint::Vertex { pos: q, uv: texel, color: colour });
             }
             mesh.indices.extend([base, base + 1, base + 2]);
             // A sliver's outline turns nearly 180 degrees at a corner, and egui's miter join there spikes across the view.
@@ -723,7 +831,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, wireframe: false, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, view: ViewOptions::default(), checker_tex: None, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -951,8 +1059,8 @@ impl MeshWorkspace {
             let mut note = |s: &str| l.lock().unwrap().push(s.to_string());
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // `Some` keeps a terrain whole instead of cutting it into chunks; the largest count is no limit.
-                let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview(&graph, step)?;
-                let mut shown = Preview::from_raw(&mesh, "preview");
+                let mesh = Runner { device: &device, queue: &queue, cache: &mut cache, base, seed, progress: p, log: &mut note, batch_file: None, max_triangles: Some(u32::MAX), tags: Default::default() }.preview_shown(&graph, step)?;
+                let mut shown = Preview::from_shown(&mesh, "preview");
                 if let Some(faces) = &cache.preview_faces {
                     shown.lines_only = faces.first().is_some_and(|f| f.len() == 2);
                     shown.gpu.set_faces(faces);
@@ -1196,7 +1304,8 @@ impl crate::App {
         let (can_undo, can_redo) = (self.mesh_ws.history.can_undo(), self.mesh_ws.history.can_redo());
         let mut file = None;
         let mut undo = None;
-        let mut wireframe = self.mesh_ws.wireframe;
+        let mut view = self.mesh_ws.view;
+        let (has_uv, has_patches) = self.mesh_ws.preview.as_ref().map_or((false, false), |p| (!p.uvs.is_empty(), p.has_patches));
         let mut colour = self.mesh_ws.editor.colour_preview;
         let (mut scale, mut steps) = (self.mesh_ws.ray_scale, self.mesh_ws.ray_steps);
         let (pv, mesh_ws) = (&mut self.pv, &mut self.mesh_ws);
@@ -1210,11 +1319,12 @@ impl crate::App {
         }, |ui| {
             crate::props::look_button(ui, pv);
             crate::toolbar::quality_button(ui, &mut scale, &mut steps);
-            if crate::icons::button(ui, "wireframe", "Wireframe", Some(wireframe), true)
-                .on_hover_text("Wireframe: the mesh's edges over it, in grey shading. A graph with a Quad Mesh node or quad output shows quads without their diagonals.")
+            crate::toolbar::view_button(ui, &mut view, has_uv, has_patches);
+            if crate::icons::button(ui, "wireframe", "Wireframe", Some(view.wireframe), true)
+                .on_hover_text("Wireframe: the mesh's edges over it, in grey shading. A graph with a Quad Mesh node or quad output shows quads without their diagonals. More view options (borders, stretch, checkers) are in the button beside it.")
                 .clicked()
             {
-                wireframe = !wireframe;
+                view.wireframe = !view.wireframe;
             }
             if crate::icons::button(ui, "paint", "Colour preview", Some(colour), true)
                 .on_hover_text("What a field node's eye does. Off: the field view draws that node's own shape. On: it colours the final surface by that node's value (blue 0, green 0.5, red 1).")
@@ -1224,7 +1334,7 @@ impl crate::App {
             }
         });
         (self.mesh_ws.ray_scale, self.mesh_ws.ray_steps) = (scale, steps);
-        self.mesh_ws.wireframe = wireframe;
+        self.mesh_ws.view = view;
         self.mesh_ws.editor.colour_preview = colour;
         match file {
             Some(crate::toolbar::FileAction::New) => self.new_mesh_graph(),
@@ -1258,11 +1368,27 @@ impl crate::App {
                     self.mesh_ws.status = "Mesh graph preview ready (nothing written to your folders)".into();
                     self.mesh_ws.preview = self.mesh_ws.preview_slot.lock().unwrap().take();
                     // A patch layout is only lines, so they are switched on.
-                    self.mesh_ws.wireframe |= self.mesh_ws.preview.as_ref().is_some_and(|p| p.lines_only);
+                    self.mesh_ws.view.wireframe |= self.mesh_ws.preview.as_ref().is_some_and(|p| p.lines_only);
                 }
                 Ok(files) => {
                     self.mesh_ws.status = format!("Mesh graph: {} file(s) written", files.len());
-                    self.mesh_ws.preview = files.iter().find(|f| f.extension().is_some_and(|e| e == "obj" || e == "ply" || e == "glb")).and_then(|f| Preview::load(f).ok());
+                    // What the run made, as it is in memory (with the borders between patches and between islands), else the file.
+                    let mesh_file = files.iter().find(|f| f.extension().is_some_and(|e| e == "obj" || e == "ply" || e == "glb"));
+                    let (shown, faces) = {
+                        let mut cache = self.mesh_ws.cache.lock().unwrap();
+                        (cache.last_shown.take(), cache.preview_faces.take())
+                    };
+                    let name = mesh_file.and_then(|f| f.file_name()).map_or("mesh".to_string(), |n| n.to_string_lossy().into_owned());
+                    self.mesh_ws.preview = match shown {
+                        Some(shown) => {
+                            let preview = Preview::from_shown(&shown, &name);
+                            if let (Some(faces), crate::meshgraph::Shown::Mesh(_)) = (faces, &shown) {
+                                preview.gpu.set_faces(&faces);
+                            }
+                            Some(preview)
+                        }
+                        None => mesh_file.and_then(|f| Preview::load(f).ok()),
+                    };
                     self.mesh_ws.map_files = files.iter().filter(|f| f.extension().is_some_and(|e| e == "png")).take(8).cloned().collect();
                     self.mesh_ws.surface = 0;
                     self.mesh_ws.surface_key = None;
@@ -1672,11 +1798,17 @@ impl crate::App {
                 Some(p) => {
                     let uv = self.mesh_ws.show_uv && !p.uvs.is_empty();
                     if uv {
-                        p.paint_uv(&painter, view_rect);
+                        if self.mesh_ws.view.checkers && self.mesh_ws.checker_tex.is_none() {
+                            let (light, dark) = (egui::Color32::WHITE, egui::Color32::from_gray(150));
+                            let options = egui::TextureOptions { magnification: egui::TextureFilter::Nearest, minification: egui::TextureFilter::Nearest, wrap_mode: egui::TextureWrapMode::Repeat, mipmap_mode: None };
+                            self.mesh_ws.checker_tex = Some(ctx.load_texture("uv checker", egui::ColorImage { size: [2, 2], source_size: egui::vec2(2.0, 2.0), pixels: vec![light, dark, dark, light] }, options));
+                        }
+                        let checkers = self.mesh_ws.view.checkers.then(|| self.mesh_ws.checker_tex.as_ref().map(|t| (self.mesh_ws.view.checker_size, t))).flatten();
+                        p.paint_uv(&painter, view_rect, self.mesh_ws.view.stretch, checkers);
                     } else {
                         let ws = &mut self.mesh_ws;
                         let side = (view_rect.width().min(view_rect.height()) as usize).clamp(64, 800);
-                        let textured = !ws.wireframe && ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
+                        let textured = !ws.view.wireframe && !ws.view.checkers && !ws.view.stretch && !ws.view.uv_borders && ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
                         let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up, shading);
                         if textured {
                             if (ws.surface_key != Some(key) || ws.surface_tex.is_none())
@@ -1696,8 +1828,10 @@ impl crate::App {
                             let uniforms = crate::mesh_gpu::MeshUniforms::new(&rotate, turned(shading.sun()), turned([0.0, 1.0, 0.0]), ws.zoom, (view_rect.width(), view_rect.height()), &shading, self.pv.color, self.rs.target_format.is_srgb());
                             // A graph that makes quads shows them as quads; any other shows its triangles.
                             let quads = ws.graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::QuadMesh(_)) || matches!(&n.kind, NodeKind::OutMesh(o) if o.quads));
-                            let wire = ws.wireframe.then_some(quads);
-                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
+                            let wire = ws.view.wireframe.then_some(quads);
+                            let has_uv = !p.uvs.is_empty();
+                            let uniforms = uniforms.with_surface((ws.view.checkers && has_uv).then_some(ws.view.checker_size), ws.view.stretch && has_uv);
+                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, patches: ws.view.patch_borders && p.has_patches, islands: ws.view.uv_borders && has_uv, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };
@@ -1762,6 +1896,66 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A square of two triangles, each its own island (the corner vertices are cut apart), the diagonal a patch border.
+    fn two_islands() -> crate::uvgen::UvMesh {
+        crate::uvgen::UvMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 6],
+            uvs: vec![[0.0, 0.0], [0.4, 0.0], [0.4, 0.4], [0.5, 0.5], [0.9, 0.9], [0.5, 0.9]],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+            source: vec![0, 1, 2, 0, 2, 3],
+            patch_edges: vec![(0, 2)],
+        }
+    }
+
+    /// Pictures of a real unwrapped mesh with the view options on, written to the folder in GEODE_PICTURES.
+    #[test]
+    #[ignore = "writes pictures to the folder named by GEODE_PICTURES"]
+    fn pictures_of_the_view_options() {
+        let Ok(folder) = std::env::var("GEODE_PICTURES") else { return };
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let dir = std::env::temp_dir().join("geode-view-pictures");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::default();
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/boxcyl.sdf").to_string();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, ..Default::default() }), [0.0; 2]);
+        let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { patches: true, resolution: 1024, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(crate::meshgraph::OutParams { folder: dir.to_string_lossy().into_owned(), name: "pictures".into(), ..Default::default() }), [0.0; 2]);
+        g.connect(quads, uv, 0);
+        g.connect(uv, out, 0);
+        let mut cache = crate::meshgraph::MeshCache::default();
+        let mut quiet = |_: &str| {};
+        Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        let Some(crate::meshgraph::Shown::Uv(mesh)) = cache.last_shown.take() else { panic!("no UV mesh") };
+        let shown = Preview::from_uv(&mesh, "pictures");
+        let turned = turn(0.6, 0.35);
+        let rotate = |q: [f32; 3]| turned(view_space(q, false));
+        let size = 640u32;
+        let base = crate::mesh_gpu::MeshUniforms::new(&rotate, turned(crate::Shading::default().sun()), turned([0.0, 1.0, 0.0]), 1.0, (size as f32, size as f32), &crate::Shading::default(), [0.8; 3], false);
+        for (name, uniforms, patches, islands) in [
+            ("borders", base, true, true),
+            ("checkers", base.with_surface(Some(16.0), false), true, true),
+            ("stretch", base.with_surface(None, true), false, true),
+        ] {
+            let pixels = crate::mesh_gpu::render_image_with(&gpu.device, &gpu.queue, &shown.gpu, &uniforms, (size, size), false, patches, islands);
+            let flat: Vec<u8> = pixels.iter().flat_map(|p| *p).collect();
+            image::save_buffer(std::path::Path::new(&folder).join(format!("{name}.png")), &flat, size, size, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_mesh_with_uvs_knows_its_island_borders_its_patch_borders_and_its_stretch() {
+        let shown = Preview::from_uv(&two_islands(), "two");
+        assert!(shown.has_patches);
+        let (patches, islands) = shown.gpu.borders();
+        // The diagonal is both: one pair of vertices each.
+        assert_eq!((patches.len(), islands.len()), (2, 2));
+        assert_eq!(shown.uvs.len(), 2);
+        assert!(shown.stretch.iter().all(|&s| (1.0..1.01).contains(&s)), "{:?}", shown.stretch);
+        // The layout reads V up.
+        assert!((shown.uvs[0][2][1] - 0.6).abs() < 1e-6);
+    }
 
     #[test]
     fn a_dropped_sdf_lands_in_the_middle_of_the_terrain() {
@@ -1839,7 +2033,7 @@ mod unlit_tests {
     #[test]
     fn each_unlit_view_shows_its_own_map() {
         let positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
-        let mut p = Preview::from_raw(&crate::surface::RawMesh { positions, normals: vec![[0.0, 0.0, 1.0]; 3], triangles: vec![[0, 1, 2]] }, "triangle");
+        let mut p = Preview::from_raw(&crate::surface::RawMesh { positions, normals: vec![[0.0, 0.0, 1.0]; 3], triangles: vec![[0, 1, 2]], ..Default::default() }, "triangle");
         p.uvs = vec![[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]];
         let map = |rgb: [u8; 3]| MapImage { name: "packed".into(), size: [1, 1], rgb: rgb.to_vec() };
         p.maps = vec![map([200, 40, 10]), map([10, 40, 200])];

@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn a_decimated_sphere_hits_the_count_and_stays_a_closed_manifold() {
         let ball = crate::mesh::shapes::icosphere(1.0, 4);
-        let mesh = RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles };
+        let mesh = RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() };
         assert_eq!(defects(&mesh), (0, 0));
         let out = decimate(&mesh, 400);
         assert_eq!(out.triangles.len(), 400);

@@ -293,7 +293,7 @@ mod tests {
 
     fn sphere(subdivisions: u32) -> RawMesh {
         let m = crate::mesh::shapes::icosphere(1.0, subdivisions);
-        RawMesh { normals: m.positions.clone(), positions: m.positions, triangles: m.triangles }
+        RawMesh { normals: m.positions.clone(), positions: m.positions, triangles: m.triangles, ..Default::default() }
     }
 
     /// A mesh with UVs made by the generator, as a loader would give it.

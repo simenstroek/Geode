@@ -65,7 +65,7 @@ mod tests {
 
     fn ball() -> RawMesh {
         let ball = crate::mesh::shapes::icosphere(1.0, 2);
-        RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }
+        RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }
     }
 
     fn radius(p: [f32; 3]) -> f32 {

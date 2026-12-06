@@ -1396,7 +1396,7 @@ fn fill_from_surface(positions: &mut Vec<V3>, covered: &mut Vec<Vec<u32>>, total
         }
     }
     // Pair the filler's triangles into quads where they form good ones.
-    let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles: filler };
+    let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles: filler, ..Default::default() };
     crate::polymesh::PolyMesh::from_triangles(&mesh).faces
 }
 
@@ -2101,7 +2101,7 @@ fn fill_loops_on_surface(positions: &[V3], faces: &mut Vec<Vec<u32>>, total: &dy
         triangles.extend(filler);
         loops += 1;
     }
-    let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles };
+    let mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: vec![[0.0, 0.0, 1.0]; positions.len()], triangles, ..Default::default() };
     faces.extend(crate::polymesh::PolyMesh::from_triangles(&mesh).faces);
     loops
 }
@@ -2127,11 +2127,11 @@ pub(crate) static FORCE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic:
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QuadMethod {
     /// A dense mesh of the whole surface, then Instant Meshes' fields guided by the shapes (`crate::quadfield`): closed.
-    #[default]
     FieldAligned,
-    /// A grid of quads on every shape, the gaps between closed (this module).
+    /// A grid of quads on every shape, the gaps between closed (this module). Off the method list for now: only a graph that already uses it shows it.
     Patches,
     /// The surface cut into patches by the shapes' faces, each filled with quads (`crate::quadfield`): closed.
+    #[default]
     ShapePatches,
 }
 
@@ -2156,10 +2156,6 @@ pub struct QuadMeshParams {
     pub cut_strips: bool,
     /// Shape patches only: patches narrower than this many triangles of the intermediate mesh join a neighbour.
     pub fold_narrow: f32,
-    /// Shape patches only: the five and six cut counts T-junctions as corners.
-    pub junction_corners: bool,
-    /// Shape patches only: the wireframe draws the edges between patches in blue.
-    pub patch_borders: bool,
     /// Shape patches only: rounds of relaxing the points inside each patch towards square quads (0: off). Border points never move.
     pub relax_rounds: u32,
     /// Shape patches only: patches of five corners or more that lie flat are filled whole by the searched filler
@@ -2171,7 +2167,7 @@ pub struct QuadMeshParams {
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::FieldAligned, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, junction_corners: false, patch_borders: true, relax_rounds: 60, tile_fill: true, symmetry: Default::default() }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::ShapePatches, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, relax_rounds: 60, tile_fill: true, symmetry: Default::default() }
     }
 }
 
@@ -2221,7 +2217,9 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(v, QuadMethod::FieldAligned, "Field-aligned");
-                ui.selectable_value(v, QuadMethod::Patches, "Patches");
+                if *v == QuadMethod::Patches {
+                    ui.selectable_value(v, QuadMethod::Patches, "Patches");
+                }
                 ui.selectable_value(v, QuadMethod::ShapePatches, "Shape patches");
             });
     });
@@ -2234,9 +2232,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
         crate::setting(ui, "cut_strips", &mut p.cut_strips, d.cut_strips, |ui, v| _ = ui.checkbox(v, "cut thin strips").on_hover_text("Long thin patches are cut across where a junction faces a junction on the other side, so the neighbours' borders carry on across them."));
         crate::setting(ui, "fold_narrow", &mut p.fold_narrow, d.fold_narrow, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).prefix("fold narrower than ")).on_hover_text("A patch whose average width is under this joins a neighbour, after all the cutting, but never across a border on a sharp bend (blue in the patches preview). In triangles of the intermediate mesh (about 1/200 of a model this size each). 0 keeps every patch."));
         crate::setting(ui, "relax_rounds", &mut p.relax_rounds, d.relax_rounds, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=500).speed(0.5).prefix("relax rounds ")).on_hover_text("Rounds of relaxing the points inside each patch so the quads get squarer and more even, never moving a point on a patch border. It stops early when nothing moves. 0: off (a lighter smoothing and straightening is used instead)."));
-        crate::setting(ui, "junction_corners", &mut p.junction_corners, d.junction_corners, |ui, v| _ = ui.checkbox(v, "T-junctions are corners").on_hover_text("Every point where another border arrives counts as a corner when five and six cornered patches are cut, so a rectangle with a T on one side becomes two rectangles. Each patch is cut once. Off: only points where the outline turns count."));
         crate::setting(ui, "tile_fill", &mut p.tile_fill, d.tile_fill, |ui, v| _ = ui.checkbox(v, "fill 5+ sided patches whole").on_hover_text("Patches with five corners or more are not cut into four-cornered ones first: a search over straight cuts between their border points fills each whole, judged by how square its quads come out. Flat four-sided patches whose opposite sides differ are filled by the same search, weighed against the transition rows. Only flat patches (bending under 35 degrees); curved ones are still cut. Border points never move. Slower: up to a quarter of a second per such patch."));
-        crate::setting(ui, "patch_borders", &mut p.patch_borders, d.patch_borders, |ui, v| _ = ui.checkbox(v, "show patch borders").on_hover_text("The wireframe of the preview draws the quad edges between patches in blue, over the rest."));
     });
     crate::symmetry::ui(ui, &mut p.symmetry, if p.method == QuadMethod::Patches { Err("The Patches method leaves holes of its own, and cutting a shape in half makes more of them: on a box with a cylinder on top the mirrored mesh had open edges and edges on four faces, on WaterBasin 124 open edges against 6 without symmetry. Use Field-aligned or Shape patches, which close.") } else { Ok(()) });
     crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
@@ -2862,7 +2858,7 @@ fn close_gaps_with(field: &LayerField, shapes: &[Primitive], patches: &Patches, 
         [(g[0] / l) as f32, (g[1] / l) as f32, (g[2] / l) as f32]
     };
     let old = positions.len();
-    let mut mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: positions.iter().map(|p| normal_at(*p)).collect(), triangles: filler };
+    let mut mesh = crate::surface::RawMesh { positions: positions.iter().map(|p| p.map(|v| v as f32)).collect(), normals: positions.iter().map(|p| normal_at(*p)).collect(), triangles: filler, ..Default::default() };
     // About as many triangles as the gaps' area holds at the quad size, with room to spare: more is a runaway.
     let filler_area: f64 = mesh
         .triangles

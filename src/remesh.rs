@@ -840,7 +840,7 @@ mod tests {
 
     fn icosphere(radius: f32, subdivisions: u32) -> RawMesh {
         let m = crate::mesh::shapes::icosphere(radius, subdivisions);
-        RawMesh { normals: vec![[0.0; 3]; m.positions.len()], positions: m.positions, triangles: m.triangles }
+        RawMesh { normals: vec![[0.0; 3]; m.positions.len()], positions: m.positions, triangles: m.triangles, ..Default::default() }
     }
 
     fn sphere_field(pts: &[V3], _radii: &[f32]) -> Vec<[f32; 4]> {

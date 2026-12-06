@@ -207,7 +207,7 @@ mod tests {
             *p = [p[0] * k * 30.0 + 50.0, p[1] * k * 20.0 - 10.0, p[2] * k * 25.0 + 5.0];
         }
         let path = dir.join("rock.obj");
-        crate::surface::RawMesh { normals: rock.positions.clone(), positions: rock.positions.clone(), triangles: rock.triangles.clone() }.write_obj(&path).unwrap();
+        crate::surface::RawMesh { normals: rock.positions.clone(), positions: rock.positions.clone(), triangles: rock.triangles.clone(), ..Default::default() }.write_obj(&path).unwrap();
         let noise = Graph::template("Cracked rock");
         let (mesh, norm) = crate::meshformats::load(&path).unwrap().normalized();
         let (res, pad) = (96, 0.5);

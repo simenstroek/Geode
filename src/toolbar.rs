@@ -77,6 +77,26 @@ pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32
     });
 }
 
+/// The Mesh graph view's options: what is drawn over and on the surface. `has_uv` and `has_patches` say whether the mesh in
+/// view has UVs and marks patches; the options that need them are greyed out without.
+pub(crate) fn view_button(ui: &mut egui::Ui, view: &mut crate::meshworkspace::ViewOptions, has_uv: bool, has_patches: bool) {
+    let button = crate::icons::button(ui, "tune", "Mesh view options", None, true).on_hover_text("What the mesh view draws: wireframe, the borders between patches and between UV islands, UV stretch, a checker pattern");
+    egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width(240.0);
+        ui.checkbox(&mut view.wireframe, "Wireframe").on_hover_text("The mesh's edges over it. Quads show without their diagonals.");
+        ui.add_enabled(has_patches, egui::Checkbox::new(&mut view.patch_borders, "Patch borders")).on_hover_text("Blue lines where one patch of a Quad Mesh (Shape patches) ends and the next begins. They stay through Subdivide and Displace.");
+        ui.add_enabled(has_uv, egui::Checkbox::new(&mut view.uv_borders, "UV borders")).on_hover_text("Red lines where one UV island ends and the next begins: the seams of the unwrap. Needs a mesh with UVs (a Run, or the eye on an Auto UVs node).");
+        ui.add_enabled(has_uv, egui::Checkbox::new(&mut view.stretch, "Stretch")).on_hover_text("Colours the surface and the UV layout by how much the UVs distort it: blue none, green a little, yellow some, red a lot (a triangle turned over is red too).");
+        ui.add_enabled(has_uv, egui::Checkbox::new(&mut view.checkers, "Checkers")).on_hover_text("A checker pattern through the UVs: even squares mean even texel density, bent ones mean stretch.");
+        ui.add_enabled_ui(has_uv && view.checkers, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Checker size");
+                ui.add(egui::DragValue::new(&mut view.checker_size).range(2.0..=128.0).speed(0.25).suffix(" per UV")).labelled_by(label.id).on_hover_text("Squares across the 0 to 1 texture");
+            });
+        });
+    });
+}
+
 /// A menu under `button` that its own button toggles and that stays open while a colour picker or a drop-down inside
 /// it is in use (egui keeps one popup open at a time, so an ordinary popup menu closes when its colour picker opens).
 /// A press on a panel or the canvas, a second click on the button, or Escape closes it.

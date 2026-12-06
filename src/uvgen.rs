@@ -15,6 +15,8 @@ pub struct UvMesh {
     pub triangles: Vec<[u32; 3]>,
     /// The input vertex each vertex was made from.
     pub source: Vec<u32>,
+    /// The edges between patches the input marked (`RawMesh::patch_edges`), as input vertices.
+    pub patch_edges: Vec<(u32, u32)>,
 }
 
 impl UvMesh {
@@ -37,29 +39,56 @@ impl UvMesh {
         w.flush()
     }
 
-    /// Wavefront OBJ with vertex normals and texture coordinates (one UV per vertex, so `f v/v/v`).
+    /// Wavefront OBJ with vertex normals and texture coordinates. Points that are one point of the mesh (cut apart along island
+    /// borders) are written once, so the mesh stays connected where it is read; the UVs are one per cut point.
     pub fn write_obj(&self, path: &std::path::Path) -> std::io::Result<()> {
         self.write_obj_as(path, &crate::surface::material_name(path))
     }
 
     /// `write_obj` with the material named `material` instead of after the file.
     pub fn write_obj_as(&self, path: &std::path::Path, material: &str) -> std::io::Result<()> {
+        self.write_polygons(path, material, self.triangles.iter().map(|t| t.to_vec()).collect())
+    }
+
+    /// `write_obj_as` with the triangles paired into quads where two make a good one (never across an island border).
+    /// Returns how many quads and triangles it wrote.
+    pub fn write_obj_quads(&self, path: &std::path::Path, material: &str) -> std::io::Result<(usize, usize)> {
+        let paired = crate::polymesh::PolyMesh::from_triangles(&RawMesh { positions: self.positions.clone(), normals: self.normals.clone(), triangles: self.triangles.clone(), ..Default::default() });
+        let quads = paired.quad_count();
+        let all = paired.faces.len();
+        self.write_polygons(path, material, paired.faces)?;
+        Ok((quads, all - quads))
+    }
+
+    fn write_polygons(&self, path: &std::path::Path, material: &str, faces: Vec<Vec<u32>>) -> std::io::Result<()> {
         use std::io::Write;
         let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
         writeln!(w, "# Geode")?;
         writeln!(w, "usemtl {material}")?;
-        for p in &self.positions {
+        // One point per source vertex, in the order they first appear.
+        let mut written: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        let point: Vec<u32> = (0..self.positions.len()).map(|i| *written.entry(self.source[i]).or_insert_with(|| {
+            order.push(i);
+            order.len() as u32 - 1
+        })).collect();
+        for &i in &order {
+            let p = self.positions[i];
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
         }
         for t in &self.uvs {
             writeln!(w, "vt {} {}", t[0], 1.0 - t[1])?;
         }
-        for n in &self.normals {
+        for &i in &order {
+            let n = self.normals[i];
             writeln!(w, "vn {} {} {}", n[0], n[1], n[2])?;
         }
-        for t in &self.triangles {
-            let (a, b, c) = (t[0] + 1, t[1] + 1, t[2] + 1);
-            writeln!(w, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}")?;
+        for face in faces {
+            write!(w, "f")?;
+            for i in face {
+                write!(w, " {}/{}/{}", point[i as usize] + 1, i + 1, point[i as usize] + 1)?;
+            }
+            writeln!(w)?;
         }
         w.flush()
     }
@@ -89,11 +118,52 @@ pub struct UvParams {
     /// A terrain chunk: project straight down onto its square instead of unwrapping (instant, and the chunks line up
     /// as UDIM tiles).
     pub planar: bool,
+    /// The patches a Quad Mesh with Shape patches marks (see `RawMesh::patch_edges`) are the islands, instead of what xatlas
+    /// would cut.
+    pub patches: bool,
+    /// With `patches`: neighbouring patches that flatten together without overlap and within `max_stretch` become one island.
+    pub join_patches: bool,
+    /// With `join_patches`: the most stretch a joined island may have (1: none, a developable surface unrolled; see `uvpatch::stretch`).
+    pub max_stretch: f32,
+    /// With `join_patches`: two patches join only along a border that is at least this share (percent) of the boundary of each,
+    /// so islands do not grow long strips on thin bridges.
+    pub min_border: f32,
+    /// Automatic only: each island is flattened again on the surface as it is and the atlas packed again, so smoothing the
+    /// surface for the cutting does not bend them.
+    pub relax: bool,
+}
+
+/// How Auto UVs cuts the mesh into islands. Stored as the `patches` and `planar` switches, so graphs saved before this loaded
+/// as they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UvMethod {
+    /// xatlas cuts the islands where the surface bends.
+    Automatic,
+    /// The patches of a Quad Mesh are the islands, neighbours joined where they flatten together.
+    Patches,
+    /// A terrain chunk, projected straight down.
+    Planar,
+}
+
+impl UvParams {
+    pub fn method(&self) -> UvMethod {
+        if self.planar {
+            UvMethod::Planar
+        } else if self.patches {
+            UvMethod::Patches
+        } else {
+            UvMethod::Automatic
+        }
+    }
+
+    pub fn set_method(&mut self, method: UvMethod) {
+        (self.patches, self.planar) = (method == UvMethod::Patches, method == UvMethod::Planar);
+    }
 }
 
 impl Default for UvParams {
     fn default() -> Self {
-        UvParams { resolution: 2048, padding: 4, max_cost: 4.0, normal_deviation: 2.0, brute_force: true, smoothing: 3, merge_rounds: 0, absorb_tiny: true, planar: false }
+        UvParams { resolution: 2048, padding: 4, max_cost: 4.0, normal_deviation: 2.0, brute_force: true, smoothing: 3, merge_rounds: 0, absorb_tiny: true, planar: false, patches: false, join_patches: true, max_stretch: 1.3, min_border: 10.0, relax: true }
     }
 }
 
@@ -577,15 +647,25 @@ fn absorb_tiny_islands(mesh: &mut UvMesh, min_faces: usize, res: usize, grow: f3
 /// rest of `UvMesh`); vertices past the square, which a chunk's jagged border has, are held on its edge.
 pub fn planar(mesh: &RawMesh, x0: f32, y0: f32, size: f32) -> UvMesh {
     let uvs = mesh.positions.iter().map(|p| [((p[0] - x0) / size).clamp(0.0, 1.0), 1.0 - ((p[1] - y0) / size).clamp(0.0, 1.0)]).collect();
-    UvMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), uvs, triangles: mesh.triangles.clone(), source: (0..mesh.positions.len() as u32).collect() }
+    UvMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), uvs, triangles: mesh.triangles.clone(), source: (0..mesh.positions.len() as u32).collect(), patch_edges: mesh.patch_edges.clone() }
 }
 
 /// UVs for `mesh`; every triangle of the input is a triangle of the output, with the same winding.
 pub fn generate(mesh: &RawMesh, params: &UvParams) -> Result<UvMesh, String> {
+    generate_logged(mesh, params, &mut |_| {})
+}
+
+/// `generate`, telling `log` what the patch islands came to.
+pub fn generate_logged(mesh: &RawMesh, params: &UvParams, log: &mut dyn FnMut(&str)) -> Result<UvMesh, String> {
     if mesh.triangles.is_empty() {
         return Ok(UvMesh::default());
     }
     let base = if params.smoothing > 0 { smoothed(mesh, params.smoothing) } else { mesh.positions.clone() };
+    if params.patches {
+        // Flattened on the surface as it is: smoothing it first (for noisy surfaces, whose bumps no chart can flatten) would
+        // round the creases of a quad mesh and bend every island out of shape.
+        return crate::uvpatch::generate(mesh, &mesh.positions, params, log);
+    }
     let (mut uv, mut charts) = run(mesh, &base, None, params, params.max_cost)?;
     if std::env::var_os("GEODE_REMESH_DEBUG").is_some() {
         let bad = crate::meshquality::bad_faces(mesh);
@@ -621,6 +701,9 @@ pub fn generate(mesh: &RawMesh, params: &UvParams) -> Result<UvMesh, String> {
             }
         }
     }
+    if params.relax {
+        return crate::uvpatch::relayout(mesh, &uv, params, log);
+    }
     Ok(uv)
 }
 
@@ -632,7 +715,7 @@ mod tests {
     fn sphere(subdivisions: u32) -> RawMesh {
         let m = crate::mesh::shapes::icosphere(1.0, subdivisions);
         let normals = m.positions.clone();
-        RawMesh { normals, positions: m.positions, triangles: m.triangles }
+        RawMesh { normals, positions: m.positions, triangles: m.triangles, ..Default::default() }
     }
 
     #[test]

@@ -16,6 +16,20 @@ mod guide;
 mod fill;
 pub(crate) mod patches;
 mod cuts;
+
+thread_local! {
+    static PATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// The patch being filled or relaxed on this thread: where a point's projection to the surface looks first (`to_patch` in
+/// patches.rs). A thread that works for another sets it again first.
+pub(crate) fn patch_now() -> usize {
+    PATCH.with(|p| p.get())
+}
+
+pub(crate) fn set_patch(patch: usize) {
+    PATCH.with(|p| p.set(patch));
+}
 mod simple;
 pub use patches::{shape_layout_file_mirrored, shape_patches_file_mirrored};
 use guide::Guides;

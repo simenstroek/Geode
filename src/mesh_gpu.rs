@@ -11,8 +11,8 @@ const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The biggest side of the offscreen picture, in pixels.
 const MAX_SIDE: u32 = 4096;
-/// Floats per vertex: position and normal.
-pub const FLOATS_PER_VERTEX: usize = 6;
+/// Floats per vertex: position, normal, UV and the stretch there.
+pub const FLOATS_PER_VERTEX: usize = 9;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -26,6 +26,7 @@ pub struct MeshUniforms {
     light: [[f32; 4]; 4],
     look: [[f32; 4]; 2],
     albedo: [f32; 4],
+    flags: [f32; 4],
 }
 
 impl MeshUniforms {
@@ -50,7 +51,14 @@ impl MeshUniforms {
             light: shading.light,
             look: shading.look,
             albedo: [albedo[0], albedo[1], albedo[2], 0.0],
+            flags: [0.0; 4],
         }
+    }
+
+    /// The surface drawn with a checker pattern of `checkers` cells to a unit of UV, and/or coloured by stretch.
+    pub fn with_surface(mut self, checkers: Option<f32>, stretch: bool) -> MeshUniforms {
+        self.flags = [checkers.is_some() as u32 as f32, stretch as u32 as f32, checkers.unwrap_or(1.0), 0.0];
+        self
     }
 }
 
@@ -61,25 +69,41 @@ pub struct GpuMesh {
     pub indices: Vec<u32>,
     /// The edges to draw as a wireframe, made when first asked for.
     lines: std::sync::OnceLock<Vec<u32>>,
-    /// How many of the last indices of `lines` are marked edges, drawn blue and thicker.
-    marked: std::sync::atomic::AtomicU32,
+    /// Edges drawn blue and thicker (the borders between patches), and red and thicker (the borders between UV islands), as
+    /// pairs of vertex indices.
+    borders: std::sync::OnceLock<(Vec<u32>, Vec<u32>)>,
 }
 
 impl GpuMesh {
     pub fn new(key: u64, vertices: Vec<f32>, indices: Vec<u32>) -> GpuMesh {
-        GpuMesh { key, vertices, indices, lines: Default::default(), marked: Default::default() }
+        GpuMesh { key, vertices, indices, lines: Default::default(), borders: Default::default() }
     }
 
-    /// The wireframe of these faces instead of one found from the triangles. A "face" `[a, b, u32::MAX]` is a marked
-    /// edge from a to b.
+    /// Interleaved vertices: `uvs` (V up) and `stretch` may be empty (a mesh without UVs).
+    pub fn vertices_of(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], stretch: &[f32]) -> Vec<f32> {
+        (0..positions.len())
+            .flat_map(|i| {
+                let (p, n) = (positions[i], normals[i]);
+                let uv = uvs.get(i).copied().unwrap_or([0.0; 2]);
+                [p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], stretch.get(i).copied().unwrap_or(1.0)]
+            })
+            .collect()
+    }
+
+    /// The wireframe of these faces instead of one found from the triangles.
     pub fn set_faces(&self, faces: &[Vec<u32>]) {
-        let is_marked = |f: &Vec<u32>| f.len() == 3 && f[2] == u32::MAX;
-        let plain: Vec<Vec<u32>> = faces.iter().filter(|f| !is_marked(f)).cloned().collect();
-        let mut lines = edge_pairs(&plain);
-        let before = lines.len();
-        lines.extend(faces.iter().filter(|f| is_marked(f)).flat_map(|f| [f[0], f[1]]));
-        self.marked.store((lines.len() - before) as u32, std::sync::atomic::Ordering::Relaxed);
-        let _ = self.lines.set(lines);
+        let _ = self.lines.set(edge_pairs(faces));
+    }
+
+    /// The edges drawn over the surface as borders: between patches (blue), between UV islands (red).
+    pub fn set_borders(&self, patches: &[(u32, u32)], islands: &[(u32, u32)]) {
+        let flat = |edges: &[(u32, u32)]| edges.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<u32>>();
+        let _ = self.borders.set((flat(patches), flat(islands)));
+    }
+
+    /// The borders as pairs of vertex indices: patches, then UV islands.
+    pub fn borders(&self) -> (&[u32], &[u32]) {
+        self.borders.get().map_or((&[], &[]), |b| (&b.0, &b.1))
     }
 
     /// Pairs of vertex indices, each edge once. `quads`: of the faces the triangles pair back into (as OutMesh writes
@@ -88,7 +112,7 @@ impl GpuMesh {
         self.lines.get_or_init(|| {
             let faces: Vec<Vec<u32>> = if quads {
                 let positions: Vec<[f32; 3]> = self.vertices.chunks_exact(FLOATS_PER_VERTEX).map(|v| [v[0], v[1], v[2]]).collect();
-                let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles: self.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() };
+                let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles: self.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(), ..Default::default() };
                 crate::polymesh::PolyMesh::from_triangles(&raw).faces
             } else {
                 self.indices.chunks_exact(3).map(<[u32]>::to_vec).collect()
@@ -119,8 +143,12 @@ struct Uploaded {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
-    /// The wireframe's index buffer, its length, and how many of the last indices are marked edges.
-    lines: Option<(wgpu::Buffer, u32, u32)>,
+    /// The wireframe's index buffer and its length.
+    lines: Option<(wgpu::Buffer, u32)>,
+    /// The borders' index buffers and lengths: patches, UV islands.
+    patches: Option<(wgpu::Buffer, u32)>,
+    islands: Option<(wgpu::Buffer, u32)>,
+    borders_made: bool,
 }
 
 /// The pipelines, the uniforms, the uploaded mesh and the offscreen picture, kept in egui's callback resources.
@@ -128,6 +156,7 @@ pub struct MeshGpu {
     mesh_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
     marked_pipeline: wgpu::RenderPipeline,
+    seam_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     mesh_group: wgpu::BindGroup,
     blit_layout: wgpu::BindGroupLayout,
@@ -157,7 +186,12 @@ impl MeshGpu {
             ],
         });
         let pipeline_layout = |label: &str, layout: &wgpu::BindGroupLayout| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-        let vertex_attributes = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }, wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 }];
+        let vertex_attributes = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 32, shader_location: 3 },
+        ];
         let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh view"),
             layout: Some(&pipeline_layout("mesh view", &mesh_layout)),
@@ -206,6 +240,22 @@ impl MeshGpu {
             multiview_mask: None,
             cache: None,
         });
+        let seam_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh view island borders"),
+            layout: Some(&pipeline_layout("mesh view island borders", &mesh_layout)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("marked_vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: (FLOATS_PER_VERTEX * 4) as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attributes[..1] })],
+            },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("seam_fs"), compilation_options: Default::default(), targets: &[Some(PICTURE_FORMAT.into())] }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh view picture"),
             layout: Some(&pipeline_layout("mesh view picture", &blit_layout)),
@@ -225,7 +275,7 @@ impl MeshGpu {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mesh view"), size: std::mem::size_of::<MeshUniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mesh_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("mesh view"), layout: &mesh_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }] });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, seam_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
     }
 
     fn upload(&mut self, device: &wgpu::Device, mesh: &GpuMesh) {
@@ -234,7 +284,7 @@ impl MeshGpu {
         }
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX });
-        self.uploaded = Some(Uploaded { key: mesh.key, vertices, indices, count: mesh.indices.len() as u32, lines: None });
+        self.uploaded = Some(Uploaded { key: mesh.key, vertices, indices, count: mesh.indices.len() as u32, lines: None, patches: None, islands: None, borders_made: false });
     }
 
     fn upload_lines(&mut self, device: &wgpu::Device, mesh: &GpuMesh, quads: bool) {
@@ -244,8 +294,20 @@ impl MeshGpu {
             let lines = mesh.lines(quads);
             if !lines.is_empty() {
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh view edges"), contents: bytemuck::cast_slice(lines), usage: wgpu::BufferUsages::INDEX });
-                u.lines = Some((buffer, lines.len() as u32, mesh.marked.load(std::sync::atomic::Ordering::Relaxed)));
+                u.lines = Some((buffer, lines.len() as u32));
             }
+        }
+    }
+
+    fn upload_borders(&mut self, device: &wgpu::Device, mesh: &GpuMesh) {
+        if let Some(u) = &mut self.uploaded
+            && !u.borders_made
+        {
+            u.borders_made = true;
+            let (patches, islands) = mesh.borders();
+            let buffer = |label: &str, edges: &[u32]| (!edges.is_empty()).then(|| (device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck::cast_slice(edges), usage: wgpu::BufferUsages::INDEX }), edges.len() as u32));
+            u.patches = buffer("mesh view patch borders", patches);
+            u.islands = buffer("mesh view island borders", islands);
         }
     }
 
@@ -271,7 +333,7 @@ impl MeshGpu {
     }
 
     /// Draws the uploaded mesh into the offscreen picture.
-    fn draw_mesh(&self, encoder: &mut wgpu::CommandEncoder, wire: bool) {
+    fn draw_mesh(&self, encoder: &mut wgpu::CommandEncoder, wire: bool, patches: bool, islands: bool) {
         let (Some(targets), Some(uploaded)) = (&self.targets, &self.uploaded) else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mesh view"),
@@ -286,14 +348,17 @@ impl MeshGpu {
         pass.set_vertex_buffer(0, uploaded.vertices.slice(..));
         pass.set_index_buffer(uploaded.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..uploaded.count, 0, 0..1);
-        if wire && let Some((lines, count, marked)) = &uploaded.lines {
+        if wire && let Some((lines, count)) = &uploaded.lines {
             pass.set_pipeline(&self.wire_pipeline);
             pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..count - marked, 0, 0..1);
-            if *marked > 0 {
-                // Nine copies a point apart make a line three wide.
-                pass.set_pipeline(&self.marked_pipeline);
-                pass.draw_indexed(count - marked..*count, 0, 0..9);
+            pass.draw_indexed(0..*count, 0, 0..1);
+        }
+        // Nine copies a point apart make a line three wide.
+        for (shown, edges, pipeline) in [(patches, &uploaded.patches, &self.marked_pipeline), (islands, &uploaded.islands, &self.seam_pipeline)] {
+            if shown && let Some((buffer, count)) = edges {
+                pass.set_pipeline(pipeline);
+                pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..9);
             }
         }
     }
@@ -315,6 +380,9 @@ pub struct MeshCallback {
     pub size: egui::Vec2,
     /// Draw the edges over the surface: `Some(true)` as quads (no diagonals), `Some(false)` every triangle.
     pub wire: Option<bool>,
+    /// Draw the borders between patches (blue) and between UV islands (red).
+    pub patches: bool,
+    pub islands: bool,
 }
 
 impl egui_wgpu::CallbackTrait for MeshCallback {
@@ -328,9 +396,12 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
             gpu.upload_lines(device, &self.mesh, quads);
         }
         let side = |points: f32| ((points * screen.pixels_per_point * 2.0).round() as u32).clamp(1, MAX_SIDE);
+        if self.patches || self.islands {
+            gpu.upload_borders(device, &self.mesh);
+        }
         gpu.resize(device, [side(self.size.x), side(self.size.y)]);
         queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&self.uniforms));
-        gpu.draw_mesh(encoder, self.wire.is_some());
+        gpu.draw_mesh(encoder, self.wire.is_some(), self.patches, self.islands);
         Vec::new()
     }
 
@@ -343,7 +414,14 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
 
 /// Renders the mesh into a `width` x `height` RGBA picture over a transparent background (for tests).
 #[cfg(test)]
-pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32), wire: bool) -> Vec<[u8; 4]> {
+pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, size: (u32, u32), wire: bool) -> Vec<[u8; 4]> {
+    render_image_with(device, queue, mesh, uniforms, size, wire, false, false)
+}
+
+/// `render_image` with the borders between patches and between UV islands too.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_image_with(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32), wire: bool, patches: bool, islands: bool) -> Vec<[u8; 4]> {
     let mut gpu = MeshGpu::new(device, PICTURE_FORMAT);
     gpu.upload(device, mesh);
     gpu.resize(device, [width, height]);
@@ -352,7 +430,8 @@ pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, 
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     let mut encoder = device.create_command_encoder(&Default::default());
     gpu.upload_lines(device, mesh, true);
-    gpu.draw_mesh(&mut encoder, wire);
+    gpu.upload_borders(device, mesh);
+    gpu.draw_mesh(&mut encoder, wire, patches, islands);
     let targets = gpu.targets.as_ref().expect("just resized");
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo { texture: &targets.picture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -376,7 +455,7 @@ mod tests {
 
     fn ball(flip: bool, detail: u32) -> GpuMesh {
         let ball = crate::mesh::shapes::icosphere(1.0, detail);
-        let vertices = ball.positions.iter().flat_map(|p| [p[0], p[1], p[2], p[0], p[1], p[2]]).collect();
+        let vertices = GpuMesh::vertices_of(&ball.positions, &ball.positions, &[], &[]);
         let indices = ball.triangles.iter().flat_map(|t| if flip { [t[0], t[2], t[1]] } else { *t }).collect();
         GpuMesh::new(1, vertices, indices)
     }
@@ -406,7 +485,10 @@ mod tests {
     #[test]
     fn the_wireframe_draws_dark_edges_and_no_quad_diagonals() {
         // A flat quad as two triangles: four edges as a quad, five as triangles.
-        let square = || GpuMesh::new(1, [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].iter().flat_map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0]).collect(), vec![0, 1, 2, 0, 2, 3]);
+        let square = || {
+            let corners = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]];
+            GpuMesh::new(1, GpuMesh::vertices_of(&corners, &[[0.0, 0.0, 1.0]; 4], &[], &[]), vec![0, 1, 2, 0, 2, 3])
+        };
         assert_eq!(square().lines(true).len(), 8);
         assert_eq!(square().lines(false).len(), 10);
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
@@ -414,6 +496,48 @@ mod tests {
         let dark = |wire| render_image(&gpu.device, &gpu.queue, &square(), &uniforms(size), (size, size), wire).iter().filter(|p| p[3] == 255 && p[0] < 20).count();
         assert_eq!(dark(false), 0);
         assert!(dark(true) > 100);
+    }
+
+    /// A unit square at the origin with a UV across it (V up) and `stretch` at every corner.
+    fn uv_square(stretch: f32) -> GpuMesh {
+        let corners = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]];
+        GpuMesh::new(2, GpuMesh::vertices_of(&corners, &[[0.0, 0.0, 1.0]; 4], &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[stretch; 4]), vec![0, 1, 2, 0, 2, 3])
+    }
+
+    #[test]
+    fn checkers_make_light_and_dark_squares_and_stretch_colours_the_surface() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let size = 96u32;
+        let draw = |mesh: &GpuMesh, u: MeshUniforms| render_image(&gpu.device, &gpu.queue, mesh, &u, (size, size), false).into_iter().filter(|p| p[3] == 255).collect::<Vec<_>>();
+        let plain = draw(&uv_square(1.0), uniforms(size));
+        let brightness = |p: &[u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let spread = |pixels: &[[u8; 4]]| pixels.iter().map(brightness).max().unwrap() as f32 / pixels.iter().map(brightness).min().unwrap().max(1) as f32;
+        assert!(spread(&plain) < 1.2, "a flat square is one shade: {}", spread(&plain));
+        let checkered = draw(&uv_square(1.0), uniforms(size).with_surface(Some(4.0), false));
+        assert!(spread(&checkered) > 1.5, "squares of two shades: {}", spread(&checkered));
+        // Stretch 1 is blue, 2 or more is red.
+        let blue = draw(&uv_square(1.0), uniforms(size).with_surface(None, true));
+        let red = draw(&uv_square(2.0), uniforms(size).with_surface(None, true));
+        let mean = |pixels: &[[u8; 4]], c: usize| pixels.iter().map(|p| p[c] as u32).sum::<u32>() as f32 / pixels.len() as f32;
+        assert!(mean(&blue, 2) > 1.5 * mean(&blue, 0), "{:?}", [mean(&blue, 0), mean(&blue, 1), mean(&blue, 2)]);
+        assert!(mean(&red, 0) > 1.5 * mean(&red, 2), "{:?}", [mean(&red, 0), mean(&red, 1), mean(&red, 2)]);
+    }
+
+    #[test]
+    fn patch_borders_draw_blue_and_island_borders_red_each_on_its_own() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let size = 96u32;
+        let mesh = uv_square(1.0);
+        mesh.set_borders(&[(0, 1)], &[(1, 2)]);
+        let draw = |patches, islands| render_image_with(&gpu.device, &gpu.queue, &mesh, &uniforms(size), (size, size), false, patches, islands);
+        let blue = |p: &[u8; 4]| p[3] == 255 && p[2] > 200 && p[0] < 60;
+        let red = |p: &[u8; 4]| p[3] == 255 && p[0] > 200 && p[1] < 60 && p[2] < 60;
+        let none = draw(false, false);
+        assert_eq!((none.iter().filter(|p| blue(p)).count(), none.iter().filter(|p| red(p)).count()), (0, 0));
+        let patches = draw(true, false);
+        assert!(patches.iter().filter(|p| blue(p)).count() > 50 && patches.iter().filter(|p| red(p)).count() == 0);
+        let islands = draw(false, true);
+        assert!(islands.iter().filter(|p| red(p)).count() > 50 && islands.iter().filter(|p| blue(p)).count() == 0);
     }
 
     #[test]

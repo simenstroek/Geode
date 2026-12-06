@@ -701,10 +701,10 @@ mod tests {
     #[test]
     fn shape_patches_mirrored_in_x_and_xz_are_closed_and_symmetric() {
         let file = load("boxcyl.sdf");
-        let full = crate::quadfield::shape_patches_file_mirrored(&file, 0.1, "", true, 2.5, false, 60, false, &[], &mut quiet(), &|_| {}).unwrap().1.len();
+        let full = crate::quadfield::shape_patches_file_mirrored(&file, 0.1, "", true, 2.5, 60, false, &[], &mut quiet(), &|_| {}).unwrap().1.len();
         for planes in [vec![(0usize, 0.0f64)], vec![(0, 0.0), (2, 0.0)]] {
             let half = half_file(&file, &planes, Nudge::Inside).unwrap();
-            let (mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
+            let (mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
             let (positions, _) = polys(&mesh);
             assert_mirrored(&positions, &faces, &planes, 0);
             let edges: std::collections::BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
@@ -781,7 +781,7 @@ mod tests {
         assert_mirrored(&positions, &faces, &planes, 0);
         eprintln!("water basin field-aligned XZ: {} faces", faces.len());
         let half = half_file(&file, &planes, Nudge::Inside).unwrap();
-        match crate::quadfield::shape_patches_file_mirrored(&half, edge, "", true, 2.5, false, 60, false, &planes, &mut quiet(), &|_| {}) {
+        match crate::quadfield::shape_patches_file_mirrored(&half, edge, "", true, 2.5, 60, false, &planes, &mut quiet(), &|_| {}) {
             Ok((mesh, faces, _)) => {
                 let (positions, _) = polys(&mesh);
                 assert_mirrored(&positions, &faces, &planes, 0);
@@ -897,7 +897,7 @@ mod tests {
         file.layers[0].position = [0.3, 0.0, 0.0];
         let planes = vec![(0usize, 0.3f64)];
         let half = half_file(&file, &planes, Nudge::Inside).unwrap();
-        let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
+        let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
         let (positions, _) = polys(&mesh);
         assert_mirrored(&positions, &faces, &planes, 0);
         let half = half_file(&file, &planes, Nudge::None).unwrap();
@@ -920,7 +920,7 @@ mod tests {
             }
             let file = load("box.sdf");
             let half = half_file(&file, &planes, Nudge::Inside).unwrap();
-            let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
+            let (mesh, faces, _) = crate::quadfield::shape_patches_file_mirrored(&half, 0.1, "", true, 2.5, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
             let (positions, _) = polys(&mesh);
             assert_mirrored(&positions, &faces, &planes, 0);
             let half = half_file(&file, &planes, Nudge::None).unwrap();
@@ -936,7 +936,7 @@ mod tests {
         let file = load("boxcyl.sdf");
         let planes = vec![(0usize, 0.0f64), (2, 0.0)];
         let half = half_file(&file, &planes, Nudge::Inside).unwrap();
-        let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&half, 0.1, "", true, 2.5, false, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
+        let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&half, 0.1, "", true, 2.5, 60, false, &planes, &mut quiet(), &|_| {}).unwrap();
         let (positions, faces) = polys(&mesh);
         // The layout mesh has parted points (where the surface touches itself), so twins on a plane may stay.
         assert_mirrored(&positions, &faces, &planes, usize::MAX);

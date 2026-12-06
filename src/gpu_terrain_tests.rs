@@ -194,7 +194,7 @@ fn an_object_on_the_terrain_is_part_of_its_chunk() {
     // A 30 m ball 70 m up in the first chunk; the terrain never goes above 40 m, so anything above that is the ball.
     let ball = crate::mesh::shapes::icosphere(30.0, 3);
     let moved: Vec<[f32; 3]> = ball.positions.iter().map(|p| [p[0] + 160.0, p[1] + 160.0, p[2] + 70.0]).collect();
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: moved, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: moved, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = graph(&png, 2, 20000, false);
     let land = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).unwrap();
     let remesh = g.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::Remesh { .. })).map(|(id, _)| *id).unwrap();
@@ -580,7 +580,7 @@ fn a_positive_noise_graph_amplitude_pushes_the_surface_outward() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     // A noise graph whose density is the constant 0.2.
     let mut n = Graph::default();
     let c = n.add(NodeKind::Float(0.2), [0.0; 2]);
@@ -621,7 +621,7 @@ fn a_batch_without_meshes_makes_one_file_per_seed() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut n = Graph::default();
     let pos = n.add(NodeKind::position(), [0.0; 2]);
     let noise = n.add(NodeKind::Noise(NoiseParams { kind: NoiseKind::Perlin, scale: 2.0, octaves: 2, amount: 0.1, ..Default::default() }), [0.0; 2]);
@@ -664,7 +664,7 @@ fn meshers_hit_the_triangle_count_and_complexity_scales_it() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let count = |mesher: Mesher, auto: bool, name: &str, bumps: Option<f32>| -> usize {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
@@ -762,7 +762,7 @@ fn subdivide_and_displace_nodes_run_in_a_graph() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     // (triangles written, mean distance of the vertices from the origin, length of the mean vertex)
     let make = |field: Option<NodeKind>, subdivide: Option<SubdivideMethod>, name: &str| -> (usize, f32, f32) {
         let mut g = Graph::default();
@@ -817,7 +817,7 @@ fn displace_by_noise_roughens_a_subdivided_mesh() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let spread = |rough: bool, name: &str| -> f32 {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
@@ -851,7 +851,7 @@ fn a_preview_stops_at_the_chosen_step_without_a_triangle_limit() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
     let remesh = g.add(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: crate::graph::Mesher::SurfaceNets, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
@@ -882,7 +882,7 @@ fn dual_contouring_quads_are_written_as_quads() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let ball = crate::mesh::shapes::icosphere(1.0, 3);
-    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles }.write_obj(&dir.join("ball.obj")).unwrap();
+    crate::surface::RawMesh { normals: ball.positions.clone(), positions: ball.positions, triangles: ball.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
     let mut g = Graph::default();
     let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
     let remesh = g.add(NodeKind::Remesh { triangles: 4000, adaptivity: 1.0, mesher: crate::graph::Mesher::DualContouringQuads, auto_detail: false, symmetry: Default::default() }, [0.0; 2]);

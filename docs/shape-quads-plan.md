@@ -26,10 +26,46 @@ are not being scored for now.
 Rule from the user: all cutting happens before folding.
 
 ### Corners
-A corner is a point where three or more patches meet **and** the outline turns more than 45 degrees (`corner_points`). With
-the node's `junction_corners` on (default off), the five/six cut alone counts every junction at any angle
-(`junction_points`), so a rectangle with a T becomes two rectangles. Not iterative: the T-junctions the cuts make do not
-trigger further cuts. Counting junctions in every stage made the quads much worse, so do not.
+A corner is a point where three or more patches meet **and** the outline turns more than 45 degrees (`corner_points`). The
+five/six cut counts only those. (The node had a `junction_corners` option that counted every junction at any angle, so a
+rectangle with a T became two rectangles; it made the quads worse and was removed on 2026-12-06. `junction_points` is still
+used by `dissolve` and the diagnostics.)
+
+### Patch borders in the graph (2026-12-06)
+The node's mesh carries the edges between patches (`RawMesh::patch_edges`). Subdivide splits them with their edges and
+Displace keeps them; Remesh and the other meshers make none. Auto UVs has three methods (`UvMethod`, stored as the `patches`
+and `planar` switches): Automatic (xatlas cuts), Patches and Planar.
+
+**Patches** (`src/uvpatch.rs`): each patch is an island. Every island is flattened on the surface as it is (least squares
+conformal map, then up to 40 rounds of as-rigid-as-possible relaxing with every point free, keeping the best state with no
+turned triangle and an outline that does not cross itself). Neighbours are joined when they flatten together within
+`max_stretch` (1.3) along a border that is at least `min_border` (10 %) of the boundary of each; without that limit
+islands grow long strips on thin bridges. Patches xatlas has to cut (rings round holes) are cut by it.
+
+**Automatic** flattens a smoothed copy of the surface (`smoothing`, default 3), which rounds the creases of a clean mesh:
+mean anisotropy 1.21 and worst island 9.3 on TopoTest07, against 1.007 with smoothing 0. `relax` (default on) flattens each
+xatlas island again on the real surface, keeping xatlas's layout where that is less stretched: 1.10 and 1.31 at smoothing 3.
+
+**Packing** (both): islands are laid on a 512 grid as the cells they touch (4 turns each, biggest first, first free place,
+one scale for all, searched), not as bounding boxes. xatlas cannot pack charts it did not make (its input-UV mode re-cuts
+them, and the Rust wrapper gives no output for its UV-mesh mode).
+
+**Seeing it** (2026-12-06): the Mesh graph view has a view-options button beside Wireframe: wireframe, patch borders (blue),
+UV borders (red), stretch (blue to red, per triangle, also in the UV layout) and checkers (with a size). A Run keeps what it
+made in memory (`MeshCache::last_shown`) and the view shows that, so the borders survive a Run instead of being lost reading
+the OBJ back. The eye now also works on Auto UVs and Transfer UVs nodes, for a quick look at the unwrap. Stretch is the same
+measure the joins use: the worst of the island's area stretch, its mean anisotropy and the distortion 95% of its area stays
+within (so a stretched corner is not averaged away).
+
+**Reuse** (2026-12-06): every node that makes a mesh (Quad Mesh, Remesh, Subdivide, Displace, Transfer UVs, Auto UVs) keeps
+its result in `MeshCache::values`, by what it depends on (`Runner::value_key`: its settings and everything before it, the
+seed, the files read, the preview's triangle limit). A run or preview that finds the same key skips the node ("node 3:
+reused what it made last time" in the log), so changing Auto UVs settings does not make the quads again. Two results are
+kept per node and 30 million triangles in all; a terrain cut into chunks is not kept.
+
+The OBJ writer for a mesh with UVs writes one `v` per point of the mesh (islands cut points apart; they are welded again by
+source vertex) and one `vt` per cut point, and honours "write quads" by pairing triangles that are not across an island
+border.
 
 ### TopoChallenge, measured at c299c4d (not re-measured since)
 

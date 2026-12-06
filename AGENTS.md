@@ -70,13 +70,13 @@ Remesh and Quad Mesh both take `symmetry` (`{"mode": "XZ", "offset": [0,0,0]}`, 
 
 Shape patches settings (spec names, defaults): `edge` 0.1 (file units), `layer` "" (the visible ones), `show_patches` false
 (stop at the patch layout; in the app the preview draws borders and shades patches that will fill badly), `cut_strips` true,
-`fold_narrow` 2.5, `junction_corners` false (UI: "T-junctions are corners").
+`fold_narrow` 2.5. The mesh keeps the edges between patches (`RawMesh::patch_edges`): Subdivide and Displace carry them, Auto UVs with `patches` true makes each patch an island (see `src/uvpatch.rs`).
 
 Run it on a file from the repo root, without a graph (prints a `SCORE` line; `GEODE_QUAD_PNG=prefix` also writes pictures):
 
     GEODE_SDF=file.sdf GEODE_LAYOUT_EDGE=0.1 cargo test --release patch_layout_of_a_file -- --ignored --nocapture
 
-Also read: `GEODE_LAYOUT_JUNCTIONS=1`, `GEODE_LAYOUT_STRIPS=0`, `GEODE_LAYOUT_THIN=2.5`, `GEODE_RES=420`. Unit tests:
+Also read: `GEODE_LAYOUT_STRIPS=0`, `GEODE_LAYOUT_THIN=2.5`, `GEODE_RES=420`. Unit tests:
 `cargo test --release quadfield` (the layout rules are in `split_tests`). `tools/shape_quads_scoreboard.py` runs a ten-file
 set; for now the user judges only their own TopoChallenge model (in their library, not in the repo), mostly by looking at the
 patch preview in the app.
