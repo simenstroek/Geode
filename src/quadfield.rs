@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 mod crease;
 mod guide;
 mod fill;
+mod bank;
 pub(crate) mod patches;
 mod cuts;
 
@@ -1514,3 +1515,5 @@ pub fn mesh_file_mirrored(file: &SdfFile, edge: f64, layer: &str, pure: bool, gu
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod fill_tests;

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::patches::*;
 // Fixed hash keys: iteration order reaches the patch numbering, so the same file must walk the same way every run.
 type Fixed = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
-type HashMap<K, V> = std::collections::HashMap<K, V, Fixed>;
-type HashSet<K> = std::collections::HashSet<K, Fixed>;
+pub(super) type HashMap<K, V> = std::collections::HashMap<K, V, Fixed>;
+pub(super) type HashSet<K> = std::collections::HashSet<K, Fixed>;
 
 /// An `nu` x `nv` sheet of `at(u, v)`, with normals `normal(u, v)`; `wrap` closes it along u.
 fn sheet(nu: usize, nv: usize, wrap: bool, at: impl Fn(f64, f64) -> (V3, V3)) -> (Vec<V3>, Vec<V3>, Vec<[u32; 3]>) {
@@ -156,7 +156,7 @@ fn picture(mesh: &PolyMesh, path: &str) {
 }
 
 /// `picture` from a chosen side; with `paint`, faces take its colours and no edges are drawn.
-fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -> [f32; 3]>, lines: &HashSet<(u32, u32)>) {
+pub(super) fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -> [f32; 3]>, lines: &HashSet<(u32, u32)>) {
     // GEODE_PNG_SIZE: a larger picture, to look closely at a part.
     let size: u32 = std::env::var("GEODE_PNG_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1400);
     // GEODE_PITCH: how far the view looks down (radians, 0.35 by default; 1.57 is from above).
@@ -604,6 +604,8 @@ fn patch_layout_of_a_file() {
     }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
+    // Mirror symmetry of the quads about each coordinate plane the field itself mirrors about (fill_tests.rs).
+    eprintln!("{}", super::fill_tests::symmetry_line(&distance, &positions_of_quads, &faces, &spans.iter().map(|s| (s.2, s.3)).collect::<Vec<_>>(), target));
     if std::env::var_os("GEODE_ATTR").is_some() {
         attribute(&positions_of_quads, &faces, &spans, &distance, target);
     }
@@ -753,7 +755,7 @@ fn patch_layout_of_a_file() {
 
 /// Pairs of quads that cross each other (their triangles meet while sharing no point), edges where two quads fold back
 /// over each other (normals more than 150 degrees apart), and the number of quads in a crossing.
-fn overlaps(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (usize, usize, HashSet<usize>) {
+pub(super) fn overlaps(positions: &[V3], faces: &[Vec<u32>], size: f64) -> (usize, usize, HashSet<usize>) {
     let (pairs, folds, crossed) = overlap_lists(positions, faces, size);
     (pairs.len(), folds.len(), crossed)
 }

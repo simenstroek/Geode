@@ -2374,6 +2374,32 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &(dyn Fn(V3) -> V3 + Sync)), &whole, &|p| super::set_patch(p), note);
     cancelled()?;
+    if let Ok(dir) = std::env::var("GEODE_BANK") {
+        // The patch bank (bank.rs): each patch's border as the filler got it, for refilling patches alone.
+        let sdf = std::env::var("GEODE_SDF").unwrap_or_default();
+        let stem = std::path::Path::new(&sdf).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+        let edge = std::env::var("GEODE_LAYOUT_EDGE").unwrap_or_default();
+        let entries = ids.iter().zip(&fill_shapes).enumerate().map(|(i, (&id, patch))| {
+            let sides = patch.iter().map(|side| {
+                let mut points: Vec<u32> = Vec::new();
+                for &(a, back) in side {
+                    let mut run = quads.arcs[a].clone();
+                    if back {
+                        run.reverse();
+                    }
+                    points.pop();
+                    points.extend(run);
+                }
+                points.iter().map(|&j| quads.positions[j as usize]).collect()
+            }).collect();
+            let (first, end, way) = quads.spans[i];
+            super::bank::Entry { id, whole: whole.get(i).copied().unwrap_or(false), sides, truth_quads: end - first, truth_way: way }
+        }).collect();
+        super::bank::Bank { sdf, size, target, tris: o.tris, entries }.write(&std::path::Path::new(&dir).join(format!("{stem}_{edge}.bank")));
+        if std::env::var_os("GEODE_BANK_STOP").is_some() {
+            return Ok(None);
+        }
+    }
     progress(800);
     {
         // Border spacing: segment length over target, per arc that some patch uses.

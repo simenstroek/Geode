@@ -16,6 +16,8 @@ for m in $models; do
       cargo test --release patch_layout_of_a_file -- --ignored --nocapture > $out/${name}_$e.txt 2>&1
     s=$(grep -E '^SCORE' $out/${name}_$e.txt | sed -E 's/.*filled=([0-9]+) patches=([0-9]+) quads=([0-9]+) open=([0-9]+) multi=([0-9]+) flipped=([0-9]+).*bad=([0-9.]+).*/patches=\2 filled=\1 quads=\3 open=\4 multi=\5 flipped=\6 bad=\7/')
     o=$(grep -E '^OVERLAP' $out/${name}_$e.txt | sed -E 's/OVERLAP crossing_pairs=([0-9]+) folded_edges=([0-9]+).*/crossing=\1 folded=\2/')
+    y=$(grep -E '^SYM axis' $out/${name}_$e.txt | sed -E 's/SYM axis=([xyz]) plane=([-0-9.]+) twin=([0-9.]+) patches=([0-9\/]+) quads=([0-9\/]+)/\1@\2:\3%:p\4:q\5/' | paste -sd, -)
+    o="$o sym=${y:-none}"
     [ -z "$s" ] && s="FAILED $(grep -m1 -E 'panicked|^error' $out/${name}_$e.txt | cut -c1-120)"
     echo "$name $e $s $o" >> $out/table.txt
   done
