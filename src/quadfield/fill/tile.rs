@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub(super) mod judge;
+pub(super) mod obj;
 
 /// What a point is to the piece it is on: a corner takes one quad, a side point two, an inward corner three.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -640,6 +641,9 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     // settled side by side: each reads the border and settles its own points.
     let built = &search.build.positions;
     let scope = crate::quadfield::patch_now();
+    let ring: Vec<V3> = (0..n).map(at).collect();
+    let usual = obj::usual_of(&ring, &corner_at, up, sides.len() <= 4);
+    let budget = obj::budget(&sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
     let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>)>> = layouts
         .into_par_iter()
@@ -665,7 +669,8 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             if judge::any_bad(&points, &mapped, normal) {
                 return None;
             }
-            let score = judge::score(&points, &mapped, par);
+            // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
+            let score = judge::score(&points, &mapped, par) - if obj::on() { obj::penalty(&points, &mapped, n, &usual, budget) } else { 0.0 };
             Some((score, mapped, points, order, rank))
         })
         .collect();

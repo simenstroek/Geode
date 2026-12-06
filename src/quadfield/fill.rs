@@ -1131,13 +1131,17 @@ impl Quads<'_> {
         let middle = mul(ring.iter().fold([0.0; 3], |m, &i| add(m, at(i))), 1.0 / ring.len() as f64);
         let border_up = unit((0..ring.len()).fold([0.0; 3], |m, k| add(m, cross(sub(at(ring[k]), middle), sub(at(ring[(k + 1) % ring.len()]), middle)))));
         let (points, quads) = (self.positions.len(), self.quads.len());
+        let corners: Vec<usize> = s.iter().scan(0, |at, &c| { let k = *at; *at += c; Some(k) }).collect();
+        let ring_points: Vec<V3> = ring.iter().map(|&i| at(i)).collect();
+        let usual = tile::obj::usual_of(&ring_points, &corners, border_up, true);
+        let budget = tile::obj::budget(&s);
         let mut best: Option<(f64, usize)> = None;
         for (index, option) in options.iter().enumerate() {
             match option {
                 Some((turns, rows, style)) => self.four_as(ordered(), *turns, rows, *style),
                 None => self.moved_corners(sides),
             }
-            let score = self.settled_score(&ring, points, quads, border_up) - if option.is_none() { moved_penalty() } else { 0.0 };
+            let score = self.settled_score(&ring, points, quads, border_up, &usual, budget) - if option.is_none() { moved_penalty() } else { 0.0 };
             if best.is_none_or(|b| score > b.0 + 1e-9) {
                 best = Some((score, index));
             }
@@ -1160,7 +1164,7 @@ impl Quads<'_> {
     /// Mean squareness of the quads made since `quads` (a folded one counts -1), the points made since `points`
     /// settled first a few rounds on the surface, against its normal, when there is one (`SETTLE_ROUNDS`): the template
     /// as smoothing will leave it, not as built. Nothing in `self` changes.
-    fn settled_score(&self, ring: &[u32], points: usize, quads: usize, border_up: V3) -> f64 {
+    fn settled_score(&self, ring: &[u32], points: usize, quads: usize, border_up: V3, usual: &[u8], budget: f64) -> f64 {
         let made = &self.quads[quads..];
         if made.is_empty() {
             return -1.0;
@@ -1198,7 +1202,8 @@ impl Quads<'_> {
             if tile::judge::bad(ps, nearest(middle)) { (sum - 1.0, folded + 1) } else { (sum + tile::judge::squareness(ps), folded) }
         });
         // Folded quads count by number too, against the border's length: where every way folds, the one with fewest.
-        sum / mapped.len() as f64 - folded_weight() * folded as f64 / ring.len() as f64
+        let objective = if tile::obj::on() { tile::obj::penalty(&at, &mapped, ring.len(), usual, budget) / 100.0 } else { 0.0 };
+        sum / mapped.len() as f64 - folded_weight() * folded as f64 / ring.len() as f64 - objective
     }
 
     /// `patch_inner` on the canonical reading of the border (`canon`): the same patch rotated in its labels or mirrored is
