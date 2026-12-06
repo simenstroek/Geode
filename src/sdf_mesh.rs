@@ -35,6 +35,54 @@ pub fn raw_mesh_from_file(file: &SdfFile, resolution: usize) -> Result<RawMesh, 
 
 /// The same of these layers, hidden or not. Once `give_up` says so the rest is not sampled and the mesh is useless.
 pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool) -> Result<RawMesh, String> {
+    raw_mesh_core(fields, resolution, give_up, false)
+}
+
+/// `raw_mesh_from_fields` for a mesh that is its own mirror image where the field is: the samples lie on the coordinate
+/// planes through 0, and every quad is split along a diagonal that a mirror maps to the diagonal of the mirrored quad
+/// (the shorter, else the one through the vertex nearest the origin). Phase 2 of docs/quad-filler-plan.md.
+pub fn raw_mesh_symmetric(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool) -> Result<RawMesh, String> {
+    let mut mesh = raw_mesh_core(fields, resolution, give_up, true)?;
+    split_quads_symmetrically(&mut mesh);
+    Ok(mesh)
+}
+
+/// The two triangles `surface_nets` emits for each quad ([q0,q1,q2], [q0,q2,q3]) re-cut along the shorter diagonal, a tie
+/// (within 0.1%) along the one through the vertex nearest the origin: a rule a mirror about a plane through the origin keeps.
+fn split_quads_symmetrically(mesh: &mut RawMesh) {
+    let at = |i: u32| mesh.positions[i as usize].map(f64::from);
+    let dist = |a: u32, b: u32| {
+        let (p, q) = (at(a), at(b));
+        ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+    };
+    let radius = |a: u32| at(a).iter().map(|x| x * x).sum::<f64>();
+    let mut out = Vec::with_capacity(mesh.triangles.len());
+    for pair in mesh.triangles.chunks(2) {
+        let [a, b] = match pair {
+            [a, b] if a[0] == b[0] && a[2] == b[1] => [*a, *b],
+            _ => {
+                out.extend_from_slice(pair);
+                continue;
+            }
+        };
+        let q = [a[0], a[1], a[2], b[2]];
+        let (d02, d13) = (dist(q[0], q[2]), dist(q[1], q[3]));
+        let second = if (d02 - d13).abs() > 1e-3 * d02.max(d13) {
+            d13 < d02
+        } else {
+            let nearest = (0..4).min_by(|&i, &j| radius(q[i]).total_cmp(&radius(q[j]))).unwrap();
+            nearest % 2 == 1
+        };
+        if second {
+            out.extend([[q[1], q[2], q[3]], [q[1], q[3], q[0]]]);
+        } else {
+            out.extend([a, b]);
+        }
+    }
+    mesh.triangles = out;
+}
+
+fn raw_mesh_core(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool, aligned: bool) -> Result<RawMesh, String> {
     let mut bounds: Option<([f64; 3], [f64; 3])> = None;
     for field in fields {
         if let Some((lo, hi)) = field.world_bounds() {
@@ -55,6 +103,12 @@ pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution:
         hi[axis] += pad;
     }
     let step = (longest + 2.0 * pad) / resolution.max(8) as f64;
+    if aligned {
+        // Samples on the coordinate planes through 0: a field mirrored about one is sampled mirrored.
+        for axis in 0..3 {
+            lo[axis] = (lo[axis] / step).floor() * step;
+        }
+    }
     let dims: [usize; 3] = std::array::from_fn(|a| ((hi[a] - lo[a]) / step).ceil() as usize + 1);
     let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
     let raw = surface_nets(nx, ny, nz, |k| {
