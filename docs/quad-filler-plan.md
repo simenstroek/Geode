@@ -326,3 +326,21 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
   **5. Final harness `tie1` and tests:** `cargo test --release quadfield` 53 pass, `composer_gpu` 6 pass. `target/topo-shots/tie1`, diagnostics in `target/p2b`.
   **Left:** the sharp-run vote on short runs next to 'runs' specks (a speck-removal pass before `curved_borders`, or marking a run by its length-weighted majority over the whole
   chain between corners instead of junction to junction, is the lead for the wall); item 3 above; TopoTest04/05/08 worst patches (filler).
+- **Filler-quality agent, step 1: diagnosis (before any change).** Baselines re-run: bank (`target/p1/bank0.txt`) and game table (`target/p1/game0.txt`) equal the numbers above.
+  Pictures: `tools/fill_bank/draw_fill.py <game dir> <png> <ids...>` draws the game fills with 3s red, 5s blue, border roles green
+  (`target/p1/pics/g3.png` 3-corner levels, `g4.png` 4-corner, 7+ and a few 5/6 ones); bank `target/bank/worst.png`.
+  **3 corners (gap 10, 76% over 5):** every game triangle goes through `moved_corners` (way 2): one grid whose four corners are put on a
+  triangle border, so a real corner becomes a side point with 2 quads (border irr 3-4, interior 0), the grid is squashed into a 60-degree
+  wedge (three_quarter 26 vs 55, snowman 47 vs 69; squareness 0.29-0.55). The searched filler is not asked: `tile_three()` (GEODE_TILE_THREE) is off.
+  **With `GEODE_TILE_THREE=1` the game table moves 3 corners: median gap 10.0 -> 1.6, share over 5: 76% -> 29%, over 10: 48% -> 5%, irr 3.24 -> 2.38
+  (human 3.81), score median 48.2 -> 57.6 (human 58.5).** Bank (flat triangles only, 163 of 387): flipped 44 -> 0, bad 0.91 -> 0.80%, sq .656 -> .686,
+  but irregular 681 -> 937 (+256: interior 3s +126, 5s +44, border +86), knot>=3 31 -> 52. So the earlier "no gain" came from reading the bank's
+  irregular count, which the game does not score and humans spend (3.8 on triangles); squareness and flips are what the switch buys. The remaining price (knots) is for the objective/cleanup.
+  **4 corners (21% over 5; crag_442182 10 irr vs 4, sphinx_384206 12 vs 6, drop/rhombus 6 vs 4/2, knot 6):** all are unequal-sided flat quads, filled by tile (`tile_four`):
+  the picture shows a transition row as a *string* of 3-3-5 / 3-5-3 points right behind the row (knot 6), and the winner is the squarest candidate: the objective is squareness
+  only, with `TEMPLATE_MARGIN` 3 keeping the template; nothing prices a knot, nothing can slide or merge the like pairs afterwards (settle keeps topology).
+  **Bank worst 20:** all 4-sided: TopoTest04 0.05 549667/68/71/76 (33 quads, 30 flipped, thin curved strip), 08 682698/682709 (242 quads, 46 irr, knot 7), 05 556710/541883 (knot 12, 27 irr),
+  01 251770 (36 irr, knot 11), 04 18543/30970 (447 quads, 36 irr), 03 (324 quads, 32 irr): big 4-sided curved patches with unequal sides, a long transition ladder = one irregular
+  pair per row step, size ratio and knots (orange on worst.png) strung along the rows, i.e. the same cause as the game's 4-corner losers at bigger scale; irregular count grows with D, human fit 1.4 + 0.56 D.
+  **7+ (irr 4.29 vs 2.93, 36% over 5; drawn_12 51 vs 68):** `Quads::cut` splits at the shortest chord corner i to i+3 with the chord count by length, not by what fills; the 3-5 strings sit
+  at the cut end (picture) and the two halves are not searched against each other.
