@@ -479,6 +479,21 @@ fn moved_penalty() -> f64 {
     *PENALTY.get_or_init(|| std::env::var("GEODE_MOVED_PENALTY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
 }
 
+/// Strips fewer rows high than this take no `Rows::Spread` when they are curved (`Quads::four_best`).
+const THIN_STRIP: usize = 4;
+
+/// `GEODE_THIN_RULE` (measuring): 0 spread rows everywhere, 1 none in curved thin strips, 2 none in any thin strip.
+fn thin_rule() -> u8 {
+    static RULE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
+}
+
+/// Settle rounds before `Quads::four_best` judges a template (`GEODE_SETTLE_ROUNDS`, measuring; 0 judges as built).
+fn settle_rounds() -> usize {
+    static ROUNDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ROUNDS.get_or_init(|| std::env::var("GEODE_SETTLE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
+}
+
 /// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
 /// `transitions`), or spread over the height there is, each row's count following a straight line from the longer
 /// side to the shorter (`Spread`).
@@ -1065,12 +1080,17 @@ impl Quads<'_> {
     /// Four sides whose opposite counts differ (`transitions` fits them), filled every way `plan` has (each first
     /// pair, rows stacked or spread) and with moved corners, keeping the one whose quads come out squarest, a folded
     /// quad counting heavily against it. Returns whether transition rows won (else the corners were moved).
-    fn four_best(&mut self, sides: &[Vec<u32>]) -> bool {
+    fn four_best(&mut self, sides: &[Vec<u32>], curved: bool) -> bool {
         let s = [0, 1, 2, 3].map(|k| sides[k].len() - 1);
         let ordered = || [sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])];
         let mut options: Vec<Option<(usize, Vec<usize>, Rows)>> = Vec::new();
         for style in [Rows::Stacked, Rows::Spread] {
             for turn in 0..4 {
+                // Rows spread along a strip only a few rows high fold where the strip bends.
+                let height = s[(turn + 1) % 4].min(s[(turn + 3) % 4]);
+                if style == Rows::Spread && height < THIN_STRIP && (curved || thin_rule() == 2) && thin_rule() > 0 {
+                    continue;
+                }
                 if let Some((turns, rows)) = plan(s, style, Some(turn)) {
                     let option = Some((turns, rows, style));
                     if !options.contains(&option) {
@@ -1092,13 +1112,7 @@ impl Quads<'_> {
                 Some((turns, rows, style)) => self.four_as(ordered(), *turns, rows, *style),
                 None => self.moved_corners(sides),
             }
-            let made = &self.quads[quads..];
-            let score = made.iter().map(|q| {
-                let ps = q.map(|i| self.positions[i as usize]);
-                let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
-                let up = self.normal.map_or(border_up, |normal| normal(middle));
-                if tile::judge::bad(ps, up) { -1.0 } else { tile::judge::squareness(ps) }
-            }).sum::<f64>() / made.len().max(1) as f64 - if option.is_none() { moved_penalty() } else { 0.0 };
+            let score = self.settled_score(&ring, points, quads, border_up) - if option.is_none() { moved_penalty() } else { 0.0 };
             if best.is_none_or(|b| score > b.0 + 1e-9) {
                 best = Some((score, index));
             }
@@ -1116,6 +1130,48 @@ impl Quads<'_> {
                 false
             }
         }
+    }
+
+    /// Mean squareness of the quads made since `quads` (a folded one counts -1), the points made since `points`
+    /// settled first a few rounds on the surface, against its normal, when there is one (`SETTLE_ROUNDS`): the template
+    /// as smoothing will leave it, not as built. Nothing in `self` changes.
+    fn settled_score(&self, ring: &[u32], points: usize, quads: usize, border_up: V3) -> f64 {
+        let made = &self.quads[quads..];
+        if made.is_empty() {
+            return -1.0;
+        }
+        let mut local: std::collections::HashMap<u32, u32> = ring.iter().enumerate().map(|(k, &i)| (i, k as u32)).collect();
+        let mut at: Vec<V3> = ring.iter().map(|&i| self.positions[i as usize]).collect();
+        for i in points..self.positions.len() {
+            local.insert(i as u32, at.len() as u32);
+            at.push(self.positions[i]);
+        }
+        let Some(mapped) = made.iter().map(|q| {
+            let mut out = [0u32; 4];
+            for k in 0..4 {
+                out[k] = *local.get(&q[k])?;
+            }
+            Some(out)
+        }).collect::<Option<Vec<[u32; 4]>>>() else { return -1.0 };
+        // Normals looked up once per point; settling asks the nearest.
+        let normals: Vec<V3> = match self.normal {
+            Some(normal) => at.iter().map(|&p| normal(p)).collect(),
+            None => vec![border_up; at.len()],
+        };
+        let sites = at.clone();
+        let nearest = |p: V3| {
+            let k = (0..sites.len()).min_by(|&a, &b| len(sub(sites[a], p)).total_cmp(&len(sub(sites[b], p)))).unwrap_or(0);
+            normals[k]
+        };
+        if self.normal.is_some() && settle_rounds() > 0 {
+            let spacing = (0..ring.len()).map(|k| len(sub(at[(k + 1) % ring.len()], at[k]))).sum::<f64>() / ring.len() as f64;
+            tile::judge::relax(&mut at, &mapped, ring.len(), spacing, settle_rounds(), self.project, &nearest);
+        }
+        mapped.iter().map(|q| {
+            let ps = q.map(|i| at[i as usize]);
+            let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
+            if tile::judge::bad(ps, nearest(middle)) { -1.0 } else { tile::judge::squareness(ps) }
+        }).sum::<f64>() / mapped.len() as f64
     }
 
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
@@ -1188,7 +1244,7 @@ impl Quads<'_> {
             }
             if let Some((turns, rows)) = transitions(four, self.ending) {
                 if !self.ending && !rows.is_empty() && !old_templates() {
-                    return Some(if self.four_best(sides) { 1 } else { 2 });
+                    return Some(if self.four_best(sides, self.normal.is_none() || !whole) { 1 } else { 2 });
                 }
                 self.four([sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])], turns, &rows);
                 return Some(!rows.is_empty() as usize);

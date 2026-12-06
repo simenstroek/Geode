@@ -92,7 +92,7 @@ fn inside(p: V3, ps: [V3; 4], n: V3) -> bool {
 /// The game's settle (geom.js `relax`), repeated until nothing moves more than 0.002 spacings, at most `rounds` times.
 /// The first `fixed` points (the border) never move. Every point is assumed to be inside a complete layout.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn relax(points: &mut [V3], quads: &[[u32; 4]], fixed: usize, spacing: f64, rounds: usize, project: &dyn Fn(V3) -> V3, normal: &dyn Fn(V3) -> V3) {
+pub(in crate::quadfield) fn relax(points: &mut [V3], quads: &[[u32; 4]], fixed: usize, spacing: f64, rounds: usize, project: &dyn Fn(V3) -> V3, normal: &dyn Fn(V3) -> V3) {
     let n = points.len();
     let mut mine: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut ring: Vec<Vec<u32>> = vec![Vec::new(); n];
