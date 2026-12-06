@@ -442,3 +442,11 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   along the edges is a 4-sided strip cut where the slot walls are; the walls' bars along the ridge and the bottom edge are
   cut likewise. Red left on 04: the post (its foot where the cylinder meets the walls, and the chisel top's thin rounded
   edges, where all remaining flips are: 4 strips at 0.08). 06's red slivers round the arch feet are gone.
+  Checked on the final build (b3461d1, `t04_dev\fin05*`): the from-below view at 0.05 is the same orderly bottom grid; the
+  top flip patches at 0.05 (167684 [4,30,2,32] 44, 279567 [4,32,2,26] 44, 542436/542443 32/30) are all the post's chisel
+  strips, as at 0.08. Some red (bad, not flipped) quads remain on the prism's rounded end edge by the cap. **Open:** (c),
+  the thin curved strips on the post's chisel top (they fold even as plain grids); a ring clipped by the face for notches
+  (not built: notches get continued lines instead, only on faces that also have footprints inside).
+  Measured with `u_tools/run_exe.sh` on a copied test exe (not run_all.sh, so the code could change during runs); eight
+  models came out byte-identical to m3, so the two harnesses agree. `t04_d` is the run of record (`t04_a` older build,
+  `t04_c` corrupted by two runs writing at once).
