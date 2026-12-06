@@ -484,12 +484,14 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     }
     let n = border.len();
     if n < 4 || n % 2 != 0 {
+        if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: odd or tiny border", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
         return None;
     }
     // Local ids: the border first, in order.
     let mut local: HashMap<u32, u32> = HashMap::new();
     for (k, &i) in border.iter().enumerate() {
         if local.insert(i, k as u32).is_some() {
+            if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: border point twice", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
             return None;
         }
     }
@@ -501,12 +503,14 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     // The plane must see the border as the surface does: turning the same way, and not crossing itself.
     let surface = (0..n).fold([0.0; 3], |s, k| add(s, normal(at(k))));
     if dot(surface, up) <= 0.0 {
+        if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: turns against the surface", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
         return None;
     }
     let flat: Vec<(f64, f64)> = (0..n).map(|k| (dot(sub(at(k), middle), across), dot(sub(at(k), middle), side))).collect();
     for k in 0..n {
         for l in k + 2..n {
             if (l + 1) % n != k && segments_cross(flat[k], flat[(k + 1) % n], flat[l], flat[(l + 1) % n]) {
+                if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: border crosses itself in the plane", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
                 return None;
             }
         }
@@ -620,6 +624,9 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &dyn Fn(V3) ->
     }
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
     let off_par = |count: usize| (count as f64 / par).ln().abs();
+    if clean.is_empty() && std::env::var_os("GEODE_TILE_DEBUG").is_some() {
+        eprintln!("TILE refused border={n} sides={:?}: every candidate folds", sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
+    }
     let (score, quads, points, _, rank) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
     let base = positions.len() as u32;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };

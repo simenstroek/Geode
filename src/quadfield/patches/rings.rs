@@ -34,6 +34,16 @@ const THINNEST_RING: f64 = 0.15;
 /// A face is flat when this share of its area faces within `FLAT_DEGREES` of its mean normal.
 const FLAT_SHARE: f64 = 0.8;
 const FLAT_DEGREES: f64 = 10.0;
+/// A face that is a plane by construction (a box, prism or polygon face, a cylinder's cap) only needs this share: its
+/// rounded edges can take a third of it where they meet at a sharp angle.
+const PLANAR_FLAT_SHARE: f64 = 0.5;
+/// A ring continues one cutter's walls: a footprint whose rim is less than this share one shape copy's gets lines
+/// instead.
+const ONE_CUTTER: f64 = 0.9;
+/// Label runs along a rim shorter than this many proxy triangle sides are noise, not a neighbour's patch.
+const LEAST_RUN: f64 = 3.0;
+/// A line continued from a rim within this share of the smallest footprint's half width of another line is that line.
+const LINE_SNAP: f64 = 0.25;
 /// Faces of fewer triangles than this are left alone.
 const LEAST_FACE: usize = 100;
 
@@ -48,6 +58,101 @@ struct Footprint {
     /// The shape copy that owns most of the rim, and its axis nearest the face normal.
     cutter: usize,
     across: usize,
+    /// The index of its loop among the face's.
+    rim_loop: usize,
+    /// Whether one shape copy owns (nearly) all of the rim.
+    single: bool,
+}
+
+/// Whether a face of a primitive of `kind` is a plane by construction (the face numbers of `face_and_axis_sides`).
+fn planar_face(kind: crate::sdf_model::PrimitiveKind, face: u8) -> bool {
+    use crate::sdf_model::PrimitiveKind;
+    match kind {
+        PrimitiveKind::Box | PrimitiveKind::Prism | PrimitiveKind::Polygon => true,
+        PrimitiveKind::Cylinder => face != 0,
+        _ => false,
+    }
+}
+
+/// `rounds` rounds of smoothing of a closed polyline, which take the triangle steps out of a rim.
+fn smoothed(rim: &[[f64; 2]], rounds: usize) -> Vec<[f64; 2]> {
+    let mut rim = rim.to_vec();
+    for _ in 0..rounds {
+        let m = rim.len();
+        rim = (0..m).map(|k| {
+            let (a, b, c) = (rim[(k + m - 1) % m], rim[k], rim[(k + 1) % m]);
+            [0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0], 0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1]]
+        }).collect();
+    }
+    rim
+}
+
+/// Where the label beside a closed rim changes (None: the face's own host), with runs shorter than `least` along the
+/// rim taken into their longer neighbour: the points between the two vertices and the rim's direction there. Changes
+/// to or from None are left out.
+fn label_changes(rim: &[[f64; 2]], beside: &[Option<Label>], least: f64) -> Vec<([f64; 2], [f64; 2])> {
+    let m = rim.len();
+    if m < 8 {
+        return Vec::new();
+    }
+    let step = |k: usize| (rim[(k + 1) % m][0] - rim[k][0]).hypot(rim[(k + 1) % m][1] - rim[k][1]);
+    let mut beside = beside.to_vec();
+    loop {
+        let Some(first) = (0..m).find(|&k| beside[k] != beside[(k + m - 1) % m]) else { break };
+        // Runs as (start, count, length).
+        let mut found: Vec<(usize, usize, f64)> = Vec::new();
+        let mut k = first;
+        let mut seen = 0;
+        while seen < m {
+            let start = k;
+            let (mut count, mut length) = (0, 0.0);
+            while count == 0 || (beside[k] == beside[start] && seen + count < m) {
+                length += step(k);
+                count += 1;
+                k = (k + 1) % m;
+            }
+            seen += count;
+            found.push((start, count, length));
+        }
+        if found.len() < 2 {
+            break;
+        }
+        let Some(short) = (0..found.len()).filter(|&r| found[r].2 < least && beside[found[r].0].is_some()).min_by(|&a, &b| found[a].2.total_cmp(&found[b].2)) else { break };
+        let (before, after) = (found[(short + found.len() - 1) % found.len()], found[(short + 1) % found.len()]);
+        let into = if before.2 >= after.2 { beside[before.0] } else { beside[after.0] };
+        let (start, count, _) = found[short];
+        (0..count).for_each(|j| beside[(start + j) % m] = into);
+    }
+    (0..m).filter(|&k| beside[k].is_some() && beside[(k + 1) % m].is_some() && beside[k] != beside[(k + 1) % m]).map(|k| {
+        let (a, b) = (rim[k], rim[(k + 1) % m]);
+        let (p, q) = (rim[(k + m - 2) % m], rim[(k + 3) % m]);
+        let t = [q[0] - p[0], q[1] - p[1]];
+        let l = t[0].hypot(t[1]).max(1e-30);
+        ([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], [t[0] / l, t[1] / l])
+    }).collect()
+}
+
+/// Lines continued from rims (`extra`) join `base`: one within `snap` of a base line is that line, and a run of them
+/// within `snap` of each other is the one of them nearest the run's mean (a real border point, never a mean).
+fn snap_lines(base: &[f64], extra: &[f64], snap: f64) -> Vec<f64> {
+    let mut extra = extra.to_vec();
+    extra.sort_by(f64::total_cmp);
+    let mut out = base.to_vec();
+    let mut k = 0;
+    while k < extra.len() {
+        let mut end = k + 1;
+        while end < extra.len() && extra[end] - extra[end - 1] < snap {
+            end += 1;
+        }
+        let run = &extra[k..end];
+        if !run.iter().any(|x| base.iter().any(|b| (x - b).abs() < snap)) {
+            let mean = run.iter().sum::<f64>() / run.len() as f64;
+            out.push(*run.iter().min_by(|a, b| (*a - mean).abs().total_cmp(&(*b - mean).abs())).unwrap());
+        }
+        k = end;
+    }
+    out.sort_by(f64::total_cmp);
+    out
 }
 
 struct FaceGrid {
@@ -141,7 +246,8 @@ impl Grids {
             let n = unit(normals.iter().fold([0.0; 3], |s, (m, _)| add(s, *m)));
             let area: f64 = normals.iter().map(|x| x.1).sum();
             let flat: f64 = normals.iter().filter(|(m, a)| *a > 0.0 && dot(unit(*m), n) > FLAT_DEGREES.to_radians().cos()).map(|x| x.1).sum();
-            if len(n) < 0.5 || flat < FLAT_SHARE * area {
+            let least = if planar_face(h.kind, key.2) { PLANAR_FLAT_SHARE } else { FLAT_SHARE };
+            if len(n) < 0.5 || flat < least * area {
                 continue;
             }
             let k = (0..3).min_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap();
@@ -163,6 +269,21 @@ impl Grids {
                 };
                 box_area(&flat_loops[i]).total_cmp(&box_area(&flat_loops[j]))
             }) else { continue };
+            // The label beside each rim vertex outside this face: the most common other shape's (None where only the
+            // host's own other faces are).
+            let beside: Vec<Vec<Option<Label>>> = loops.iter().map(|lp| lp.iter().map(|&a| {
+                let mut count: Vec<(Label, usize)> = Vec::new();
+                for &t in layout.around(a) {
+                    let b = labels[t];
+                    if b.0 == l && b.1 != host && b.1 != usize::MAX {
+                        match count.iter_mut().find(|c| c.0 == b) {
+                            Some(c) => c.1 += 1,
+                            None => count.push((b, 1)),
+                        }
+                    }
+                }
+                count.into_iter().max_by_key(|c| c.1).map(|c| c.0)
+            }).collect()).collect();
             let mut prints = Vec::new();
             for (i, rim) in flat_loops.iter().enumerate().filter(|&(i, _)| i != outer) {
                 let (low, high) = bounds(rim);
@@ -171,28 +292,14 @@ impl Grids {
                 }
                 // The shape that owns most of the triangles round the rim, other than the host.
                 let mut owners: BTreeMap<usize, usize> = BTreeMap::new();
-                for &a in &loops[i] {
-                    for &t in layout.around(a) {
-                        if labels[t].0 == l && labels[t].1 != host && labels[t].1 != usize::MAX {
-                            *owners.entry(labels[t].1).or_default() += 1;
-                        }
-                    }
-                }
-                let Some((&cutter, _)) = owners.iter().max_by_key(|e| *e.1) else { continue };
+                beside[i].iter().flatten().for_each(|b| *owners.entry(b.1).or_default() += 1);
+                let Some((&cutter, &most)) = owners.iter().max_by_key(|e| *e.1) else { continue };
+                let single = most as f64 >= ONE_CUTTER * owners.values().sum::<usize>() as f64;
                 let c = &shapes[cutter];
                 let normal: V3 = std::array::from_fn(|r| (0..3).map(|j| h.frame[r][j] * n[j]).sum());
                 let mine = into_frame(&c.frame, normal);
                 let across = (0..3).max_by(|&i, &j| mine[i].abs().total_cmp(&mine[j].abs())).unwrap();
-                // Rounds of smoothing take the triangle steps out of the rim.
-                let mut rim = rim.clone();
-                for _ in 0..4 {
-                    let m = rim.len();
-                    rim = (0..m).map(|k| {
-                        let (a, b, c) = (rim[(k + m - 1) % m], rim[k], rim[(k + 1) % m]);
-                        [0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0], 0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1]]
-                    }).collect();
-                }
-                prints.push(Footprint { rim, low, high, width: 0.0, cutter, across });
+                prints.push(Footprint { rim: smoothed(rim, 4), low, high, width: 0.0, cutter, across, rim_loop: i, single });
             }
             if prints.is_empty() {
                 continue;
@@ -202,10 +309,10 @@ impl Grids {
                 let edge = least_gap(&prints[i].rim, &flat_loops[outer]);
                 let half = 0.5 * (prints[i].high[0] - prints[i].low[0]).min(prints[i].high[1] - prints[i].low[1]);
                 let width = (RING_SHARE * half).min(GAP_SHARE * others).min(GAP_SHARE * edge);
-                prints[i].width = if width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
+                prints[i].width = if !prints[i].single || width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
                 let p = &prints[i];
-                note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
-                    p.cutter, shapes[p.cutter].kind, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));
+                note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} one_cutter={} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
+                    p.cutter, shapes[p.cutter].kind, p.single, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));
             }
             // The host's own lines on this face: its middle planes and stretch tiles, where they cross it straight
             // along one of the face's axes.
@@ -228,9 +335,25 @@ impl Grids {
                     }
                 }
             }
+            // Footprints without a ring, and the stretches of the outer border along other shapes (footprints that
+            // break through the face's edge): the borders of the neighbours' own patches are continued across the face,
+            // so the bars between footprints and edges are cut where the walls beside them are. A border where the rim
+            // turns (a box's corner) is continued along both axes, one on a straight stretch only across it.
+            let mut continued: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+            let open: Vec<usize> = prints.iter().filter(|p| p.width <= 0.0).map(|p| p.rim_loop).chain([outer]).collect();
+            for &i in &open {
+                for (p, t) in label_changes(&smoothed(&flat_loops[i], 4), &beside[i], LEAST_RUN * size) {
+                    for a in 0..2 {
+                        if t[a].abs() >= 0.5 {
+                            continued[a].push(p[a]);
+                        }
+                    }
+                }
+            }
+            let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).fold(f64::INFINITY, f64::min);
             let lines = [0, 1].map(|a| {
-                let centres: Vec<(f64, f64)> = prints.iter().map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
-                merge_lines(&fixed[a], &centres)
+                let centres: Vec<(f64, f64)> = prints.iter().filter(|p| p.width > 0.0).map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
+                snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
             note(&format!("RINGS face={key:?} footprints={} rings={} lines u={:.3?} v={:.3?}", prints.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
             if let Some(old) = grids.faces.get_mut(&key) {
