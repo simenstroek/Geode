@@ -2756,6 +2756,40 @@ mod split_tests {
         assert!(!flat_patch(&v, &triangles, &faces), "bend {}", patch_bend(&v, &triangles, &faces));
     }
 
+    #[test]
+    fn a_deboss_floor_is_cut_where_its_hosts_cap_and_side_are() {
+        // A slot debossed across a rounded cylinder's cap and out through its side, deeper than the cap plane lies under
+        // the cap: the floor under the cap is cap, the floor down the side is side, and they are different patches.
+        let spec = serde_json::json!({"shapes": [
+            {"brush": "cylinder", "size": [1.0, 1.0, 1.0], "round": 0.17},
+            {"brush": "cube", "at": [0.4, 0.5, 0.0], "size": [1.0, 0.6, 0.2], "mode": "deboss", "blend_strength": 0.06}]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let options = Options { edge: Some(0.1), resolution: 200, patches_only: true, ..Default::default() };
+        let seen = std::sync::Mutex::new(None);
+        let made = run(&file, "", &options, &mut |v, triangles, labels, _| {
+            *seen.lock().unwrap() = Some((v.to_vec(), triangles.to_vec(), labels.to_vec()));
+            false
+        }, &|_| {}, &|_| {}).unwrap().unwrap();
+        let (cut_v, cut_triangles, labels) = seen.into_inner().unwrap().unwrap();
+        let middle = |v: &[V3], t: &[u32; 3]| mul(t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+        let faces_where = |inside: &dyn Fn(V3) -> bool| cut_triangles.iter().zip(&labels).filter(|(t, _)| inside(middle(&cut_v, t))).map(|(_, l)| (l.1, l.2)).collect::<BTreeSet<_>>();
+        // The floor lies 0.06 under the cap (y = 0.44) and 0.06 inside the side (radius 0.44).
+        let under_cap = faces_where(&|p| (0.05..0.3).contains(&p[0]) && p[2].abs() < 0.05 && (0.42..0.46).contains(&p[1]));
+        assert_eq!(under_cap, BTreeSet::from([(0, 2)]), "the floor under the cap");
+        let down_side = faces_where(&|p| p[0] > 0.4 && p[2].abs() < 0.05 && (0.25..0.35).contains(&p[1]));
+        assert_eq!(down_side, BTreeSet::from([(0, 0)]), "the floor down the side");
+        let Patched { v, triangles, patch, size, .. } = made;
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        let patch_at = |p: V3| (0..triangles.len()).filter(|&i| len(sub(middle(&v, &triangles[i]), p)) < 0.03).map(|i| patch[i]).collect::<BTreeSet<u32>>();
+        let (cap_floor, side_floor) = (patch_at([0.2, 0.44, 0.05]), patch_at([0.44, 0.3, 0.05]));
+        assert!(cap_floor.len() == 1 && side_floor.len() == 1 && cap_floor.is_disjoint(&side_floor), "{cap_floor:?} {side_floor:?}");
+        for id in cap_floor.iter().chain(&side_floor) {
+            let all: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == *id).collect();
+            assert!(layout.corners(&patch, &all).is_some_and(|c| (3..=4).contains(&c)), "patch {id}");
+        }
+    }
+
     fn primitive(kind: crate::sdf_model::PrimitiveKind, half: V3, round: f64, scale: f64) -> crate::sdf_model::Primitive {
         crate::sdf_model::Primitive {
             path: vec![0], copy: 0, kind, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
