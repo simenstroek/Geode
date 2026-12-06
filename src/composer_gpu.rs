@@ -838,9 +838,30 @@ mod file_tests {
             shapes.join(",")
         );
         let fields = layer_fields(&SdfFile::from_json(&json).unwrap());
+        let (copies, one, other, count) = compare_patch_labels(&gpu, &fields);
+        // The slots (6 copies), the ring (6), the mirrored box (2) and the group's stack (6) show, with the prism and the plate.
+        assert!(copies >= 20, "only {copies} primitive copies seen");
+        assert!((one + other) * 1000 <= count, "{one} + {other} of {count} points labelled differently");
+    }
+
+    /// GEODE_SDF: `the_patch_view_labels_are_the_patch_builders` on a file's first layer (without chamfers, as the patch
+    /// builder takes it).
+    #[test]
+    #[ignore = "reads a file named by GEODE_SDF"]
+    fn the_patch_view_labels_of_a_file_are_the_patch_builders() {
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let fields: Vec<_> = layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()).into_iter().take(1).map(|f| f.without_chamfers()).collect();
+        let (_, one, other, count) = compare_patch_labels(&gpu, &fields);
+        assert!((one + other) * 1000 <= count, "{one} + {other} of {count} points labelled differently");
+    }
+
+    /// Labels at 8000 surface points of the first field, by the patch view (GPU) and the patch builder (CPU): the primitive
+    /// copies seen, and how many points of a CPU label (of a GPU label) are not with its most common partner.
+    fn compare_patch_labels(gpu: &crate::gpu_tests::Gpu, fields: &[crate::sdf_model::LayerField]) -> (usize, usize, usize, usize) {
         let field = &fields[0];
         let primitives = field.primitives_with_polygons();
-        let scene = file_scene(&fields, None);
+        let scene = file_scene(fields, None);
         let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         assert!(view.upload_for_test(&gpu.queue, &scene, 0));
         let (lo, hi) = scene.bounds.unwrap();
@@ -891,9 +912,7 @@ mod file_tests {
         let copies: std::collections::BTreeSet<_> = cpu_labels.iter().map(|l| l.0).collect();
         let (one, other) = (strays(&pairs), strays(&swapped));
         eprintln!("{} points, {} labels on {} primitive copies; {one} CPU and {other} GPU labels split", points.len(), distinct.len(), copies.len());
-        // The slots (6 copies), the ring (6), the mirrored box (2) and the group's stack (6) show, with the prism and the plate.
-        assert!(copies.len() >= 20, "only {} primitive copies seen: {copies:?}", copies.len());
-        assert!((one + other) * 1000 <= points.len(), "{one} + {other} of {} points labelled differently", points.len());
+        (copies.len(), one, other, points.len())
     }
 
     /// A whole file (every layer, with its placement, united) on the GPU matches the CPU's union of the layers.
