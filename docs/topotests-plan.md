@@ -89,7 +89,7 @@ Nothing is in flight; every branch is merged. main = 0294648, exe built, quadfie
   - Clean by the numbers: 01, 02, 03, 05, 06, 08 and WaterBasin. 05 still has needle quads along its blend borders.
   - 07: 0-2 flipped. 09: closed, which is its bar.
   - 04: 171/106/85 flipped and 0 crossing. The rest are on the post's rounded chisel-top strips, which fold from their geometry.
-- **Step 6, TopoChallenge, first run** (C:\Dev\shot\plan	c1): closed, all quads.
+- **Step 6, TopoChallenge, first run** (C:\Dev\shot\plan\tc1): closed, all quads.
   - Edge 0.05: flipped 18, crossing 34, bad 3.7%. Edge 0.1: flipped 5, crossing 16, bad 8.1%.
   - The layout is orderly. Hotspots: (1) the groove across the big disc (long red slivers on its walls); (2) the field of small slot pockets at the bottom left (a tangle of tiny patches); (3) rounded box faces with small notches.
 - Next on resume:
