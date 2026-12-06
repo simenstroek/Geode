@@ -2822,16 +2822,16 @@ mod split_tests {
         use crate::sdf_model::PrimitiveKind::Box;
         // A pill (thin along y, round 0.98 of its thickness): its rounded rim and ends are the top's and the bottom's,
         // cut by its middle planes; nothing is an x or z face.
-        let pill = primitive(Box, [1.0, 0.2, 0.5], 0.196, 1.0);
+        let pill = primitive(Box, [0.6, 0.2, 0.5], 0.196, 1.0);
         assert_eq!(pill.fully_rounded_at(0.0), 0b010);
         let r = 0.196;
-        for (q, face) in [([0.2, 0.2, 0.1], 3), ([0.2, -0.2, 0.1], 2), ([1.0, 0.001, 0.1], 3), ([1.0, -0.001, 0.1], 2), ([0.3, 0.05, 0.5], 3)] {
+        for (q, face) in [([0.2, 0.2, 0.1], 3), ([0.2, -0.2, 0.1], 2), ([0.6, 0.001, 0.1], 3), ([0.6, -0.001, 0.1], 2), ([0.3, 0.05, 0.5], 3)] {
             assert_eq!(face_and_axis_sides(&pill, q).0, face, "at {q:?}");
         }
         // Round edges short of filling the axis keep every face.
-        let rounded = primitive(Box, [1.0, 0.2, 0.5], 0.5 * r, 1.0);
+        let rounded = primitive(Box, [0.6, 0.2, 0.5], 0.5 * r, 1.0);
         assert_eq!(rounded.fully_rounded_at(0.0), 0);
-        assert_eq!(face_and_axis_sides(&rounded, [1.0, 0.0, 0.1]).0, 1);
+        assert_eq!(face_and_axis_sides(&rounded, [0.6, 0.0, 0.1]).0, 1);
     }
 
     #[test]

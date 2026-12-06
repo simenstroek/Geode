@@ -261,6 +261,9 @@ impl Grids {
             let area: f64 = normals.iter().map(|x| x.1).sum();
             let flat: f64 = normals.iter().filter(|(m, a)| *a > 0.0 && dot(unit(*m), n) > FLAT_DEGREES.to_radians().cos()).map(|x| x.1).sum();
             let least = if planar_face(h.kind, key.2) { PLANAR_FLAT_SHARE } else { FLAT_SHARE };
+            if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
+                note(&format!("RINGS_FACE {key:?} triangles={} flat={:.2} normal={:.2}", faces.len(), flat / area.max(1e-30), len(n)));
+            }
             if len(n) < 0.5 || flat < least * area {
                 continue;
             }
@@ -305,6 +308,9 @@ impl Grids {
                 // The shape that owns most of the triangles round the rim, other than the host.
                 let mut owners: BTreeMap<usize, usize> = BTreeMap::new();
                 beside[i].iter().flatten().for_each(|b| *owners.entry(b.1).or_default() += 1);
+                if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
+                    note(&format!("RINGS_LOOP {key:?} half={:.3} owners={owners:?} size={size:.4}", half_width(low, high)));
+                }
                 let Some((&cutter, &most)) = owners.iter().max_by_key(|e| *e.1) else { continue };
                 let single = most as f64 >= ONE_CUTTER * owners.values().sum::<usize>() as f64;
                 let c = &shapes[cutter];
@@ -506,6 +512,40 @@ mod tests {
         assert_eq!(changes.len(), 2, "{changes:?}");
         // At a corner the rim runs diagonally, so the change is continued along both axes.
         assert!(changes.iter().all(|(_, t)| t[0].abs() >= 0.5 && t[1].abs() >= 0.5), "{changes:?}");
+    }
+
+    #[test]
+    fn a_field_of_rounded_slots_is_cut_alike_and_each_slot_in_four() {
+        // A slab with a 2 x 2 repeat of narrow slots rounded right across their width (a half-round floor), as on
+        // TopoChallenge's slot field: every copy is a footprint, all alike, and each slot's inside is four patches.
+        let spec = serde_json::json!({"shapes": [
+            {"brush": "cube", "size": [2.4, 0.6, 1.6]},
+            {"brush": "cube", "at": [0.0, 0.3, 0.0], "size": [0.36, 0.3, 0.12], "round": 0.98, "blend": 0.03, "mode": "sub",
+             "repeat": {"linear": [2, 1, 2], "steps": [0.9, 1.0, 0.35]}}]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let options = Options { edge: Some(0.1), resolution: 300, patches_only: true, ..Default::default() };
+        let notes = std::sync::Mutex::new(Vec::new());
+        let made = run(&file, "", &options, &mut |_, _, _, _| false, &|line| notes.lock().unwrap().push(line.to_string()), &|_| {}).unwrap().unwrap();
+        let notes = notes.into_inner().unwrap();
+        let top: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS") && l.contains("footprints=4")).collect();
+        assert_eq!(top.len(), 1, "{notes:#?}");
+        assert!(top[0].contains("rings=0") || top[0].contains("rings=4"), "{top:?}");
+        let Patched { v, triangles, patch, size, .. } = made;
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, size);
+        let middle = |i: usize| mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+        for (x, z) in [(-0.45, -0.175), (-0.45, 0.175), (0.45, -0.175), (0.45, 0.175)] {
+            // The inside: below the top, within the slot's outline.
+            let inside: BTreeSet<u32> = (0..triangles.len()).filter(|&i| {
+                let m = middle(i);
+                m[1] < 0.3 - 0.02 && m[1] > 0.1 && (m[0] - x).abs() < 0.2 && (m[2] - z).abs() < 0.06
+            }).map(|i| patch[i]).collect();
+            assert_eq!(inside.len(), 4, "the slot at ({x}, {z}): {inside:?}");
+            for id in inside {
+                let all: Vec<usize> = (0..patch.len()).filter(|&i| patch[i] == id).collect();
+                assert!(layout.corners(&patch, &all).is_some_and(|c| (3..=5).contains(&c)), "patch {id} of the slot at ({x}, {z})");
+            }
+        }
     }
 
     #[test]
