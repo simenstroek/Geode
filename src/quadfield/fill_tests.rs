@@ -509,3 +509,116 @@ fn fill_game_levels() {
     let status = std::process::Command::new("python").args([script, "score", &dir.to_string_lossy()]).status().unwrap();
     assert!(status.success());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Equivariance and determinism of the filler (plan, Phase 1 step 1)
+
+/// A patch's fill reduced to what the comparison needs: every point, and every quad's middle.
+fn shape(a: &Alone, back: &dyn Fn(V3) -> V3) -> (Vec<V3>, Vec<V3>) {
+    let points: Vec<V3> = a.points.iter().map(|&p| back(p)).collect();
+    let middles = a.quads.iter().map(|q| q.iter().fold([0.0; 3], |m, &i| add3(m, points[i as usize])).map(|x| x / 4.0)).collect();
+    (points, middles)
+}
+
+/// The largest distance, in either direction, from a point of one set to the nearest point of the other (infinite for sets of
+/// different size).
+fn set_gap(a: &[V3], b: &[V3]) -> f64 {
+    if a.len() != b.len() {
+        return f64::INFINITY;
+    }
+    let near = |from: &[V3], to: &[V3]| from.iter().map(|&p| to.iter().map(|&q| norm3(sub3(p, q))).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+    near(a, b).max(near(b, a))
+}
+
+/// GEODE_BANK, GEODE_BANK_ONLY as `fill_bank`; GEODE_EQ_STRIDE=<n> takes every n-th patch. Fills every banked patch as it is
+/// (a), with the loop started one and two sides on (b), with the loop run the other way and the normal turned (c), mirrored
+/// in the plane x = 0 (d: the field, the projection and the normal mirrored too, the loop run back to stay counter-clockwise),
+/// and a second time (e: bit for bit). Prints the share of patches whose points and quad middles agree with (a) within
+/// 1e-3 of an edge, by side count, the 20 worst, and one hash of all the (a) fills to compare between runs with different
+/// RAYON_NUM_THREADS.
+#[test]
+#[ignore = "reads the patch bank written by GEODE_BANK runs (tools/fill_bank/dump.sh)"]
+fn fill_equivariance() {
+    let dir = std::path::PathBuf::from(std::env::var("GEODE_BANK").unwrap_or_else(|_| "target/bank".into()));
+    let only = std::env::var("GEODE_BANK_ONLY").unwrap_or_default();
+    let stride: usize = std::env::var("GEODE_EQ_STRIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bank") && p.file_name().unwrap().to_string_lossy().contains(&only)).collect();
+    files.sort();
+    let (started, d) = (std::time::Instant::now(), super::patches::Options::default());
+    let flip = |p: V3| [-p[0], p[1], p[2]];
+    let names = ["b", "c", "d", "e"];
+    // (model, id, sides, quads, gaps per variant: the worst of its trials in edges, e bit for bit as 0 or infinity)
+    let mut rows: Vec<(String, u32, usize, usize, [f64; 4])> = Vec::new();
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut eat = |x: u64| hash = (hash ^ x).wrapping_mul(0x100000001b3);
+    for file in &files {
+        let bank = Bank::read(file);
+        let model = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let layers = layers_of(&bank.sdf, false);
+        let distance = |p: V3| layers.iter().filter_map(|l| l.distance(p)).reduce(f64::min);
+        let (size, target) = (bank.size, bank.target);
+        let project = |p: V3| project_safe(&distance, p, size * 1e-2);
+        let normal = |p: V3| unit3(gradient(&distance, p, target * 1e-3));
+        let off = |p: V3| distance(p).map_or(0.0, f64::abs) / target;
+        let (project_d, normal_d, off_d) = (|p: V3| flip(project(flip(p))), |p: V3| flip(normal(flip(p))), |p: V3| off(flip(p)));
+        let normal_c = |p: V3| normal(p).map(|x| -x);
+        let picked: Vec<&crate::quadfield::bank::Entry> = bank.entries.iter().enumerate().filter(|(i, _)| i % stride == 0).map(|(_, e)| e).collect();
+        let out: Vec<(u32, usize, usize, [f64; 4], u64)> = picked.par_iter().map(|e| {
+            let run = |sides: &[Vec<V3>], pr: &(dyn Fn(V3) -> V3 + Sync), nr: &(dyn Fn(V3) -> V3 + Sync), of: &(dyn Fn(V3) -> f64 + Sync)| fill_alone(sides, e.whole, bank.tris, pr, nr, of, d.rounds, d.relax_rounds);
+            let a = run(&e.sides, &project, &normal, &off);
+            let edge = a.points[..a.border].iter().enumerate().map(|(i, &p)| norm3(sub3(a.points[(i + 1) % a.border], p))).sum::<f64>() / a.border as f64;
+            let sa = shape(&a, &|p| p);
+            let gap = |x: &Alone, back: &dyn Fn(V3) -> V3| {
+                let sx = shape(x, back);
+                set_gap(&sa.0, &sx.0).max(set_gap(&sa.1, &sx.1)) / edge
+            };
+            let n = e.sides.len();
+            let mut g = [0.0f64; 4];
+            for shift in [1, 2.min(n - 1)] {
+                let mut rotated = e.sides.clone();
+                rotated.rotate_left(shift);
+                g[0] = g[0].max(gap(&run(&rotated, &project, &normal, &off), &|p| p));
+            }
+            let mut reversed: Vec<Vec<V3>> = e.sides.iter().rev().map(|s| s.iter().rev().copied().collect()).collect();
+            g[1] = gap(&run(&reversed, &project, &normal_c, &off), &|p| p);
+            reversed = e.sides.iter().rev().map(|s| s.iter().rev().map(|&p| flip(p)).collect()).collect();
+            g[2] = gap(&run(&reversed, &project_d, &normal_d, &off_d), &flip);
+            let again = run(&e.sides, &project, &normal, &off);
+            g[3] = if again.points.iter().zip(&a.points).all(|(x, y)| x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits())) && again.quads == a.quads { 0.0 } else { f64::INFINITY };
+            let mut h = 0xcbf29ce484222325u64;
+            for p in &a.points {
+                p.iter().for_each(|x| h = (h ^ x.to_bits()).wrapping_mul(0x100000001b3));
+            }
+            for q in &a.quads {
+                q.iter().for_each(|&i| h = (h ^ i as u64).wrapping_mul(0x100000001b3));
+            }
+            (e.id, n, a.quads.len(), g, h)
+        }).collect();
+        for (id, n, quads, g, h) in out {
+            eat(h);
+            rows.push((model.clone(), id, n, quads, g));
+        }
+        println!("{model}: {} patches ({:.0} s)", rows.iter().filter(|r| r.0 == model).count(), started.elapsed().as_secs_f64());
+    }
+    let tol = 1e-3;
+    println!("EQUIVARIANCE agree = points and quad middles within {tol} edge of (a); a patch fails a variant when any of its trials does");
+    println!("variant  all  3  4  5  6  7+   (shares of patches, percent; count in brackets)");
+    let sets: [(&str, Box<dyn Fn(usize) -> bool>); 6] = [("all", Box::new(|_| true)), ("3", Box::new(|n| n == 3)), ("4", Box::new(|n| n == 4)), ("5", Box::new(|n| n == 5)), ("6", Box::new(|n| n == 6)), ("7+", Box::new(|n| n >= 7))];
+    for (v, name) in names.iter().enumerate() {
+        let line: Vec<String> = sets.iter().map(|(_, f)| {
+            let of: Vec<_> = rows.iter().filter(|r| f(r.2)).collect();
+            format!("{:6.2}% [{}]", 100.0 * of.iter().filter(|r| r.4[v] <= tol).count() as f64 / of.len().max(1) as f64, of.len())
+        }).collect();
+        println!("{name}  {}", line.join("  "));
+    }
+    for (v, name) in names.iter().enumerate().take(3) {
+        let mut bad: Vec<&(String, u32, usize, usize, [f64; 4])> = rows.iter().filter(|r| r.4[v] > tol).collect();
+        bad.sort_by(|x, y| y.4[v].total_cmp(&x.4[v]).then(x.0.cmp(&y.0)).then(x.1.cmp(&y.1)));
+        println!("WORST 20 of variant {name} ({} fail): model patch sides quads gap(edges)", bad.len());
+        for r in bad.iter().take(20) {
+            println!("  {} {} {} {} {:.3}", r.0, r.1, r.2, r.3, r.4[v]);
+        }
+    }
+    println!("run to run (e): {} of {} patches differ", rows.iter().filter(|r| r.4[3] > 0.0).count(), rows.len());
+    println!("HASH {hash:016x} threads={}", rayon::current_num_threads());
+}

@@ -178,3 +178,36 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
   Targets: game 3-corner median gap <= 4, 4-corner share over 5 <= 12%, bank max knot <= 8, bank bad share down by a third,
   no model worse in the TopoTests table.
 - Phase 2's fill-level part (equivariance) is now step 1 of Phase 1; Phase 2 keeps the proxy/labels part.
+- **User correction (same evening): the asymmetry that matters is in the patch LAYOUT, not the fill.** Mirrored geometry gets
+  different patch borders (e.g. a random diagonal border across a square patch on one side only: fig 8). Small variance
+  between sides is acceptable; the present differences are massive and unexplained, above all on TopoChallenge. The asymmetry
+  is a symptom: find the disease. So the layout investigation (Phase 2) now comes **before** more filler work: first find
+  what produces the diagonal borders (a patch border that follows neither a primitive face, an axis plane nor a stretch tile
+  is a bug or a leftover stage: absorb/fold/dissolve joins, `four_corners` aimed cuts, plane splits, despeckle) and why mirror
+  twins differ. Equivariance of the fill (step 1 above) is kept only if it is cheap and harmless.
+- **Phase 1 step 1 (filler equivariance), partly done; stopped early on the user's priority change** (the asymmetry they meant is in the
+  PATCH LAYOUT, not the fill). New test `cargo test --release fill_equivariance -- --ignored --nocapture` (GEODE_EQ_STRIDE=n takes every
+  n-th bank patch; stride 10 = 291 patches, 106 s): fills each patch as is (a), start rotated by 1 and 2 sides (b), loop reversed with
+  the normal negated (c), mirrored x -> -x with field/projection/normal mirrored and loop reversed (d), and again (e, bit for bit);
+  prints shares by side count, the 20 worst, and a HASH for runs with different RAYON_NUM_THREADS (not compared across thread counts yet).
+  **What diverged:** the filler read the border from the start corner it was given and broke every tie by index (cut order and `ranked`
+  sort in `tile.rs`, `KEEP` truncation, final `min_by`, `polar`, `four_best`, `sharp_corner`, `moved_corners`), so a different start or
+  a mirror image took a different layout. Run-to-run in one process is already bit-identical (e: 0 of 291 differ); no thread
+  dependence found in the code (candidates are settled with an indexed `par_iter().collect()`), thread-count runs not done.
+  **Fix:** `fill/canon.rs`: the border is read from the corner whose (side count, length in 1/8 edge, turn in 5 degrees) key sequence is
+  smallest over the 2k readings (k rotations, plus the mirror image: reflected in the border's plane, sides reversed), and the filler
+  works only in that reading (`Quads::patch` wraps `patch_inner`; `tile::fill_numbered` wraps `fill_core`; a mirrored reading is
+  filled in a reflected world on its border points and brought back with quads turned). `GEODE_CANON=0` turns it off.
+  **Shares of patches that agree with (a) within 0.001 edge (stride 10), before (GEODE_CANON=0) -> after:**
+  b (start moved) 43.3% -> 97.6% (3 sides 38 -> 100, 4: 43.6 -> 97.3, 5: 50 -> 92.9); c (loop reversed, normal negated) 27.8% -> 56.4%;
+  d (mirror) 30.6% -> 57.4%; e 100% -> 100%. Remaining b failures (7): TopoTest07 459620 (4 sides, count differs), the rest 0.003-0.012 edge
+  (settling order, not layout). **Not resolved:** d and c at 57% (aim was 97%/99%): the failures are real layout differences, worst
+  TopoTest06 192356, TopoTest07 459620, WaterBasin 580275 (inf = different quad count) and many 4-sided TopoTest09 patches of 9-13
+  quads at 0.45-0.62 edge. Not yet diagnosed (candidate lists not dumped): likely the key ties (near-symmetric patches whose keys differ
+  under the 1/8-edge and 5-degree quantisation, or the mirror's reflection noise at exact score ties), and for c the flip is not a valid
+  input for curved patches (the surface curves the other way against the reversed normal), so c can only match on flat patches.
+  **Bank totals after (phase 0 in brackets):** bad 0.95% (0.93), flipped 387 (385), folded 48 (53), irregular 8245 (8200), knot>=3 823
+  (818), max knot 17 (17): equal within tie-break noise, not better. Game levels: 3 corners median gap 10.0 (10), 4 corners 0.0, 5+ 0.0, all
+  0.1: unchanged. `cargo test --release quadfield`: 52 pass after the two crate reference lists of `a_slanted_ell_and_a_house...` moved by
+  1-3 thousandths (same layout, settled from the other end). TopoTests harness and the `sym=` comparison NOT run (priority change; the
+  build folder is left for the layout investigation). The fix is kept: it is cheap and makes start-corner choice irrelevant.

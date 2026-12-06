@@ -8,6 +8,7 @@ use rayon::prelude::*;
 
 mod relax;
 pub mod alone;
+mod canon;
 mod tile;
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
@@ -1200,10 +1201,46 @@ impl Quads<'_> {
         sum / mapped.len() as f64 - folded_weight() * folded as f64 / ring.len() as f64
     }
 
+    /// `patch_inner` on the canonical reading of the border (`canon`): the same patch rotated in its labels or mirrored is
+    /// filled as the same mesh (reflected back), whichever corner the loop starts at.
+    fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
+        if self.prefetched.is_some() || sides.len() < 2 || !canon::on() {
+            return self.patch_inner(sides);
+        }
+        let (r, mirror) = canon::reading(&|i| self.positions[i as usize], sides);
+        let sides = canon::arranged(sides, r);
+        if !r.mirrored {
+            return self.patch_inner(&sides);
+        }
+        // Mirrored: filled on its own in the reflected world (only the border's points, numbered from 0), then brought back.
+        let (whole, variant) = (std::mem::take(&mut self.whole), self.redo.variant.take());
+        let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut border: Vec<u32> = Vec::new();
+        for &i in sides.iter().flatten() {
+            local.entry(i).or_insert_with(|| {
+                border.push(i);
+                border.len() as u32 - 1
+            });
+        }
+        let inner: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|i| local[i]).collect()).collect();
+        let proj = self.project;
+        let project = move |p: V3| mirror.point(proj(mirror.point(p)));
+        let normal = self.normal.map(|f| move |p: V3| mirror.vector(f(mirror.point(p))));
+        let mut other = Quads { positions: border.iter().map(|&i| mirror.point(self.positions[i as usize])).collect(), quads: Vec::new(), triangles: Vec::new(), tris: self.tris, ending: false, depth: self.depth, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Redo { variant, ..Default::default() }, project: &project, normal: normal.as_ref().map(|f| f as &(dyn Fn(V3) -> V3 + Sync)), whole, tiled: Vec::new(), prefetched: None };
+        let way = other.patch_inner(&inner);
+        let first = self.positions.len() as u32;
+        let back = |i: u32| if (i as usize) < border.len() { border[i as usize] } else { first + i - border.len() as u32 };
+        self.positions.extend(other.positions[border.len()..].iter().map(|&p| mirror.point(p)));
+        self.quads.extend(other.quads.iter().map(|q| canon::turned(q.map(back))));
+        self.triangles.extend(other.triangles.iter().map(|t| [back(t[0]), back(t[2]), back(t[1])]));
+        self.tiled.extend(other.tiled);
+        way
+    }
+
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
     /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
     /// fewer than four segments or an odd number of them.
-    fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
+    fn patch_inner(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
         let whole = std::mem::take(&mut self.whole);
         let variant = self.redo.variant.take();
         let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
@@ -1380,7 +1417,7 @@ impl Quads<'_> {
                 rest.push(last[..=last.len() - 1 - w].to_vec());
             }
             rest.push(cut);
-            self.patch(&rest);
+            self.patch_inner(&rest);
             return Some(3);
         }
         None
@@ -1432,7 +1469,7 @@ impl Quads<'_> {
         let mut second = sides[3..].to_vec();
         second.push(across);
         // Both borders are even and at least four segments, so neither can be refused.
-        let filled = [self.patch(&first), self.patch(&second)];
+        let filled = [self.patch_inner(&first), self.patch_inner(&second)];
         debug_assert!(filled.iter().all(Option::is_some));
     }
 
