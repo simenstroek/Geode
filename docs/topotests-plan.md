@@ -83,6 +83,21 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
   Next agent after the current two: make the builder's labels for repeat and mirror copies match the shader exactly (fold sign / cell, per-copy axis sides).
 - The usage window is tight. Agents commit WIP often. At about 90% of the 5-hour window: pause, commit everything, and resume after the reset.
 
+## Resume here (third pause, 2026-12-06 about 05:10; window resets 08:40 local)
+Nothing is in flight; every branch is merged. main = 0294648, exe built, quadfield tests 48 passed.
+- TopoTests at main (harness m3 plus the exp-t04 merge):
+  - Clean by the numbers: 01, 02, 03, 05, 06, 08 and WaterBasin. 05 still has needle quads along its blend borders.
+  - 07: 0-2 flipped. 09: closed, which is its bar.
+  - 04: 171/106/85 flipped and 0 crossing. The rest are on the post's rounded chisel-top strips, which fold from their geometry.
+- **Step 6, TopoChallenge, first run** (C:\Dev\shot\plan	c1): closed, all quads.
+  - Edge 0.05: flipped 18, crossing 34, bad 3.7%. Edge 0.1: flipped 5, crossing 16, bad 8.1%.
+  - The layout is orderly. Hotspots: (1) the groove across the big disc (long red slivers on its walls); (2) the field of small slot pockets at the bottom left (a tangle of tiny patches); (3) rounded box faces with small notches.
+- Next on resume:
+  1. One agent on TopoChallenge hotspot (1), the disc groove: a slot cut into a curved face.
+  2. Then (2), the pocket field. Use general rules only, and check all TopoTests + WaterBasin stay as they are.
+  3. Optional: 05's blend-border needles, and 04's chisel strips.
+- The weekly limit was at 81% with 3 days left, so prefer one agent at a time.
+
 ## Resume here (second pause, 2026-12-06 about 01:15; the window resets 03:40)
 In flight, each told to commit WIP with a status note in its own copy of this file, then stop:
 - **Uneven 4-sided filler + tile_fill default ON:** `C:\Dev\Geode-uneven`, branch `exp-uneven`. Outputs are in `C:\Dev\shot\plan\u_*`.
