@@ -44,6 +44,8 @@ const ONE_CUTTER: f64 = 0.9;
 const LEAST_RUN: f64 = 3.0;
 /// A line continued from a rim within this share of the smallest footprint's half width of another line is that line.
 const LINE_SNAP: f64 = 0.25;
+/// Stretches of a face's outline along other shapes are notches only when they make up less than this share of it.
+const NOTCHED_SHARE: f64 = 0.5;
 /// Faces of fewer triangles than this are left alone.
 const LEAST_FACE: usize = 100;
 
@@ -301,7 +303,40 @@ impl Grids {
                 let across = (0..3).max_by(|&i, &j| mine[i].abs().total_cmp(&mine[j].abs())).unwrap();
                 prints.push(Footprint { rim: smoothed(rim, 4), low, high, width: 0.0, cutter, across, rim_loop: i, single });
             }
-            if prints.is_empty() {
+            // Notches: stretches of the outer border along other shapes, with the host's own other faces at both ends (a
+            // face whose whole outline runs along other shapes, like a cutter's wall, has none). Specks and thin bands
+            // (a blend along an edge) are not notches.
+            let mut notched = beside[outer].clone();
+            let mut notches: Vec<f64> = Vec::new();
+            let rim_length = |filter: &dyn Fn(usize) -> bool| {
+                let r = &flat_loops[outer];
+                (0..r.len()).filter(|&k| filter(k)).map(|k| (r[(k + 1) % r.len()][0] - r[k][0]).hypot(r[(k + 1) % r.len()][1] - r[k][1])).sum::<f64>()
+            };
+            // A face mostly outlined by other shapes is their cutter's (or a boss's) wall, not a notched face.
+            let mostly_own = rim_length(&|k| notched[k].is_some()) < NOTCHED_SHARE * rim_length(&|_| true);
+            if let Some(start) = (0..notched.len()).find(|&k| notched[k].is_none()).filter(|_| mostly_own) {
+                let m = notched.len();
+                let mut k = 0;
+                while k < m {
+                    let at = (start + k) % m;
+                    if notched[at].is_none() {
+                        k += 1;
+                        continue;
+                    }
+                    let run: Vec<usize> = (k..m).map(|j| (start + j) % m).take_while(|&j| notched[j].is_some()).collect();
+                    let (low, high) = bounds(&run.iter().map(|&j| flat_loops[outer][j]).collect::<Vec<_>>());
+                    let half = 0.5 * (high[0] - low[0]).min(high[1] - low[1]);
+                    if half < LEAST_FOOTPRINT * size {
+                        run.iter().for_each(|&j| notched[j] = None);
+                    } else {
+                        notches.push(half);
+                    }
+                    k += run.len();
+                }
+            } else {
+                notched.iter_mut().for_each(|b| *b = None);
+            }
+            if prints.is_empty() && notches.is_empty() {
                 continue;
             }
             for i in 0..prints.len() {
@@ -340,9 +375,9 @@ impl Grids {
             // so the bars between footprints and edges are cut where the walls beside them are. A border where the rim
             // turns (a box's corner) is continued along both axes, one on a straight stretch only across it.
             let mut continued: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-            let open: Vec<usize> = prints.iter().filter(|p| p.width <= 0.0).map(|p| p.rim_loop).chain([outer]).collect();
-            for &i in &open {
-                for (p, t) in label_changes(&smoothed(&flat_loops[i], 4), &beside[i], LEAST_RUN * size) {
+            let open: Vec<(usize, &[Option<Label>])> = prints.iter().filter(|p| p.width <= 0.0).map(|p| (p.rim_loop, beside[p.rim_loop].as_slice())).chain([(outer, notched.as_slice())]).collect();
+            for &(i, labels_beside) in &open {
+                for (p, t) in label_changes(&smoothed(&flat_loops[i], 4), labels_beside, LEAST_RUN * size) {
                     for a in 0..2 {
                         if t[a].abs() >= 0.5 {
                             continued[a].push(p[a]);
@@ -350,12 +385,15 @@ impl Grids {
                     }
                 }
             }
-            let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).fold(f64::INFINITY, f64::min);
+            if prints.is_empty() && continued.iter().all(Vec::is_empty) {
+                continue;
+            }
+            let snap = LINE_SNAP * prints.iter().map(|p| 0.5 * (p.high[0] - p.low[0]).min(p.high[1] - p.low[1])).chain(notches.iter().copied()).fold(f64::INFINITY, f64::min);
             let lines = [0, 1].map(|a| {
                 let centres: Vec<(f64, f64)> = prints.iter().filter(|p| p.width > 0.0).map(|p| (0.5 * (p.low[a] + p.high[a]), 0.5 * (p.high[a] - p.low[a]) + p.width)).collect();
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
-            note(&format!("RINGS face={key:?} footprints={} rings={} lines u={:.3?} v={:.3?}", prints.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
+            note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
             if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);
@@ -450,9 +488,13 @@ mod tests {
         let notes = std::sync::Mutex::new(Vec::new());
         let made = run(&file, "", &options, &mut |_, _, _, _| false, &|line| notes.lock().unwrap().push(line.to_string()), &|_| {}).unwrap().unwrap();
         let notes = notes.into_inner().unwrap();
+        // The top and the bottom: the slot is a footprint without a ring, the notch a notch. The cutters' own walls are
+        // outlined by the slab, so they are not notched faces.
         let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
-        assert_eq!(rings.len(), 2, "{notes:#?}");
-        assert!(rings.iter().all(|l| l.contains("footprints=1 rings=0")), "{rings:#?}");
+        for face in ["(0, 0, 2)", "(0, 0, 3)"] {
+            assert!(rings.iter().any(|l| l.contains(face) && l.contains("footprints=1 notches=1 rings=0")), "{face}: {rings:#?}");
+        }
+        assert!(rings.iter().all(|l| l.contains("face=(0, 0,")), "{rings:#?}");
         let Patched { v, triangles, patch, size, .. } = made;
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
@@ -489,7 +531,7 @@ mod tests {
         // The top and the bottom face each get two rings, and lines through both holes and the box's own middle.
         let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
         assert_eq!(rings.len(), 2, "{notes:#?}");
-        assert!(rings.iter().all(|l| l.contains("footprints=2 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
+        assert!(rings.iter().all(|l| l.contains("footprints=2 notches=0 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
         let Patched { v, triangles, patch, size, .. } = made;
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
