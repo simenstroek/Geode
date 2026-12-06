@@ -277,3 +277,19 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   Left: re-run the full harness with the cutoff (r2_on, r2_off), look at the 06/09/WaterBasin sheets again, notches
   (02, 04), unit test `a_box_with_two_holes_gets_ring_patches_and_a_grid` passes, `cargo test --release quadfield` passed
   before the cutoff.
+- Step 4 rings, final measurement (harness `r2_on` with GEODE_TILE_FILL=1 and `r2_off`, 0.15 cutoff in): 01, 02, 03, 04,
+  05, 08 identical to c3; 06, 09, WaterBasin as in `r_on`/`r_off` above (the cutoff only touches 07). 07 on: 136->145
+  patches, flipped 2/2/2, crossing 6/10/9 (same as c3), bad 0.92/1.71/1.73 -> 0.80/1.68/1.90; off: 140->149, 0.05
+  flipped 0->2 and crossing 2->6, bad 0.93/1.84/1.76 -> 0.85/1.80/2.01. Patch counts equal across edges everywhere.
+  `cargo test --release quadfield` passes (45).
+  Sheets (on): 09's top is a grid of cells with a ring round every nut (no fan of diagonal triangles); red is left at the
+  four recesses next to the plate's rounded rim and a few boss foot corners. 06's base top is clean round the arch feet;
+  its defects are now all on the arches. WaterBasin keeps the stem ring in 4 pieces and fills the plate quadrants whole,
+  bad 0, flipped 0.
+  **Not done: footprints through a face's outer border (notches; 02's hole, 04's slots).** Approach: also take the rim
+  chains on the face's outer loop that border another shape (not the host), with that shape's centre inside the face's
+  extent; ring = points within the width of that open rim chain, clipped by the face (no edge term in the width, as the
+  edge clearance is 0); ring pieces from the cutter's walls as for holes; the same cutter's width shared by every face
+  it notches, so rings on the two faces meet at the edge. For 04 the slots lie on slanted prism walls: the face frame
+  already handles that (u = the prism's Z, v = across the wall). 02's hole is in a polygon side face and is already
+  clean with the tile filler, so check it does not get worse.
