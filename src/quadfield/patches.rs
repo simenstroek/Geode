@@ -149,9 +149,12 @@ pub(super) fn face_and_axis_sides_at(s:&crate::sdf_model::Primitive, q: V3, dept
     let cap = s.is_on_cap_at(q, depth);
     let (face, across) = match s.kind {
         PrimitiveKind::Box => {
+            // Faces with no flat part across an axis the rounding fills (a slot rounded right across its width) are only
+            // the rounding between that axis's own two faces, and belong to them.
+            let full = s.fully_rounded_at(depth);
             let k = match cap {
                 Some(k) => k,
-                None => (0..3).filter(|&i| Some(i) != s.cap_axis()).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap(),
+                None => (0..3).filter(|&i| Some(i) != s.cap_axis() && (full == 0 || full & 1 << i != 0)).max_by(|&i, &j| (q[i].abs() - h[i]).total_cmp(&(q[j].abs() - h[j]))).unwrap(),
             };
             (2 * k as u8 + (q[k] > 0.0) as u8, Some(k))
         }
@@ -2795,7 +2798,7 @@ mod split_tests {
             path: vec![0], copy: 0, kind, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half, blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, round, round],
-            round, scale,
+            round, edge_round: if kind == crate::sdf_model::PrimitiveKind::Box { round } else { 0.0 }, scale,
         }
     }
 
@@ -2871,7 +2874,7 @@ mod split_tests {
             path: vec![0], copy: 0, kind: crate::sdf_model::PrimitiveKind::Polygon, mode: crate::sdf_model::Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
-            round: 0.0, scale: 1.0,
+            round: 0.0, edge_round: 0.0, scale: 1.0,
         };
         for k in 0..6 {
             let angle = (60.0 * k as f64 + 30.0).to_radians();

@@ -54,7 +54,7 @@ const ONE_CUTTER: f64 = 0.9;
 /// Label runs along a rim shorter than this many proxy triangle sides are noise, not a neighbour's patch.
 const LEAST_RUN: f64 = 3.0;
 /// A line continued from a rim within this share of the smallest footprint's half width of another line is that line.
-const LINE_SNAP: f64 = 0.25;
+const LINE_SNAP: f64 = 0.5;
 /// Stretches of a face's outline along other shapes are notches only when they make up less than this share of it.
 const NOTCHED_SHARE: f64 = 0.5;
 /// Faces of fewer triangles than this are left alone.
@@ -299,12 +299,9 @@ impl Grids {
                 count.into_iter().max_by_key(|c| c.1).map(|c| c.0)
             }).collect()).collect();
             let mut prints = Vec::new();
+            let half_width = |low: [f64; 2], high: [f64; 2]| 0.5 * (high[0] - low[0]).min(high[1] - low[1]);
             for (i, rim) in flat_loops.iter().enumerate().filter(|&(i, _)| i != outer) {
                 let (low, high) = bounds(rim);
-                if 0.5 * (high[0] - low[0]).min(high[1] - low[1]) < LEAST_FOOTPRINT * size {
-                    note(&format!("SPECK face={key:?} half=[{:.3}, {:.3}] size={size:.4}", 0.5 * (high[0] - low[0]), 0.5 * (high[1] - low[1])));
-                    continue;
-                }
                 // The shape that owns most of the triangles round the rim, other than the host.
                 let mut owners: BTreeMap<usize, usize> = BTreeMap::new();
                 beside[i].iter().flatten().for_each(|b| *owners.entry(b.1).or_default() += 1);
@@ -316,6 +313,13 @@ impl Grids {
                 let across = (0..3).max_by(|&i, &j| mine[i].abs().total_cmp(&mine[j].abs())).unwrap();
                 prints.push(Footprint { rim: smoothed(rim, 4), low, high, width: 0.0, cutter, across, rim_loop: i, single });
             }
+            // The copies of one cutter (a repeat's) are alike: a footprint is a speck only when every copy of its cutter
+            // on this face is one, so two rows of the same slots, measured a hair apart on the triangles, are not
+            // treated differently.
+            let path_of = |p: &Footprint| &shapes[p.cutter].path;
+            let widest: Vec<f64> = prints.iter().map(|p| prints.iter().filter(|o| path_of(o) == path_of(p)).map(|o| half_width(o.low, o.high)).fold(0.0, f64::max)).collect();
+            let mut kept = widest.iter().map(|&w| w >= LEAST_FOOTPRINT * size);
+            prints.retain(|_| kept.next().unwrap());
             // Notches: stretches of the outer border along other shapes, with the host's own other faces at both ends (a
             // face whose whole outline runs along other shapes, like a cutter's wall, has none). Specks and thin bands
             // (a blend along an edge) are not notches.
@@ -360,6 +364,13 @@ impl Grids {
                 let half = 0.5 * (prints[i].high[0] - prints[i].low[0]).min(prints[i].high[1] - prints[i].low[1]);
                 let width = (RING_SHARE * half).min(GAP_SHARE * others).min(GAP_SHARE * edge);
                 prints[i].width = if !prints[i].single || width < LEAST_RING * size || width < THINNEST_RING * half { 0.0 } else { width };
+            }
+            // Every copy of a cutter gets a ring, or none does.
+            let ringless: Vec<bool> = prints.iter().map(|p| prints.iter().any(|o| path_of(o) == path_of(p) && o.width <= 0.0)).collect();
+            prints.iter_mut().zip(&ringless).filter(|(_, r)| **r).for_each(|(p, _)| p.width = 0.0);
+            for i in 0..prints.len() {
+                let others = (0..prints.len()).filter(|&j| j != i).map(|j| least_gap(&prints[i].rim, &prints[j].rim)).fold(f64::INFINITY, f64::min);
+                let edge = least_gap(&prints[i].rim, &flat_loops[outer]);
                 let p = &prints[i];
                 note(&format!("FOOTPRINT face={key:?} cutter={} kind={:?} one_cutter={} centre=[{:.3}, {:.3}] half=[{:.3}, {:.3}] gap={others:.3} edge={edge:.3} ring={:.3}",
                     p.cutter, shapes[p.cutter].kind, p.single, 0.5 * (p.low[0] + p.high[0]), 0.5 * (p.low[1] + p.high[1]), 0.5 * (p.high[0] - p.low[0]), 0.5 * (p.high[1] - p.low[1]), p.width));
@@ -411,6 +422,9 @@ impl Grids {
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
             note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
+            if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
+                note(&format!("RINGS_CONTINUED u={:.3?} v={:.3?} snap={snap:.4}", continued[0], continued[1]));
+            }
             if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);

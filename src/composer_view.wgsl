@@ -182,6 +182,9 @@ fn owner_shape(p: vec3f) -> u32 {
     return owners[0];
 }
 
+// A box's round edges fill an axis at this share of its half extent: `FULL_ROUND` in sdf_model.rs.
+const FULL_ROUND: f32 = 0.9;
+
 // The longest of the half extents `e` (its axis) and how many times longer it is than the second longest, rounded to the
 // nearest whole number and at least 1 (its y). `stretch_of` in sdf_model.rs is the same function.
 fn stretch_of(e: vec3f) -> vec2u {
@@ -203,6 +206,8 @@ fn stretch_of(e: vec3f) -> vec2u {
 //  - A cap (the flat end of a cylinder, polygon, prism, or a stretched box's long ends) is everything beyond the cap plane,
 //    half the round width (at least 0.01) inside the cap face. The sides end at that plane. A point inside the shape's own
 //    surface (a deboss floor) is measured on the shape shrunk by its depth.
+//  - A box rounded right across an axis (edge round at least FULL_ROUND of its half extent there) has only the two faces
+//    across that axis (or those across the axes so rounded): the others are only the rounding between them.
 //  - A stretched shape (long extent / second longest rounds to n >= 2) has its long axis cut into n equal tiles (n + 1 when n is odd, so the middle plane stays a cut).
 // The label at `p` as (shape, copy, face, sides); `patch_color` gives each label its own colour.
 fn patch_label(p: vec3f) -> vec4u {
@@ -251,9 +256,16 @@ fn patch_label(p: vec3f) -> vec4u {
         if (kind == 1u) { face = 1u + 2u * across + select(0u, 1u, q[across] > 0.0); }
     } else if (kind == 1u) {
         let d = abs(q) - h;
+        // Faces with no flat part across an axis the round edges fill (a slot rounded right across its width) are only
+        // the rounding between that axis's own two faces (`fully_rounded_at` in sdf_model.rs).
+        let edge = max(b.z - depth, 0.0);
+        var full = 0u;
+        for (var k = 0u; k < 3u; k++) {
+            if (k != cap && edge > 0.0 && edge >= FULL_ROUND * (h[k] - depth)) { full |= 1u << k; }
+        }
         var best = -1e30;
         for (var k = 0u; k < 3u; k++) {
-            if (k != cap && d[k] > best) {
+            if (k != cap && (full == 0u || (full & (1u << k)) != 0u) && d[k] > best) {
                 best = d[k];
                 across = k;
             }

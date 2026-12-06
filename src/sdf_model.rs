@@ -1230,12 +1230,19 @@ pub struct Primitive {
     pub polygon: [f64; 4],
     /// The width of the rounded or chamfered edges around the flat faces, in the assembly's units (zero for a sphere).
     pub round: f64,
+    /// A box's round width on every edge (`round` is the larger of it and the bevel of its vertical edges); zero for the
+    /// other kinds.
+    pub edge_round: f64,
     /// The group scale the shape sits under: one unit of the shape's own brush is this many assembly units.
     pub scale: f64,
 }
 
 /// The least distance between a cap face and the plane that cuts it off, in the shape's own brush units.
 pub const CAP_MARGIN: f64 = 0.01;
+
+/// A box's round edges fill an axis when the round width is at least this share of its half extent along it
+/// (`fully_rounded_at`; `FULL_ROUND` in composer_view.wgsl is the same).
+pub const FULL_ROUND: f64 = 0.9;
 
 /// The most times longer than wide that a stretched shape is taken to be.
 const MOST_STRETCH: u32 = 32;
@@ -1322,6 +1329,17 @@ impl Primitive {
         (q[axis].abs() > self.half[axis] - depth - self.cap_offset_at(axis, depth)).then_some(axis)
     }
 
+    /// The axes (one bit each, the cap axis left out) a box's round edges fill: its half extent along them is under
+    /// `1 / FULL_ROUND` times the round width, so the faces across them have no flat part left. Measured on the box
+    /// shrunk by `depth` (see `is_on_cap_at`). Zero for the other kinds.
+    pub fn fully_rounded_at(&self, depth: f64) -> u32 {
+        if self.kind != PrimitiveKind::Box {
+            return 0;
+        }
+        let round = (self.edge_round - depth).max(0.0);
+        (0..3).filter(|&k| Some(k) != self.cap_axis() && round > 0.0 && round >= FULL_ROUND * (self.half[k] - depth)).fold(0, |m, k| m | 1 << k)
+    }
+
     /// The long axis and the tile of it at `q`, when the shape is stretched (`n` of 2 or more): 0 to `stretch_tiles(n) - 1`.
     pub fn stretch_tile(&self, q: V3) -> Option<(usize, u32)> {
         let (axis, n) = self.stretch();
@@ -1390,10 +1408,12 @@ impl LayerField {
                     Item::Shape(shape) => {
                         let mut polygon = [0.0; 4];
                         let mut round = 0.0;
+                        let mut edge_round = 0.0;
                         let (kind, half, extra) = match &shape.brush {
                             Brush::Sphere { radii } => (PrimitiveKind::Sphere, *radii, false),
                             Brush::Cube { half, wall, taper, vertical_radius, edge_radius } => {
                                 round = vertical_radius.max(*edge_radius);
+                                edge_round = *edge_radius;
                                 (PrimitiveKind::Box, *half, *wall < 1e2 || *taper != 0.0)
                             }
                             Brush::Cylinder { half, rounding } => {
@@ -1432,6 +1452,7 @@ impl LayerField {
                                 complicated,
                                 polygon,
                                 round: round * g_scale,
+                                edge_round: edge_round * g_scale,
                                 scale: g_scale,
                             });
                         }
@@ -1460,6 +1481,7 @@ impl LayerField {
                                 complicated: false,
                                 polygon: [0.0; 4],
                                 round: 0.0,
+                                edge_round: 0.0,
                                 scale: 1.0,
                             });
                         }
@@ -2149,7 +2171,7 @@ mod polygon_face_tests {
             path: vec![0], copy: 0, kind: PrimitiveKind::Polygon, mode: Mode::Add, centre: [0.0; 3],
             frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half: [1.0, 0.5, 1.0], blend: 0.0,
             strength: 0.0, segments: Vec::new(), complicated: false, polygon: [6.0, 1.0, 0.0, 0.0],
-            round: 0.0, scale: 1.0,
+            round: 0.0, edge_round: 0.0, scale: 1.0,
         };
         let at = |degrees: f64, r: f64, y: f64| {
             let t = degrees.to_radians();
