@@ -150,6 +150,9 @@ fn a_walk_through_a_vertex_twice_splits() {
     assert_eq!(loops, vec![vec![1, 2, 3], vec![0, 1, 4]]);
 }
 
+/// Colours of single edges for `painted` (the provenance picture): an edge listed here is drawn thick in its colour.
+static INK: std::sync::Mutex<Option<HashMap<(u32, u32), [u8; 3]>>> = std::sync::Mutex::new(None);
+
 /// A flat-shaded picture with the edges drawn, seen a little from the side and above (file axes, y up).
 fn picture(mesh: &PolyMesh, path: &str) {
     painted(mesh, path, 0.45, None, &HashSet::default());
@@ -215,11 +218,16 @@ pub(super) fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn 
             }
             let (a, b) = (corners[k], corners[(k + 1) % n]);
             let steps = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()).ceil().max(1.0) as u32;
+            let ink = INK.lock().unwrap().as_ref().and_then(|m| m.get(&(i0.min(i1), i0.max(i1))).copied());
             for s in 0..=steps {
                 let t = s as f32 / steps as f32;
                 let (x, y) = ((a[0] + t * (b[0] - a[0])) as u32, (a[1] + t * (b[1] - a[1])) as u32);
                 if x < size && y < size {
-                    image.put_pixel(x, y, image::Rgb([10, 10, 10]));
+                    image.put_pixel(x, y, image::Rgb(ink.unwrap_or([10, 10, 10])));
+                    if ink.is_some() && x + 1 < size && y + 1 < size {
+                        image.put_pixel(x + 1, y, image::Rgb(ink.unwrap()));
+                        image.put_pixel(x, y + 1, image::Rgb(ink.unwrap()));
+                    }
                 }
             }
         }
@@ -730,6 +738,21 @@ fn patch_layout_of_a_file() {
                 painted(&local, &format!("{out}crop{id}.png"), 0.0, Some(&paint_crop), &shown);
             }
         }
+    }
+    if let (Ok(out), true) = (std::env::var("GEODE_QUAD_PNG"), std::env::var_os("GEODE_PROV").is_some()) {
+        // The patches as pale colours, the borders in the colour of what made them (patches/prov.rs: KINDS, INK).
+        let lines = super::patches::prov_lines();
+        *INK.lock().unwrap() = Some(lines.iter().map(|&(e, k)| (e, super::patches::PROV_INK[k])).collect());
+        let mesh = PolyMesh { positions: v.iter().map(|p| p.map(|x| x as f32)).collect(), faces: triangles.iter().map(|t| t.to_vec()).collect(), ..Default::default() };
+        let edges: HashSet<(u32, u32)> = lines.iter().map(|l| l.0).collect();
+        let paint = |i: usize| {
+            let h = (patch[i].wrapping_mul(2654435761) >> 8).to_le_bytes();
+            [0, 1, 2].map(|c| 0.75 + 0.25 * h[c] as f32 / 255.0)
+        };
+        for (n, yaw) in [0.45f32, 2.0].into_iter().enumerate() {
+            painted(&mesh, &format!("{out}prov{n}.png"), yaw, Some(&paint), &edges);
+        }
+        *INK.lock().unwrap() = None;
     }
     if let Ok(out) = std::env::var("GEODE_QUAD_PNG") {
         let mesh = PolyMesh { positions: v.iter().map(|p| p.map(|x| x as f32)).collect(), faces: triangles.iter().map(|t| t.to_vec()).collect(), ..Default::default() };

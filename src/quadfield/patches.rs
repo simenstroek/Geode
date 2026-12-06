@@ -5,7 +5,11 @@ use super::*;
 use crate::sdf_file::SdfFile;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod prov;
 mod rings;
+
+#[cfg(test)]
+pub(in crate::quadfield) use prov::{INK as PROV_INK, last_lines as prov_lines};
 
 // Fixed hash keys: iteration order reaches the patch numbering, so the same file must walk the same way every run.
 type Fixed = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
@@ -418,15 +422,35 @@ impl<'a> Layout<'a> {
             }
             at(j)
         };
+        let cosine = |i: usize| dot(unit(sub(at(i), from(i, n - 1))), unit(sub(from(i, 1), at(i))));
         let turns: Vec<usize> = (0..n).filter(|&i| {
             let a = border[i] as usize;
             let patches: HashSet<u32> = self.around[a].iter().map(|&j| patch[j]).collect();
-            patches.len() >= 3 && dot(unit(sub(at(i), from(i, n - 1))), unit(sub(from(i, 1), at(i)))) < straight
+            patches.len() >= 3 && cosine(i) < straight
         }).collect();
         // Several junctions at one rounded corner are one corner.
         let mut apart: Vec<u32> = (0..turns.len()).filter(|&k| (along[turns[k]] - along[turns[(k + turns.len() - 1) % turns.len()]]).rem_euclid(total) > reach / 2.0).map(|k| border[turns[k]]).collect();
         if apart.is_empty() {
             apart.extend(turns.first().map(|&i| border[i]));
+        }
+        // A turn that is only a little over the corner threshold is a bend of the proxy's noise as often as a corner (real
+        // turns of 45 degrees are common: the diagonals of rounded edges), and two mirror twins land on either side of it.
+        // Beyond four corners the softest of them (under `soft_corner` degrees) are not corners.
+        let soft = soft_corner();
+        if straight < 1.5 && soft > 0.0 {
+            let position: HashMap<u32, usize> = (0..n).map(|i| (border[i], i)).collect();
+            while apart.len() > 4 {
+                // Soft against the others too: the corners of a regular hexagon are all 60 degrees and all real.
+                let turn: Vec<f64> = apart.iter().map(|a| cosine(position[a]).clamp(-1.0, 1.0).acos().to_degrees()).collect();
+                let total: f64 = turn.iter().sum();
+                let softest = (0..turn.len()).min_by(|&a, &b| turn[a].total_cmp(&turn[b])).unwrap();
+                let others = (total - turn[softest]) / (turn.len() - 1) as f64;
+                if turn[softest] < soft && turn[softest] < 0.75 * others {
+                    apart.remove(softest);
+                } else {
+                    break;
+                }
+            }
         }
         Some(apart)
     }
@@ -453,6 +477,12 @@ impl<'a> Layout<'a> {
         }
         out
     }
+}
+
+/// GEODE_SOFT_CORNER=degrees: the turn under which a corner beyond the fourth does not count (0: all count; default 60).
+fn soft_corner() -> f64 {
+    static SOFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *SOFT.get_or_init(|| std::env::var("GEODE_SOFT_CORNER").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0))
 }
 
 pub(super) type Label = (usize, usize, u8, u32);
@@ -729,6 +759,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
             }
             if pieces.len() == 2 && pieces.iter().all(|p| layout.corners(&trial, p).is_some_and(|c| c <= corners.max(6) && (c >= 3 || corners < 3))) {
                 *patch = trial;
+                prov::born([next, next + 1], "strips", id);
                 next += 2;
                 done += 1;
             } else {
@@ -1203,6 +1234,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
     // (patch, the point that becomes a corner besides its own, the cut from point to point)
     // The last says that the cut leaves a patch of five corners, which is cut once more.
     let mut plans: Vec<CutPlan> = Vec::new();
+    let mut kinds: HashMap<u32, &'static str> = HashMap::default();
     let mut failed = 0;
     // All cuts are chosen on the uncut layout, so that two patches choose the same middle for a side they share.
     {
@@ -1217,9 +1249,14 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             let at: Vec<usize> = (0..n).filter(|&i| found.contains(&border[i])).collect();
             let corners: Vec<u32> = at.iter().map(|&i| border[i]).collect();
             corners_of.insert(id, corners.clone());
+            if std::env::var("GEODE_PROV").is_ok_and(|s| s.contains("turns")) {
+                let junctions = layout.junction_points(patch, faces).unwrap_or_default();
+                prov::cut_report(v, id, &border, &corners, &junctions, size, &|a| layout.around(a).iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len(), &|l| eprintln!("{l}"));
+            }
             if k < 5 {
                 continue;
             }
+            prov::cut_report(v, id, &border, &corners, &[], size, &|a| layout.around(a).iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len(), &|l| eprintln!("{l}"));
             // With `whole` (the switch of the searched filler) a flat patch stays whole; a curved one is cut and counted.
             if let Some(curved) = whole.as_deref_mut() {
                 if flat_patch(v, triangles, faces) {
@@ -1265,23 +1302,36 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                 }).unwrap();
                 let plan = middle((i + 2) % 5).filter(|&m| stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], m, size, normal, on_surface));
                 match plan {
-                    Some(m) => plans.push((id, Some(m), (corners[i], m), false)),
+                    Some(m) => {
+                        kinds.insert(id, "cut5");
+                        plans.push((id, Some(m), (corners[i], m), false))
+                    }
                     None if stage_off("aimed") => failed += 1,
                     None => match aimed_best(v, triangles, faces, &sides, &(0..5).map(|i| (i, (i + 2) % 5)).collect::<Vec<_>>(), size, normal, on_surface) {
-                        Some((i, m)) => plans.push((id, Some(m), (corners[i], m), false)),
+                        Some((i, m)) => {
+                            kinds.insert(id, "cut5-aimed");
+                            plans.push((id, Some(m), (corners[i], m), false))
+                        }
                         None => failed += 1,
                     },
                 }
             } else if k == 6 {
                 let i = reflex.unwrap_or_else(|| (0..3).min_by(|&a, &b| step(corners[a], corners[a + 3]).total_cmp(&step(corners[b], corners[b + 3]))).unwrap());
                 if stage_off("aimed") || !obstructed(v, triangles, faces, corners[i], corners[(i + 3) % 6], size, normal, on_surface) {
+                    kinds.insert(id, "cut6");
                     plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false));
                 } else {
                     // No diagonal that runs through the patch: one cut to a side leaves four corners and five, which is cut again.
                     let ways: Vec<(usize, usize)> = (0..6).flat_map(|i| [(i, (i + 2) % 6), (i, (i + 3) % 6)]).collect();
                     match aimed_best(v, triangles, faces, &sides, &ways, size, normal, on_surface) {
-                        Some((i, m)) => plans.push((id, Some(m), (corners[i], m), true)),
-                        None => plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false)),
+                        Some((i, m)) => {
+                            kinds.insert(id, "cut6-aimed");
+                            plans.push((id, Some(m), (corners[i], m), true))
+                        }
+                        None => {
+                            kinds.insert(id, "cut6");
+                            plans.push((id, None, (corners[i], corners[(i + 3) % 6]), false))
+                        }
                     }
                 }
             }
@@ -1405,6 +1455,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                     leftover.extend(new.iter().filter(|c| c.1.len() == 5).map(|c| c.0));
                 }
                 *patch = trial;
+                prov::born(next..next + pieces.len() as u32, kinds.get(&id).copied().unwrap_or("cut-second"), id);
                 next += pieces.len() as u32;
                 corners_of.remove(&id);
                 corners_of.extend(new);
@@ -1419,6 +1470,7 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
         }
         // The patches of five corners that a cut to a side left are cut once more.
         plans = second_cuts(v, triangles, patch, &leftover, &corners_of, size, normal, on_surface);
+        plans.iter().for_each(|p| { kinds.insert(p.0, "cut-second"); });
         if plans.is_empty() {
             break;
         }
@@ -1767,6 +1819,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     use crate::sdf_model::into_frame;
     let cancelled = || if stop() { Err("cancelled".to_string()) } else { Ok(()) };
     cancelled()?;
+    prov::reset();
     // Each stage says how long it took, for finding where the time goes.
     let lap_from = std::cell::Cell::new(std::time::Instant::now());
     let lap = |what: &str| {
@@ -1870,6 +1923,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let distance = |p: V3| layers.iter().filter_map(|l| l.0.distance(p)).reduce(f64::min);
     let size = mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
     let on_surface = |p: V3| project_safe(&distance, p, size * 1e-2);
+    prov::init(&distance, &v);
+    prov::proxy(&v, &triangles, size, note);
     let own: Vec<_> = v.par_iter().map(|&p| label(p)).collect();
     lap("to label the vertices");
     let mut at_vertex = own.clone();
@@ -2014,6 +2069,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     cancelled()?;
     progress(350);
     let mut patch = runs(&edges, &labels);
+    prov::mirror("runs", &v, &triangles, &labels, &patch, size, None, note);
     // Before anything is cut: a patch of two corners on a flat face is only a seam between shapes, and goes.
     if !stage_off("dissolve") {
         let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
@@ -2021,6 +2077,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let (joined, left) = dissolve(&v, &triangles, &labels, &mut patch, size, &sharp);
         note(&format!("  {joined} patches of two corners joined across a flat border, {left} left"));
     }
+    prov::mirror("dissolve", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
     // All the cutting comes before any folding, the large cuts first: patches cut into squarer pieces, then the poor ones
     // split, then the strips.
@@ -2118,6 +2175,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         if let Some((score, moves, k, cut, sides)) = best {
             moves.iter().for_each(|&(i, p)| patch[i] = p);
+            prov::born(next..next + score.2 as u32, "split", id);
             queue.extend(next..next + score.2 as u32);
             next += score.2 as u32;
             // A patch of an earlier split that is split again: its pieces stay on its side of that plane.
@@ -2143,10 +2201,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
     lap("to straighten the split borders");
+    prov::mirror("split", &v, &triangles, &labels, &patch, size, None, note);
     if o.strips && !stage_off("strips") {
         strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
         cancelled()?;
     }
+    prov::mirror("strips", &v, &triangles, &labels, &patch, size, None, note);
     progress(650);
     // Borders on sharp bends are marked now, and folding leaves them standing.
     let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
@@ -2157,10 +2217,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), &mut patch, wide, &curved, Some(size)) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     lap("to fold thin patches");
+    prov::mirror("fold", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
     let (absorbed, few) = if stage_off("absorb") { (0, 0) } else { absorb(&v, &triangles, &mut patch, size, &curved) };
     note(&format!("  {absorbed} patches of two corners or fewer joined into a neighbour, {few} left"));
     lap("to absorb patches of two corners");
+    prov::mirror("absorb", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
     let mut bent = 0;
     let (mut corners_of, mut cut, mut uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
@@ -2177,6 +2239,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     note(&format!("  {cut} patches with 5 or 6 corners cut in two, {uncut} could not be"));
     lap("to cut patches of five and six corners");
+    prov::mirror("final", &v, &triangles, &labels, &patch, size, Some(&corners_of), note);
+    prov::borders(&v, &triangles, &labels, &patch, target, note);
     if o.tile_fill {
         note(&format!("TILEFILL_CUT curved_cut={bent}"));
     }
