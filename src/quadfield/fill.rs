@@ -501,7 +501,7 @@ fn settle_rounds() -> usize {
 /// Weight of the number of folded quads in `Quads::settled_score` (`GEODE_FOLDED_WEIGHT`, measuring).
 fn folded_weight() -> f64 {
     static WEIGHT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *WEIGHT.get_or_init(|| std::env::var("GEODE_FOLDED_WEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
+    *WEIGHT.get_or_init(|| std::env::var("GEODE_FOLDED_WEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
 }
 
 /// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
