@@ -9,9 +9,20 @@
 //!   point, taken at the cutter's middle along the axis nearest the face normal), so a round hole gets four pieces cut
 //!   by its own axis lines and a hexagon or a box one piece per wall patch, each four-sided.
 //! - **Grid.** The rest of the face is cut by straight lines along the face's own axes: the host's own axis planes and
-//!   stretch tiles where they cross the face, and a line through each footprint's centre. Footprint lines whose ring
-//!   extents overlap along the axis are merged (to the host's own line when one is among them, else their mean), so no
-//!   line grazes a ring it does not run through. Rings are above the grid: a line ends where it meets a ring.
+//!   stretch tiles where they cross the face, and a line through each ringed footprint's centre. Footprint lines whose
+//!   ring extents overlap along the axis are merged (to the host's own line when one is among them, else their mean), so
+//!   no line grazes a ring it does not run through. Rings are above the grid: a line ends where it meets a ring.
+//! - **Bars.** A footprint with no room for a ring (too near an edge or a neighbour, or with a rim of several cutters)
+//!   gets no ring and no centre line: instead every border of its neighbours' own patches that reaches its rim (a wall
+//!   patch's end, a box's corner, a middle plane) is continued straight across the face, along both axes where the rim
+//!   turns and across it where the rim runs straight. The same is done for notches: stretches of the face's outline along
+//!   other shapes, between the host's own faces (on faces that have footprints inside). So the bars between neighbouring
+//!   footprints, and between a footprint and an edge, are cut where the walls beside them are, into four-sided pieces.
+//!   Lines closer than a share of the smallest footprint are one (a real border point, never a mean), and a footprint's
+//!   own middle gives way to a host line across that footprint.
+//!
+//! Planar faces (a box, prism or polygon face, a cylinder cap) count as flat when half their area lies flat: rounded
+//! edges meeting at a sharp angle take much of it (TopoTest04's prism walls are 72% flat).
 //!
 //! The Composer's patch preview has no footprints (it would need every face's rims), so it does not show the rings or
 //! the grid; it still shows the host's own axis and tile cuts, which the grid keeps.

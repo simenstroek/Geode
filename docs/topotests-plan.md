@@ -399,3 +399,46 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   WaterBasin clean (its lip still has transition notches), 03's transition units moved off the cap rims into the side
   faces, 04 about the same amount of red (moved: more on the left slot's sloped face, less on the post and right
   side), 01's thin strip still red. 09 is closed; its defects are the layout's.
+- Step 4, footprints through a face's edge and bars between footprints (exp-t04, harness `C:\Dev\shot\plan\t04_d`, exe-based
+  `u_tools/run_exe.sh` with a copied test exe; baseline `m3` = main cf3a707, tile_fill on). Code: `src/quadfield/patches/rings.rs`.
+  **Why rings never fired on 04:** its prism walls and bottom failed the flatness test (72% and 79% flat against 80%): the 0.1
+  rounding in the 44-degree wedges eats a quarter of each face. And even when detected, the slots get ring width 0 (bars of
+  0.115 to the edge, 0.4 between slots), so extending rings could not help.
+  **Why the tile filler refused 11 of 15:** all refusals (now logged with `GEODE_TILE_DEBUG=1`, one line per reason) were
+  "every candidate folds", on thin bars two quads wide with an extra corner, e.g. [2,20,18,2,36], [2,12,2,24,28]: a
+  5/6-sided bar two rows high has no fill without folds. 470 of the 591 flips (0.08) were in them (way 2, 5/6 sides).
+  Rules added:
+  1. Planar faces by construction (box, prism, polygon faces, cylinder caps) are flat at 50% (others still 80%).
+  2. A ring continues one cutter's walls: a footprint whose rim is under 90% one shape copy's gets no ring (04's bottom
+     middle footprint is two slot copies plus the post).
+  3. **Bars:** a footprint without a ring gets no centre line; instead each border of the neighbours' own patches that
+     reaches its rim (read from the triangle labels just outside the rim; label runs under 3 proxy triangles are noise) is
+     continued straight across the face: along both face axes where the rim turns (a box corner, at its 45-degree point),
+     across the rim where it runs straight. Lines within 0.25 x the smallest footprint half width are one (a real border
+     point, never a mean; a host line wins), and a footprint's own middle line gives way to a host line that crosses that
+     footprint (as a ring's middle does: without this TopoTest07's hole face got a sliver band 0.09 beside its tile line).
+  4. **Notches** (outline stretches along other shapes, bounded by the host's own faces at both ends, under half the outline,
+     not specks): their borders are continued the same way, on faces that also have footprints inside (04's post notch
+     on the walls).
+  Tried and dropped: (a) notch-only faces qualifying too: TopoTest01's corner scoop then cut its faces into thin bands along
+  the rounded edges (28 -> 35 patches, bad 0 -> .05); 04 does not need it. (b) For 04's remaining flips, a strong `solve`
+  nudge to equal long sides in strips under 4 rows: counts became equal ([2,18,2,18], plain grids) and the same strips still
+  flipped (27 of 36 quads), 106 -> 102. Those strips are the post's chisel top rounded edges (round 0.05, blend 0.162
+  groove): their folds come from the strip's geometry, not from transitions, so the counts rule was left alone. The
+  strips cut (c) was not needed for 04's slots: the bars now come out 4-sided by construction.
+  Tests: `a_notch_through_a_faces_edge_continues_its_walls_across_the_bars` (slab with a slot too near an edge for a ring
+  and a notch through its end: the bars are 4-sided and end where the walls do), `rim_lines_snap_to_real_points_and_short_label_runs_are_noise`.
+  `cargo test --release quadfield` 48 passed.
+  m3 -> t04_d (0.05 / 0.08 / 0.1):
+
+  | model | patches | flipped | crossing | folded | bad % |
+  |---|---|---|---|---|---|
+  | 04 | 213 -> 254 | 987/591/465 -> 171/106/85 | 15425/8777/6410 -> 0/0/0 | 601/426/372 -> 1/1/0 | 8.93/12.40/13.54 -> 1.42/1.34/1.14 |
+  | 06 | 158 -> 152 | 0 | 0 | 0 | .30/.32/.73 -> .01/.00/.03 |
+  | 01, 02, 03, 05, 07, 08, 09, WaterBasin | identical tables | | | | |
+
+  04 is under the pre-repeats level (244/118/92), closed (open 0, multi 0), patch count equal at every edge.
+  Sheets: 04's bottom (seen from below, GEODE_PITCH=-0.9) is an orderly grid: every bar between the six through-holes and
+  along the edges is a 4-sided strip cut where the slot walls are; the walls' bars along the ridge and the bottom edge are
+  cut likewise. Red left on 04: the post (its foot where the cylinder meets the walls, and the chisel top's thin rounded
+  edges, where all remaining flips are: 4 strips at 0.08). 06's red slivers round the arch feet are gone.
