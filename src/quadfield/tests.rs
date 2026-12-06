@@ -162,7 +162,8 @@ fn painted(mesh: &PolyMesh, path: &str, yaw: f32, paint: Option<&dyn Fn(usize) -
     let turn = |p: [f32; 3]| {
         let (s, c) = yaw.sin_cos();
         let (x, z) = (c * p[0] + s * p[2], -s * p[0] + c * p[2]);
-        let (s, c) = 0.35f32.sin_cos();
+        // GEODE_PITCH: how far the view looks down (radians, 0.35 by default; 1.57 is from above).
+        let (s, c) = std::env::var("GEODE_PITCH").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.35).sin_cos();
         [x, c * p[1] - s * z, s * p[1] + c * z]
     };
     let p: Vec<[f32; 3]> = mesh.positions.iter().map(|&p| turn(p)).collect();
