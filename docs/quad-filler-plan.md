@@ -211,3 +211,78 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
   0.1: unchanged. `cargo test --release quadfield`: 52 pass after the two crate reference lists of `a_slanted_ell_and_a_house...` moved by
   1-3 thousandths (same layout, settled from the other end). TopoTests harness and the `sym=` comparison NOT run (priority change; the
   build folder is left for the layout investigation). The fix is kept: it is cheap and makes start-corner choice irrelevant.
+- **Phase 2 (patch LAYOUT asymmetry and diagonal borders), done; commits 49323c4, f45126e, afc6753 + the final test/log commit.**
+  **Tools (prov.rs, measuring only, off unless set):** `GEODE_PROV=1` tags every patch border edge by what made it and prints `PROV` lines;
+  with `GEODE_QUAD_PNG` it draws `<prefix>prov{0,1}.png` (patches pale, borders coloured: black shape owner, blue face, green axis, teal tile,
+  brown ring/grid, orange plane split, purple strips, red cut5, pink cut5-aimed, dark red cut6, yellow cut-second; honours GEODE_FOCUS/
+  FOCUS_YAW/PITCH/PNG_SIZE). Same-label borders are credited to the stage that split the nearest common ancestor of the two patches (a
+  parent chain per patch id), not to the newer id. `GEODE_PROV=cuts` / `turns` print each 5/6-corner patch's corners with the border's turn
+  (degrees), patches meeting, gap to the previous corner; `turns` also the junctions that are not corners with a turn of 35-60.
+  `GEODE_MIRROR=1|list|list,all` pairs patches with their mirror twins after the proxy and after every stage (`MIRROR` lines: agree%,
+  patches per side, pairs, unpaired count and area share, pairs with different corner counts; `list` the worst unpaired with born stage).
+  Planes come from `fill_tests::mirror_planes` (tests only). Switches for before/after: `GEODE_PROXY=plain`, `GEODE_SOFT_CORNER=0`,
+  `GEODE_STRIP_CHORD=2.5` give the old behaviour. Unit test `a_box_with_two_mirrored_slots_gets_mirrored_patches` (a guard only: it also
+  passes with the old proxy, the model is too simple to separate them).
+  **Provenance (border length by origin, % of total), TopoChallenge before (soft 0, plain proxy, chord 2.5) edge 0.1: shape 47.5, face 17.6,
+  axis 18.7, ring 7.4, tile 0.2, split 0.4, strips 3.1, cut5 3.0, cut6 1.0, cut6-aimed 0.2, cut-second 0.5, runs 0.4. After (0.05 and 0.1):
+  shape 50.5, face 19.6, axis 21.5, ring 2.8, tile 0.2, split 0.9-1.0, strips 1.2, cut5 0.8, cut6 1.1.** TopoTest07 (0.1, after): shape 35.7,
+  ring 26, axis 20.8, tile 8.7, split 2.2, strips 2.0, cut5 2.7 + aimed 0.3; 08: face 27.5, axis 36.3, shape 19.3, tile 8.4, split 2.2, cut5 6.4;
+  06: all natural (ring 23, axis 31, shape 26, face 20). So: natural label borders are 85-100% of the length and follow the primitives'
+  own division. **The diagonals are** (1) `four_corners` cuts (cut5/cut6/cut-second, red), by design a straight cut from a corner to the
+  middle of the opposite side; (2) `strips` cuts (purple): the slot field's diagonal between a slot end and the far corner of the wall cell
+  is a strips chord of 2.0 widths (junction to junction, the only junction on the far side was the corner); (3) plane splits (orange) are
+  along the owner's axes, not diagonal; (4) 'shape' (black) borders across a blend between two shapes (the sphere/cylinder crossing in
+  TopoTest03, 47% of TopoChallenge's length) run where two distances tie: diagonal-looking but they are label changes, not made by a stage.
+  **Why a diagonal appeared where its mirror twin had none (instances, TopoChallenge 0.1):** patch 501716 (z>0, 5 corners) was cut by cut5
+  because of a corner at (0.231, 0.554, 0.512) with border turn 46 degrees; its twin patch 28113 (z<0) saw the same vertex (0.231, 0.554,
+  -0.512) at 43 degrees (below the 45-degree threshold of `corner_points`, cosine 1/sqrt2): 4 corners, no cut. The real turn is about
+  45 (the 45-degree lines of rounded edges and diagonal rim lines are everywhere: the PROVCUT turns are spread evenly over 40-60), so the
+  proxy's noise decides. The same knife-edge flips `split` (corner count outside 3..6) and `strips` decisions. Other 5th corners are two
+  corners 2.0-3.0 proxy sides apart (merge window reach/2 = 2.0).
+  **First non-mirror-equal stage (TopoChallenge 0.1, original code; unpaired patches / area):** proxy (twin vertices within 0.01 side: 8%;
+  0.5 side: 96%), runs 9 / 0.04% (small patches near the slot field: ring/grid label noise), dissolve 12 / 0.19%, split 19 / 1.71%, strips
+  32 / 4.17%, fold 34 / 4.39%, absorb 32 / 4.55%, final (after four_corners) 50 / **15.41%**, 11 pairs with different corner counts.
+  So the labels are nearly equal; the layout diverges at the stages that count corners.
+  **Proxy causes (measured with `GEODE_LAYOUT_RELAX=0` and an aligned grid):** (a) the sample grid is `lo + i*step` from the bounds, so a
+  plane through 0 sits at an arbitrary phase of it: twin share 11%; with samples on the planes through 0 and no relax it is 99.98%; (b) the
+  fixed quad diagonal of `surface_nets` (a mirror turns it into the other diagonal) and 5 relax rounds (neighbour sets differ with the
+  diagonals) leave 28.7% with the aligned grid alone; (c) with the mirror-invariant diagonal (shorter, ties to the vertex nearest the origin)
+  95.8% within 0.01 side, 97.6% within 0.1. So the user's suspicion (marching-cubes triangle direction and precision) was right in part:
+  grid phase and diagonal direction, not float precision.
+  **Fixes, each measured (TopoChallenge 0.1 unless said; unpaired = patches / area share at `final`):**
+  1. *Soft corners* (patches.rs `shared_points`): beyond four corners the softest one, if its turn is under `GEODE_SOFT_CORNER` = 60 degrees
+     and under 0.75 x the mean turn of the others, is not a corner (a regular hexagon keeps its six). Unpaired 50 / 15.41% -> 34 / 4.37%,
+     patches 302 -> 290, cut5 border 3.0 -> 1.0%, split 0.4 -> 0.0%. (50 degrees: 39 / 7.55%; 75: 29 / 3.03% but more crossings.) Harness vs
+     base: 01 28 -> 27 patches, 02 51 -> 48, 04 254 -> 248, 05 60 -> 58, 07 145 -> 143, 08 105 -> 101, flipped 04 0.05 171 -> 176, 07 improved
+     (0.08 flipped 2 -> 0, crossing 10 -> 4), 09 flipped 3 -> 0, folded 8 -> 0.
+  2. *Symmetric proxy* (`sdf_mesh::raw_mesh_symmetric`, used by the layout; samples on the coordinate planes through 0, quads cut along the
+     shorter diagonal, a tie along the diagonal through the vertex nearest the origin): TopoChallenge 0.1 unpaired 34 / 4.37% -> **5 / 1.79%**,
+     pairs with different corner counts 0, patches 290 -> 261 (130/131 per side), sym= 69% -> 89%, bad 6.29 -> 3.02, flipped 1 -> 0, crossing 16 -> 2.
+     Harness (soft60 -> proxy1) `sym=` 0.05/0.08/0.1: 02 81/73/75 -> 89/98/98, 03 32/41/42 -> 64/92/95, 04 43/57/62 -> 82/97/97, 05 60/72/65 ->
+     99/100/100, 06 61/82/97 -> 89/88/93 (0.1 down from 97), 07 65/82/73 -> 80/77/97, 08 50/60/77 -> 87/88/84, WaterBasin 79/83/85 -> 95/94/96;
+     patch counts per half now equal on 02, 03, 04 (124/124, was 131/123), 05, 06, 07 (71/71), 08 (51/51). Bad % down on 04 (1.17 -> 0.37 at
+     0.05), 05, 01; **TopoTest09 (closed-only) worse: patches 342 -> 355, crossing 0/2/0 -> 28/28/27, folded 0/6/24 -> 12/12/34, bad 1.06/3.66/4.97
+     -> 2.47/5.80/9.04; still open 0, multi 0.** Totals base -> proxy1: patches 3759 -> 3738, flipped 379 -> 384, crossing 33 -> 83 (all 09), folded
+     47 -> 58, bad 32.9 -> 33.5.
+  3. *Strip chords* (`strips`, `GEODE_STRIP_CHORD` 2.5 -> 1.8 widths): removes the diagonal chord of the slot field wall cells. TopoChallenge
+     0.1: patches 261 -> 251, bad 3.02 -> 3.11, flipped 0, crossing 2 -> 4. Harness proxy1 -> chord18: 07 142 -> 136 patches, bad .75/1.07/1.19 ->
+     .51/.76/.86, flipped 0, crossing 0; 09 355 -> 331 patches, bad 2.47/5.80/9.04 -> 2.14/4.94/5.99, flipped 3/3/10 -> 5/7/5, crossing 28/28/27 ->
+     31/31/31; 08 102 -> 100, 04 same. Totals proxy1 -> chord18: patches 3738 -> 3642, flipped 384 -> 385, crossing 83 -> 93 (09), folded 58 -> 44,
+     bad 33.5 -> 28.3. **Failed/rejected:** chord 1.4 (harness chord14): bad 29.9 but 07 flipped 0 -> 7, crossing 0 -> 25 at 0.05; 1.8 and 2.0 on
+     07 are clean.
+  **Final numbers vs the TopoTests plan's last TopoChallenge run (p_final_tc) and the baseline `base` (`target/topo-shots/chord18`):**
+  TopoChallenge edge 0.05: patches 302 -> 251, flipped 5 -> 0, crossing 23 -> 14, folded 10 -> 0, bad 2.07 -> 1.24, irregular 824 -> 775, sym=
+  79% (halves 125/126), unpaired 5 / 1.79%. Edge 0.1: patches 302 -> 251, flipped 1 -> 0, crossing 9 -> 4, folded 2 -> 0, bad 6.32 -> 3.11,
+  sym= 89% (halves 125/126). Patch counts equal at both edges. TopoTests table (totals, 30 runs): patches 3759 -> 3642, flipped 379 -> 385,
+  crossing 33 -> 93 (09 only: 0/2/0 -> 31/31/31), folded 47 -> 44, bad 32.9 -> 28.3; 07: 0.05/0.08/0.1 flipped 2/2/0 -> 0, crossing 6/10/9 -> 0.
+  Pictures: `target/prov/tc10_prov0.png`/`prov1` (before), `fin0.1prov0/1.png`, `fin0.05prov0/1.png` (after), `slot_before_prov0.png` and
+  `slot_after_prov0.png` (slot field close-up: the random diagonal on the left only, then mirror-equal diagonals, then none after the chord fix is in
+  `fin*`), `TopoTest06_/07_/08_prov*.png` (target/prov), `t03_prov0.png`.
+  **Left:** (1) 5 unpaired patches on TopoChallenge: the wall at x = -0.6 (patch 539709 vs 539711/539712) is plane-split once on one side and
+  twice on the other: the split picks the best of several equal-scoring planes by iteration order (`split` loop: first of k = 0..3 and of the
+  median/hole cuts wins); a tie-break by geometry would fix it. (2) The proxy is 96% mirror-equal after the 5 relax rounds: the relax uses the
+  neighbour sets, which differ with the diagonals only if the rule ties; the rest is the projection tolerance. (3) Tie-breaks by vertex index
+  remain in `loops` (start at the smallest id), the cut5 `then(a.cmp(&b))`, the cut6 `min_by` and `aimed_best`; they did not show as first causes.
+  (4) 09 got worse in crossing (torture test, closed only). (5) Planes not through 0 (a model mirrored about its box middle) are not aligned.
+  (6) The fill bank in `target/bank` is stale (patches.rs and the proxy changed): regenerate with `sh tools/fill_bank/dump.sh` before using
+  `fill_bank`. (7) cut5 is still 6.4% of TopoTest08's border (aimed/plain cuts of 5-cornered curved patches), 'shape' blend-tie borders are 20-50%.

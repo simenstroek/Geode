@@ -23,8 +23,13 @@ thread_local! {
     static PLANES: RefCell<Vec<(usize, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// Tests turn the twin check on for their own thread without touching the environment.
+    static FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn flag(name: &str) -> bool {
-    std::env::var_os(name).is_some()
+    std::env::var_os(name).is_some() || (name == "GEODE_MIRROR" && FORCE.with(|f| f.get()))
 }
 
 pub(super) fn on() -> bool {
@@ -334,4 +339,34 @@ pub(super) fn cut_report(v: &[V3], id: u32, border: &[u32], corners: &[u32], jun
         return;
     }
     note(&format!("PROVCUT patch {id}: {} corners, border {:.1} sides long: {}", corners.len(), total / size, parts.join(" ")));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box with two slots cut into its top, mirrored about x = 0 (built from primitives, nothing special about the
+    /// file): the patches must pair up with their mirror images. Before the symmetric proxy (samples on the planes through
+    /// 0, mirror-invariant diagonals) the layout of the two slots differed.
+    #[test]
+    fn a_box_with_two_mirrored_slots_gets_mirrored_patches() {
+        let spec = serde_json::json!({"shapes": [
+            {"brush": "cube", "size": [2.0, 0.7, 1.3]},
+            {"brush": "cube", "at": [-0.6, 0.35, 0.15], "size": [0.5, 0.3, 0.12], "mode": "sub"},
+            {"brush": "cube", "at": [0.6, 0.35, 0.15], "size": [0.5, 0.3, 0.12], "mode": "sub"}]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let options = Options { edge: Some(0.08), resolution: 260, patches_only: true, ..Default::default() };
+        FORCE.with(|f| f.set(true));
+        let notes = std::sync::Mutex::new(Vec::new());
+        let made = run(&file, "", &options, &mut |_, _, _, _| false, &|line| notes.lock().unwrap().push(line.to_string()), &|_| {});
+        FORCE.with(|f| f.set(false));
+        made.unwrap().unwrap();
+        let notes = notes.into_inner().unwrap();
+        let proxy = notes.iter().find(|l| l.starts_with("MIRROR stage=proxy axis=x")).expect("a mirror plane about x");
+        let twin: f64 = proxy.split("0.1: ").nth(1).unwrap().split('%').next().unwrap().parse().unwrap();
+        assert!(twin > 90.0, "{proxy}");
+        let last = notes.iter().rfind(|l| l.starts_with("MIRROR stage=final axis=x")).expect("a final check");
+        let unpaired: usize = last.split("unpaired=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(unpaired, 0, "{last}");
+    }
 }
