@@ -139,4 +139,42 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
    next to the baseline, what failed twice, what is left. Commit. Then end the turn with a short phone-readable summary.
 
 ## Log
-(nothing yet)
+- Branch `quad-filler` made. Baseline harness (main 39f7413 + release commit): `E:\_Noiser\target\topo-shots\base\table.txt`
+  and sheets; the whole run took 14 minutes. Numbers as at the TopoTests handoff (see `tools/topotests/baseline.txt`).
+- Lessons agent done: `docs/filler-lessons.md`. **Corrections to this plan:**
+  - The game's score has no irregular-point term (`100 * mean squareness * min(1, par/quads)^0.3`). Humans do not minimise
+    singularities; they pick smooth quad sizes. So Phase 1 step 4's objective is: squareness + **size smoothness** (p90 of
+    adjacent size ratio, max/min) + a knot penalty (about 1.5 points per irregular point in a knot of 3+ within 2 edges), not a
+    flat irregular-point count. Irregular totals are judged against the class budget in the lessons, §6 (5 corners: median 5,
+    p90 8; 6 corners: 2 / 6; 4 unequal: 4 / 6 and `irr <= 1.4 + 0.56 D + 1.5`).
+  - "One or two points on a pentagon" was wrong: humans use 5 (median) on 5-corner patches. Fig 7 is judged by the knot and
+    by size smoothness, not by the point count alone.
+  - The comparison data in Tile Garden (`data/geode`) is from the old prototypes and flatters Geode. The real gap needs the
+    current filler run on the game levels (Phase 0 step 3 becomes a harness test `fill_game_levels`).
+  - Zero-defect shapes must come out with zero singularities (lessons rule 1): a check in the bank test.
+- Phase 0 done (commits 6c07fb0, 023deb0). Tools (all `-- --ignored --nocapture`):
+  `cargo test --release fill_bank` (58 s, 2808 patches from the TopoTests at 0.05/0.08, WaterBasin, TopoChallenge 0.1;
+  banks in `target/bank`, regenerate with `sh tools/fill_bank/dump.sh` (9 min) whenever `patches.rs` changes),
+  `cargo test --release fill_game_levels` (70 s, 163 Tile Garden levels, table in `target/game/out.txt`), and a `sym=` column
+  in `run_all.sh`. Bank totals (current filler): bad 0.93%, flipped 385, folded 53, squareness 0.722, irregular 8200
+  (valence 3: 4279, 5: 2359, border 1506), 818 patches with a knot of 3+, max knot 17, size-ratio p90 1.152.
+  By sides: 3-sided 490 patches (bad 2.11%, squareness 0.635), 4-sided 2182 (0.60%), 5: 103, 6: 33 (bad 3.15%).
+  Bank flips/folds on thin curved strips (TopoTest04, 05) are an upper bound (no thin-wall guard in `fill_alone`).
+  **Real gap to the best player (flat game levels, current filler):** 5+ corners: median 0.0 (already at the human median);
+  **3 corners: median gap 10, 76% of levels over 5**; 4 corners: median 0 but 21% over 5 (bad_crag_442182: 10 irregular
+  points vs 4, knot 6; bad_sphinx_384206 12 vs 6); 7+: irregular 4.57 vs 2.93. Round levels are not faithful, ignore.
+  Worst bank patches: TopoTest04's thin curved strips (patch 258731: 3-sided, 335 quads, 106 bad), then 04's 548201/548202/
+  548183/548174 (28-48 irregular, knots up to 17), TopoTest05 113908, TopoTest08 647293/647306, TopoTest01 299503.
+  **Symmetry (sym=, twin share of vertices within 0.1 edge):** 32-94%, e.g. TopoTest03 32-39% with 24/24 patches per half,
+  TopoTest04 131/123 patches, TopoTest09 167/175, TopoChallenge 64%. So even where the patch counts match, the fills of
+  mirror patches are not mirror images: the filler (candidate order, start corner, tie-breaks) is a main cause, not only the proxy.
+- **Revised order for Phase 1** (from these numbers; the "median gap 30% lower on 5+" target is void):
+  1. Filler equivariance and determinism first (it changes fills, so it goes before measuring improvements): on the bank,
+     rotate the border loop's start, reverse its direction, mirror it; the filled result must be the same quad mesh (congruent).
+     Fix tie-breaks and ordering by geometry (canonical start from side lengths/positions), not by index.
+  2. 3-sided patches (490 in the bank; game gap 10): templates and search for triangles; target game 3-corner median gap <= 4.
+  3. The worst bank patches and knots (thin curved strips, knots of 17): cleanup operators, size smoothness, knot penalty.
+  4. 4-sided patches with too many irregular points (bad_crag, bad_sphinx), and 7+ (irregular 4.6 vs 2.9).
+  Targets: game 3-corner median gap <= 4, 4-corner share over 5 <= 12%, bank max knot <= 8, bank bad share down by a third,
+  no model worse in the TopoTests table.
+- Phase 2's fill-level part (equivariance) is now step 1 of Phase 1; Phase 2 keeps the proxy/labels part.
