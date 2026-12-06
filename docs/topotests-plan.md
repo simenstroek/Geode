@@ -248,3 +248,29 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   - 06 at 0.08: crossings 140->178 sit in 3-sided wedges (way 3, flipped 3->9) and transition rows (1->6).
   Odd sides from `even_totals` still exist (07 390811 [1,9,2,8]), as before.
   Equal pairs got cleaner (max shear mean 33 -> 18). Total test time per model about the same (overlapping runs).
+- Fill work for unequal 4-sided patches (exp-uneven), **status: WIP, paused for the usage limit**.
+  Done (fill.rs, tile.rs; patches.rs only computes `patch_bend` for 3+ sides and keeps the TILEFILL_BEND counts 5+):
+  - `plan(s, style, turn)`: the transition plan of `transitions` with rows `Stacked` (as before) or `Spread` (each row's
+    count on a straight line from the long side to the short, `spread_rows`), and any first pair. `transitions` stays the
+    feasibility test, so `solve` and all counts are unchanged (SIDES lines identical to c3).
+  - `Quads::four_best`: four sides with unequal opposite counts are built every way `plan` has (and moved corners,
+    which pays `moved_penalty` 1.0 in mean squareness, so it only wins when every transition plan folds), the squarest
+    before smoothing kept. Off with `GEODE_OLD_TEMPLATES=1`. Moved corners without the penalty made 01 bad .13->.63.
+  - The searched filler also takes flat 4-sided patches with unequal opposite counts (after the wedge test, not with
+    triangles); the templates of `plan` and moved corners are candidates too and win unless a search fill beats them by
+    `TEMPLATE_MARGIN` 3 points. Off with `GEODE_TILE_FOUR=0`. New line `TILEFILL4 flat_unequal taken template_won`.
+  - 3-sided patches through the filler (`GEODE_TILE_THREE=1`): measured at 0.08, no gain (bad equal within .05, irregular
+    +2 to +33): left off.
+  - tile_fill is ON by default (user decision): Options, Quad Mesh node default; `GEODE_TILE_FILL=0` turns it off.
+  - Unit test `a_kite_fills_without_folds_and_a_two_row_strip_spreads_its_rows` (kites, 2-row strip, trapezoid, and plan
+    feasible exactly when transitions is).
+  Measured (prebuilt exe C:/Dev/target-uneven/h_final.exe, script `C:\Dev\shot\plan\u_tools\run_exe.sh`, runs `u_on`,
+  `u_off`; compare with `u_tools/cmp.py c3_on u_on`). On vs c3_on: bad down on every model and edge, crossings and folds
+  down or equal, irregular points down (07 321->253, 08 591->402 at 0.08); flips: 05 1->0, 06 27/23/20->14/20/14,
+  07 0.1 2->0, 09 about equal, WaterBasin clean (bad 0.13/0/0, irregular 164/120/107). **Exception: 04 flipped 244->307
+  at 0.05 (92->96 at 0.1).** Traced: the extra flips are in thin curved strips with transitions, e.g. 152612 [4,30,2,32]
+  44->74 flipped of 66->96 quads, 269541 [4,32,2,26] 46->64, 532405/532410 (+7, +8): `Spread` puts rows across the whole
+  length of a strip whose layout already folds; the pre-smoothing squareness does not see it.
+  Left: fix the 04 regression (candidate: score variants after a short settle with the surface normal, or no `Spread`
+  for strips under 4 rows on curved patches), curved 4-sided parametrisation (not tried), sheets look (02, 07, 08,
+  WaterBasin checked at 0.08: cleaner than c3_on; 01 strip still red, rim lip notches on WaterBasin still there), final log.
