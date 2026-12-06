@@ -831,6 +831,9 @@ mod file_tests {
             shape("cube", [3.6, 0.0, 0.0], [0.0, 0.3, 0.0], [0.5, 0.7, 0.9], "add", &ring),
             shape("cube", [3.0, 0.0, 2.6], [0.0, 0.0, 0.2], [1.2, 0.8, 0.6], "add", &mirrored),
             group,
+            // A slot debossed across a cylinder's cap and out through its side, deeper than the cap plane.
+            shape("cylinder", [0.0, 0.0, 3.4], [0.0; 3], [1.6, 1.2, 1.6], "add", &plain),
+            shape("cube", [0.5, 0.6, 3.4], [0.0; 3], [1.4, 0.6, 0.3], "deboss", &plain).replace(r#""blend_strength":0.0"#, r#""blend_strength":0.1"#),
         ];
         let json = format!(
             r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
