@@ -469,10 +469,10 @@ fn tile_four() -> bool {
     *ON.get_or_init(|| std::env::var("GEODE_TILE_FOUR").map_or(true, |v| v != "0"))
 }
 
-/// `GEODE_TILE_THREE=1` (read once, for measuring): the searched filler takes flat three-sided patches too.
+/// `GEODE_TILE_THREE=0` (read once, for measuring): the searched filler leaves flat three-sided patches to the templates.
 fn tile_three() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_THREE").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_THREE").map_or(true, |v| v != "0"))
 }
 
 /// What moving the corners costs in `Quads::four_best`, in mean squareness: its grid looks square before smoothing,
@@ -1274,16 +1274,6 @@ impl Quads<'_> {
             self.moved_corners(sides);
             return Some(2);
         }
-        if (n == 3 || n == 4) && self.depth < MOST_WEDGES && !variant.plain {
-            if let Some(corner) = self.sharp_corner(sides, variant) {
-                self.depth += 1;
-                let done = self.wedged(sides, corner, variant.skip);
-                self.depth -= 1;
-                if let Some(way) = done {
-                    return Some(way);
-                }
-            }
-        }
         // Three sides of a flat patch: the searched filler, which also weighs the split from the middle.
         if n == 3 && whole && variant == Variant::default() && tile_three() {
             if let Some(normal) = self.normal {
@@ -1292,6 +1282,16 @@ impl Quads<'_> {
                     self.positions.extend(found.points);
                     self.quads.extend(found.quads);
                     return Some(4);
+                }
+            }
+        }
+        if (n == 3 || n == 4) && self.depth < MOST_WEDGES && !variant.plain {
+            if let Some(corner) = self.sharp_corner(sides, variant) {
+                self.depth += 1;
+                let done = self.wedged(sides, corner, variant.skip);
+                self.depth -= 1;
+                if let Some(way) = done {
+                    return Some(way);
                 }
             }
         }
