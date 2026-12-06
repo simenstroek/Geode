@@ -83,7 +83,18 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
   Next agent after the current two: make the builder's labels for repeat and mirror copies match the shader exactly (fold sign / cell, per-copy axis sides).
 - The usage window is tight. Agents commit WIP often. At about 90% of the 5-hour window: pause, commit everything, and resume after the reset.
 
-## Resume here (paused for the usage limit)
+## Resume here (second pause, 2026-12-06 about 01:15; the window resets 03:40)
+In flight, each told to commit WIP with a status note in its own copy of this file, then stop:
+- **Uneven 4-sided filler + tile_fill default ON:** `C:\Dev\Geode-uneven`, branch `exp-uneven`. Outputs are in `C:\Dev\shot\plan\u_*`.
+- **Step 4 ring patches around holes and bosses:** `C:\Dev\Geode-rings`, branch `exp-rings`. Outputs are in `C:\Dev\shot\plan\r_*`.
+On resume:
+1. Resume both agents with SendMessage (or read their notes and finish yourself if they are gone).
+2. Merge exp-uneven first, then exp-rings. Before merging, check C:\Dev\Noiser for stray simple.rs/fill.rs edits.
+3. Run `C:\Dev\shot\plan\run_all.sh C:/Dev/Noiser m2` (the default is now tile_fill on) and look at the sheets.
+4. Start the repeat-copies label agent (see User decisions).
+main is at bf58172 (includes origin/main as of 2026-12-06).
+
+## Resume here (first pause, older)
 Two agent branches are in flight. Each was asked to commit its work (WIP commits allowed) and to write a status note into its own copy of this file:
 - **Step 2, ablation:** `C:\Dev\Geode-ablate`, branch `exp-ablate`. Outputs are in `C:\Dev\shot\plan\abl_*\`.
   Read its status note (`git -C C:/Dev/Geode-ablate log -3`, and its copy of this file), finish the remaining runs, decide what to remove, then merge.
