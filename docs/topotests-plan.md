@@ -83,6 +83,20 @@ Goal: every `G:\My Drive\NoiserLibrary\SDFs\TopoTests\TopoTest01-09.sdf` gives c
   Next agent after the current two: make the builder's labels for repeat and mirror copies match the shader exactly (fold sign / cell, per-copy axis sides).
 - The usage window is tight. Agents commit WIP often. At about 90% of the 5-hour window: pause, commit everything, and resume after the reset.
 
+## Resume here (stopped 2026-12-06 about 09:30: weekly limit at 88%)
+Nothing is in flight. main = bd9c8a0 (groove and pocket fixes merged), exe built, quadfield tests 51 passed. Not pushed (about 60 commits ahead of origin).
+- TopoTests: unchanged since the 04 fix. All ten are closed.
+  - Clean by the numbers: 01, 02, 03, 05, 06, 08 and WaterBasin.
+  - 07: 0-2 flipped. 09: closed (its bar). 04: 171/106/85 flipped, 0 crossing (its chisel-top strips).
+- TopoChallenge (C:\Dev\shot\plan\p_final_tc): closed, all quads.
+  - Edge 0.05: flipped 5, crossing 23, folded 10, bad 2.07%. Edge 0.1: 1 / 9 / 2, bad 6.32%.
+  - The groove and the slot field are orderly.
+- **Next hotspot: the emboss pad** (shape 20, a box embossed 0.035 on the body's -x face). All remaining TopoChallenge crossings, folds and flips are there:
+  - its bottom wall strip (y about -0.345);
+  - its upper -z corner.
+  Its walls are strips as tall as the emboss depth, the raised twin of the groove's short walls. It gets no ring because it sits 0.035 from the face edge.
+- Smaller leftovers: the 5-corner wall cells beside the left slots; round slot ends at edge 0.1; 05's blend-border needles; 04's chisel strips; the groove floor's 3D-bend junction corner.
+
 ## Resume here (third pause, 2026-12-06 about 05:10; window resets 08:40 local)
 Nothing is in flight; every branch is merged. main = 0294648, exe built, quadfield tests 48 passed.
 - TopoTests at main (harness m3 plus the exp-t04 merge):
