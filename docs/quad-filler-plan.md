@@ -286,3 +286,43 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
   (4) 09 got worse in crossing (torture test, closed only). (5) Planes not through 0 (a model mirrored about its box middle) are not aligned.
   (6) The fill bank in `target/bank` is stale (patches.rs and the proxy changed): regenerate with `sh tools/fill_bank/dump.sh` before using
   `fill_bank`. (7) cut5 is still 6.4% of TopoTest08's border (aimed/plain cuts of 5-cornered curved patches), 'shape' blend-tie borders are 20-50%.
+- **Phase 2b (tie-breaks, corner knife-edge), commit a337929 + this log commit.** (Items 1, 2, 4, 5 done; 3 not done.)
+  **1. Geometric tie-breaks** (`patches.rs`, `GEODE_TIE=0` restores the index ones): `gkey` (absolute coordinates in units of the triangle side,
+  invariant under a reflection in a plane through 0) and `steps` (values quantised so noise-level differences tie) are used in `loops` (start vertex),
+  `dissolve` (the round visits patches by centroid key, not by patch id: ids are union-find roots, twins get unrelated ids and the visit order decided
+  which twin was joined first), the plane split (even-count median is the mean of the two middle values; equal scores go to the cut nearest the shape's
+  middle), cut5 (cost in fifths of a side, then corner key), cut6 and the reflex choice, `aimed_best` (score in hundredths of a radian, then end-point keys).
+  **Effect, harness `tie1` vs `chord18` (30 runs):** patches 3642 -> 3648, flipped 385 -> 371, **crossing 93 -> 0, folded 44 -> 12**, bad 28.3 -> 22.9
+  (TopoTest09 0.05/0.08/0.1: crossing 31 -> 0, folded 12/20/12 -> 0/12/0, bad 2.14/4.94/5.99 -> 1.07/2.99/3.23, flipped 5/7/5 -> 0/3/0; the rest of the table
+  unchanged to +-0.1 bad). `sym=` mixed: 04 0.05 82 -> 87, 07 0.05/0.08 80/79 -> 84/81, 09 81/83/81 -> 81/86/85 (halves now 172/161 vs 167/164), but 06 0.08 88 -> 82,
+  08 0.08/0.1 82/87 -> 80/85. **TopoChallenge** (not in run_all): 0.05 patches 251 (125/126), sym 79.3 -> 85.1, bad 1.24 -> 1.04, irregular 775 -> 759, flipped 0, crossing 14,
+  **unpaired 5 -> 7** (1.79% -> 1.89% of area); 0.1: sym 88.1 -> 86.7, bad 3.11 -> 3.19, unpaired 5 -> 7, crossing 4. So the tie-breaks fix the order effects but
+  did NOT fix the TopoChallenge wall; its cause is different:
+  **Diagnosis of the 5-7 unpaired (wall x = -0.6, shape 2 face 7, patch 249141 and its pieces):** it is not a tie. The wall is one patch spanning both sides of z = 0.
+  On z < 0 the 'runs' stage leaves three specks of 7-9 triangles at the ends of the slot strip (label noise where the ring/grid labels meet the wall); they add junctions,
+  so the border run strip/wall is cut into short runs and `curved_borders` marks the run as sharp (more than half bent) with no flat piece at all (`flat` = none), so the
+  strip cannot dissolve into the wall and stays a separate patch with its two corners on the wall. On z > 0 there are no specks, one run of the border has a tiny unmarked
+  bit (0.005 long, one edge), so the strip dissolves. Then the wall has 3 corners on one side and 2 on the other, and the plane split needs a second cut on the side with 2.
+  The first decision that differs is the sharp marking of a border run after the specks, so it is proxy/label noise amplified by a per-run majority vote.
+  **Failed attempt A (dissolve needs a flat border of at least n sides: `GEODE_FLAT_LEAST` 2 and 4):** TopoChallenge 0.05 unpaired 7 -> 11, flipped 0 -> 2, folded 0 -> 6:
+  the strips simply stay as patches elsewhere, asymmetrically. Removed.
+  **2. Corner threshold knife-edge: two attempts, both rejected, code removed.** B: turn measured as the mean of the cosines at reaches 0.75, 1, 1.5 x the 4-side reach
+  (`GEODE_TURN_SMOOTH`): TopoChallenge 0.05 / 0.1 unpaired 7 -> 8, flipped 0 -> 3 / 2, folded 0 -> 10 / 6 (longer arms cut round rounded corners and merge the diagonal-rim
+  turns at 45 with their neighbours). C: the soft-corner rule extended to four-corner patches (turn < 50 degrees and < 0.6 x the mean of the others, `GEODE_SOFT3`): unpaired 7 -> 7,
+  pairs with a different corner count 0 -> 1, no gain. Why: the real turns of rim lines are about 45 degrees (spread evenly over 40-60), so any absolute threshold on a
+  noisy turn flips some twin pair; smoothing only moves where it flips, and a relative rule turns 3-vs-4-corner decisions into the same knife-edge. A real fix needs the
+  decision to see both twins (not possible without mirror knowledge in the builder) or a layout that does not care whether the soft corner exists.
+  **3. Planes about a box middle other than 0: not done.** `raw_mesh_core(aligned)` aligns the grid with planes through 0 only; the plane test is in `fill_tests::mirror_planes`
+  (tests only) and a mirrored model about its box middle would need that test moved to non-test code, the grid phase set so the plane is a grid plane
+  (`lo = plane - ceil((plane - lo)/step)*step`) and `split_quads_symmetrically`'s tie rule measured from a point on the plane instead of the origin. No shifted model to verify it
+  on (the library is read-only), so left.
+  **4. New Phase 1 baseline (bank regenerated after a337929, `fill_bank`, 2683 patches in 21 banks, 48 s):** bad 0.52%, flipped 327, crossing 3, folded 9, squareness 0.731,
+  irregular 7379 (valence 3: 3828, 5: 2208, 6+: 25, border 1318; minimum 505, excess 6874), knot>=3 779 patches, max knot 13, size-ratio p90 mean 1.140, replay_diff 0.
+  By sides: 3: 387 patches (bad 0.91%, flipped 44, crossing 2, sq 0.656, irregular 681, knot>=3 31, max knot 6); 4: 2200 (bad 0.44%, flipped 283, crossing 1, folded 9, sq 0.745,
+  irregular 6116, knot>=3 691, max knot 13); 5: 70 (bad 0.34%, sq 0.777, irregular 380, knot>=3 42, max 7); 6: 26 (bad 0.89%, sq 0.700, irregular 202, knot>=3 15, max 9). The patch
+  set changed (2808 -> 2683 patches) so these are not comparable with the Phase 0 numbers. Worst: TopoTest04 0.05 patches 549667/549668/549671/549676 (4 sides, 30 flipped, thin curved
+  strips), TopoTest08 0.05 682698/682709 (242 quads, 46 irregular), TopoTest05 556710 (knot 12). `fill_game_levels` (163 levels): 3 corners median gap 10.0 (76% over 5), 4 corners 0.0 (21% over 5),
+  5 corners 1.0, 6: -0.0, 7+: 0.1 (36% over 5), 5+ 0.0 (20% over 5); all 0.1; unchanged from Phase 0 (the filler did not change).
+  **5. Final harness `tie1` and tests:** `cargo test --release quadfield` 53 pass, `composer_gpu` 6 pass. `target/topo-shots/tie1`, diagnostics in `target/p2b`.
+  **Left:** the sharp-run vote on short runs next to 'runs' specks (a speck-removal pass before `curved_borders`, or marking a run by its length-weighted majority over the whole
+  chain between corners instead of junction to junction, is the lead for the wall); item 3 above; TopoTest04/05/08 worst patches (filler).
