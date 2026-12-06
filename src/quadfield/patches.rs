@@ -5,6 +5,8 @@ use super::*;
 use crate::sdf_file::SdfFile;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod rings;
+
 // Fixed hash keys: iteration order reaches the patch numbering, so the same file must walk the same way every run.
 type Fixed = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 type HashMap<K, V> = std::collections::HashMap<K, V, Fixed>;
@@ -134,7 +136,7 @@ pub(super) fn mean_edge(positions: &[V3], faces: &[Vec<u32>]) -> f64 {
 /// `Primitive::cap_offset` inside the cap face, so the side faces end there whatever the surface does at a round edge.
 /// A stretched shape (`Primitive::stretch`) has its long axis cut into `stretch_tiles(n)` tiles instead of two halves:
 /// the tile number is kept above the three sign bits.
-fn face_and_axis_sides(s: &crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
+pub(super) fn face_and_axis_sides(s:&crate::sdf_model::Primitive, q: V3) -> (u8, u32) {
     use crate::sdf_model::PrimitiveKind;
     let h = s.half;
     let cap = s.is_on_cap(q);
@@ -1810,7 +1812,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
     }
     // (layer, primitive copy, face, side of each of its axis planes)
-    let label = |p: V3| -> (usize, usize, u8, u32) {
+    let plain_label = |p: V3| -> (usize, usize, u8, u32) {
         let (l, (field, shapes)) = layers.iter().enumerate().min_by(|a, b| {
             let d = |f: &crate::sdf_model::LayerField| f.distance(p).map_or(f64::INFINITY, f64::abs);
             d(&a.1.0).total_cmp(&d(&b.1.0))
@@ -1820,7 +1822,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     };
     cancelled()?;
     progress(150);
-    let labels: Vec<_> = triangles.par_iter().map(|t| label(mul(add(add(v[t[0] as usize], v[t[1] as usize]), v[t[2] as usize]), 1.0 / 3.0))).collect();
+    let middle_of = |t: &[u32; 3]| mul(add(add(v[t[0] as usize], v[t[1] as usize]), v[t[2] as usize]), 1.0 / 3.0);
+    let labels: Vec<_> = triangles.par_iter().map(|t| plain_label(middle_of(t))).collect();
+    // Flat faces with holes or footprints of other shapes on them get a ring round each and a grid on the rest.
+    let grids = if o.primitives || stage_off("rings") { rings::Grids::default() } else { rings::Grids::of(&v, &triangles, &labels, &layers, mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>()), note) };
+    let label = |p: V3| grids.refine(&layers, p, plain_label(p));
+    let labels: Vec<_> = if grids.is_empty() { labels } else { triangles.par_iter().map(|t| label(middle_of(t))).collect() };
     if std::env::var_os("GEODE_DBG_OPEN").is_some() {
         let mut count: BTreeMap<(usize, usize, u8), usize> = BTreeMap::new();
         labels.iter().for_each(|l| *count.entry((l.0, l.1, l.2)).or_default() += 1);
