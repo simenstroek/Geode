@@ -145,6 +145,10 @@ cargo run --release
 cargo test          # unit tests, plus GPU tests that skip when there is no adapter
 ```
 
+## License
+
+Geode is free software under the GNU General Public License, version 3 or (at your option) any later version: see [LICENSE](LICENSE). Code and assets from other projects keep their own licences, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+
 ## Docs and roadmap
 
 - [`PLAN.md`](PLAN.md): architecture, decisions, measurements and the roadmap.

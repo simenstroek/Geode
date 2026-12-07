@@ -43,3 +43,26 @@ license to install, use, modify, prepare derivative works, incorporate into
 other computer software, distribute, and sublicense such enhancements or
 derivative works thereof, in binary and source code form.
 ```
+
+## Icons
+
+`assets/icons` and `assets/ui_icons` hold Material Symbols and Material Design Icons by Google, under the Apache License 2.0
+(full text in `assets/icons/LICENSE-APACHE-2.0.txt`). Their fill colour was changed so egui can tint them. The icons were
+fetched from Iconify (https://iconify.design); each folder's `LICENSE.txt` says which set it came from.
+
+## Fonts
+
+egui's default fonts are compiled into the program through the `epaint_default_fonts` crate: Ubuntu-Light (Ubuntu Font
+Licence 1.0), Hack, Noto Emoji and emoji-icon-font (MIT and SIL Open Font Licence 1.1, as the crate lists them). Their licence texts are in
+that crate (https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts).
+
+## Rust crates
+
+Geode links Rust crates from crates.io, all under permissive licences (MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense or
+combinations of them; where a crate offers a choice, the permissive one is taken). Among them: egui and eframe, wgpu and
+naga, rayon, serde, image, exr (BSD-3-Clause), gltf, tobj, mikktspace, ufbx (MIT or Unlicense) and xatlas-rs-v2 (MIT,
+which wraps the xatlas library). `Cargo.lock` lists every crate and version; `cargo metadata` prints each one's licence.
+
+## Test mesh
+
+`assets/test/monkey.fbx` is Blender's default "Suzanne" monkey mesh.
