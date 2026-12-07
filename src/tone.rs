@@ -86,5 +86,5 @@ mod tests {
 /// The box a panel's content (the layers, the outliner, the library cards) sits in: a little darker than the panel (the theme's panel colour at 70%).
 pub fn content_frame(ui: &egui::Ui) -> egui::Frame {
     let panel = ui.visuals().panel_fill;
-    egui::Frame::NONE.fill(Color32::from_rgb(panel.r() * 8 / 10, panel.g() * 8 / 10, panel.b() * 8 / 10)).corner_radius(3).inner_margin(4)
+    egui::Frame::NONE.fill({ let dim = |c: u8| (u16::from(c) * 8 / 10) as u8; Color32::from_rgb(dim(panel.r()), dim(panel.g()), dim(panel.b())) }).corner_radius(3).inner_margin(4)
 }
