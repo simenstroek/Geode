@@ -388,7 +388,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     // File colours are display colours; the material colour is linear, as in the Noise graph.
     var albedo = u.look[0].xyz;
     if (u.counts.w == 1u) {
-        albedo = pow(surface_color(p), vec3f(2.2));
+        // The Material colour tints the file's colours (the default material colour leaves them as they are);
+        // before, it was only used with the colours off, so picking one did nothing.
+        albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
     }
     if (u.counts.w == 2u) {
         albedo = pow(patch_color(p), vec3f(2.2));

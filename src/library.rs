@@ -484,7 +484,7 @@ impl Drawer {
                 return;
             }
             let mut enter = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::tone::content_frame(ui).show(ui, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for folder in &folders {
                         let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
@@ -542,7 +542,7 @@ impl Drawer {
                         }
                     }
                 });
-            });
+            }));
             if let Some(path) = enter {
                 self.folders.insert(tab, path);
                 self.filter.clear();

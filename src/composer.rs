@@ -1685,6 +1685,11 @@ fn shared_settings(nodes: &[&Node]) -> (HashSet<String>, HashSet<String>) {
 const LABEL_WIDTH: f32 = 92.0;
 /// Width of the slot at the end of each row (a reset button, or empty), so every field ends at the same x too.
 const ROW_BUTTON: f32 = 24.0;
+/// An eye button for a visibility flag: true when it was clicked.
+fn eye_toggle(ui: &mut egui::Ui, visible: bool, label: &str, tip: &str) -> bool {
+    crate::icons::button(ui, if visible { "visibility" } else { "visibility_off" }, label, None, true).on_hover_text(tip).clicked()
+}
+
 /// Line heights for labelled_block: a row of icon buttons, and a row of fields or checkboxes.
 const ICON_LINE: f32 = 24.0;
 /// (0 stands for the style's field height, which the user's style settings can change.)
@@ -2275,207 +2280,211 @@ impl Composer {
     fn hierarchy(&mut self, ui: &mut egui::Ui) {
         let with_unsupported: Vec<bool> = self.fields().iter().map(|f| f.has_unsupported).collect();
         let mut actions = Vec::new();
-        ui.horizontal(|ui| {
-            ui.label("Layers");
-            if crate::icons::button(ui, "add_layer", "Add layer", None, true).on_hover_text("Add a layer").clicked() {
-                self.add_layer();
-            }
-            if crate::icons::button(ui, "delete_layer", "Delete layer", None, self.file.layers.len() > 1).on_hover_text("Delete this layer").clicked() {
-                self.delete_layer();
-            }
-        });
-        egui::ScrollArea::vertical().id_salt("composer layers").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
-            for i in 0..self.file.layers.len() {
-                ui.horizontal(|ui| {
-                    let mut visible = !self.file.layers[i].hidden;
-                    let toggle = ui.add(egui::Checkbox::without_text(&mut visible));
-                    toggle.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, visible, format!("Visible: {}", self.file.layers[i].name)));
-                    if toggle.on_hover_text("Show or hide this layer").changed() {
-                        self.file.layers[i].hidden = !visible;
-                        self.touch();
-                    }
-                    let target = Renaming::Layer(i);
-                    if let Some(name) = self.rename_box(ui, &target) {
-                        actions.push(Action::Rename { target, name });
-                        return;
-                    }
-                    if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
-                        return;
-                    }
-                    let layer = &self.file.layers[i];
-                    let mut text = egui::RichText::new(if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", layer.name) } else { layer.name.clone() });
-                    if layer.hidden {
-                        text = text.weak();
-                    }
-                    let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
-                    if response.double_clicked() {
-                        self.renaming = Some((target, layer.name.clone()));
-                        actions.push(Action::SwitchLayer(i));
-                    } else if response.clicked() && i != self.layer {
-                        actions.push(Action::SwitchLayer(i));
-                    }
-                    if response.dnd_hover_payload::<Vec<usize>>().is_some() && layer.assembly != self.assembly_index() {
-                        ui.painter().rect_stroke(response.rect, 3.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70)), egui::StrokeKind::Inside);
-                        if let Some(payload) = response.dnd_release_payload::<Vec<usize>>() {
-                            actions.push(Action::DropOnLayer { from: (*payload).clone(), to: i });
-                        }
+        egui::Panel::top("composer layers").resizable(true).default_size(150.0).size_range(60.0..=420.0).frame(egui::Frame::NONE).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Layers");
+                if crate::icons::button(ui, "add_layer", "Add layer", None, true).on_hover_text("Add a layer").clicked() {
+                    self.add_layer();
+                }
+                if crate::icons::button(ui, "delete_layer", "Delete layer", None, self.file.layers.len() > 1).on_hover_text("Delete this layer").clicked() {
+                    self.delete_layer();
+                }
+            });
+            crate::tone::content_frame(ui).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("composer layers").auto_shrink([false, false]).show(ui, |ui| {
+                    for i in 0..self.file.layers.len() {
+                        ui.horizontal(|ui| {
+                            if eye_toggle(ui, !self.file.layers[i].hidden, &format!("Visible: {}", self.file.layers[i].name), "Show or hide this layer") {
+                                self.file.layers[i].hidden = !self.file.layers[i].hidden;
+                                self.touch();
+                            }
+                            let target = Renaming::Layer(i);
+                            if let Some(name) = self.rename_box(ui, &target) {
+                                actions.push(Action::Rename { target, name });
+                                return;
+                            }
+                            if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
+                                return;
+                            }
+                            let layer = &self.file.layers[i];
+                            let mut text = egui::RichText::new(if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", layer.name) } else { layer.name.clone() });
+                            if layer.hidden {
+                                text = text.weak();
+                            }
+                            let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
+                            if response.double_clicked() {
+                                self.renaming = Some((target, layer.name.clone()));
+                                actions.push(Action::SwitchLayer(i));
+                            } else if response.clicked() && i != self.layer {
+                                actions.push(Action::SwitchLayer(i));
+                            }
+                            if response.dnd_hover_payload::<Vec<usize>>().is_some() && layer.assembly != self.assembly_index() {
+                                ui.painter().rect_stroke(response.rect, 3.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70)), egui::StrokeKind::Inside);
+                                if let Some(payload) = response.dnd_release_payload::<Vec<usize>>() {
+                                    actions.push(Action::DropOnLayer { from: (*payload).clone(), to: i });
+                                }
+                            }
+                        });
                     }
                 });
-            }
+            });
         });
         if with_unsupported.get(self.layer).copied().unwrap_or(false) {
             ui.colored_label(crate::tone::WARNING, "This layer has nodes Geode cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            for (brush, name) in BRUSHES {
-                if crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Add {}", name.to_lowercase()), None, true).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
-                    self.add_node(new_shape(brush));
-                }
-            }
-            if crate::icons::button(ui, "shape_spline", "Add spline", None, true).on_hover_text("Add a spline: a tube through control points").clicked() {
-                self.add_node(new_spline());
-            }
-            if crate::icons::button(ui, "group_row", "Add group", None, true).on_hover_text("Add an empty group").clicked() {
-                self.add_node(new_group());
-            }
-            let in_spline = self.selection.as_ref().and_then(|p| node_at(self.shapes(), p)).is_some_and(|n| n.kind == "spline" || is_point(n));
-            if crate::icons::button(ui, "add_point", "Add point", None, in_spline).on_hover_text("Add a control point to the selected spline").clicked() {
-                self.add_point();
-            }
-            ui.separator();
-            let has = self.selection.is_some();
-            if crate::icons::button(ui, "duplicate", "Duplicate", None, has).on_hover_text("Duplicate (Ctrl+D)").clicked() {
-                self.duplicate_selected();
-            }
-            if crate::icons::button(ui, "delete", "Delete", None, has).on_hover_text("Delete (Del)").clicked() {
-                self.delete_selected();
-            }
-            if crate::icons::button(ui, "up", "Up", None, has).on_hover_text("Earlier: applied before its neighbour").clicked() {
-                self.move_selected(false);
-            }
-            if crate::icons::button(ui, "down", "Down", None, has).on_hover_text("Later: applied after its neighbour").clicked() {
-                self.move_selected(true);
-            }
-            if crate::icons::button(ui, "group", "Wrap in group", None, has).on_hover_text("Wrap in a group (Ctrl+G)").clicked() {
-                self.group_selected();
-            }
-            ui.add_enabled_ui(has, |ui| ui.menu_button("To layer", |ui| self.layer_menu(ui, &mut actions)).response.on_hover_text("Move the selection to another layer (also on right-click)"));
+        egui::Panel::bottom("composer new shapes").frame(egui::Frame::NONE).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                    for (brush, name) in BRUSHES {
+                        if crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Add {}", name.to_lowercase()), None, true).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
+                            self.add_node(new_shape(brush));
+                        }
+                    }
+                    if crate::icons::button(ui, "shape_spline", "Add spline", None, true).on_hover_text("Add a spline: a tube through control points").clicked() {
+                        self.add_node(new_spline());
+                    }
+                    if crate::icons::button(ui, "group_row", "Add group", None, true).on_hover_text("Add an empty group").clicked() {
+                        self.add_node(new_group());
+                    }
+                    let in_spline = self.selection.as_ref().and_then(|p| node_at(self.shapes(), p)).is_some_and(|n| n.kind == "spline" || is_point(n));
+                    if crate::icons::button(ui, "add_point", "Add point", None, in_spline).on_hover_text("Add a control point to the selected spline").clicked() {
+                        self.add_point();
+                    }
+            });
         });
-        ui.separator();
+        let has = self.selection.is_some();
+        egui::Panel::right("composer organise").exact_size(32.0).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
+            ui.vertical(|ui| {
+                    if crate::icons::button(ui, "duplicate", "Duplicate", None, has).on_hover_text("Duplicate (Ctrl+D)").clicked() {
+                        self.duplicate_selected();
+                    }
+                    if crate::icons::button(ui, "delete", "Delete", None, has).on_hover_text("Delete (Del)").clicked() {
+                        self.delete_selected();
+                    }
+                    if crate::icons::button(ui, "up", "Up", None, has).on_hover_text("Earlier: applied before its neighbour").clicked() {
+                        self.move_selected(false);
+                    }
+                    if crate::icons::button(ui, "down", "Down", None, has).on_hover_text("Later: applied after its neighbour").clicked() {
+                        self.move_selected(true);
+                    }
+                    if crate::icons::button(ui, "group", "Wrap in group", None, has).on_hover_text("Wrap in a group (Ctrl+G)").clicked() {
+                        self.group_selected();
+                    }
+            });
+        });
         let rows = self.rows();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if rows.is_empty() {
-                ui.weak("Empty. Add a shape above.");
-            }
-            for row in &rows {
-                ui.horizontal(|ui| {
-                    ui.add_space(row.depth as f32 * 14.0);
-                    if row.is_group {
-                        let open = !self.collapsed.contains(&row.path);
-                        let tip = match (row.is_spline, open) {
-                            (true, true) => "Hide its points",
-                            (true, false) => "Show its points",
-                            (false, true) => "Collapse the group",
-                            (false, false) => "Expand the group",
-                        };
-                        if crate::icons::button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, None, true).on_hover_text(tip).clicked() {
-                            actions.push(Action::ToggleCollapsed(row.path.clone()));
-                        }
-                    } else {
-                        ui.add_space(28.0);
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            crate::tone::content_frame(ui).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    if rows.is_empty() {
+                        ui.weak("Empty. Add a shape below.");
                     }
-                    let mut visible = !row.hidden;
-                    let toggle = ui.add(egui::Checkbox::without_text(&mut visible));
-                    toggle.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, visible, format!("Visible: {}", row.label)));
-                    if toggle.on_hover_text("Show or hide").changed() {
-                        actions.push(Action::ToggleHidden(row.path.clone()));
-                    }
-                    if row.is_point {
-                        // A point has no operation of its own: its spline has.
-                        ui.add(crate::icons::image("spline_point", 16.0, ui.visuals().weak_text_color()));
-                    } else {
-                        let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
-                        let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
-                        egui::Popup::menu(&mode_button).id(ui.scope_id().with(("composer mode menu", &row.path))).show(|ui| {
-                            for (id, label) in MODES {
-                                let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
-                                if ui.add(item).clicked() {
-                                    actions.push(Action::SetText { path: row.path.clone(), key: "mode", value: id.to_string() });
+                    for row in &rows {
+                        ui.horizontal(|ui| {
+                            ui.add_space(row.depth as f32 * 14.0);
+                            if row.is_group {
+                                let open = !self.collapsed.contains(&row.path);
+                                let tip = match (row.is_spline, open) {
+                                    (true, true) => "Hide its points",
+                                    (true, false) => "Show its points",
+                                    (false, true) => "Collapse the group",
+                                    (false, false) => "Expand the group",
+                                };
+                                if crate::icons::button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, None, true).on_hover_text(tip).clicked() {
+                                    actions.push(Action::ToggleCollapsed(row.path.clone()));
+                                }
+                            } else {
+                                ui.add_space(28.0);
+                            }
+                            if eye_toggle(ui, !row.hidden, &format!("Visible: {}", row.label), "Show or hide") {
+                                actions.push(Action::ToggleHidden(row.path.clone()));
+                            }
+                            if row.is_point {
+                                // A point has no operation of its own: its spline has.
+                                ui.add(crate::icons::image("spline_point", 16.0, ui.visuals().weak_text_color()));
+                            } else {
+                                let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
+                                let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
+                                egui::Popup::menu(&mode_button).id(ui.scope_id().with(("composer mode menu", &row.path))).show(|ui| {
+                                    for (id, label) in MODES {
+                                        let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
+                                        if ui.add(item).clicked() {
+                                            actions.push(Action::SetText { path: row.path.clone(), key: "mode", value: id.to_string() });
+                                        }
+                                    }
+                                });
+                            }
+                            if row.is_spline {
+                                ui.add(crate::icons::image("shape_spline", 16.0, ui.visuals().text_color())).on_hover_text("Spline");
+                            }
+                            if let Some(brush) = &row.brush {
+                                let shape_button = crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), None, true).on_hover_text(format!("Shape: {brush}. Click to change it."));
+                                egui::Popup::menu(&shape_button).id(ui.scope_id().with(("composer shape menu", &row.path))).show(|ui| {
+                                    for (id, label) in BRUSHES {
+                                        let item = egui::Button::image_and_text(crate::icons::image(crate::icons::brush_icon(id), 16.0, ui.visuals().text_color()), label).selected(brush == id);
+                                        if ui.add(item).clicked() {
+                                            actions.push(Action::SetText { path: row.path.clone(), key: "brush", value: id.to_string() });
+                                        }
+                                    }
+                                });
+                            }
+                            let target = Renaming::Node(row.path.clone());
+                            if let Some(name) = self.rename_box(ui, &target) {
+                                actions.push(Action::Rename { target, name });
+                                return;
+                            }
+                            if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
+                                return;
+                            }
+                            let selected = self.is_selected(&row.path);
+                            let text = format!("{}{}", row.label, if row.supported { "" } else { " (not supported)" });
+                            let mut label = egui::RichText::new(text);
+                            if row.hidden || !row.supported {
+                                label = label.weak();
+                            }
+                            let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
+                            if response.double_clicked() && row.supported {
+                                self.renaming = Some((target, row.label.clone()));
+                            } else if response.clicked() {
+                                // Ctrl or Shift adds the row to the selection (or takes it out).
+                                let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                                actions.push(if adding { Action::Toggle(row.path.clone()) } else { Action::Select(row.path.clone()) });
+                            }
+                            if response.drag_started() {
+                                response.dnd_set_drag_payload(row.path.clone());
+                            }
+                            // Right-click selects the row first, unless it is part of the selection already.
+                            if response.secondary_clicked() && !selected {
+                                actions.push(Action::Select(row.path.clone()));
+                            }
+                            if !row.is_point {
+                                response.context_menu(|ui| _ = ui.menu_button("Move to layer", |ui| self.layer_menu(ui, &mut actions)));
+                            }
+                            if response.dnd_hover_payload::<Vec<usize>>().is_some()
+                                && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                            {
+                                let fraction = ((pointer.y - response.rect.top()) / response.rect.height().max(1.0)).clamp(0.0, 1.0);
+                                let zone = if fraction < 0.25 { DropZone::Before } else if fraction > 0.75 { DropZone::After } else { DropZone::Inside };
+                                let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70));
+                                match zone {
+                                    DropZone::Before => _ = ui.painter().hline(response.rect.x_range(), response.rect.top(), stroke),
+                                    DropZone::After => _ = ui.painter().hline(response.rect.x_range(), response.rect.bottom(), stroke),
+                                    DropZone::Inside => _ = ui.painter().rect_stroke(response.rect, 3.0, stroke, egui::StrokeKind::Inside),
+                                }
+                                if let Some(payload) = response.dnd_release_payload::<Vec<usize>>() {
+                                    actions.push(Action::Drop { from: (*payload).clone(), onto: Some(row.path.clone()), zone });
                                 }
                             }
                         });
                     }
-                    if row.is_spline {
-                        ui.add(crate::icons::image("shape_spline", 16.0, ui.visuals().text_color())).on_hover_text("Spline");
-                    }
-                    if let Some(brush) = &row.brush {
-                        let shape_button = crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), None, true).on_hover_text(format!("Shape: {brush}. Click to change it."));
-                        egui::Popup::menu(&shape_button).id(ui.scope_id().with(("composer shape menu", &row.path))).show(|ui| {
-                            for (id, label) in BRUSHES {
-                                let item = egui::Button::image_and_text(crate::icons::image(crate::icons::brush_icon(id), 16.0, ui.visuals().text_color()), label).selected(brush == id);
-                                if ui.add(item).clicked() {
-                                    actions.push(Action::SetText { path: row.path.clone(), key: "brush", value: id.to_string() });
-                                }
-                            }
-                        });
-                    }
-                    let target = Renaming::Node(row.path.clone());
-                    if let Some(name) = self.rename_box(ui, &target) {
-                        actions.push(Action::Rename { target, name });
-                        return;
-                    }
-                    if self.renaming.as_ref().is_some_and(|(t, _)| *t == target) {
-                        return;
-                    }
-                    let selected = self.is_selected(&row.path);
-                    let text = format!("{}{}", row.label, if row.supported { "" } else { " (not supported)" });
-                    let mut label = egui::RichText::new(text);
-                    if row.hidden || !row.supported {
-                        label = label.weak();
-                    }
-                    let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
-                    if response.double_clicked() && row.supported {
-                        self.renaming = Some((target, row.label.clone()));
-                    } else if response.clicked() {
-                        // Ctrl or Shift adds the row to the selection (or takes it out).
-                        let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                        actions.push(if adding { Action::Toggle(row.path.clone()) } else { Action::Select(row.path.clone()) });
-                    }
-                    if response.drag_started() {
-                        response.dnd_set_drag_payload(row.path.clone());
-                    }
-                    // Right-click selects the row first, unless it is part of the selection already.
-                    if response.secondary_clicked() && !selected {
-                        actions.push(Action::Select(row.path.clone()));
-                    }
-                    if !row.is_point {
-                        response.context_menu(|ui| _ = ui.menu_button("Move to layer", |ui| self.layer_menu(ui, &mut actions)));
-                    }
-                    if response.dnd_hover_payload::<Vec<usize>>().is_some()
-                        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
-                    {
-                        let fraction = ((pointer.y - response.rect.top()) / response.rect.height().max(1.0)).clamp(0.0, 1.0);
-                        let zone = if fraction < 0.25 { DropZone::Before } else if fraction > 0.75 { DropZone::After } else { DropZone::Inside };
-                        let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70));
-                        match zone {
-                            DropZone::Before => _ = ui.painter().hline(response.rect.x_range(), response.rect.top(), stroke),
-                            DropZone::After => _ = ui.painter().hline(response.rect.x_range(), response.rect.bottom(), stroke),
-                            DropZone::Inside => _ = ui.painter().rect_stroke(response.rect, 3.0, stroke, egui::StrokeKind::Inside),
-                        }
-                        if let Some(payload) = response.dnd_release_payload::<Vec<usize>>() {
-                            actions.push(Action::Drop { from: (*payload).clone(), onto: Some(row.path.clone()), zone });
+                    let rest = ui.allocate_response(egui::vec2(ui.available_width(), ui.available_height().max(24.0)), egui::Sense::hover());
+                    if rest.dnd_hover_payload::<Vec<usize>>().is_some() {
+                        ui.painter().rect_stroke(rest.rect, 3.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(235, 150, 70)), egui::StrokeKind::Inside);
+                        if let Some(payload) = rest.dnd_release_payload::<Vec<usize>>() {
+                            actions.push(Action::Drop { from: (*payload).clone(), onto: None, zone: DropZone::After });
                         }
                     }
                 });
-            }
-            let rest = ui.allocate_response(egui::vec2(ui.available_width(), ui.available_height().max(24.0)), egui::Sense::hover());
-            if rest.dnd_hover_payload::<Vec<usize>>().is_some() {
-                ui.painter().rect_stroke(rest.rect, 3.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(235, 150, 70)), egui::StrokeKind::Inside);
-                if let Some(payload) = rest.dnd_release_payload::<Vec<usize>>() {
-                    actions.push(Action::Drop { from: (*payload).clone(), onto: None, zone: DropZone::After });
-                }
-            }
+            });
         });
         for action in actions {
             match action {
@@ -4232,6 +4241,17 @@ mod ui_tests {
         h.run();
         let target = h.state().camera.target;
         assert!((target[0] - 30.0).abs() < 1e-6, "the camera looks at the sphere: {target:?}");
+    }
+
+    #[test]
+    fn the_layer_eye_hides_the_layer() {
+        let mut h = harness();
+        h.run();
+        let name = h.state().file.layers[0].name.clone();
+        click(&mut h, &format!("Visible: {name}"));
+        assert!(h.state().file.layers[0].hidden);
+        click(&mut h, &format!("Visible: {name}"));
+        assert!(!h.state().file.layers[0].hidden);
     }
 
     #[test]

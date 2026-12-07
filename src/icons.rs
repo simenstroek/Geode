@@ -87,6 +87,8 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "udim" => include_bytes!("../assets/ui_icons/udim.svg"),
         "undo" => include_bytes!("../assets/ui_icons/undo.svg"),
         "up" => include_bytes!("../assets/ui_icons/up.svg"),
+        "visibility" => include_bytes!("../assets/ui_icons/visibility.svg"),
+        "visibility_off" => include_bytes!("../assets/ui_icons/visibility_off.svg"),
         "view_3d" => include_bytes!("../assets/ui_icons/view_3d.svg"),
         "wire_values" => include_bytes!("../assets/ui_icons/wire_values.svg"),
         "patches" => include_bytes!("../assets/ui_icons/patches.svg"),
