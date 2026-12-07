@@ -8,6 +8,7 @@ mod cache;
 mod codegen;
 mod editor;
 mod export;
+mod fieldclip;
 mod graph;
 mod graph_params;
 mod headless;
@@ -369,6 +370,7 @@ struct ExportJob {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        fieldclip::install(&cc.egui_ctx);
         // `geode path.noisegraph` opens that graph.
         // `geode [graph.noisegraph] [--mesh file.obj] [--open-mesh-export] [--batch-out DIR --batch-file FILE ...] [--mask KIND ...]`
         let mut args = std::env::args().skip(1);
