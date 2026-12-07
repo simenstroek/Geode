@@ -6,7 +6,7 @@ use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
 use crate::composer_render::{Camera, pick};
 use crate::keymap::{Action as Key, pressed};
 use crate::sdf_file::{Assembly, Layer, Node, SdfFile};
-use crate::sdf_model::{GpuScene, LayerField, M3, V3, euler_matrix, file_scene_marked, into_frame, layer_fields};
+use crate::sdf_model::{GpuScene, LayerField, M3, V3, euler_matrix, file_scene_marked, file_scene_marked_culled, into_frame, layer_fields};
 use eframe::{egui, egui_wgpu, wgpu};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -1302,7 +1302,12 @@ impl Composer {
             return scene.clone();
         }
         let fields = self.fields();
-        let scene = Arc::new(file_scene_marked(&fields, self.layer, &key.1));
+        let mut scene = file_scene_marked_culled(&fields, self.layer, &key.1);
+        if scene.ops.len() > crate::composer_gpu::MAX_OPS {
+            // The bounds tests do not fit: draw without them.
+            scene = file_scene_marked(&fields, self.layer, &key.1);
+        }
+        let scene = Arc::new(scene);
         self.scene_serial += 1;
         self.scene_cache = Some((key, scene.clone()));
         scene
@@ -2750,7 +2755,7 @@ impl Composer {
         // Draw: the GPU interprets the flattened tree straight into this rectangle.
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, egui::Color32::from_gray(30));
-        let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS;
+        let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
             let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading);

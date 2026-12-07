@@ -17,6 +17,8 @@ pub const MAX_OPS: usize = 4096;
 pub const MAX_TEST_POINTS: usize = 8192;
 
 pub const DEFAULT_STEPS: u32 = 260;
+/// The registers of the interpreter's value stack (`STACK_DEPTH` in composer_sdf_lib.wgsl); a deeper scene uses an array.
+const STACK_DEPTH: usize = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -84,8 +86,11 @@ impl Uniforms {
             }
             None => ([1.0; 3], [-1.0; 3]),
         };
+        // The march's culling margin (see `cull_margin` in composer_view.wgsl): a little over the hit threshold.
+        let diagonal = (0..3).map(|a| (box_hi[a] - box_lo[a]).powi(2)).sum::<f32>().sqrt();
         Uniforms {
-            box_lo: [box_lo[0], box_lo[1], box_lo[2], 0.0],
+            // The fourth value says the stack is deeper than the registers `map` keeps it in.
+            box_lo: [box_lo[0], box_lo[1], box_lo[2], if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 }],
             box_hi: [box_hi[0], box_hi[1], box_hi[2], 0.0],
             eye: f(eye),
             forward: f(forward),
@@ -93,7 +98,7 @@ impl Uniforms {
             up: f(up),
             params: [aspect, (FIELD_OF_VIEW * 0.5).tan() as f32, (camera.distance * 3.0 + 60.0) as f32, if show_selection { 1.0 } else { 0.0 }],
             counts: [scene.ops.len() as u32, scene.shape_count as u32, 0, 0],
-            settings: [DEFAULT_STEPS as f32, 1.0, 0.0, 0.0],
+            settings: [DEFAULT_STEPS as f32, 1.0, 0.0, if diagonal > 0.0 { 0.0025 * diagonal + 0.0008 } else { 0.0 }],
             lighting: crate::Lighting::default().pack(),
             look: [[0.8, 0.78, 0.74, 0.0], [0.5, 0.0, 0.0, 0.0]],
         }
@@ -471,7 +476,7 @@ impl ComposerGpu {
         if self.uploaded == Some(version) {
             return true;
         }
-        if scene.shape_count > MAX_SHAPES || scene.ops.len() > MAX_OPS {
+        if scene.shape_count > MAX_SHAPES || scene.ops.len() > MAX_OPS || scene.stack_depth() > 32 {
             return false;
         }
         if !scene.shapes.is_empty() {
@@ -690,7 +695,7 @@ mod tests {
 mod file_tests {
     use super::*;
     use crate::sdf_file::SdfFile;
-    use crate::sdf_model::{file_scene, layer_fields};
+    use crate::sdf_model::{file_scene, file_scene_marked_culled, layer_fields};
 
     /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it (GEODE_YAW: the camera's turn, 0.45).
     #[test]
@@ -711,6 +716,200 @@ mod file_tests {
         gpu.queue.submit([encoder.finish()]);
         let ([w, h], pixels) = view.read_picture(&gpu.device, &gpu.queue);
         image::RgbaImage::from_raw(w, h, pixels).unwrap().save(out).unwrap();
+    }
+
+    /// Frame time of the viewport on a file (GEODE_SDF, default the outfit) with all layers, then each of the first few
+    /// alone, each without and with bounds tests: `cargo test --release bench_composer_view -- --ignored --nocapture`
+    /// (GEODE_SYNTH=1: 144 spread spheres instead).
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_composer_view() {
+        let path = std::env::var("GEODE_SDF").unwrap_or_else(|_| "H:/My Drive/NoiserLibrary/SDFs/DemoCharacterOutfit/DemoCharacterOutfit01.sdf".into());
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let all = if std::env::var("GEODE_SYNTH").is_ok() {
+            // 12 x 12 small spheres spread over a plane, one layer: nothing near most of them.
+            let shapes: Vec<String> = (0..144).map(|i| format!(
+                r#"{{"name":"","hidden":false,"type":"shape","position":[{},{},0],"rotation":[0,0,0],"scale":[0.2,0.2,0.2],"color":[1,1,1],
+                "mode":"add","chamfer":false,"blend":0.02,"blend_strength":0.0,"mirror_x":false,"mirror_y":false,"mirror_z":false,
+                "mirror_blend":0,"brush":"sphere","bevel":0,"round":0,"thickness":1,"cone":0,"star":0,"points":6,
+                "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}"#,
+                (i % 12) as f64 * 0.5, (i / 12) as f64 * 0.5)).collect();
+            let json = format!(r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
+                "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#, shapes.join(","));
+            layer_fields(&SdfFile::from_json(&json).unwrap())
+        } else {
+            layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap())
+        };
+        let mut version = 0u64;
+        let mut time = |label: &str, fields: &[crate::sdf_model::LayerField], camera_from: Option<&GpuScene>, culled: bool| -> Vec<u8> {
+            let scene = if culled { file_scene_marked_culled(fields, usize::MAX, &[]) } else { file_scene(fields, None) };
+            let label = &format!("{label}{}", if culled { " culled" } else { "" });
+            let Some((lo, hi)) = camera_from.unwrap_or(&scene).bounds else { return Vec::new() };
+            let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+            let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.8, target };
+            let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_colors(true);
+            let mut samples = Vec::new();
+            version += 1;
+            for _ in 0..12 {
+                let t = std::time::Instant::now();
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, [1000, 1000]);
+                gpu.queue.submit([encoder.finish()]);
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                samples.push(t.elapsed().as_secs_f32() * 1e3);
+            }
+            let (_, picture) = view.read_picture(&gpu.device, &gpu.queue);
+            samples.drain(..3);
+            samples.sort_by(f32::total_cmp);
+            eprintln!("{label:28} {:4} shapes {:5} ops depth {}: {:7.2} ms/frame (1000x1000, median of 9)", scene.shape_count, scene.ops.len(), scene.stack_depth(), samples[samples.len() / 2]);
+            picture
+        };
+        eprintln!("{} layers", all.len());
+        let whole = file_scene(&all, None);
+        let plain = time("all layers", &all, None, false);
+        let culled = time("all layers", &all, None, true);
+        let differing = plain.iter().zip(&culled).filter(|(a, b)| a != b).count();
+        let worst = plain.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("picture with and without bounds tests: {differing} of {} bytes differ, by up to {worst} of 255", plain.len());
+        for i in (0..all.len()).step_by((all.len() / 6).max(1)) {
+            let mut one = all.clone();
+            for (k, f) in one.iter_mut().enumerate() {
+                f.hidden = k != i;
+            }
+            time(&format!("layer {i} only ({})", all[i].name), &one, Some(&whole), false);
+            time(&format!("layer {i} only ({})", all[i].name), &one, Some(&whole), true);
+        }
+    }
+
+    /// A scene with bounds tests (`file_scene_marked_culled`) has the distances of the same scene without them at points
+    /// over the scene's box, on its surface and just off it, also just outside each node's box, over every mode, mirrors with
+    /// a blend, repeats, a turned and scaled group, and layers. Run with a scene that fits the interpreter's registers and
+    /// with one nested deeper (`map_deep`).
+    #[test]
+    fn bounds_culling_keeps_the_distances() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let shape = |brush: &str, at: [f64; 3], turn: [f64; 3], size: [f64; 3], mode: &str, blend: f64, strength: f64, extra: &str| format!(
+            r#"{{"name":"","hidden":false,"type":"shape","position":{at:?},"rotation":{turn:?},"scale":{size:?},"color":[1,1,1],
+            "mode":"{mode}","chamfer":false,"blend":{blend},"blend_strength":{strength},"mirror_x":false,"mirror_y":false,"mirror_z":false,
+            "mirror_blend":0,"brush":"{brush}","bevel":0,"round":0.05,"thickness":1,"cone":0,"star":0,"points":6,
+            "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"{extra}}}"#);
+        let mirror = r#","mirror_x":true,"mirror_blend":0.1"#;
+        let repeat = r#","linear_repeats":[3,1,2],"steps":[0.9,1,0.8]"#;
+        let group = |children: String, at: [f64; 3], mode: &str, blend: f64| format!(
+            r#"{{"name":"","hidden":false,"type":"group","position":{at:?},"rotation":[0.4,-0.5,0.9],"scale":[0.7,0.7,0.7],"color":[1,1,1],
+            "mode":"{mode}","chamfer":false,"blend":{blend},"blend_strength":0.0,"children":[{children}]}}"#);
+        let turned = [0.3, 0.2, -0.4];
+        let near = [
+            shape("sphere", [0.0, 0.0, 0.0], [0.0; 3], [2.0, 1.6, 1.8], "add", 0.0, 0.0, ""),
+            group(
+                [
+                    shape("cube", [0.8, 0.2, 0.0], turned, [1.0, 0.5, 0.7], "add", 0.05, 0.0, mirror),
+                    shape("cylinder", [0.0, 0.0, 0.0], turned, [0.5, 0.9, 0.5], "add", 0.1, 0.0, repeat),
+                    shape("sphere", [0.4, 0.0, 0.2], [0.0; 3], [0.6, 0.6, 0.6], "sub", 0.04, 0.0, ""),
+                ].join(","),
+                [2.2, 0.3, 0.0],
+                "add",
+                0.2,
+            ),
+            shape("sphere", [-3.0, 0.0, 0.0], [0.0; 3], [1.0, 1.0, 1.0], "add", 0.3, 0.0, ""),
+            shape("cube", [-3.2, 0.2, 0.0], turned, [1.2, 1.2, 1.2], "intersect", 0.05, 0.0, ""),
+            shape("sphere", [0.0, 0.9, 0.2], [0.0; 3], [0.7, 0.5, 0.7], "deboss", 0.02, 0.05, r#","mirror_y":true"#),
+            shape("sphere", [0.2, -0.8, 0.0], [0.0; 3], [0.6, 0.6, 0.6], "emboss", 0.0, 0.08, ""),
+            shape("sphere", [0.5, 0.0, 1.6], [0.0; 3], [0.6, 0.6, 0.6], "push", 0.03, 0.05, ""),
+            shape("sphere", [-1.0, 0.5, -1.4], [0.0; 3], [0.7, 0.7, 0.7], "avoid", 0.03, 0.05, ""),
+            shape("sphere", [0.0, 0.0, -1.0], [0.0; 3], [2.5, 2.5, 2.5], "shell", 0.0, 0.1, ""),
+        ];
+        // A group nested ten deep (the interpreter's registers hold eight values).
+        let mut nested = shape("sphere", [0.0, 0.0, 0.0], [0.0; 3], [0.5, 0.5, 0.5], "add", 0.1, 0.0, "");
+        for level in 0..10 {
+            nested = group(format!("{},{nested}", shape("sphere", [0.1 * level as f64, 0.0, 0.0], [0.0; 3], [0.3, 0.3, 0.3], "add", 0.05, 0.0, "")), [0.2, 0.0, 0.0], "add", 0.05);
+        }
+        for deep in [false, true] {
+        let json = format!(
+            r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}},{{"resolution":5,"shapes":[{}]}},{{"resolution":5,"shapes":[{nested}]}}],
+            "layers":[{{"name":"A","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}},
+            {{"name":"B","assembly":1,"hidden":false,"position":[6,0.5,0],"rotation":[0,0.5,0],"scale":[1,1,1]}},
+            {{"name":"C","assembly":2,"hidden":{},"position":[-6,0,2],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#,
+            near.join(","),
+            near.iter().take(3).cloned().collect::<Vec<_>>().join(","),
+            !deep
+        );
+        let fields = layer_fields(&SdfFile::from_json(&json).unwrap());
+        let plain = file_scene(&fields, None);
+        let culled = file_scene_marked_culled(&fields, usize::MAX, &[]);
+        assert_eq!(plain.shape_count, culled.shape_count);
+        let headers: Vec<usize> = (0..culled.ops.len()).filter(|&i| culled.ops[i][0] == 4.0).collect();
+        assert!(headers.len() >= 10, "{} bounds tests", headers.len());
+        assert_eq!(deep, plain.stack_depth() > 8 && culled.stack_depth() > 8);
+        let (lo, hi) = plain.bounds.unwrap();
+        let mut state = 0x2545F4914F6CDD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut points: Vec<[f32; 3]> = (0..1000).map(|_| [0, 1, 2].map(|k| (lo[k] - 0.5 + (hi[k] - lo[k] + 1.0) * next()) as f32)).collect();
+        // Surface points and points a little off them, from rays of the CPU evaluator.
+        let middle = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+        let reach = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
+        let mut rays = 0;
+        while rays < 1400 {
+            let (z, turn) = (2.0 * next() - 1.0, std::f64::consts::TAU * next());
+            let r = (1.0 - z * z).sqrt();
+            let from = [middle[0] + reach * r * turn.cos(), middle[1] + reach * z, middle[2] + reach * r * turn.sin()];
+            let to = [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) * next());
+            let along = crate::sdf_model::sub(to, from);
+            let length = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+            let direction = along.map(|v| v / length);
+            let mut t = 0.0;
+            for _ in 0..200 {
+                let p = [0, 1, 2].map(|k| from[k] + direction[k] * t);
+                let d = fields.iter().filter_map(|f| f.distance(p)).fold(f64::INFINITY, f64::min);
+                if d < 1e-4 {
+                    for off in [-0.01, 0.0, 0.004, 0.015] {
+                        points.push([0, 1, 2].map(|k| (p[k] + direction[k] * off) as f32));
+                    }
+                    rays += 1;
+                    break;
+                }
+                t += 0.9 * d;
+                if t > 3.0 * reach {
+                    break;
+                }
+            }
+        }
+        // Just outside and inside the faces of every node's box, on random spots of the face.
+        for &h in &headers {
+            let (blo, bhi) = (culled.ops[h + 1], culled.ops[h + 2]);
+            for _ in 0..12 {
+                let mut p = [0, 1, 2].map(|k| blo[k] + (bhi[k] - blo[k]) * next() as f32);
+                let axis = (next() * 3.0) as usize % 3;
+                let offset = [-0.01f32, 0.001, 0.003, 0.02, 0.1][(next() * 5.0) as usize % 5];
+                p[axis] = if next() < 0.5 { blo[axis] - offset } else { bhi[axis] + offset };
+                points.push(p);
+            }
+        }
+        assert!(points.len() <= MAX_TEST_POINTS, "{} points", points.len());
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        assert!(view.upload_for_test(&gpu.queue, &plain, 0));
+        let without = view.evaluate_points(&gpu.device, &gpu.queue, &plain, &points);
+        assert!(view.upload_for_test(&gpu.queue, &culled, 0));
+        let with = view.evaluate_points(&gpu.device, &gpu.queue, &culled, &points);
+        let (mut near_surface, mut worst) = (0, 0.0f32);
+        for ((p, a), b) in points.iter().zip(&without).zip(&with) {
+            near_surface += (a.abs() < 0.02) as usize;
+            worst = worst.max((a - b).abs());
+            assert!((a - b).abs() < 2e-4 * (1.0 + a.abs()), "at {p:?}: {a} without, {b} with bounds tests");
+        }
+        eprintln!("{} bounds tests, {near_surface} of {} points near the surface, worst difference {worst}", headers.len(), points.len());
+        assert!(near_surface > 1000);
+        }
     }
 
     /// The shader's owner rule has the patch builder's constants.

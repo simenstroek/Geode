@@ -45,9 +45,17 @@ fn sdf_op_count() -> u32 {
 
 // ---- tests: distances at given points ----
 
+// settings.w: the march's culling margin in world units; 0 draws without bounds tests. `near` scales it for the shading
+// taps (normals, occlusion, shadows), which look further from the surface and need the true distance there.
+fn cull_margin(scale: f32) -> f32 {
+    return select(1e30, u.settings.w * scale, u.settings.w > 0.0);
+}
+
 @compute @workgroup_size(64)
 fn cs_eval(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= u.counts.z) { return; }
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
     // counts.w 3: the owning shape instead of the distance (a test compares it with the patch builder's).
     if (u.counts.w == 3u) {
         test_points[id.x].w = f32(owner_shape(test_points[id.x].xyz));
@@ -161,7 +169,9 @@ fn owner_shape(p: vec3f) -> u32 {
     for (var i = 0u; i < sdf_op_count(); i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 0u) {
+        if (kind == 4u) {
+            i += 2u;
+        } else if (kind == 0u) {
             stack[top] = shape_distance(u32(op.y), p);
             owners[top] = u32(op.y);
             top++;
@@ -339,6 +349,8 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.settings.y > 0.999) { far = min(far, reference_t); }
     var t = near_t;
     var hit = false;
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
     let steps = i32(u.settings.x);
     for (var i = 0; i < steps; i++) {
         let d = map(origin + direction * t);
@@ -353,6 +365,8 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         return vec4f(composite(background, 1e30), 1.0);
     }
     let p = origin + direction * t;
+    // The taps below reach up to a tenth of the scene from the surface; the margin covers that, so they see true distances.
+    sdf_cull = cull_margin(40.0);
     let gradient = gradient_at(p, t);
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;

@@ -399,6 +399,16 @@ impl Brush {
         }
     }
 
+    /// Half sizes of a box around the shape along its own axes.
+    fn half_extents(&self) -> V3 {
+        match self {
+            Brush::Sphere { radii } => *radii,
+            Brush::Cube { half, .. } | Brush::Prism { half, .. } | Brush::Cylinder { half, .. } => *half,
+            // A polygon is round about Y: its X size is its radius.
+            Brush::Polygon { half, .. } => [half[0].max(half[2]), half[1], half[0].max(half[2])],
+        }
+    }
+
     /// How far the shape reaches from its centre.
     fn extent(&self) -> f64 {
         match self {
@@ -1509,8 +1519,34 @@ pub fn layer_fields(file: &SdfFile) -> Vec<LayerField> {
 /// Vec4s per shape in `GpuScene::shapes`.
 pub const GPU_SHAPE_STRIDE: usize = 12;
 
+/// The op type of a bounds test (see `Flattener::cull`); it takes three entries, then the node's ops.
+const CULL_OP: f32 = 4.0;
+
 /// The record kind of a spline segment (`brush_distance` kinds are 0 to 4).
 const SPLINE_GPU_KIND: f32 = 5.0;
+
+impl GpuScene {
+    /// The most values the interpreter's stack holds at once (`composer_sdf_lib.wgsl`'s `STACK_DEPTH` registers, then an array
+    /// of 32).
+    pub fn stack_depth(&self) -> usize {
+        let (mut top, mut deepest) = (0usize, 0usize);
+        let mut i = 0;
+        while i < self.ops.len() {
+            match self.ops[i][0] as u32 {
+                // A bounds test: two entries holding its box follow.
+                4 => i += 2,
+                0 => {
+                    top += 1;
+                    deepest = deepest.max(top);
+                }
+                1 | 2 => top = top.saturating_sub(1),
+                _ => {}
+            }
+            i += 1;
+        }
+        deepest
+    }
+}
 
 /// A shape tree flattened for the GPU: one record per shape and a postfix list of operations. The interpreter in
 /// `composer_view.wgsl` reads exactly this layout.
@@ -1564,13 +1600,52 @@ struct Flattener<'a> {
     selected: &'a [Vec<usize>],
     added: Vec<(V3, f64)>,
     everything: Vec<(V3, f64)>,
+    /// A box (low, high) around each shape, mirror image and spline segment, tighter than the spheres; for the bounds tests.
+    boxes: Vec<(V3, V3)>,
+    /// Emit a bounds test (`[4, ops to skip, blend + strength, 0]`, box low with the field's fit in its fourth value, box high) before every node that is united to what
+    /// came before, so the interpreter can skip a node that is far from its box (see `composer_sdf_lib.wgsl::map`).
+    cull: bool,
+    /// The largest blend, mirror blend or strength under the node being emitted: how far its surface can reach past its spheres.
+    slack: f64,
+    /// The smallest share of the true distance that a shape's field under the node gives (an ellipsoid's field is
+    /// `(length - 1) * shortest radius`, at least `shortest / longest` of the distance), 1 for the others.
+    fit: f64,
 }
 
 impl Flattener<'_> {
+    /// A bounds test in front of the ops from `before` (one node, whose value it can replace by the distance to its box),
+    /// when the node is united with what came before.
+    fn cull_node(&mut self, before: usize, spheres_from: usize, slack: f64, fit: f64, mode: Mode, reach: f64) {
+        // An intersection or shell is large away from its shape and so decides the result there: it is never skipped.
+        if matches!(mode, Mode::Intersect | Mode::Shell) {
+            return;
+        }
+        let boxes = &self.boxes[spheres_from..];
+        if boxes.is_empty() {
+            return;
+        }
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for (l, h) in boxes {
+            for a in 0..3 {
+                lo[a] = lo[a].min(l[a]);
+                hi[a] = hi[a].max(h[a]);
+            }
+        }
+        let grow = 1.5 * slack;
+        let count = (self.scene.ops.len() - before) as f32;
+        let v = |b: V3, sign: f64| [(b[0] + sign * grow) as f32, (b[1] + sign * grow) as f32, (b[2] + sign * grow) as f32, 0.0];
+        let mut low = v(lo, -1.0);
+        low[3] = fit as f32;
+        self.scene.ops.splice(before..before, [[CULL_OP, count, reach as f32, 0.0], low, v(hi, 1.0)]);
+    }
+
     fn emit(&mut self, items: &[Item], down: Down, up: Up, path: &mut Vec<usize>, inside_selected: bool) -> bool {
         let mut emitted_any = false;
         for (index, item) in items.iter().enumerate() {
             path.push(index);
+            let spheres_from = self.boxes.len();
+            let outer_slack = std::mem::take(&mut self.slack);
+            let outer_fit = std::mem::replace(&mut self.fit, 1.0);
             let selected_here = inside_selected || self.selected.iter().any(|s| s == path.as_slice());
             let before = self.scene.ops.len();
             let placement = match item {
@@ -1616,10 +1691,17 @@ impl Flattener<'_> {
                     any.then_some(&group.placement)
                 }
             };
+            let (inner, inner_fit) = (self.slack, self.fit);
+            self.slack = outer_slack.max(inner);
+            self.fit = outer_fit.min(inner_fit);
             if let Some(placement) = placement
                 && self.scene.ops.len() > before
             {
+                self.slack = self.slack.max(placement.blend).max(placement.strength);
                 if emitted_any {
+                    if self.cull {
+                        self.cull_node(before, spheres_from, inner, inner_fit, placement.mode, placement.blend + placement.strength);
+                    }
                     self.scene.ops.push([if placement.chamfer { 2.0 } else { 1.0 }, placement.mode.code(), placement.blend as f32, placement.strength as f32]);
                 }
                 emitted_any = true;
@@ -1634,6 +1716,7 @@ impl Flattener<'_> {
     fn emit_spline(&mut self, spline: &Spline, down: Down, up: Up, selected: bool) {
         let mirror_bits = (spline.mirror[0] as u32) | ((spline.mirror[1] as u32) << 1) | ((spline.mirror[2] as u32) << 2);
         let first = self.scene.shape_count as f32;
+        self.slack = self.slack.max(spline.mirror_blend);
         for (k, segment) in spline.segments.iter().enumerate() {
             let index = self.scene.shape_count;
             self.scene.shape_count += 1;
@@ -1676,6 +1759,7 @@ impl Flattener<'_> {
             }
             for local in locals {
                 let at = apply_up(&up, local);
+                self.boxes.push((at.map(|v| v - reach), at.map(|v| v + reach)));
                 self.everything.push((at, reach));
                 if spline.placement.mode == Mode::Add {
                     self.added.push((at, reach));
@@ -1687,6 +1771,10 @@ impl Flattener<'_> {
     fn emit_shape(&mut self, shape: &Shape, down: Down, up: Up, selected: bool) {
         let index = self.scene.shape_count;
         self.scene.shape_count += 1;
+        self.slack = self.slack.max(shape.mirror_blend);
+        if let Brush::Sphere { radii } = &shape.brush {
+            self.fit = self.fit.min(radii[0].min(radii[1]).min(radii[2]) / radii[0].max(radii[1]).max(radii[2]).max(1e-9));
+        }
         let (kind, half, b) = shape.brush.gpu();
         let (repeat, a_rep, b_rep) = shape.repeat.gpu();
         let rt = transpose(&shape.rotation);
@@ -1730,6 +1818,24 @@ impl Flattener<'_> {
                 locals.extend(flipped);
             }
         }
+        // The box around the shape and each mirror image: its half sizes (and the repeats' spread) turned by the frames.
+        let mut half = shape.brush.half_extents();
+        match &shape.repeat {
+            Repeat::None => {}
+            Repeat::Linear { steps, counts } => (0..3).for_each(|k| half[k] += 0.5 * ((counts[k] - 1.0) * steps[k]).abs()),
+            Repeat::Radial { .. } => half = [shape.brush.extent() + shape.repeat.spread(); 3],
+        }
+        for flips in 0..8usize {
+            if (0..3).any(|a| flips >> a & 1 == 1 && !shape.mirror[a]) {
+                continue;
+            }
+            let sign = |a: usize| if flips >> a & 1 == 1 { -1.0 } else { 1.0 };
+            let at = apply_up(&up, [0, 1, 2].map(|a| sign(a) * shape.position[a]));
+            // The mirror acts on the group's axes, before the shape's own rotation: `up.r · F · R` (rows are world axes).
+            let m = multiply(&up.r, &multiply(&[[sign(0), 0.0, 0.0], [0.0, sign(1), 0.0], [0.0, 0.0, sign(2)]], &shape.rotation));
+            let reach_a = |a: usize| 1.05 * up.s.abs() * (0..3).map(|k| m[a][k].abs() * half[k]).sum::<f64>();
+            self.boxes.push(([0, 1, 2].map(|a| at[a] - reach_a(a)), [0, 1, 2].map(|a| at[a] + reach_a(a))));
+        }
         for local in locals {
             let center = apply_up(&up, local);
             self.everything.push((center, reach));
@@ -1759,7 +1865,18 @@ pub fn file_scene(fields: &[LayerField], selected: Option<(usize, &[usize])>) ->
 
 /// `file_scene` with every node at `paths` (tree paths in layer `layer`) marked.
 pub fn file_scene_marked(fields: &[LayerField], layer: usize, paths: &[Vec<usize>]) -> GpuScene {
-    let mut flattener = Flattener { scene: GpuScene::default(), selected: &[], added: Vec::new(), everything: Vec::new() };
+    flatten_file(fields, layer, paths, false)
+}
+
+/// `file_scene_marked` with a bounds test in front of every node united to what came before, for the viewport's ray marcher:
+/// where a node is far from its box the interpreter uses the distance to the box and skips the node's ops. The surface and
+/// the distances near it are the same; far from every node they are smaller.
+pub fn file_scene_marked_culled(fields: &[LayerField], layer: usize, paths: &[Vec<usize>]) -> GpuScene {
+    flatten_file(fields, layer, paths, true)
+}
+
+fn flatten_file(fields: &[LayerField], layer: usize, paths: &[Vec<usize>], cull: bool) -> GpuScene {
+    let mut flattener = Flattener { scene: GpuScene::default(), selected: &[], added: Vec::new(), everything: Vec::new(), boxes: Vec::new(), cull, slack: 0.0, fit: 1.0 };
     let mut any = false;
     for (index, field) in fields.iter().enumerate() {
         if field.hidden {
@@ -1782,12 +1899,19 @@ pub fn file_scene_marked(fields: &[LayerField], layer: usize, paths: &[Vec<usize
         let down = Down { m, c };
         let up = Up { t: field.position, r: field.rotation, s: field.scale[0] };
         let before = flattener.scene.ops.len();
+        let spheres_from = flattener.boxes.len();
+        flattener.slack = 0.0;
+        flattener.fit = 1.0;
         let emitted = flattener.emit(&field.items, down, up, &mut Vec::new(), false);
         if emitted && flattener.scene.ops.len() > before {
             if (field.scale[0].abs() - 1.0).abs() > 1e-9 {
                 flattener.scene.ops.push([3.0, field.scale[0].abs() as f32, 0.0, 0.0]);
             }
             if any {
+                if cull {
+                    let (slack, fit) = (flattener.slack, flattener.fit);
+                    flattener.cull_node(before, spheres_from, slack, fit, Mode::Add, 0.0);
+                }
                 flattener.scene.ops.push([1.0, Mode::Add.code(), 0.0, 0.0]);
             }
             any = true;
@@ -1825,7 +1949,7 @@ impl LayerField {
     pub fn gpu_scene(&self, selected: Option<&[usize]>) -> GpuScene {
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let marked: Vec<Vec<usize>> = selected.map(|p| p.to_vec()).into_iter().collect();
-        let mut flattener = Flattener { scene: GpuScene::default(), selected: &marked, added: Vec::new(), everything: Vec::new() };
+        let mut flattener = Flattener { scene: GpuScene::default(), selected: &marked, added: Vec::new(), everything: Vec::new(), boxes: Vec::new(), cull: false, slack: 0.0, fit: 1.0 };
         flattener.emit(&self.items, Down { m: identity, c: [0.0; 3] }, Up { t: [0.0; 3], r: identity, s: 1.0 }, &mut Vec::new(), false);
         let spheres = if flattener.added.is_empty() { &flattener.everything } else { &flattener.added };
         let mut bounds: Option<(V3, V3)> = None;

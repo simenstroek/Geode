@@ -263,7 +263,7 @@ fn library_names() -> BTreeSet<String> {
     let mut names: BTreeSet<String> = ["shapes", "ops", "sdf_op_count"].iter().map(|s| s.to_string()).collect();
     for line in SDF_LIBRARY.lines() {
         let line = line.trim_start();
-        let rest = line.strip_prefix("fn ").or_else(|| line.strip_prefix("const "));
+        let rest = line.strip_prefix("fn ").or_else(|| line.strip_prefix("const ")).or_else(|| line.strip_prefix("var<private> "));
         if let Some(rest) = rest {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             if !name.is_empty() {
@@ -337,7 +337,10 @@ pub fn embed(prefix: &str, scene: &GpuScene, z_up: bool) -> String {
     write_array(&mut out, &format!("{prefix}shapes"), &scene.shapes);
     write_array(&mut out, &format!("{prefix}ops"), &scene.ops);
     let _ = writeln!(out, "fn {prefix}sdf_op_count() -> u32 {{ return {}u; }}", scene.ops.len());
-    out.push_str(&prefix_identifiers(SDF_LIBRARY, &names, prefix));
+    let library = prefix_identifiers(SDF_LIBRARY, &names, prefix);
+    // A scene nested deeper than the interpreter's registers takes its array path.
+    let deep = scene.stack_depth() > 8;
+    out.push_str(&if deep { library.replace(&format!("{prefix}sdf_deep: bool = false"), &format!("{prefix}sdf_deep: bool = true")) } else { library });
     // The field's point to the composition's: undo the placement (offset, scale), and the up axis when asked.
     let up = if z_up { "vec3f(r.x, r.z, -r.y)" } else { "r" };
     let _ = writeln!(out, "fn {prefix}at(f: vec3f, off: vec3f, s: f32, c: vec3f) -> f32 {{ let r = (f - off) / s; return {prefix}map(c + {up}) * s; }}");

@@ -274,15 +274,77 @@ fn shape_distance(index: u32, point: vec3f) -> f32 {
     return brush_distance(kind, hs, b, local);
 }
 
+// Bounds tests (op kind 4: [4, ops of the node, blend + strength, 0], box low with the field's fit in w, box high, then the
+// node's ops and the blend that combines it with what came before; never for an intersect or shell, which decide the
+// result away from their shape). A node whose distance to its box, times the fit (how much of the true distance its field
+// gives at least: an ellipsoid's is less), exceeds the accumulated distance's size by the blend and this margin is far:
+// every blend leaves the accumulated distance as it is there, so the node and its blend are skipped and the result is the
+// same. The zero surface is in the box. 1e30 turns it off.
+var<private> sdf_cull: f32 = 1e30;
+
+fn box_distance(op_index: u32, p: vec3f) -> f32 {
+    let low = ops[op_index + 1u];
+    let q = max(max(low.xyz - p, p - ops[op_index + 2u].xyz), vec3f(0.0));
+    return length(q) * low.w;
+}
+
+// The value stack of `map` is eight registers (two vec4s), not a local array: indexed local arrays live in slow local
+// memory, and the stack index is the same in every lane (the ops are the same for every point), so the selects below
+// branch uniformly. Halved the viewport's frame time. A scene that nests deeper (`GpuScene::stack_depth` over
+// `STACK_DEPTH`) sets `sdf_deep` and takes `map_deep`, the array version.
+const STACK_DEPTH: u32 = 8u;
+var<private> sdf_deep: bool = false;
+
+struct Stack {
+    a: vec4f,
+    b: vec4f,
+}
+
+fn stack_get(s: Stack, i: i32) -> f32 {
+    return select(s.a[i & 3], s.b[i & 3], i >= 4);
+}
+
+fn stack_set(s: ptr<function, Stack>, i: i32, v: f32) {
+    if (i < 4) { (*s).a[i & 3] = v; } else { (*s).b[i & 3] = v; }
+}
+
 fn map(p: vec3f) -> f32 {
     let count = sdf_op_count();
     if (count == 0u) { return 1000.0; }
+    if (sdf_deep) { return map_deep(p); }
+    var stack = Stack(vec4f(0.0), vec4f(0.0));
+    var top = 0;
+    for (var i = 0u; i < count; i++) {
+        let op = ops[i];
+        let kind = u32(op.x);
+        if (kind == 4u) {
+            // Far: the node and the blend after it leave the accumulated distance as it is.
+            if (box_distance(i, p) > abs(stack_get(stack, top - 1)) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
+        } else if (kind == 0u) {
+            stack_set(&stack, top, shape_distance(u32(op.y), p));
+            top++;
+        } else if (kind == 3u) {
+            stack_set(&stack, top - 1, stack_get(stack, top - 1) * op.y);
+        } else {
+            let a = stack_get(stack, top - 1);
+            let b = stack_get(stack, top - 2);
+            top--;
+            stack_set(&stack, top - 1, combine(u32(op.y), a, b, op.z, op.w, kind == 2u));
+        }
+    }
+    return stack.a.x;
+}
+
+fn map_deep(p: vec3f) -> f32 {
+    let count = sdf_op_count();
     var stack: array<f32, 32>;
     var top = 0;
     for (var i = 0u; i < count; i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 0u) {
+        if (kind == 4u) {
+            if (box_distance(i, p) > abs(stack[top - 1]) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
+        } else if (kind == 0u) {
             stack[top] = shape_distance(u32(op.y), p);
             top++;
         } else if (kind == 3u) {
@@ -308,7 +370,9 @@ fn surface_color(p: vec3f) -> vec3f {
     for (var i = 0u; i < count; i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 0u) {
+        if (kind == 4u) {
+            i += 2u;
+        } else if (kind == 0u) {
             let index = u32(op.y);
             stack[top] = shape_distance(index, p);
             colors[top] = shapes[index * STRIDE + 11u].yzw;
