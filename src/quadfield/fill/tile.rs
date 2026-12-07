@@ -646,7 +646,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let usual = obj::usual_of(&ring, &corner_at, up, sides.len() <= 4);
     let budget = obj::budget(&sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
-    let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>)>> = layouts
+    let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, usize)>> = layouts
         .into_par_iter()
         .map(|(rank, quads)| {
             crate::quadfield::set_patch(scope);
@@ -683,8 +683,13 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
                 return None;
             }
             // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
+            if std::env::var_os("GEODE_TILE_LIST").is_some() {
+                let squint = mapped.iter().filter(|q| { let ps = q.map(|i| points[i as usize]); (0..4).any(|k| { let a = dot(unit(sub(ps[(k + 1) % 4], ps[k])), unit(sub(ps[(k + 3) % 4], ps[k]))).clamp(-1.0, 1.0).acos().to_degrees(); !(30.0..=150.0).contains(&a) }) }).count();
+                eprintln!("CAND at={:.3?} n={n} rank={rank:?} quads={} plain={:.2} pen={:.2} squint={squint}", points[0], mapped.len(), judge::score(&points, &mapped, par), obj::penalty(&points, &mapped, n, &usual, budget));
+            }
             let score = judge::score(&points, &mapped, par) - if obj::on() { obj::penalty(&points, &mapped, n, &usual, budget) } else { 0.0 };
-            Some((score, mapped, points, order, rank))
+            let squint = obj::squint_count(&points, &mapped);
+            Some((score, mapped, points, order, rank, squint))
         })
         .collect();
     let mut clean: Vec<_> = evaluated.into_iter().flatten().collect();
@@ -692,7 +697,9 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     // template unless a search fill beats it by `TEMPLATE_MARGIN`.
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
     let best_template = clean.iter().filter(|c| c.4.is_none()).map(|c| c.0).fold(f64::MIN, f64::max);
-    if sides.len() <= 4 && best_template >= top - TEMPLATE_MARGIN {
+    // (A template that squints more than the best fill does not get the margin.)
+    let squint_of = |score: f64| clean.iter().filter(|c| c.0 == score).map(|c| c.5).min().unwrap_or(0);
+    if sides.len() <= 4 && best_template >= top - TEMPLATE_MARGIN && squint_of(best_template) <= squint_of(top) {
         clean.retain(|c| c.4.is_none() && c.0 >= best_template);
     }
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
@@ -700,7 +707,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     if clean.is_empty() && std::env::var_os("GEODE_TILE_DEBUG").is_some() {
         eprintln!("TILE refused border={n} sides={:?}: every candidate folds", sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     }
-    let (score, quads, points, _, rank) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
+    let (score, quads, points, _, rank, _) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
     let base = first;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };
     if std::env::var_os("GEODE_TILE_DEBUG").is_some() {

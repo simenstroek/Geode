@@ -40,6 +40,24 @@ fn smooth() -> f64 {
     *S.get_or_init(|| std::env::var("GEODE_OBJ_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
 }
 
+/// A quad with a corner outside 30..150 degrees (the harness' `bad`), in quads' worth: a layout that saves an irregular
+/// point with squinting quads (small curved patches, where one point weighs most) does not win. `GEODE_OBJ_SQUINT` measuring.
+fn squint_cost() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("GEODE_OBJ_SQUINT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
+}
+
+fn squints(p: [V3; 4]) -> bool {
+    (0..4).any(|k| {
+        let a = dot(unit(sub(p[(k + 1) % 4], p[k])), unit(sub(p[(k + 3) % 4], p[k]))).clamp(-1.0, 1.0).acos().to_degrees();
+        !(30.0..=150.0).contains(&a)
+    })
+}
+
+pub(in crate::quadfield) fn squint_count(points: &[V3], quads: &[[u32; 4]]) -> usize {
+    quads.iter().filter(|q| squints(q.map(|i| points[i as usize]))).count()
+}
+
 /// What an irregular point beyond the class budget costs, in quads' worth.
 const OVER_BUDGET: f64 = 0.5;
 
@@ -190,5 +208,6 @@ pub(in crate::quadfield) fn penalty(points: &[V3], quads: &[[u32; 4]], fixed: us
     let p90 = if ratios.is_empty() { 1.0 } else { ratios[((ratios.len() - 1) as f64 * 0.9).round() as usize] };
     let spread = sizes.iter().copied().fold(0.0, f64::max) / sizes.iter().copied().fold(f64::MAX, f64::min).max(1e-300);
     let n = quads.len() as f64;
-    100.0 * ((t * scale() + OVER_BUDGET * (irregular - budget).max(0.0)) / n + smooth() * (RATIO_COST * (p90 - RATIO_P90).max(0.0) + SPREAD_COST * (spread - SPREAD).max(0.0)))
+    let squint = squint_count(points, quads) as f64;
+    100.0 * ((t * scale() + squint_cost() * squint + OVER_BUDGET * (irregular - budget).max(0.0)) / n + smooth() * (RATIO_COST * (p90 - RATIO_P90).max(0.0) + SPREAD_COST * (spread - SPREAD).max(0.0)))
 }

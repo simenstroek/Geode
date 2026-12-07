@@ -1271,6 +1271,12 @@ impl Quads<'_> {
                 return;
             }
         }
+        // Nor may it squint more, or leave a quad flatter than the worst one was (or than 0.1): a thin patch squeezed this way
+        // puts a point across its border.
+        let minsq = |pts: &[V3], qs: &[[u32; 4]]| qs.iter().map(|q| tile::judge::squareness(q.map(|i| pts[i as usize]))).fold(1.0f64, f64::min);
+        if tile::obj::squint_count(&kept, &quads) > tile::obj::squint_count(&original, &before_quads) || minsq(&kept, &quads) < minsq(&original, &before_quads).min(0.1) - 1e-9 {
+            return;
+        }
         self.positions.truncate(first_point);
         self.positions.extend_from_slice(&kept[n..]);
         self.quads.truncate(first);
