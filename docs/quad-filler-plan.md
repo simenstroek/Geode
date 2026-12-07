@@ -139,6 +139,69 @@ Question: why do identical mirrored features get different patches (fig 8)? Do t
    next to the baseline, what failed twice, what is left. Commit. Then end the turn with a short phone-readable summary.
 
 ## Log
+### State at 451cd7d (end of the unattended run; this docs commit follows it)
+Harness tags in `target/topo-shots`: `base` (original), `p3`, `final` (final = p3 to the last digit: nothing in the last commits changes results). Tables: `python tools/topotests/cmp_tables.py A B`.
+
+| | base | final |
+|---|---|---|
+| TopoTests (10 models x 3 edges): patches | 3759 | 3585 |
+| quads | 145110 | 139492 |
+| flipped / crossing / folded | 379 / 33 / 47 | 372 / 0 / 12 |
+| bad (sum of the 30 per-run %) | 32.94 | 20.33 |
+| `sym=` mean (27 rows that have it) | about 70 (phase 0: 32-94) | 86.7 (p3 86.7; before the merge pass 88.5) |
+| TopoChallenge 0.05: patches / flipped / crossing / folded / bad % / irregular | 302 / 5 / 23 / 10 / 2.07 / 824 | 249 / 0 / 14 / 0 / 0.70 / 454, sym 85.2 |
+| TopoChallenge 0.1: patches / flipped / crossing / folded / bad % / irregular | 302 / 1 / 9 / 2 / 6.32 / (not recorded) | 247 / 0 / 4 / 0 / 2.62 / 388, sym 86.1 |
+| Bank (2683 patches): bad % / flipped / folded / squareness | 0.52 / 327 / 9 / 0.731 | 0.42 / 284 / 9 / 0.750 |
+| Bank: irregular / knot>=3 / max knot / size-ratio p90 | 7379 / 779 / 13 / 1.140 | 4761 / 230 / 11 / 1.126 |
+| Game, 3 corners: median gap / over 5 | 10.0 / 76% | 0.7 / 24% |
+| Game, 4 corners: median gap / over 5 | 0.0 / 21% | 0.0 / 11% |
+| Game, 5 / 6 / 7+ corners: over 5 | (5+: 20%) | 12% / 6% / 29% (5+: 12%, all 18%) |
+| Equivariance (stride 10): start moved / reversed / mirrored / repeat | 43 / 28 / 31 / 100 % | 96.7 / 58.0 / 59.8 / 100 % |
+
+(The bank's irregular 4761 / knot 230 are the numbers after the squint charge of clean3; clean2 had 4682 / 221 with bad 0.44. The last run's
+code gives the same bank with `GEODE_FILL_SERIAL=1`, so the speed work did not move it.)
+
+**Speed (TopoTest08 0.05, stage 'filling the patches', which now includes the searched filler's work on 5+ patches: the old counter started
+after it, so the numbers 22.5 / 27.6 s in the notes below left it out):** old loop (`GEODE_FILL_SERIAL=1`): `GEODE_CLEAN=0` 28.4 s, default 33.4 s (+17.5%);
+patches filled side by side: `GEODE_CLEAN=0` 10.4 s, default 10.9 s (+5%). Profile of the old loop (`GEODE_PHASES=1`, thread-seconds, all patches): search
+27, settling the candidates 77 (200 rounds of the surface-projected relax per candidate), settle after cleanup 6.2, `clean::run` 2.4, `Quads::cleaned` 1.6, price 0.02, pick 0.0:
+the cleanup was never the cost; the loop was serial per patch (one patch's search is serial, 10-20 settle tasks), so every extra second of per-patch work counted whole.
+Merge pass: TopoTest04 0.05 1.7 s, TopoTest08 0.05 0.8 s, StoneLantern 3.4-3.7 s (already parallel; the earlier 12 s was before the area prefilter; not changed).
+**End to end, Quad Mesh node alone on StoneLantern at its defaults (edge 0.1; `cargo test --release quad_mesh_node_alone -- --ignored --nocapture` with `GEODE_PANEL_SDF`):**
+final 57.0 s; old behaviour by switches (`GEODE_CLEAN=0 GEODE_MERGE=off GEODE_PROXY=plain GEODE_SOFT_CORNER=0 GEODE_STRIP_CHORD=2.5 GEODE_TIE=0 GEODE_CANON=0 GEODE_CLEAN_TILE=0`)
+58.3 s with the parallel fill, 62.1 s with `GEODE_FILL_SERIAL=1` (the true old loop). Before the unpinch fix: 61.9 / 57.9 / 63.1 s. Final is -2% / -8% against the old behaviour (limit +15%).
+Per-stage on the lantern: `unpinch` took 4.1 s (edge map rebuilt for every parted edge; the symmetric proxy has more pinches), now 0.2 s; fill stage 11 s; merge 3.5 s; relax inside patches 9 s; cut 5/6 corners 4 s.
+`cargo build --release` works (geode.exe built 06:43; the exe was not locked).
+
+**What was changed in this run (commit):**
+- Phase 0 tools: patch bank `fill_bank`, `fill_game_levels`, `sym=` metric, `docs/filler-lessons.md` (6c07fb0, 023deb0).
+- Filler equivariance by a canonical reading of the border (`fill/canon.rs`, `GEODE_CANON=0` off) (a2e735d).
+- Layout symmetry: border provenance and mirror diagnostics `GEODE_PROV`/`GEODE_MIRROR` (49323c4), mirror-symmetric proxy (f45126e), strip chords 1.8 widths (afc6753), soft corners (49323c4).
+- Geometric tie-breaks in the patch builder, `GEODE_TIE=0` off (a337929).
+- Searched filler takes flat 3-sided patches (50835bf); shared fill objective `tile/obj.rs` (af545f9).
+- Topological cleanup after the fill `tile/clean.rs` (a8c8d96, 22ff586), candidates cleaned before the choice (b3325bd), crossing guard (1150aef), squint objective (4887261), candidate dedupe (c94fdc8).
+- Merge pass `patches/merge.rs` (b8a3c51, on by default in cf9ad1b; `GEODE_MERGE=off`).
+- Speed: every patch filled in a `Quads` of its own border, side by side, joined in patch order; output identical to the serial loop and to any `RAYON_NUM_THREADS` (295db2d). `unpinch` with an incremental edge map (451cd7d).
+- Debug switches are read once now (`canon::on`, `GEODE_TILE_DEBUG`, `GEODE_CLEAN_STATS`); the Quad Mesh node needs no env switch (defaults: Shape patches, edge 0.1, tile fill on, relax 60).
+
+**Debug env switches (none is needed by users; all read once):** `GEODE_CLEAN=0` cleanup off, `GEODE_CLEAN_TILE=0` no cleaning of the searched filler's candidates, `GEODE_CLEAN_STATS=1`, `GEODE_MERGE=off|<tol>` merge pass,
+`GEODE_PROV=1|cuts|turns` and `GEODE_MIRROR=1|list` layout provenance and mirror diagnostics, `GEODE_BANK=<dir>` patch bank dump, `GEODE_FILL_SERIAL=1` old serial fill loop, `GEODE_PHASES=1` per-phase thread time of the searched filler,
+`GEODE_TILE_DEBUG=1`, `GEODE_CANON=0`, `GEODE_TIE=0`, `GEODE_PROXY=plain`, `GEODE_SOFT_CORNER=0`, `GEODE_STRIP_CHORD=2.5`, `GEODE_TILE_THREE=0`, `GEODE_TILE_FOUR=0`, `GEODE_OBJ=0`, `GEODE_OFF=<stage,..>` patch-builder stages.
+
+**Failed attempts (kept out of the code):** dissolve needs a flat border of at least n sides (twins); swallowing specks under 10 triangles; `curved_borders` vote once per pair; a border inside one (layer, shape, face) never sharp (twins 7 -> 3 but flipped/folded up);
+corner turn smoothing at several reaches; soft-corner rule for 4-corner patches; strip chord 1.4; cleaning only the top-3 candidates (no faster, game worse); shorter post-clean settle and fewer geometric looks (no faster); merge with tolerance 0 / margin 1
+(sym= 04 98 -> 66, 06 84 -> 52); counting the trial's broken quads in the parts' value of the merge; clean steps that move a point the neighbour's relax did not see (replaced by the `Outline` crossing guard).
+Prefetching only 3/4-sided patches for the searched filler (5.3 s stage) was superseded by filling every patch alone.
+
+**Open items:** (1) twin patches on TopoChallenge: 7 unpaired (1.89% of area; wall x = -0.6: one side's strip dissolves through a 0.005-long unmarked run, the twin's does not); (2) TopoTest09 bad share (0.85 / 3.75 / 3.9 at 0.05/0.08/0.1: torture model, closed only);
+(3) 4-corner knots (bank max knot 11, 4-sided only; 182 4-sided patches with a knot of 3+); (4) 7+ sided and curved patches: irregular 3.5 vs the humans' 2.9 (29% of levels over 5), curved strips on TopoTest04 (169 flipped in the bank, an upper bound);
+(5) planes about a box middle other than 0 are not aligned in the proxy; (6) the merge pass costs `sym=` (88.5 -> 86.7): a twin-aware merge needs the mirror planes in non-test code; (7) sliver wedge from an axis plane through a slot centred on it (cylinder cap slot);
+(8) the seam into rounded corners of a pad (ring/grid lines ending at a rounded corner); (9) the single slowest settle: the surface-projected relax (200 rounds x every candidate) is 60% of the filler's thread time, a cheaper pre-rank would give another 2x but changes results;
+(10) red bad quads remain on thin rim rings (TopoChallenge 0.1 bad 2.62%, TopoTest08 0.08 0.26%) and TopoChallenge 0.05 crossing 14.
+**Pictures read at the end (`target/topo-shots/final`, sheets: top = patches from two sides, bottom = quads with bad ones red):** `sheet_TopoChallenge_0.1.png`/`_0.05.png`, `sheet_TopoTest04.png`, `06`, `08` (0.08).
+TopoChallenge: red bad quads on the thin ring where the large round boss meets the box and a magenta crossing quad above it; dense ladder knots at the ends of the slot rows on the lower box; the layout is otherwise mirror-like. TopoTest04: the blue flipped strip on the
+cylinder's top groove and one red sliver where the post meets the base; large diagonal patches on the pyramid faces. TopoTest06: clean, small rosettes (3-5 pairs) in the plate corners. TopoTest08: red slivers on the lower cylinder rim and at the cube-cylinder joints; big triangular patches on the cylinder.
+
 - Branch `quad-filler` made. Baseline harness (main 39f7413 + release commit): `E:\_Noiser\target\topo-shots\base\table.txt`
   and sheets; the whole run took 14 minutes. Numbers as at the TopoTests handoff (see `tools/topotests/baseline.txt`).
 - Lessons agent done: `docs/filler-lessons.md`. **Corrections to this plan:**
