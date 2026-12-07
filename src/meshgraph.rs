@@ -1939,6 +1939,29 @@ mod wire_range_tests {
         }
     }
 
+    /// `GEODE_PANEL_SDF=file.sdf [GEODE_QUAD_EDGE=0.1] cargo test --release quad_mesh_node_alone -- --ignored --nocapture`: the Quad Mesh
+    /// node alone at its default settings, end to end (the node's own "took: .. s to make the quad mesh" line and the wall time).
+    #[test]
+    #[ignore = "reads a file named by GEODE_PANEL_SDF"]
+    fn quad_mesh_node_alone() {
+        let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("geode-quad-alone");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Graph::default();
+        let edge = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge, ..Default::default() }), [0.0; 2]);
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "quads".into(), ..Default::default() }), [0.0; 2]);
+        g.connect(quads, out, 0);
+        let mut cache = MeshCache::default();
+        let mut lines = Vec::new();
+        let mut note = |s: &str| lines.push(s.to_string());
+        let t = std::time::Instant::now();
+        Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        lines.iter().filter(|l| l.contains("took")).for_each(|l| eprintln!("{l}"));
+        eprintln!("QUADNODE wall {:.2} s", t.elapsed().as_secs_f64());
+    }
+
     /// `GEODE_PANEL_SDF=file.sdf cargo test --release quad_mesh_node_in_the_workers -- --ignored --nocapture`: what the app's
     /// background workers do with a graph that has a Quad Mesh node (the wire labels, the preview), and how long they take.
     #[test]

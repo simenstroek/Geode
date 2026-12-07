@@ -243,16 +243,21 @@ pub(super) fn edges_of(triangles: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<usize>
 fn unpinch(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>) -> usize {
     let mut ends: BTreeSet<u32> = BTreeSet::new();
     let mut parted = 0;
+    // (forward faces run from `a` to `b`)
+    let forward = |t: [u32; 3], a: u32, b: u32| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b);
+    // The edge map is kept up to date as faces are split, and the pinched edges with it (the smallest goes first).
+    let mut edges = edges_of(triangles);
+    let pinched = |edges: &HashMap<(u32, u32), Vec<usize>>, triangles: &[[u32; 3]], (a, b): (u32, u32)| edges.get(&(a, b)).is_some_and(|f| f.len() == 4 && f.iter().filter(|&&i| forward(triangles[i], a, b)).count() == 2);
+    let mut pinches: BTreeSet<(u32, u32)> = edges.keys().copied().filter(|&e| pinched(&edges, triangles, e)).collect();
+    let edges_at = |t: [u32; 3]| [0, 1, 2].map(|k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])));
     loop {
         if stop() {
             return parted;
         }
-        // (forward faces run from `a` to `b`)
-        let forward = |t: [u32; 3], a: u32, b: u32| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b);
-        let found = edges_of(triangles).into_iter()
-            .filter(|((a, b), f)| f.len() == 4 && f.iter().filter(|&&i| forward(triangles[i], *a, *b)).count() == 2)
-            .min_by_key(|(e, _)| *e);
-        let Some(((a, b), faces)) = found else { break };
+        let Some(&(a, b)) = pinches.iter().next() else { break };
+        let mut faces = edges[&(a, b)].clone();
+        faces.sort_unstable();
+        let mut touched: Vec<(u32, u32)> = Vec::new();
         let (pa, pb) = (v[a as usize], v[b as usize]);
         let (along, mid) = (unit(sub(pb, pa)), mul(add(pa, pb), 0.5));
         let third = |t: [u32; 3]| t.into_iter().find(|&c| c != a && c != b).unwrap();
@@ -275,8 +280,25 @@ fn unpinch(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>) -> usize {
                 let t = triangles[i];
                 let k = (0..3).find(|&k| t[k] != a && t[k] != b).unwrap();
                 let (c, x, y) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                for e in edges_at(t) {
+                    edges.get_mut(&e).unwrap().retain(|&f| f != i);
+                    touched.push(e);
+                }
                 triangles[i] = [c, x, m];
                 triangles.push([c, m, y]);
+                for (f, t) in [(i, triangles[i]), (triangles.len() - 1, triangles[triangles.len() - 1])] {
+                    for e in edges_at(t) {
+                        edges.entry(e).or_default().push(f);
+                        touched.push(e);
+                    }
+                }
+            }
+        }
+        for e in touched {
+            if pinched(&edges, triangles, e) {
+                pinches.insert(e);
+            } else {
+                pinches.remove(&e);
             }
         }
         ends.extend([a, b]);
