@@ -24,15 +24,14 @@ pub enum ErosionKind {
     Water,
     /// Saltation by wind: windward faces wear, dunes build in the lee (`landscape_wind`).
     Wind,
-    /// Learned detail of real terrain, added to a coarser copy of the input (`landscape_detail`); shown as its own node,
-    /// Learned Detail.
-    Detail,
-    /// A Gaussian blur: softens hard edges (before Learned Detail, say); shown as its own node, Blur.
+    /// A Gaussian blur: softens hard edges; shown as its own node, Blur.
     Blur,
     /// A new terrain of a learned type, with the input only as a suggestion (`landscape_detail::terrain`); shown as its
     /// own node, Learned Terrain.
     Generate,
-    /// Droplets that each run downhill and carve (`landscape_droplet`): sharp, branching gullies.
+    /// Droplets that each run downhill and carve (`landscape_droplet`): sharp, branching gullies. The old Learned Detail
+    /// node (removed: conventional erosion does the last mile) loads as this one, with its wires.
+    #[serde(alias = "Detail")]
     Droplet,
     /// Large-scale erosion by stream power and uplift (`landscape_stream`): drainage basins and valleys.
     StreamPower,
@@ -82,7 +81,7 @@ impl ErosionKind {
             ErosionKind::Water => &["Height", "Hardness", "Mask", "Rain", "Sediment"],
             ErosionKind::Droplet | ErosionKind::StreamPower => &["Height", "Hardness", "Mask", "Rain"],
             ErosionKind::Wind | ErosionKind::Thermal | ErosionKind::Coast => &["Height", "Hardness", "Mask"],
-            ErosionKind::Detail | ErosionKind::Blur | ErosionKind::Generate | ErosionKind::Strata | ErosionKind::Flow => &["Height"],
+            ErosionKind::Blur | ErosionKind::Generate | ErosionKind::Strata | ErosionKind::Flow => &["Height"],
         }
     }
 
@@ -91,7 +90,7 @@ impl ErosionKind {
     pub fn outputs(self) -> &'static [Slot] {
         match self {
             ErosionKind::Water | ErosionKind::Wind | ErosionKind::Droplet | ErosionKind::StreamPower | ErosionKind::Thermal => &[Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear, Slot::Sediment],
-            ErosionKind::Detail | ErosionKind::Blur | ErosionKind::Generate => &[Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear],
+            ErosionKind::Blur | ErosionKind::Generate => &[Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear],
             ErosionKind::Strata => &[Slot::Hardness],
             ErosionKind::Flow => &[Slot::Height, Slot::Flow, Slot::Water],
             ErosionKind::Coast => &[Slot::Height, Slot::Deposition, Slot::Wear, Slot::Water],
@@ -109,7 +108,6 @@ impl ErosionKind {
             ErosionKind::Droplet => "Droplet",
             ErosionKind::StreamPower => "Stream Power",
             ErosionKind::Thermal => "Thermal",
-            ErosionKind::Detail => "Learned Detail",
             ErosionKind::Blur => "Blur",
             ErosionKind::Generate => "Learned Terrain",
             ErosionKind::Strata => "Strata",
@@ -193,28 +191,6 @@ impl Default for Thermal {
     }
 }
 
-/// One stage of Learned Detail.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct DetailStage {
-    pub on: bool,
-    /// Sampling steps (more: slower; 8 looked the same as 32 in tests).
-    pub steps: u32,
-    /// How strongly the chosen terrain type is pushed away from an average one (1: the model as trained; more: the
-    /// types differ more and the detail is stronger; each step then costs twice).
-    pub guidance: f32,
-    /// How much of this stage's added detail is kept: 0 none, 1 all, above 1 strengthened.
-    pub amount: f32,
-    /// How closely the input's shape is kept: 1 exactly; lower lets the model reshape it (landforms and fine detail).
-    pub adherence: f32,
-}
-
-impl Default for DetailStage {
-    fn default() -> Self {
-        DetailStage { on: true, steps: 8, guidance: 2.0, amount: 1.0, adherence: 1.0 }
-    }
-}
-
 /// The settings of an Erosion node (Landscape graph). The grid it erodes on is the terrain's working resolution.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -247,14 +223,11 @@ pub struct Erosion {
     /// Thermal iterations, and the angle of repose in degrees.
     pub thermal_iterations: u32,
     pub talus_deg: f32,
-    /// Detail: the kind of real terrain whose detail is learned (one of `landscape_detail::TYPES`).
+    /// Generate: the kind of real terrain to make (one of `landscape_detail::TYPES`).
     pub detail_type: String,
-    /// Detail: the stages, coarse to fine: 16x to 4x (landforms), 4x to the grid (fine detail), sharpen (the finest
-    /// grain, on the grid itself).
-    pub detail_stages: [DetailStage; 3],
     /// Generate: how much is new, 0 (the input back) to 1 (only the input's mean height and relief kept).
     pub gen_strength: f32,
-    /// Generate: sampling steps at strength 1 (fewer below), and guidance (as Learned Detail's).
+    /// Generate: sampling steps at strength 1 (fewer below), and guidance.
     pub gen_steps: u32,
     pub gen_guidance: f32,
     /// Blur: the Gaussian's radius (standard deviation) in metres.
@@ -276,10 +249,7 @@ pub struct Erosion {
 impl Default for Erosion {
     fn default() -> Self {
         Erosion { kind: ErosionKind::Water, wind_deg: 0.0, wind_iterations: 150, wind_lift: 0.04, wind_hop_m: 24.0, wind_shadow_deg: 12.0, wind_deposit: 0.15, iterations: 1000, rain: 0.04, capacity: 0.05, dissolve: 0.05, deposit: 0.05, evaporation: 0.05, thermal_iterations: 20, talus_deg: 35.0, detail_type: "hills".into(),
-                   // Landforms a little loose: 0.9 to 0.7 draws crags and gullies the strict model does not. Sharpen off: on
-                   // noise terrains it adds little but grain, and brings out the noise's own grid lines. Fine detail at 4 steps:
-                   // half the time of 8 for a little less detail (docs/ml-terrain-results.md).
-                   detail_stages: [DetailStage { adherence: 0.8, ..Default::default() }, DetailStage { steps: 4, ..Default::default() }, DetailStage { on: false, ..Default::default() }], gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0,
+                   gen_strength: 0.8, gen_steps: 16, gen_guidance: 2.0, blur_m: 10.0,
                    thermal: Thermal::default(), droplet: Default::default(), stream: Default::default(), strata: Default::default(), flow_fill: Default::default(), coast: Default::default(), auto: true, preset: String::new() }
     }
 }
@@ -313,19 +283,12 @@ impl Erosion {
     }
 
     /// The suggested settings for `detail_type` with a short description: Learned Terrain's strength and guidance
-    /// (`suggested_terrain`), or Learned Detail's fine stage alone, for after Learned Terrain (`suggested_detail`). None
-    /// for other kinds and untuned types.
+    /// (`suggested_terrain`). None for other kinds and untuned types.
     pub fn suggested(&self) -> Option<(Erosion, String)> {
         match self.kind {
             ErosionKind::Generate => {
                 let (strength, guidance) = suggested_terrain(&self.detail_type)?;
                 Some((Erosion { gen_strength: strength, gen_guidance: guidance, gen_steps: 16, ..self.clone() }, format!("Strength {strength} and guidance {guidance}")))
-            }
-            ErosionKind::Detail => {
-                let (guidance, amount) = suggested_detail(&self.detail_type)?;
-                let off = DetailStage { on: false, ..DetailStage::default() };
-                let fine = DetailStage { on: true, steps: 4, guidance, amount, adherence: 1.0 };
-                Some((Erosion { detail_stages: [off, fine, off], ..self.clone() }, format!("For after Learned Terrain: landforms off (Learned Terrain made them), fine detail at guidance {guidance} and amount {amount}")))
             }
             _ => None,
         }
@@ -368,10 +331,17 @@ mod preset_tests {
             let (s, _) = e.suggested().unwrap_or_else(|| panic!("{t}"));
             assert!((0.5..=0.9).contains(&s.gen_strength) && (1.0..=3.0).contains(&s.gen_guidance), "{t}");
             assert_eq!(s.detail_type, t, "the type stays");
-            let (d, _) = Erosion { kind: ErosionKind::Detail, detail_type: t.into(), ..Default::default() }.suggested().unwrap_or_else(|| panic!("{t}"));
-            let [landforms, fine, sharpen] = d.detail_stages;
-            assert!(!landforms.on && fine.on && !sharpen.on && (1.0..=3.0).contains(&fine.amount), "{t}: fine stage only");
         }
+    }
+
+    /// The Learned Detail node was removed: a saved one loads as Droplet erosion (same pins, so its wires stay).
+    #[test]
+    fn an_old_learned_detail_node_loads_as_droplet_erosion() {
+        let old = r#"{"kind":"Detail","detail_type":"rocky","detail_stages":[{"on":true,"steps":8,"guidance":2.0,"amount":1.0,"adherence":0.8},{"on":true},{"on":false}]}"#;
+        let e: Erosion = serde_json::from_str(old).unwrap();
+        assert_eq!(e.kind, ErosionKind::Droplet);
+        assert_eq!(e.detail_type, "rocky");
+        assert!(ErosionKind::Droplet.inputs()[0] == "Height" && ErosionKind::Droplet.outputs()[..4] == [Slot::Height, Slot::Flow, Slot::Deposition, Slot::Wear]);
     }
 
     #[test]
@@ -667,7 +637,6 @@ fn preset_row(ui: &mut eframe::egui::Ui, e: &mut Erosion, d: &Erosion) {
 /// have their own panels.
 pub fn node_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     match e.kind {
-        ErosionKind::Detail => return detail_ui(ui, e),
         ErosionKind::Blur => return blur_ui(ui, e),
         ErosionKind::Generate => return generate_ui(ui, e),
         ErosionKind::Strata => return crate::landscape_strata::ui(ui, &mut e.strata),
@@ -1016,20 +985,6 @@ fn suggested_terrain(kind: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// Learned Detail's fine stage after Learned Terrain (with its suggested settings), per terrain type: (guidance,
-/// amount), searched the same way over guidance 1 and 2 and amount 1 to 3, scored on every band from 2 to 64 m.
-/// Guidance 1 was within 0.01 of the best everywhere and costs half, so it is the one suggested. Tuned on 1 m grids; on
-/// 2 m grids rocky and hills do best at 1 (alpine and desert keep theirs), so those two take 2, close to both.
-fn suggested_detail(kind: &str) -> Option<(f32, f32)> {
-    Some(match kind {
-        "alpine" | "volcanic" | "coastal" | "craters" => (1.0, 3.0),
-        "hills" | "rocky" | "badlands" | "fantasy" => (1.0, 2.0),
-        "icelandic" => (1.0, 1.5),
-        "desert" | "karst" => (1.0, 1.0),
-        _ => return None,
-    })
-}
-
 /// The "Suggested for <type>" button of the learned nodes: sets the node to `Erosion::suggested`.
 fn suggest_button(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     let suggestion = e.suggested();
@@ -1056,39 +1011,7 @@ fn generate_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
     crate::param(ui, "gen_strength", "strength", "How much is new: 0 gives the input back; 0.5 to 0.9 keeps its layout and redraws it as faceted terrain of the type; 1 keeps only its mean height and relief.", &mut e.gen_strength, d.gen_strength, 0.0..=1.0, 0.005, "");
     crate::param(ui, "gen_steps", "steps", "Sampling steps at strength 1 (fewer below it): more is slower.", &mut e.gen_steps, d.gen_steps, 1..=64, 0.2, "");
     crate::param(ui, "gen_guidance", "guidance", "How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain. Other than 1, each step costs twice as long.", &mut e.gen_guidance, d.gen_guidance, 0.0..=8.0, 0.01, "");
-    ui.label("Made at about 4 m cells and resampled to the grid. Add Learned Detail after it for the fine detail.");
-}
-
-/// The Learned Detail node's settings: the terrain type, then each stage on or off with its own steps, guidance and amount.
-fn detail_ui(ui: &mut eframe::egui::Ui, e: &mut Erosion) {
-    let d = Erosion::default();
-    auto_row(ui, e);
-    let types: Vec<(String, &str)> = crate::landscape_detail::TYPES.iter().map(|t| (t.to_string(), *t)).collect();
-    crate::param_choice(ui, "detail_type", "terrain type", "The kind of real terrain whose detail is added.", &mut e.detail_type, d.detail_type.clone(), &types);
-    suggest_button(ui, e);
-    let names = [("Landforms: 16x to 4x", "Reads the input 16 times coarser and adds ridges, gullies and slopes back to 4 times coarser. Trained for 4 m output cells."),
-                 ("Fine detail: 4x to the grid", "Reads the input (or the stage before) 4 times coarser and adds the finest detail back to the working grid. Trained for 1 m cells (a 1 km terrain at 1024)."),
-                 ("Sharpen: finest grain", "Adds the finest grain on the working grid itself (no coarser copy), to the stages above or to the input. Trained for 1 m cells. Experimental: an early model.")];
-    for (i, (name, tip)) in names.iter().enumerate() {
-        let (s, ds) = (&mut e.detail_stages[i], d.detail_stages[i]);
-        ui.separator();
-        crate::setting_ui(ui, &format!("detail_stages/{i}/on"), |ui| ui.checkbox(&mut s.on, *name).on_hover_text(*tip));
-        ui.add_enabled_ui(s.on, |ui| {
-            ui.push_id(i, |ui| {
-                crate::param(ui, &format!("detail_stages/{i}/steps"), "steps", "Sampling steps: more is slower.", &mut s.steps, ds.steps, 1..=64, 0.2, "");
-                crate::param(ui, &format!("detail_stages/{i}/guidance"), "guidance", "How strongly the terrain type shows: 1 is the model as trained; higher pushes it away from an average terrain, so the types look more different and the detail stronger. Other than 1, each step costs twice as long.", &mut s.guidance, ds.guidance, 0.0..=8.0, 0.01, "");
-                crate::param(ui, &format!("detail_stages/{i}/amount"), "amount", "How much of this stage's detail is kept: 0 none, 1 all, above 1 strengthened.", &mut s.amount, ds.amount, 0.0..=3.0, 0.01, "");
-                let tip = match i {
-                    0 => Some("How closely the input's shape is followed: 1 keeps it exactly; lower lets the model reshape it into landforms of the chosen type. Around 0.9 to 0.7 (default 0.8) the shapes stay and gain crags, gullies and channels; at 0.75 and below, hills up to about a kilometre across are replaced. Below 1 the result no longer matches the input exactly."),
-                    1 => Some("How closely the shape this stage reads is followed: 1 keeps it exactly; lower lets the model reshape slopes and crags up to a few hundred metres across. 0.95 to 0.6 adds a pebbly texture; around 0.5 to 0.3 it reshapes into rough ground (on steep input: crags on rocky, faceted slopes elsewhere); towards 0 smoother. 1 is usually best. Below 1 the result no longer matches the input exactly."),
-                    _ => None,
-                };
-                if let Some(tip) = tip {
-                    crate::param(ui, &format!("detail_stages/{i}/adherence"), "adherence", tip, &mut s.adherence, ds.adherence, 0.0..=1.0, 0.005, "");
-                }
-            });
-        });
-    }
+    ui.label("Made at about 4 m cells and resampled to the grid. Erode it (Droplet, Thermal) for the fine detail.");
 }
 
 /// Erodes `heights` (`n` x `n` metres, rows along y) on a grid whose cells are `cell_m` metres apart, with none of the
@@ -1122,9 +1045,6 @@ pub fn erode_inputs(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &GridInp
         let sigma = e.blur_m / cell_m;
         let heights = if sigma < 0.1 || heights.len() != n * n { heights.to_vec() } else { crate::landscape_detail::gauss(heights, n, n, sigma) };
         return Ok(ErosionResult { heights, flow: vec![0.0; n * n], ..Default::default() });
-    }
-    if e.kind == ErosionKind::Detail {
-        return crate::landscape_detail::detail(device, queue, heights, n, cell_m, e, 0, progress);
     }
     if e.kind == ErosionKind::Generate {
         return crate::landscape_detail::terrain(device, queue, heights, n, cell_m, e, 0, progress);

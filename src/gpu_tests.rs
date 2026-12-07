@@ -421,61 +421,6 @@ fn amount_multiplies_the_output() {
     assert!(crate::geode_file::ops(&g, 1).unwrap().to_string().contains("multiply"));
 }
 
-/// Writes `target/blender/hash.json`: hash01 for a spread of cells and seeds, so
-/// `blender/check_hash.py` can confirm Blender's White Noise node gives the same values.
-#[test]
-fn hash_vectors_for_blender() {
-    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let c = codegen::compile(&noise_graph(NoiseParams::default())).unwrap();
-    let mut cases = Vec::new();
-    for (i, p) in points(200, 11).into_iter().enumerate() {
-        let cell = p.map(|v| ((v - 0.5) * 2000.0).floor()); // negatives, zero, larger values
-        let seed = [0.0, 1.0, 7.0, 100.0, (0x51ED27 + 3) as f32][i % 5];
-        cases.push([cell[0], cell[1], cell[2], seed]);
-    }
-    cases.push([0.0, 0.0, 0.0, 0.0]);
-    let ch: Vec<Vec<f32>> = (0..3).map(|k| eval_expr(&gpu, &c, &format!("hash01(vec3i(q.xyz), u32(q.w))[{k}]"), &cases)).collect();
-    let rows: Vec<_> = cases.iter().enumerate().map(|(i, q)| serde_json::json!({"cell": &q[..3], "seed": q[3], "h": [ch[0][i], ch[1][i], ch[2][i]]})).collect();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("blender");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("hash.json"), serde_json::to_string(&rows).unwrap()).unwrap();
-    // Sanity: uniform-ish in [0, 1).
-    let mean = ch[0].iter().sum::<f32>() / ch[0].len() as f32;
-    assert!(ch.iter().flatten().all(|h| (0.0..=1.0).contains(h)) && (0.35..0.65).contains(&mean), "mean {mean}");
-}
-
-/// Writes `target/blender/*.geode` through the real export path, for `blender/check_file.py`.
-#[test]
-fn geode_files_for_blender() {
-    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("blender");
-    std::fs::create_dir_all(&dir).unwrap();
-    let perlin = |p: NoiseParams| noise_graph(NoiseParams { kind: NoiseKind::Perlin, ..p });
-    let mut chain = perlin(NoiseParams { scale: 3.0, octaves: 2, ..Default::default() });
-    let n = chain.find(|k| matches!(k, NodeKind::Noise(_))).unwrap();
-    let o = chain.find(|k| *k == NodeKind::OutDensity).unwrap();
-    let m = chain.add(NodeKind::Math { op: crate::graph::MathOp::Divide, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
-    let k = chain.add(NodeKind::Math { op: crate::graph::MathOp::Multiply, a: 0.0, b: 0.8, c: 0.5 }, [0.0; 2]);
-    chain.connect(n, m, 0); // noise / 0 (safe divide) feeds nothing useful; max keeps it in the graph
-    chain.connect(n, k, 0);
-    let mx = chain.add(NodeKind::Math { op: crate::graph::MathOp::Max, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
-    chain.connect(k, mx, 0);
-    chain.connect(m, mx, 1);
-    chain.connect(mx, o, 0);
-    let cases: Vec<(&str, Graph)> = vec![
-        ("perlin_default", Graph::default_graph()),
-        ("perlin_octaves_normalized", perlin(NoiseParams { scale: 5.0, octaves: 4, lacunarity: 2.0, roughness: 0.6, normalize: true, ..Default::default() })),
-        ("perlin_distorted", perlin(NoiseParams { scale: 3.0, octaves: 2, distortion: 0.5, seed: Some(9), ..Default::default() })),
-        ("perlin_not_tiling", perlin(NoiseParams { scale: 2.5, octaves: 3, lacunarity: 2.3, ..Default::default() })),
-        ("perlin_math_chain", chain),
-    ];
-    for (name, g) in cases {
-        let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 4).unwrap();
-        let s = crate::geode_file::file(&g, 4, |pts| ev.eval_points(pts)).unwrap();
-        std::fs::write(dir.join(format!("{name}.geode")), s).unwrap();
-    }
-}
-
 fn single_node_graph(kind: NodeKind) -> Graph {
     let mut g = Graph::default();
     let n = g.add(kind, [0.0; 2]);
@@ -898,45 +843,6 @@ fn the_geode_format_document_matches_the_shader() {
         checked += 1;
     }
     eprintln!("{checked} of {rounds} random graphs matched the interpreter");
-}
-
-/// Writes random `.geode` files the Blender add-on can read (for `blender/check_file.py`):
-/// `GEODE_OUT_DIR=dir GEODE_FUZZ_ROUNDS=300 cargo test write_random_geode_files -- --ignored --nocapture`.
-#[test]
-#[ignore = "writes files for the Blender check"]
-fn write_random_geode_files() {
-    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
-    let dir = std::path::PathBuf::from(std::env::var("GEODE_OUT_DIR").expect("GEODE_OUT_DIR"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut state = 0xB10D_E7E5_7000_0001u64 ^ fuzz_seed();
-    let mut rnd = move |n: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % n as u64) as usize
-    };
-    let rounds: usize = std::env::var("GEODE_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
-    let mut written = 0;
-    for _ in 0..rounds {
-        let g = codegen::random_graph(&mut rnd);
-        let file = crate::geode_file::ops(&g, 1).unwrap();
-        // Only what the add-on builds: no patterns, normals, non-linear curves, or noise other than Perlin.
-        let ok = file["ops"].as_array().unwrap().iter().all(|o| match o["op"].as_str().unwrap() {
-            "noise" => o["kind"] == "perlin" || o["kind"] == "white" || o["kind"] == "worley" || o["kind"] == "simplex",
-            "position" | "value" | "math" | "remap" | "mix" | "separate" | "combine" => true,
-            "curve" => o["mode"] == "linear",
-            "grid" | "normal" => true,
-            _ => false,
-        });
-        if !ok || file["outputs"]["density"].is_null() {
-            continue;
-        }
-        let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 1).unwrap();
-        let text = crate::geode_file::file(&g, 1, |pts| ev.eval_points(pts)).unwrap();
-        std::fs::write(dir.join(format!("random_{written:03}.geode")), text).unwrap();
-        written += 1;
-    }
-    eprintln!("wrote {written} files to {}", dir.display());
 }
 
 /// Continuous noises must have no jump at the exact grid points a texture export samples (ties in the lattice

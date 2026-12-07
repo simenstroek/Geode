@@ -20,7 +20,7 @@ Four workspaces, switched from the menu bar (the mesh export panel lives inside 
 A node graph that produces a density field. Noises (Perlin, Simplex, Worley, blue/white), patterns (grid, bricks, checker, stripes, dimples, gyroid, fractals, Truchet, honeycomb), math, remap, mix, curves, position and warp nodes, and a **Load SDF** node that brings a `.sdf` shape in as a field. It is shown as a raymarched 3D view and a 2D slice.
 
 - Tiling by construction: one tile is the unit cube, and every node is checked and flagged when it breaks tiling.
-- Exports: 2D/3D image grids (PNG 8/16 bit, EXR), OpenVDB, raw floats, shader code (`geode_density(p)` as HLSL, GLSL or WGSL), a portable `.geode` math-function file, and a Blender extension that builds Geometry Nodes groups from it.
+- Exports: 2D/3D image grids (PNG 8/16 bit, EXR), OpenVDB, raw floats, shader code (`geode_density(p)` as HLSL, GLSL or WGSL), and a portable `.geode` math-function file.
 - The graph can also displace a mesh file directly (the Mesh panel, single files or batches), see [Batch displacement](#batch-displacement).
 
 ![The Noise graph tab with a Warped cells graph](docs/screenshots/noise-graph.png)
@@ -70,11 +70,11 @@ field  ->  mesh  ->  UVs  ->  maps  ->  engine
 2. **Mesh.** Remesh extracts an adaptive triangle mesh from the field, at a triangle count you choose.
 3. **UVs.** Generated (Auto UVs) or transferred from a source mesh, with levels of detail sharing a layout.
 4. **Maps.** Normal, occlusion, curvature and others are baked from the field itself.
-5. **Engine.** OBJ/PLY/GLB, 16-bit PNG maps, UDIM tilesets, Unreal heightmaps and Nanite chunks. For shaders, Blender and other tools, the field itself can be exported as code or as a `.geode` file instead.
+5. **Engine.** OBJ/PLY/GLB, 16-bit PNG maps, UDIM tilesets, Unreal heightmaps and Nanite chunks. For shaders and other tools, the field itself can be exported as code or as a `.geode` file instead.
 
 ## Running it
 
-Download `geode-windows-x64.zip` from the latest release, unzip it and run `geode.exe`. To open a graph straight away: `geode.exe name.noisegraph`; `.meshgraph` files open the same way. Keep the `ml` folder next to `geode.exe`: it holds the model files the Learned Terrain and Learned Detail nodes read (`gen_terrain.nmlw`, `detail_16m_4m.nmlw`, `detail_4m_1m.nmlw`, `detail_sharpen.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include them).
+Download `geode-windows-x64.zip` from the latest release, unzip it and run `geode.exe`. To open a graph straight away: `geode.exe name.noisegraph`; `.meshgraph` files open the same way. Keep the `ml` folder next to `geode.exe`: it holds the model file the Learned Terrain node reads (`gen_terrain.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include it).
 
 The `examples` folder in the repository is a ready-made library: ten shapes for the SDF Composer (`SDFs`), ten noise graphs (`Noises`) and a mesh graph that roughens a vase with one of them (`Mesh Graphs`), each with the picture the library drawer shows. Point Preferences > File paths at it (or copy it) and press Tab. The mesh graph's paths are relative, so keep the three folders together.
 
@@ -118,8 +118,6 @@ Add `--batch-dir SRC` (or `--batch-file`) to run the graph once per mesh file: a
 | Images | PNG (8/16 bit), EXR (32 bit) |
 | Volumes | OpenVDB, raw 32-bit floats |
 | Shaders | HLSL, GLSL, WGSL |
-
-A Blender extension in [`blender/`](blender) builds Geometry Nodes groups from a `.geode` file (a subset of nodes so far; unsupported ones are reported).
 
 ## Controls
 

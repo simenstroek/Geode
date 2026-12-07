@@ -136,7 +136,7 @@ pub(crate) fn differences(a: &Value, b: &Value, path: &str, out: &mut BTreeSet<S
 }
 
 /// True when nodes `a` and `b` are one kind and share a settings panel: the same variant, and for Erosion nodes (Water,
-/// Wind, Blur, Learned Detail and Learned Terrain) and Load Mesh nodes (a mesh or a landscape) the same sort.
+/// Wind, Blur and Learned Terrain) and Load Mesh nodes (a mesh or a landscape) the same sort.
 pub(crate) fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
     match (a, b) {
         (NodeKind::Erosion(x), NodeKind::Erosion(y)) => x.kind == y.kind,
@@ -493,7 +493,7 @@ mod ui_tests {
                 all.insert(key);
             }
         }
-        for key in ["", "scale", "counts/0", "combine/mode", "detail_stages/2/amount", "ring_centre", "points"] {
+        for key in ["", "scale", "counts/0", "combine/mode", "droplet/density", "ring_centre", "points"] {
             assert!(all.contains(key), "\"{key}\" was drawn");
         }
     }

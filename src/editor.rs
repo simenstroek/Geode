@@ -287,7 +287,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         // The Landscape tab's own nodes: earth tones, like the tab.
         NodeKind::Mask { .. } => Color32::from_rgb(130, 82, 52),
         NodeKind::Slope { .. } => Color32::from_rgb(112, 96, 58),
-        NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Detail | crate::landscape_erosion::ErosionKind::Generate) => Color32::from_rgb(110, 80, 140),
+        NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Generate) => Color32::from_rgb(110, 80, 140),
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Blur => Color32::from_rgb(90, 100, 110),
         NodeKind::Erosion(e) if e.kind == crate::landscape_erosion::ErosionKind::Strata => Color32::from_rgb(112, 96, 58),
         NodeKind::Erosion(e) if matches!(e.kind, crate::landscape_erosion::ErosionKind::Flow | crate::landscape_erosion::ErosionKind::Coast) => Color32::from_rgb(60, 105, 135),
@@ -370,7 +370,6 @@ fn landscape_palette() -> Vec<(&'static str, NodeKind)> {
         ("Strata", erosion_mode(crate::landscape_erosion::ErosionKind::Strata)),
         ("Flow", erosion_mode(crate::landscape_erosion::ErosionKind::Flow)),
         ("Coast", erosion_mode(crate::landscape_erosion::ErosionKind::Coast)),
-        ("Learned Detail", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Detail, ..Default::default() })),
         ("Blur", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Blur, ..Default::default() })),
         ("Learned Terrain", NodeKind::Erosion(crate::landscape_erosion::Erosion { kind: crate::landscape_erosion::ErosionKind::Generate, ..Default::default() })),
         ("Layer", NodeKind::Layer(Default::default())),
@@ -1454,7 +1453,7 @@ mod tests {
         let labels = |q: &str| matching(landscape_palette(), q).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
         let collapsed = labels("");
         assert!(collapsed.contains(&"Erosion") && collapsed.iter().all(|l| !l.starts_with("Erosion | ")), "{collapsed:?}");
-        for own in ["Strata", "Flow", "Coast", "Blur", "Learned Detail", "Learned Terrain"] {
+        for own in ["Strata", "Flow", "Coast", "Blur", "Learned Terrain"] {
             assert!(collapsed.contains(&own), "{own} is a node of its own");
         }
         assert_eq!(labels("wind"), ["Erosion | Wind"]);

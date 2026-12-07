@@ -171,7 +171,10 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             ui.weak("An overlap-free atlas of islands in the 0 to 1 square.");
             use crate::uvgen::UvMethod;
             let mut method = uv.method();
-            crate::setting(ui, "method", &mut method, d.method(), |ui, v| {
+            // No settings key: the method is stored as the `planar` and `patches` flags.
+            ui.horizontal(|ui| {
+                let v = &mut method;
+                crate::props::reset_button(ui, v, d.method(), false);
                 egui::ComboBox::from_label("unwrap")
                     .selected_text(match v {
                         UvMethod::Automatic => "Automatic",

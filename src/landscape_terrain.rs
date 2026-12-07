@@ -266,7 +266,6 @@ fn run_erosion(
     let cell_m = s.world_m / (n - 1) as f32;
     let inputs = GridInputs { heights: &metres, n, cell_m, hardness: hardness.as_deref(), rain: rain.as_deref(), mask: mask.as_deref(), sediment: sediment.as_deref(), water_level_m: s.water_m, seed: s.seed };
     let result = match params.kind {
-        ErosionKind::Detail => crate::landscape_detail::detail(device, queue, &metres, n, cell_m, params, s.seed, progress)?,
         ErosionKind::Generate => crate::landscape_detail::terrain(device, queue, &metres, n, cell_m, params, s.seed, progress)?,
         _ => erode_inputs(device, queue, &inputs, params, progress)?,
     };
@@ -441,7 +440,7 @@ mod tests {
     /// Every Erosion mode has the pins its kind lists, and a wire from any of its outputs survives pruning.
     #[test]
     fn an_erosion_node_has_the_pins_of_its_mode() {
-        let all = [ErosionKind::Water, ErosionKind::Wind, ErosionKind::Droplet, ErosionKind::StreamPower, ErosionKind::Thermal, ErosionKind::Detail, ErosionKind::Blur, ErosionKind::Generate, ErosionKind::Strata, ErosionKind::Flow, ErosionKind::Coast];
+        let all = [ErosionKind::Water, ErosionKind::Wind, ErosionKind::Droplet, ErosionKind::StreamPower, ErosionKind::Thermal, ErosionKind::Blur, ErosionKind::Generate, ErosionKind::Strata, ErosionKind::Flow, ErosionKind::Coast];
         for kind in all {
             let node = NodeKind::Erosion(Erosion { kind, ..Default::default() });
             assert_eq!((node.input_count(), node.output_count()), (kind.inputs().len(), kind.outputs().len()), "{kind:?}");

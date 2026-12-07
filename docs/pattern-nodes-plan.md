@@ -70,7 +70,6 @@ Files touched, once for the whole family (the Brick path is the template; grep `
 - `src/main.rs`: `node_props` section.
 - `src/geode_file.rs` + `docs/geode-format.md`: one op `pattern` with `kind` and the fields, like `noise`.
 - `src/gpu_tests.rs`: one test per kind (range, seam, reference points).
-- Blender sampler: `blender/geode/build.py` already raises `Unsupported` for unknown ops, which falls back to the texture bake. Leave patterns unsupported there.
 
 **Migration of `Brick`:** write a `migrate_` function in the style of `migrate_noise_kinds` (`src/graph.rs`): `Brick {counts}` becomes `Pattern{kind: Dimples, variant: Cubic, counts, output: Distance}`. The `.geode` op `brick` stays readable and defined as an alias; new files write `pattern`. Keep `brick_spans_minus_one_to_one_and_tiles` passing unchanged: the Cubic/Distance path must stay bit-identical.
 
@@ -133,14 +132,14 @@ Add three fields, all `#[serde(default)]` so old files and the default output ar
 - `metric` (default Euclidean): Euclidean / Manhattan ("diamond") / Chebyshev ("square"). Replace `dot(d,d)` with the metric. The 3×3×3 search can miss the nearest point for Manhattan/Chebyshev at high jitter; accept and document.
 - New `WorleyFeature::Edges` ("Cell edges / cracks"): the exact border distance from `border_distance` (section 4), mapped to [-1, 1] with the same clamp pattern. Costs a second pass over the 27 neighbours.
 - UI: in the Worley block of `node_props`, add a `jitter` slider (0..1), `metric` buttons, and "Cell edges" in the feature row. Slot layout: append `metric` and `jitter` after `feature` in `compile_with` (slots 8, 9) and extend the header comment in `noise_fbm.wgsl`. `worley(x, period, seed, feature)` gains `metric` and `jitter` arguments (BASE string in `fbm_function`).
-- `.geode` format: emit `metric`, `jitter` and feature `edges` only when non-default. Samplers must raise Unsupported for fields they don't know (the Blender sampler only does Perlin, so it already does).
+- `.geode` format: emit `metric`, `jitter` and feature `edges` only when non-default. Samplers must raise Unsupported for fields they don't know.
 - Even cells (Poisson/blue-noise Voronoi): the jitter slider covers most of the look. A true version would bake a relaxed point set per tile like `src/bluenoise.rs`; leave as a follow-up and check how that file builds its tables first.
 
 ## 7. Math: Absolute and Ridge
 - Add `MathOp::Absolute` (`|a|`, billow) and `MathOp::Ridge` (`1 - |a|`, ridged noise). Both are unary.
 - `graph.rs`: add to `ALL` (12), add `fn is_unary(self)`, and make `NodeKind::input_count` return 1 for them. Already general: `prune_edges` drops links into ports that no longer exist, and `main.rs` calls it after every details-panel edit.
 - Fix the places that assume two operands: tiling (`tiling_of` Math arm: treat unary b as Const, don't read port 1), `yields_vector` (only port 0), `input_type` (only port 0), `math_range` (Absolute: `[0 if the range straddles 0 else min(|a0|,|a1|), max(|a0|,|a1|)]`; Ridge: `1 - that`, mirrored). Abs of a position (Coord) falls into the existing "does not tile" Broken arm; leave it.
-- `codegen.rs`: `abs(a)` and `1.0 - abs(a)` (per component for vectors). `geode_file.rs`: fn names `absolute`, `ridge`; add both to `docs/geode-format.md` (b ignored). Blender `MATH_OPS`: Absolute maps to Blender's ABSOLUTE; Ridge needs two nodes (or leave Unsupported and let it bake).
+- `codegen.rs`: `abs(a)` and `1.0 - abs(a)` (per component for vectors). `geode_file.rs`: fn names `absolute`, `ridge`; add both to `docs/geode-format.md` (b ignored).
 - Details panel hint: "Ridge = 1 − |a|. Ridge of noise gives ridged noise; Absolute gives billow."
 - Tests: add to `new_math_ops_match_reference`; a graph test that switching Math from Add to Absolute prunes a link into B.
 
@@ -159,4 +158,4 @@ For each node, in `src/gpu_tests.rs` (copy `brick_spans_minus_one_to_one_and_til
 - Anisotropic counts: Dimples BCC/FCC normalisation is approximate; hexagon regularity depends on the X/Y count ratio.
 - Manhattan/Chebyshev Worley can miss the true nearest point at jitter 1.
 - Fractal SDF is bounded-error, not exact.
-- Adding Pattern to the `.geode` format is additive (still version 1); old samplers must treat unknown ops as Unsupported (the Blender one does).
+- Adding Pattern to the `.geode` format is additive (still version 1); old samplers must treat unknown ops as Unsupported.

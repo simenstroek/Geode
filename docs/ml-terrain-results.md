@@ -1,5 +1,12 @@
 # Learned terrain detail
 
+> **Learned Detail was removed (2026-12-07).** Conventional erosion (Droplet, Thermal) does the last mile better and
+> cheaper to ship, so the node, its three models (`detail_16m_4m`, `detail_4m_1m`, `detail_sharpen`; about 9 MB each) and
+> their fixtures are gone, and releases carry only `gen_terrain.nmlw`. A saved Learned Detail node loads as a Droplet
+> erosion node (same pins). The results below describe what was measured while it existed; the training code is still in
+> `tools/ml`. Learned Terrain is unchanged.
+
+
 Survey of existing work: [ml-terrain-research.md](ml-terrain-research.md). Code: `tools/ml/`. Data and checkpoints live outside
 the repository (`E:\_NoiserML`). Everything here was judged on held-out terrain, mostly by eye on full-resolution crops.
 

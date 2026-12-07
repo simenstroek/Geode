@@ -10,7 +10,7 @@ pub(crate) fn reset<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T) 
 }
 
 /// `reset`, also enabled while `mixed` (the selected nodes differ in the value, so resetting changes some of them).
-fn reset_button<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T, mixed: bool) {
+pub(crate) fn reset_button<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, default: T, mixed: bool) {
     let icon = egui::Image::new(egui::include_image!("../assets/icons/restart-alt.svg"))
         .fit_to_exact_size(egui::vec2(14.0, 14.0))
         .tint(ui.visuals().text_color());
