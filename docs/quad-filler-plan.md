@@ -148,7 +148,7 @@ Harness tags in `target/topo-shots`: `base` (original), `p3`, `final` (final = p
 | quads | 145110 | 139492 |
 | flipped / crossing / folded | 379 / 33 / 47 | 372 / 0 / 12 |
 | bad (sum of the 30 per-run %) | 32.94 | 20.33 |
-| `sym=` mean (27 rows that have it) | about 70 (phase 0: 32-94) | 86.7 (p3 86.7; before the merge pass 88.5) |
+| `sym=` mean (27 rows that have it) | not in the base table (phase 0 single models: 32-94) | 86.7 (p3 86.7; before the merge pass 88.5) |
 | TopoChallenge 0.05: patches / flipped / crossing / folded / bad % / irregular | 302 / 5 / 23 / 10 / 2.07 / 824 | 249 / 0 / 14 / 0 / 0.70 / 454, sym 85.2 |
 | TopoChallenge 0.1: patches / flipped / crossing / folded / bad % / irregular | 302 / 1 / 9 / 2 / 6.32 / (not recorded) | 247 / 0 / 4 / 0 / 2.62 / 388, sym 86.1 |
 | Bank (2683 patches): bad % / flipped / folded / squareness | 0.52 / 327 / 9 / 0.731 | 0.42 / 284 / 9 / 0.750 |
