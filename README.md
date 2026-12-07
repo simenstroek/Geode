@@ -34,8 +34,8 @@ Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) and s
 A second node graph for the whole game-mesh pipeline, where the nodes pass fields, meshes and images.
 
 - **Fields:** *Load Mesh* turns a mesh file into a signed distance field, *Load SDF* and *Noise Graph* nodes bring in Composer shapes and noise graphs, and math nodes combine them.
-- **Mesh:** *Remesh* turns a field into an adaptive triangle mesh (about 1,000 to 100,000 triangles, lying on the exact surface); *Subdivide* adds triangles (midpoint, Loop, or only the edges longer than a limit) and *Displace* moves a mesh's vertices by a field (a number along the normals, or a vector field's vector); *Auto UVs* unwraps it (xatlas); *Transfer UVs* carries UVs from another mesh.
-- **Quads:** *Quad Mesh* turns a Composer `.sdf` file into a mostly-quad mesh whose loops follow the shapes (experimental: results are still rough on complex shapes).
+- **Mesh:** *Remesh* turns a field into an adaptive triangle mesh (about 1,000 to 100,000 triangles, lying on the exact surface); *Subdivide* adds triangles (midpoint, Loop, or only the edges longer than a limit) and *Displace* moves a mesh's vertices by a field (a number along the normals, or a vector field's vector); *Auto UVs* unwraps it (xatlas, or one island per Quad Mesh patch, or a straight-down projection for terrain chunks); *Transfer UVs* carries UVs from another mesh.
+- **Quads:** *Quad Mesh* turns a Composer `.sdf` file into a mostly-quad mesh whose loops follow the shapes by default with *Shape patches*: the surface is cut into patches along its creases, and a searched filler lays a quad grid in each (see [`docs/quad-filler-plan.md`](docs/quad-filler-plan.md) for what it still gets wrong). A field-aligned method (a port of Instant Meshes) is still selectable.
 - **Maps:** *Bake* samples normal (tangent space), occlusion, curvature, height, thickness, position or custom maps straight from the field onto the UVs, with no high-poly mesh in between. Channel split/combine and levels nodes work on the maps.
 - **Output and automation:** OBJ, PLY and GLB meshes, 16-bit PNG maps, batch runs over a folder of meshes, per-mesh seeds, and *UDIM pack* to gather a batch into one UDIM tileset.
 
@@ -54,11 +54,14 @@ A terrain workspace where a noise graph is the height function. Masks are painte
 - Erosion on a 512 to 4096 working grid: `Erosion | Water` (GPU pipe model and slides), `Wind`, `Droplet`, `Stream Power` and `Thermal` (type to search the node menu), with optional Hardness, Mask, Rain and Sediment inputs, and erosion presets (`.erosion` files in the library's Erosion Presets folder). Strata (layered rock as a hardness map), Flow (sink filling and drainage) and Coast (waves, cliffs and beaches at the water level) are nodes of their own. See [`docs/erosion-modes.md`](docs/erosion-modes.md).
 - *Export heightmap for Unreal*: a 16-bit 4033 x 4033 PNG plus a sidecar `.json` with the location and scale to enter in Unreal's Landscape import (Unreal can make that landscape Nanite itself).
 - *Open as Nanite chunks in the Mesh graph*: the heightmap goes into a Mesh graph that cuts it into Nanite chunks, where shapes, caves and noise can be added before it is meshed.
+- *Learned Terrain*: a small neural network (the `ml` folder's `gen_terrain.nmlw`) that turns a rough height field into a plausible mountain landscape; erosion nodes finish it.
 - Terrain is saved as a `.landscape` project.
 
 Plan and status: [`docs/landscape-plan.md`](docs/landscape-plan.md).
 
 **Terrain with 3D shapes (new, rough edges):** in the Mesh graph, *Load Mesh* given a Landscape heightmap PNG is the ground. *Scatter on Terrain* plants copies of a Composer shape across it by a rule (spacing, density, size, slope, height; each kind with its own noise graph), *Remesh* cuts the result into chunks that match at their borders, and `tools/unreal_import_terrain.py` brings the chunks into Unreal as Nanite meshes with a terrain material. The whole path is in [`docs/terrain-workflow.md`](docs/terrain-workflow.md). *Scatter on Surface* does the same on any shape's surface (barnacles on a rock), where a mask built from nodes allows: the surface's Normal for tops only, another SDF for inside a shape, Position for a gradient.
+
+![The Landscape tab: a terrain from a noise graph with Learned Terrain and erosion, painted masks, and the library drawer](docs/screenshots/landscape.png)
 
 ## How the pieces fit
 
@@ -149,15 +152,15 @@ Geode is free software under the GNU General Public License, version 3 or (at yo
 
 ## Docs and roadmap
 
-- [`PLAN.md`](PLAN.md): architecture, decisions, measurements and the roadmap.
+- [`PLAN.md`](PLAN.md): architecture, decisions and measured rules that still shape the work.
 - [`docs/landscape-plan.md`](docs/landscape-plan.md): the Landscape workspace, erosion, chunks, what is still open.
 - [`docs/game-mesh-plan.md`](docs/game-mesh-plan.md): remesh, UVs and baking.
 - [`docs/geode-format.md`](docs/geode-format.md): the `.geode` file format.
-- [`docs/shape-quads-plan.md`](docs/shape-quads-plan.md) and [`docs/field-aligned-quads-plan.md`](docs/field-aligned-quads-plan.md): quad meshing.
+- [`docs/shape-quads-plan.md`](docs/shape-quads-plan.md) [`docs/quad-filler-plan.md`](docs/quad-filler-plan.md), [`docs/topotests-plan.md`](docs/topotests-plan.md), [`docs/filler-lessons.md`](docs/filler-lessons.md) and [`docs/field-aligned-quads-plan.md`](docs/field-aligned-quads-plan.md): quad meshing.
 - [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md): how SDF Modeler's `.sdf` files map to distance fields.
 - [`docs/pattern-nodes-plan.md`](docs/pattern-nodes-plan.md): the plan for more pattern nodes.
 
-Ideas: colours in the Load SDF node and exported meshes, a Load Landscape node and adaptive terrain meshing, an Unreal import script, more pattern nodes, Linux and macOS builds.
+Ideas: colours in the Load SDF node and exported meshes, a Load Landscape node and adaptive terrain meshing, more pattern nodes, Linux and macOS builds.
 
 ## For scripts and agents
 
