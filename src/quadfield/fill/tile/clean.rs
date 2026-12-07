@@ -50,7 +50,7 @@ const ROUNDS: usize = 6;
 const STEPS: usize = 300;
 /// The least gain that makes a step.
 /// Steps looked at geometrically per pass, the best by topology first.
-const LOOKED: usize = 8;
+pub(in crate::quadfield) const LOOKED: usize = 8;
 const GAIN: f64 = 1e-4;
 
 /// One step: the quads it leaves (all of them), the quads it replaces, and the point it removes.
@@ -307,7 +307,7 @@ fn judge_step(points: &[V3], quads: &[[u32; 4]], g: &Graph, step: &Step, fixed: 
 
 /// Cleans the mesh: `points` (the first `fixed` are the border, in loop order) and `quads`. Returns whether anything changed;
 /// points a collapse took out are left in `points`, unused (the caller compacts).
-pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>, fixed: usize, usual: &[u8], spacing: f64) -> bool {
+pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>, fixed: usize, usual: &[u8], spacing: f64, looked: usize) -> bool {
     let frame = Frame { fixed, usual };
     let n = points.len();
     let outline = Outline::new(points, fixed);
@@ -399,7 +399,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         }
         // Geometry only for the few steps the topology likes best.
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        for &(gain_topology, place, idx) in ranked.iter().take(LOOKED) {
+        for &(gain_topology, place, idx) in ranked.iter().take(looked) {
             let (step, place) = (&steps[idx].0, &place);
             let t0 = std::time::Instant::now();
             let judged = judge_step(points, quads, &g, step, fixed, spacing, mean, &outline);
@@ -468,7 +468,7 @@ mod tests {
     fn a_regular_grid_is_left_alone_and_a_rotated_edge_is_put_back() {
         let (mut points, mut quads, fixed) = grid(4);
         let usual: Vec<u8> = (0..fixed).map(|k| if [0, 4, 8, 12].contains(&k) { 1 } else { 2 }).collect();
-        assert!(!run(&mut points, &mut quads, fixed, &usual, 1.0));
+        assert!(!run(&mut points, &mut quads, fixed, &usual, 1.0, LOOKED));
         // Turn the edge between interior points (1,1) and (2,1) of the grid: two 3s and two 5s appear...
         let (a, b) = (fixed as u32, fixed as u32 + 1);
         let g = graph(&quads, points.len());
@@ -478,7 +478,7 @@ mod tests {
         let before = graph(&quads, points.len());
         assert!((fixed..points.len()).any(|v| before.faces[v] != 4));
         // ...and the cleanup finds the way back (some way: no irregular interior point left, border usual again).
-        run(&mut points, &mut quads, fixed, &usual, 1.0);
+        run(&mut points, &mut quads, fixed, &usual, 1.0, LOOKED);
         let after = graph(&quads, points.len());
         let frame = Frame { fixed, usual: &usual };
         assert_eq!((0..points.len()).filter(|&v| frame.irregular(&after, v)).count(), 0);

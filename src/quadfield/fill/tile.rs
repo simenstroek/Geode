@@ -37,6 +37,8 @@ const KEEP: usize = 6;
 const BRANCH: [usize; 6] = [0, 12, 8, 5, 4, 3];
 /// Candidates settled at the end.
 const SETTLED: usize = 10;
+/// Distinct layouts (best by score as built) the cleanup goes to, besides the best template.
+const CLEANED: usize = 10;
 /// Settle rounds for ranking.
 const ROUNDS: usize = 200;
 /// Pieces looked at per patch at most.
@@ -646,7 +648,9 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let usual = obj::usual_of(&ring, &corner_at, up, sides.len() <= 4);
     let budget = obj::budget(&sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
-    let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, usize)>> = layouts
+    let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - if obj::on() { obj::penalty(points, mapped, n, &usual, budget) } else { 0.0 };
+    // Settled first, as built; the cleanup then goes only to the best few distinct ones (and the best template).
+    let settled: Vec<(Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, f64)> = layouts
         .into_par_iter()
         .map(|(rank, quads)| {
             crate::quadfield::set_patch(scope);
@@ -667,11 +671,35 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             let mapped: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| mine[&i])).collect();
             // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
             judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
-            // The topological cleanup on each candidate, so that the choice below is of what it can finish.
-            let (mut points, mut mapped) = (points, mapped);
-            if clean::on() && clean::in_candidates() {
+            let pre = price(&points, &mapped) - if judge::any_bad(&points, &mapped, normal) { 1e3 } else { 0.0 };
+            (mapped, points, order, rank, pre)
+        })
+        .collect();
+    // Which to clean: not the duplicates (the search often finds one layout several ways: each is cleaned once and the
+    // result copied), the best `CLEANED` distinct ones by score as built, and the best template (it has the margin).
+    let key = |k: usize| (settled[k].0.len(), (settled[k].4 * 1e3).round() as i64);
+    let mut by_score: Vec<usize> = (0..settled.len()).collect();
+    by_score.sort_by(|&a, &b| settled[b].4.total_cmp(&settled[a].4).then(a.cmp(&b)));
+    let mut distinct: Vec<usize> = Vec::new();
+    let mut rep: Vec<usize> = (0..settled.len()).collect();
+    for &k in &by_score {
+        match distinct.iter().find(|&&d| key(d) == key(k)) {
+            Some(&d) => rep[k] = d,
+            None => distinct.push(k),
+        }
+    }
+    let first_template = distinct.iter().position(|&k| settled[k].3.is_none());
+    let wanted: Vec<bool> = (0..distinct.len()).map(|r| r < CLEANED || Some(r) == first_template).collect();
+    let done: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, usize)>> = distinct
+        .par_iter()
+        .zip(wanted)
+        .map(|(&k, wanted)| {
+            crate::quadfield::set_patch(scope);
+            let (mut mapped, mut points) = (settled[k].0.clone(), settled[k].1.clone());
+            // The topological cleanup, so that the choice below is of what it can finish.
+            if wanted && clean::on() && clean::in_candidates() {
                 let (p0, q0) = (points.clone(), mapped.clone());
-                if clean::run(&mut points, &mut mapped, n, &usual, spacing) {
+                if clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED) {
                     clean::compact(&mut points, &mut mapped, n);
                     judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
                     if judge::any_bad(&points, &mapped, &|_| up) && !judge::any_bad(&p0, &q0, &|_| up) {
@@ -683,13 +711,15 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
                 return None;
             }
             // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
-            if std::env::var_os("GEODE_TILE_LIST").is_some() {
-                let squint = mapped.iter().filter(|q| { let ps = q.map(|i| points[i as usize]); (0..4).any(|k| { let a = dot(unit(sub(ps[(k + 1) % 4], ps[k])), unit(sub(ps[(k + 3) % 4], ps[k]))).clamp(-1.0, 1.0).acos().to_degrees(); !(30.0..=150.0).contains(&a) }) }).count();
-                eprintln!("CAND at={:.3?} n={n} rank={rank:?} quads={} plain={:.2} pen={:.2} squint={squint}", points[0], mapped.len(), judge::score(&points, &mapped, par), obj::penalty(&points, &mapped, n, &usual, budget));
-            }
-            let score = judge::score(&points, &mapped, par) - if obj::on() { obj::penalty(&points, &mapped, n, &usual, budget) } else { 0.0 };
+            let score = price(&points, &mapped);
             let squint = obj::squint_count(&points, &mapped);
-            Some((score, mapped, points, order, rank, squint))
+            Some((score, mapped, points, squint))
+        })
+        .collect();
+    let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, usize)>> = (0..settled.len())
+        .map(|k| {
+            let at = distinct.iter().position(|&d| d == rep[k]).unwrap();
+            done[at].as_ref().map(|(score, mapped, points, squint)| (*score, mapped.clone(), points.clone(), Vec::new(), settled[k].3, *squint))
         })
         .collect();
     let mut clean: Vec<_> = evaluated.into_iter().flatten().collect();

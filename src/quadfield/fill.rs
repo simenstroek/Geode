@@ -1237,7 +1237,7 @@ impl Quads<'_> {
         let corners: Vec<usize> = sides.iter().scan(0, |at, s| { let k = *at; *at += s.len() - 1; Some(k) }).collect();
         let usual = tile::obj::usual_of(&points[..n], &corners, up, sides.len() <= 4);
         let (before_points, before_quads) = (points.clone(), quads.clone());
-        if !tile::clean::run(&mut points, &mut quads, n, &usual, spacing) {
+        if !tile::clean::run(&mut points, &mut quads, n, &usual, spacing, tile::clean::LOOKED) {
             return;
         }
         // The points still used, in order, renumbered; then settled on the surface against the border's plane.
