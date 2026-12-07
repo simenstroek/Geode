@@ -1,0 +1,68 @@
+# Overnight run 2026-12-07/08 (branch `night-1208`)
+
+The user's goals, in their words where it matters:
+1. **Quad workflow.** New targets `H:/My Drive/NoiserLibrary/SDFs/Sail/Boat01.sdf` and
+   `H:/My Drive/NoiserLibrary/SDFs/DemoCharacterOutfit/DemoCharacterOutfit01.sdf`, besides TopoChallenge. The outfit needs a
+   smaller edge (0.020 or less). Boat's sails use the Shell mode, which the user *guesses* may cause its trouble (not confirmed).
+   A better filler means less cutting of patches into smaller pieces: see what can be done about **7+ sided patches**.
+2. **Speed:** the surface-projected relax (200 rounds on every candidate, 60% of the filler's time). Try a cheaper pre-rank;
+   results may differ slightly but must not be meaningfully worse. The final steps can still project onto the real SDF surface.
+3. **SDF Composer speed:** DemoCharacterOutfit01 is noticeably slower with all layers on. Ideas from the user: a cache button that
+   shows a layer as a baked density field or marching-cubes mesh, or smarter: per-layer bounds so each layer covers less of the raymarch.
+4. **UI (Composer):** Layers panel resizable, eye icons instead of tick boxes. Layers panel, object outliner and content browser
+   contents in a box with a slightly darker background. Material Color does not work in the Composer (it does in other tabs).
+   Outliner: the new-primitive buttons (everything before the separator) go to the bottom of the outliner; the organisation
+   buttons (duplicate, delete, up, down, group) become a vertical bar on the right of the outliner; remove the "to layer" button.
+5. **General UI:** Shift + right click copies the value of any text or number field; Shift + left click pastes it where possible.
+6. **Cleanup:** remove debug env switches that are no longer useful (list in `docs/quad-filler-plan.md`, "Debug env switches").
+
+## Phases and models
+| Phase | Work | Model | When |
+|---|---|---|---|
+| A | UI items 4 (composer.rs and friends) | Sonnet | now |
+| B | Shift-click copy/paste (5) | Sonnet | after A |
+| M | Baselines: TopoChallenge 0.05/0.1, Boat01 0.1/0.05, Outfit 0.02 with `target/scratch/base_test.exe` (HEAD e2675b5) | Haiku | now (no build needed) |
+| C | Boat01 and Outfit: why they fail, fix (proxy, Shell, layers, thin parts) | Opus | after 04:00 |
+| D | Filler: pre-rank (2), then 7+ sided patches (1) | Opus | after 04:00, parallel with C if files differ |
+| E | Composer speed (3): measure first, then bounds per layer; cache button only if bounds are not enough | Opus or Sonnet | after B |
+| F | Debug switch cleanup (6) | Sonnet | after C and D |
+| G | Final harness compare (TopoTests run_all + the three targets), `cargo build --release`, log | manager | last |
+
+Weekly usage was 89% at 19:45 and resets at 04:00 local (02:59Z). Before the reset: only A, B, M. If the weekly limit gets near
+97%, pause (background sleep until the reset) and record it below.
+
+## Manager rules (survive compaction; follow them all night)
+- The manager runs agents, checks reports against this plan, sends unfinished work back (SendMessage), starts the next phase.
+  **Never ask the user anything, never stop early, never set a timer that waits for a clock time** (except the usage pause above).
+  The run ends when every phase is done or recorded as failed after two honest attempts.
+- Every background run: an estimate, a timed check at most 2x it, progress output. Overruns: investigate, kill **by PID** only
+  processes you started. Never kill geode.exe by name.
+- One build folder (`E:\_Noiser\target`), no `CARGO_TARGET_DIR`, no worktrees. Several agents may edit at once only in
+  different files; each commits **only its own files** (`git add <paths>`), and if the build breaks in a file it did not touch,
+  it waits a few minutes and retries instead of editing it. Measurement runs use a copied test exe (`target/scratch/*.exe`)
+  so other agents' edits do not break them.
+- Tests: only the area's tests (`cargo test --release <filter>`), never the full suite. A small test for new logic.
+- Commits on `night-1208`, message ends `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **No push, no merge, no
+  release.** Never commit `E:\_NoiserML\opentopo.key`. The SDF library is read-only (copy a file to `target/scratch` to change it).
+  Back up and restore `%APPDATA%\Geode\data\app.ron` around any app launch.
+- Quality gate for quad changes: TopoTests `run_all.sh` totals (bad, flipped, crossing, folded, sym=) not meaningfully worse than
+  `target/topo-shots/final`; TopoChallenge, Boat01, Outfit not worse than their baselines from phase M.
+
+## Log
+- 19:45 Plan written, branch `night-1208` from e2675b5, baseline test exe copied.
+- 20:00 Phase M done (`target/topo-shots/night-base/table.txt`, base exe e2675b5): TopoChallenge 0.1 bad 2.62 crossing 4, 0.05 bad 0.70
+  crossing 14 (as `final`). **Boat01 0.1: 437 patches, 52 unfilled, open 302, flipped 421, bad 24.3%, crossing 1448, folded 191**
+  (0.05 similar: open 352, flipped 717, crossing 4084): the sails break into pieces with gaps, jagged rims; hull and mast fine.
+  **Outfit 0.02: 632 patches, 2 unfilled, flipped 103, bad 9.0%, crossing 527, folded 84, 160 s**: tangles on chest, arm ends, collar.
+  `sheet.py` only globs `*_0.08*`.
+- 20:25 Phase A done (8a53aa8): layers panel resizable with eye icons, outliner buttons at the bottom + right bar, "To layer"
+  button gone (menu item kept), content boxes (`tone::content_frame`, lightened to 80% in cd66dad/1264ae4). Material Color: the
+  shader ignored it while "Colours" was on; now it tints the file colours (divided by the default material colour). Phase B started.
+- 20:50 Phase B done (b173523): `src/fieldclip.rs`, an egui plugin using AccessKit values and SetValue; covers every DragValue,
+  Slider, TextEdit; app-level clipboard for paste (egui cannot read the system one), copy also to system clipboard. Only kittest
+  checked (number to number). Weekly 91%. Phase E (composer speed) started on Sonnet; C and D wait for 04:00.
+- 21:40 Phase E done (93df041): composer interpreter stack moved from `array<f32,32>` (local memory) to two vec4 registers
+  (deep scenes fall back): outfit 21-23 ms -> 12.3 ms at 1000x1000 (Body alone 3.1 -> 1.9). Bounds culling per united node:
+  identical picture, 0% on the outfit (dense carving), 38% on a sparse 144-sphere scene; kept. Cache button not built.
+  `bench_composer_view` (ignored) measures it.
+- 21:45 Weekly 93%: pausing until the 04:00 reset (background sleep), then C and D on Opus.
