@@ -5,6 +5,7 @@ use super::*;
 use crate::sdf_file::SdfFile;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod merge;
 mod prov;
 mod rings;
 
@@ -1174,6 +1175,63 @@ impl Outline {
     }
 }
 
+/// What `trace_arcs` finds: the arcs (runs of points between places where three patches meet), each patch's sides as arcs,
+/// the patches' ids, whether each is flat enough for the searched filler, and the bends of the ones of five sides or more.
+struct Traced {
+    arcs: Vec<Vec<u32>>,
+    shapes: Vec<fill::Patch>,
+    ids: Vec<u32>,
+    whole: Vec<bool>,
+    bends: Vec<f64>,
+}
+
+fn members_of(patch: &[u32]) -> BTreeMap<u32, Vec<usize>> {
+    let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
+    members
+}
+
+fn trace_arcs(v: &[V3], triangles: &[[u32; 3]], layout: &Layout, patch: &[u32], members: &BTreeMap<u32, Vec<usize>>, corners_of: &HashMap<u32, Vec<u32>>, tile_fill: bool) -> Traced {
+    let node = |a: u32| layout.around[a as usize].iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3;
+    let (mut arcs, mut arc_of, mut shapes, mut ids) = (Vec::<Vec<u32>>::new(), HashMap::default(), Vec::new(), Vec::new());
+    // With the switch: which patches of five corners or more the searched filler takes whole, and how bent they are.
+    let (mut whole, mut bends) = (Vec::new(), Vec::new());
+    for (&id, faces) in members {
+        // Any disk with a corner can be filled; three to six is what comes out well.
+        let Some(corners) = corners_of.get(&id).cloned().or_else(|| layout.corner_points(patch, faces).filter(|c| !c.is_empty())) else { continue };
+        let mut border = layout.loops(patch, faces).remove(0);
+        let start = border.iter().position(|a| corners.contains(a)).unwrap();
+        border.rotate_left(start);
+        border.push(border[0]);
+        let mut sides: fill::Patch = Vec::new();
+        let mut from = 0;
+        for k in 1..border.len() {
+            if k + 1 < border.len() && !node(border[k]) {
+                continue;
+            }
+            let run = border[from..=k].to_vec();
+            let reversed: Vec<u32> = run.iter().rev().copied().collect();
+            let back = reversed < run;
+            let key = if back { reversed } else { run };
+            let arc = *arc_of.entry(key.clone()).or_insert_with(|| {
+                arcs.push(key);
+                arcs.len() - 1
+            });
+            if corners.contains(&border[from]) {
+                sides.push(Vec::new());
+            }
+            sides.last_mut().unwrap().push((arc, back));
+            from = k;
+        }
+        let bend = (tile_fill && sides.len() >= 3).then(|| patch_bend(v, triangles, faces));
+        whole.push(bend.is_some_and(|b| b <= FLAT_ANGLE));
+        bends.extend(bend.filter(|_| sides.len() >= 5));
+        shapes.push(sides);
+        ids.push(id);
+    }
+    Traced { arcs, shapes, ids, whole, bends }
+}
+
 /// A patch the filler is expected to do badly with joins the neighbour across a border that is not on a sharp bend (an
 /// arbitrary seam, not a feature) when the two together are a disk with three or four corners and fewer bad quads are
 /// expected than from the two apart. `corners_of` is updated for the joined patches. Returns how many joined.
@@ -2287,6 +2345,16 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     if o.tile_fill {
         note(&format!("TILEFILL_CUT curved_cut={bent}"));
     }
+    // Not for `patches_only` (the Composer's preview and its parity tests read the labels as built, before this pass).
+    if let Some(tolerance) = merge::tolerance().filter(|_| !o.patches_only) {
+        let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
+        let off = |p: V3| distance(p).map_or(0.0, f64::abs) / target;
+        let setup = merge::Setup { size, target, tris: o.tris, tile_fill: o.tile_fill, rounds: o.rounds, relax_rounds: o.relax_rounds, project: &on_surface, normal: &tile_normal, off: &off };
+        let n = merge::merge_cuts(&v, &triangles, &labels, &mut patch, &curved, &mut corners_of, &setup, tolerance, note);
+        note(&format!("  {n} patches merged across cuts inside one face ({} patches left)", patch.iter().collect::<BTreeSet<_>>().len()));
+        lap("to merge patches");
+        prov::mirror("merge", &v, &triangles, &labels, &patch, size, Some(&corners_of), note);
+    }
     if o.join {
         let joined = join_poor(&v, &triangles, &mut patch, size, target, &curved, &mut corners_of);
         note(&format!("  {joined} poorly shaped patches joined into a neighbour"));
@@ -2402,45 +2470,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let edges = edges_of(&triangles);
     let layout = Layout::new(&v, &triangles, &edges, size);
     // Quads: borders become arcs between the points where three or more patches meet.
-    let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
-    let node = |a: u32| layout.around[a as usize].iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3;
-    let (mut arcs, mut arc_of, mut shapes, mut ids) = (Vec::<Vec<u32>>::new(), HashMap::default(), Vec::new(), Vec::new());
-    // With the switch: which patches of five corners or more the searched filler takes whole, and how bent they are.
-    let (mut whole, mut bends) = (Vec::new(), Vec::new());
-    for (&id, faces) in &members {
-        // Any disk with a corner can be filled; three to six is what comes out well.
-        let Some(corners) = corners_of.get(&id).cloned().or_else(|| layout.corner_points(&patch, faces).filter(|c| !c.is_empty())) else { continue };
-        let mut border = layout.loops(&patch, faces).remove(0);
-        let start = border.iter().position(|a| corners.contains(a)).unwrap();
-        border.rotate_left(start);
-        border.push(border[0]);
-        let mut sides: fill::Patch = Vec::new();
-        let mut from = 0;
-        for k in 1..border.len() {
-            if k + 1 < border.len() && !node(border[k]) {
-                continue;
-            }
-            let run = border[from..=k].to_vec();
-            let reversed: Vec<u32> = run.iter().rev().copied().collect();
-            let back = reversed < run;
-            let key = if back { reversed } else { run };
-            let arc = *arc_of.entry(key.clone()).or_insert_with(|| {
-                arcs.push(key);
-                arcs.len() - 1
-            });
-            if corners.contains(&border[from]) {
-                sides.push(Vec::new());
-            }
-            sides.last_mut().unwrap().push((arc, back));
-            from = k;
-        }
-        let bend = (o.tile_fill && sides.len() >= 3).then(|| patch_bend(&v, &triangles, faces));
-        whole.push(bend.is_some_and(|b| b <= FLAT_ANGLE));
-        bends.extend(bend.filter(|_| sides.len() >= 5));
-        shapes.push(sides);
-        ids.push(id);
-    }
+    let members: BTreeMap<u32, Vec<usize>> = members_of(&patch);
+    let Traced { arcs, shapes, ids, whole, mut bends } = trace_arcs(&v, &triangles, &layout, &patch, &members, &corners_of, o.tile_fill);
     lap("to trace the arcs of the patches");
     if o.tile_fill {
         bends.sort_by(f64::total_cmp);

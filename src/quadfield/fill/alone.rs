@@ -49,3 +49,26 @@ pub fn fill_alone(sides: &[Vec<V3>], whole: bool, tris: f64, project: &(dyn Fn(V
     out.straighten(&pinned, if relax_rounds > 0 { 0 } else { 100 }, normal, off, &|_| {});
     Alone { points: out.positions, quads: out.quads, triangles: out.triangles, border, sides: ids, way, before, seconds: started.elapsed().as_secs_f64() }
 }
+
+impl Alone {
+    /// The fill's value in game points: mean squareness times the game's tile-count factor (`par` from the border's area), less
+    /// the search's own objective (`tile::obj::penalty`). None when the patch was not filled. For comparing a merged patch
+    /// with its two parts (`patches::merge`).
+    pub fn value(&self, spacing: f64) -> Option<f64> {
+        self.way?;
+        if self.quads.is_empty() {
+            return None;
+        }
+        let n = self.border;
+        let ring = &self.points[..n];
+        let middle = mul(ring.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / n as f64);
+        let sum = (0..n).fold([0.0; 3], |s, k| add(s, cross(sub(ring[k], middle), sub(ring[(k + 1) % n], middle))));
+        let (up, par) = (unit(sum), (len(sum) / 2.0 / (spacing * spacing)).round().max(1.0));
+        let squareness = self.quads.iter().map(|q| tile::judge::squareness(q.map(|i| self.points[i as usize]))).sum::<f64>() / self.quads.len() as f64;
+        let corners: Vec<usize> = self.sides.iter().scan(0, |at, s| { let k = *at; *at += s.len() - 1; Some(k) }).collect();
+        let usual = tile::obj::usual_of(ring, &corners, up, self.sides.len() <= 4);
+        let budget = tile::obj::budget(&self.sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
+        let penalty = if tile::obj::on() { tile::obj::penalty(&self.points, &self.quads, n, &usual, budget) } else { 0.0 };
+        Some(100.0 * squareness * (par / self.quads.len() as f64).min(1.0).powf(0.3) - penalty)
+    }
+}

@@ -1595,6 +1595,21 @@ impl Quads<'_> {
 /// `whole` marks the patches of five sides or more that the searched filler (`tile`) fills whole, with `normal`; their
 /// counts need not split from the middle.
 #[allow(clippy::too_many_arguments)]
+/// The points of every arc as `fill` places them (counts from the same solve, spread along the arc, projected), ends included:
+/// for trial fills of merged patches (`patches::merge`), which need a border before the real fill exists.
+pub fn border_points(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &(dyn Fn(V3) -> V3 + Sync), whole: &[bool]) -> Vec<Vec<V3>> {
+    let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
+    let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
+    let m = solve(&wanted, patches, tris, whole);
+    lines.iter().enumerate().map(|(a, line)| {
+        let n = m[a] as usize;
+        let mut points = vec![line[0]];
+        points.extend((1..n).map(|k| project(along(line, k as f64 / n as f64))));
+        points.push(line[line.len() - 1]);
+        points
+    }).collect()
+}
+
 pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a (dyn Fn(V3) -> V3 + Sync), normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>, whole: &[bool], entering: &(dyn Fn(usize) + Sync), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
