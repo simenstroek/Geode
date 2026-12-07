@@ -15,6 +15,24 @@ pub(super) mod judge;
 pub(super) mod obj;
 pub(super) mod clean;
 
+/// Thread-time per phase (microseconds), for `GEODE_PHASES=1` (read once): 0 search, 1 settle, 2 pick+dedupe, 3 clean::run, 4 settle after the cleanup,
+/// 5 price, 6 template building, 7 `Quads::cleaned`, 8 fill_core total.
+pub(in crate::quadfield) static PHASE_US: [std::sync::atomic::AtomicU64; 14] = [const { std::sync::atomic::AtomicU64::new(0) }; 14];
+/// `GEODE_TILE_DEBUG` (read once): prints why a fill was refused and each fill's size and time.
+fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GEODE_TILE_DEBUG").is_some())
+}
+pub(in crate::quadfield) fn phases_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GEODE_PHASES").is_some())
+}
+pub(in crate::quadfield) fn phase(k: usize, since: std::time::Instant) {
+    if phases_on() {
+        PHASE_US[k].fetch_add(since.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// What a point is to the piece it is on: a corner takes one quad, a side point two, an inward corner three.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Kind {
@@ -534,14 +552,14 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     }
     let n = border.len();
     if n < 4 || n % 2 != 0 {
-        if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: odd or tiny border", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
+        if debug() { eprintln!("TILE refused border={} sides={:?}: odd or tiny border", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
         return None;
     }
     // Local ids: the border first, in order.
     let mut local: HashMap<u32, u32> = HashMap::new();
     for (k, &i) in border.iter().enumerate() {
         if local.insert(i, k as u32).is_some() {
-            if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: border point twice", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
+            if debug() { eprintln!("TILE refused border={} sides={:?}: border point twice", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
             return None;
         }
     }
@@ -553,14 +571,14 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     // The plane must see the border as the surface does: turning the same way, and not crossing itself.
     let surface = (0..n).fold([0.0; 3], |s, k| add(s, normal(at(k))));
     if dot(surface, up) <= 0.0 {
-        if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: turns against the surface", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
+        if debug() { eprintln!("TILE refused border={} sides={:?}: turns against the surface", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
         return None;
     }
     let flat: Vec<(f64, f64)> = (0..n).map(|k| (dot(sub(at(k), middle), across), dot(sub(at(k), middle), side))).collect();
     for k in 0..n {
         for l in k + 2..n {
             if (l + 1) % n != k && segments_cross(flat[k], flat[(k + 1) % n], flat[l], flat[(l + 1) % n]) {
-                if std::env::var_os("GEODE_TILE_DEBUG").is_some() { eprintln!("TILE refused border={} sides={:?}: border crosses itself in the plane", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
+                if debug() { eprintln!("TILE refused border={} sides={:?}: border crosses itself in the plane", n, sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>()); }
                 return None;
             }
         }
@@ -597,7 +615,10 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let root = Piece { points: ids.clone(), kind };
     let corners = root.kind.iter().filter(|&&k| k != Kind::Side).count();
     let depth = corners.saturating_sub(2).clamp(2, 5);
+    let t = std::time::Instant::now();
     let mut candidates: Vec<Candidate> = search.solve(&root, depth).iter().cloned().collect();
+    phase(0, t);
+    let t = std::time::Instant::now();
     // One grid over the whole patch, as a floor.
     let from = search.build.quads.len();
     search.build.moved_corners(&sides_local);
@@ -638,6 +659,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             }
         }
     }
+    phase(6, t);
     let searched = started.elapsed().as_secs_f64();
     let par = (search.area(&root).abs() / (spacing * spacing)).round().max(1.0);
     // (score, quads, settled points, the candidate's points in local ids, rank; None for a template). The candidates are
@@ -654,6 +676,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         .into_par_iter()
         .map(|(rank, quads)| {
             crate::quadfield::set_patch(scope);
+            let t = std::time::Instant::now();
             let rank = (rank < found).then_some(rank);
             // The candidate's own points, the border first.
             let mut mine: HashMap<u32, u32> = (0..n as u32).map(|k| (k, k)).collect();
@@ -672,11 +695,13 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
             judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
             let pre = price(&points, &mapped) - if judge::any_bad(&points, &mapped, normal) { 1e3 } else { 0.0 };
+            phase(1, t);
             (mapped, points, order, rank, pre)
         })
         .collect();
     // Which to clean: not the duplicates (the search often finds one layout several ways: each is cleaned once and the
     // result copied), the best `CLEANED` distinct ones by score as built, and the best template (it has the margin).
+    let t = std::time::Instant::now();
     let key = |k: usize| (settled[k].0.len(), (settled[k].4 * 1e3).round() as i64);
     let mut by_score: Vec<usize> = (0..settled.len()).collect();
     by_score.sort_by(|&a, &b| settled[b].4.total_cmp(&settled[a].4).then(a.cmp(&b)));
@@ -690,6 +715,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     }
     let first_template = distinct.iter().position(|&k| settled[k].3.is_none());
     let wanted: Vec<bool> = (0..distinct.len()).map(|r| r < CLEANED || Some(r) == first_template).collect();
+    phase(2, t);
     let done: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, usize)>> = distinct
         .par_iter()
         .zip(wanted)
@@ -699,19 +725,26 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             // The topological cleanup, so that the choice below is of what it can finish.
             if wanted && clean::on() && clean::in_candidates() {
                 let (p0, q0) = (points.clone(), mapped.clone());
-                if clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED) {
+                let t = std::time::Instant::now();
+                let changed = clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED);
+                phase(3, t);
+                if changed {
+                    let t = std::time::Instant::now();
                     clean::compact(&mut points, &mut mapped, n);
                     judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
                     if judge::any_bad(&points, &mapped, &|_| up) && !judge::any_bad(&p0, &q0, &|_| up) {
                         (points, mapped) = (p0, q0);
                     }
+                    phase(4, t);
                 }
             }
             if judge::any_bad(&points, &mapped, normal) {
                 return None;
             }
             // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
+            let t = std::time::Instant::now();
             let score = price(&points, &mapped);
+            phase(5, t);
             let squint = obj::squint_count(&points, &mapped);
             Some((score, mapped, points, squint))
         })
@@ -734,15 +767,16 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     }
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
     let off_par = |count: usize| (count as f64 / par).ln().abs();
-    if clean.is_empty() && std::env::var_os("GEODE_TILE_DEBUG").is_some() {
+    if clean.is_empty() && debug() {
         eprintln!("TILE refused border={n} sides={:?}: every candidate folds", sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     }
     let (score, quads, points, _, rank, _) = clean.into_iter().filter(|c| c.0 >= top - TIE).min_by(|x, y| off_par(x.1.len()).total_cmp(&off_par(y.1.len())).then(y.0.total_cmp(&x.0)))?;
     let base = first;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };
-    if std::env::var_os("GEODE_TILE_DEBUG").is_some() {
+    if debug() {
         eprintln!("TILE border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par}", search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
     }
+    phase(8, started);
     let report = Report { found, winner: rank, score, quads: quads.len(), par, seconds: started.elapsed().as_secs_f64(), sides: sides.len() };
     Some(Found { points: points[n..].to_vec(), quads: quads.iter().map(|q| q.map(to_global)).collect(), report })
 }

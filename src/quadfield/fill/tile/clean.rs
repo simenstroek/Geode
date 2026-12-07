@@ -423,7 +423,8 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         *quads = step.quads;
         changed = true;
     }
-    if std::env::var_os("GEODE_CLEAN_STATS").is_some() {
+    static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *STATS.get_or_init(|| std::env::var_os("GEODE_CLEAN_STATS").is_some()) {
         eprintln!("CLEAN across={} start={start_across} fixed={fixed}", outline.across(points, quads, fixed));
         eprintln!("CLEAN quads={} passes={passes} evals={evals} geo={:.1}ms total={:.1}ms", quads.len(), geo * 1e3, started.elapsed().as_secs_f64() * 1e3);
     }

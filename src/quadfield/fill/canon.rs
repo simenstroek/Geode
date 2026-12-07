@@ -9,7 +9,8 @@ use super::*;
 
 /// `GEODE_CANON=0` turns the canonical reading off (to measure what it changes).
 pub(super) fn on() -> bool {
-    std::env::var_os("GEODE_CANON").is_none_or(|v| v != "0")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GEODE_CANON").is_none_or(|v| v != "0"))
 }
 
 /// Which reading of the border the filler works in.

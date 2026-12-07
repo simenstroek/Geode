@@ -463,6 +463,23 @@ fn old_templates() -> bool {
     *OLD.get_or_init(|| std::env::var("GEODE_OLD_TEMPLATES").is_ok_and(|v| v == "1"))
 }
 
+/// `GEODE_FILL_SERIAL=1` (read once, for measuring): patches are filled one after the other, in place.
+fn serial_fill() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_FILL_SERIAL").is_ok_and(|v| v == "1"))
+}
+
+/// A patch filled on its own (see `fill`): its border's global ids, its points (the border's first, as numbered locally), quads, triangles.
+struct Alone {
+    border: Vec<u32>,
+    positions: Vec<V3>,
+    quads: Vec<[u32; 4]>,
+    triangles: Vec<[u32; 3]>,
+    tiled: Vec<tile::Report>,
+    way: Option<usize>,
+    took: f64,
+}
+
 /// `GEODE_TILE_FOUR=0` (read once, for measuring): the searched filler leaves flat four-sided patches to the templates.
 fn tile_four() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1212,7 +1229,9 @@ impl Quads<'_> {
         let (first, first_point, triangles, variant) = (self.quads.len(), self.positions.len(), self.triangles.len(), self.redo.variant.is_some());
         let way = self.patch_canon(sides);
         if way.is_some() && !variant && triangles == self.triangles.len() && tile::clean::on() {
+            let t = std::time::Instant::now();
             self.cleaned(sides, first, first_point);
+            tile::phase(7, t);
         }
         way
     }
@@ -1656,7 +1675,43 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             ids
         }).collect()
     };
-    let mut ahead: Vec<Option<Option<tile::Found>>> = match out.normal {
+    // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
+    // `patch_canon`), and the results are joined in patch order below. `GEODE_FILL_SERIAL=1` fills them one after the other
+    // in place instead (for comparing).
+    let started = std::time::Instant::now();
+    let serial = serial_fill();
+    let mut alone: Vec<Option<Alone>> = if serial {
+        Vec::new()
+    } else {
+        let (border_points, project, normal) = (&out.positions, out.project, out.normal);
+        patches.par_iter().enumerate().map(|(p, patch)| {
+            if crate::sdf_quads::stop() {
+                return None;
+            }
+            entering(p);
+            let started = std::time::Instant::now();
+            let sides = sides_of(patch);
+            let mut border: Vec<u32> = Vec::new();
+            let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            for &i in sides.iter().flatten() {
+                local.entry(i).or_insert_with(|| {
+                    border.push(i);
+                    border.len() as u32 - 1
+                });
+            }
+            let inner: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|i| local[i]).collect()).collect();
+            // The thread's patch (`patch_now`) is set again at every projection: a thread that waits inside this patch's own
+            // parallel work may be given another patch meanwhile.
+            let here = move |x: V3| {
+                super::set_patch(p);
+                project(x)
+            };
+            let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &here, normal, whole: whole.get(p).copied().unwrap_or(false), tiled: Vec::new(), prefetched: None };
+            let way = one.patch(&inner);
+            Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
+        }).collect()
+    };
+    let mut ahead: Vec<Option<Option<tile::Found>>> = match out.normal.filter(|_| serial) {
         Some(normal) => {
             let border_points = &out.positions;
             let project = out.project;
@@ -1673,13 +1728,18 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     let mut ways = [0; 5];
     let mut way_time = [0.0f64; 5];
     let mut way_slowest = (0.0f64, 0usize, 0usize);
-    let started = std::time::Instant::now();
     let mut tile_time = 0.0;
     let filled = patches.iter().enumerate().map(|(p, patch)| {
         if crate::sdf_quads::stop() {
             return false;
         }
-        entering(p);
+        let done = alone.get_mut(p).and_then(Option::take);
+        if !serial && done.is_none() {
+            return false;
+        }
+        if serial {
+            entering(p);
+        }
         let sides = sides_of(patch);
         out.prefetched = ahead.get_mut(p).and_then(Option::take);
         out.redo.borders.push(sides.clone());
@@ -1688,9 +1748,21 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         let first_point = out.positions.len();
         out.whole = whole.get(p).copied().unwrap_or(false);
         let patch_started = std::time::Instant::now();
-        let way = out.patch(&sides);
+        let (way, took) = match done {
+            Some(one) => {
+                let back = |i: u32| if (i as usize) < one.border.len() { one.border[i as usize] } else { first_point as u32 + i - one.border.len() as u32 };
+                out.positions.extend_from_slice(&one.positions[one.border.len()..]);
+                out.quads.extend(one.quads.iter().map(|q| q.map(back)));
+                out.triangles.extend(one.triangles.iter().map(|t| t.map(back)));
+                out.tiled.extend(one.tiled);
+                (one.way, one.took)
+            }
+            None => {
+                let way = out.patch(&sides);
+                (way, patch_started.elapsed().as_secs_f64())
+            }
+        };
         if let Some(w) = way {
-            let took = patch_started.elapsed().as_secs_f64();
             way_time[w] += took;
             if took > way_slowest.0 {
                 way_slowest = (took, p, sides.len());
@@ -1707,6 +1779,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     }).collect();
     entering(usize::MAX);
     note(&format!("  took: {:.2} s filling the patches one by one: grids {:.2}, transition rows {:.2}, moved corners or cut {:.2}, wedges {:.2}, searched filler {:.2}; the slowest patch {:.2} s ({} sides)", started.elapsed().as_secs_f32(), way_time[0], way_time[1], way_time[2], way_time[3], way_time[4], way_slowest.0, way_slowest.2));
+    if tile::phases_on() {
+        let p: Vec<String> = tile::PHASE_US.iter().map(|a| format!("{:.2}", a.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect();
+        note(&format!("PHASES thread-seconds: search {} settle {} pick {} clean_run {} post_clean_settle {} price {} templates {} Quads_cleaned {} fill_core_total {}", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]));
+    }
     note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}, whole by the searched filler {}", ways[0], ways[1], ways[2], ways[3], ways[4]));
     if whole.iter().any(|&w| w) {
         // Four-sided patches (flat, unequal opposite counts) are reported apart, below.
