@@ -7,17 +7,30 @@
 use super::*;
 use super::super::fill::alone::fill_alone;
 
-/// `GEODE_MERGE` (read once): 0 off, else the least value (game points) a merged patch may lose against its parts.
+/// `GEODE_MERGE` (read once): off with `off`, else the value (game points) a merged patch may lose against its parts (default 0).
 pub(super) fn tolerance() -> Option<f64> {
     static T: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE").ok().and_then(|s| s.parse().ok()).filter(|&t: &f64| t >= 0.0))
+    *T.get_or_init(|| match std::env::var("GEODE_MERGE") { Ok(s) if s == "off" => None, Ok(s) => s.parse().ok().filter(|&t: &f64| t >= 0.0).or(Some(0.0)), Err(_) => Some(0.0) })
 }
 
 /// `GEODE_MERGE_GAIN` (read once): the least value (game points) a merged patch must gain over its parts. A gain near zero is
 /// a coin toss that mirror twins decide differently.
 fn margin() -> f64 {
     static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE_GAIN").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0))
+    *T.get_or_init(|| std::env::var("GEODE_MERGE_GAIN").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0))
+}
+
+/// `GEODE_MERGE_QUADS` (read once): the most quads a merged patch may have (the trial fill reads a flat world; big curved
+/// patches near thin walls come out differently in the real fill).
+fn most_quads() -> usize {
+    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("GEODE_MERGE_QUADS").ok().and_then(|s| s.parse().ok()).unwrap_or(60))
+}
+
+/// `GEODE_MERGE_SETTLE` (read once): smoothing and relaxing rounds of the trial fills (the real fill's are 30 and 60).
+fn settle() -> usize {
+    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("GEODE_MERGE_SETTLE").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
 }
 
 /// `GEODE_MERGE_SIDES` (read once): the most corners a merged patch may have.
@@ -46,7 +59,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
     let curved: HashSet<(u32, u32)> = curved.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
     let face = |i: usize| (labels[i].0, labels[i].1, labels[i].2);
     let mut merged = 0;
-    let mut value_cache: HashMap<u32, Option<(f64, usize)>> = HashMap::default();
+    let mut value_cache: HashMap<u32, Option<(f64, usize, usize)>> = HashMap::default();
     let mut pair_cache: HashMap<(u32, u32), Result<(f64, Vec<u32>, usize), &'static str>> = HashMap::default();
     for round in 0..8 {
         let members = members_of(patch);
@@ -92,22 +105,25 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
         let ring_len = |cycle: &[(usize, bool)]| cycle.iter().map(|&(a, _)| points[a].len() - 1).sum::<usize>();
         // The ring index where each arc of a cycle starts.
         let starts = |cycle: &[(usize, bool)]| -> Vec<usize> { cycle.iter().scan(0, |t, &(a, _)| { let k = *t; *t += points[a].len() - 1; Some(k) }).collect() };
+        // A pair far over the quad limit is not tried: its area over the quad's says as much, and the fills are the cost.
+        let area = |id: u32| members[&id].iter().map(|&i| { let [a, b, c] = triangles[i].map(|k| v[k as usize]); len(cross(sub(b, a), sub(c, a))) / 2.0 }).sum::<f64>() / (s.target * s.target);
+        let pairs: Vec<(u32, u32)> = pairs.into_iter().filter(|&(a, b)| area(a) + area(b) <= 1.5 * most_quads() as f64).collect();
         let fresh: Vec<(u32, u32)> = pairs.iter().copied().filter(|p| !pair_cache.contains_key(p)).collect();
         {
             let ones: BTreeSet<u32> = fresh.iter().flat_map(|&(a, b)| [a, b]).filter(|id| !value_cache.contains_key(id)).collect();
             let ones: Vec<u32> = ones.into_iter().collect();
-            let values: Vec<(u32, Option<(f64, usize)>)> = ones.par_iter().map(|&id| {
+            let values: Vec<(u32, Option<(f64, usize, usize)>)> = ones.par_iter().map(|&id| {
                 let Some(&k) = at.get(&id) else { return (id, None) };
                 let cycle: Vec<(usize, bool)> = shapes[k].iter().flatten().copied().collect();
                 let st = starts(&cycle);
                 let corners: Vec<usize> = shapes[k].iter().scan(0, |t, side| { let c = st[*t]; *t += side.len(); Some(c) }).collect();
                 let sides = side_points(&cycle, &corners);
-                let alone = fill_alone(&sides, whole[k], s.tris, s.project, s.normal, s.off, s.rounds, s.relax_rounds);
-                (id, alone.value(s.target).map(|x| (x, alone.quads.len())))
+                let alone = fill_alone(&sides, whole[k], s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
+                (id, alone.value(s.target).map(|x| (x, alone.quads.len(), alone.broken(s.normal))))
             }).collect();
             value_cache.extend(values);
         }
-        let apart: Vec<Option<(f64, usize)>> = fresh.iter().flat_map(|&(a, b)| [value_cache[&a], value_cache[&b]]).collect();
+        let apart: Vec<Option<(f64, usize, usize)>> = fresh.iter().flat_map(|&(a, b)| [value_cache[&a], value_cache[&b]]).collect();
         let outcomes: Vec<Result<(f64, Vec<u32>, usize), &'static str>> = fresh.par_iter().enumerate().map(|(pi, &(a, b))| {
             let (Some(va), Some(vb)) = (apart[2 * pi], apart[2 * pi + 1]) else { return Err("part unfilled") };
             let (Some(&ka), Some(&kb)) = (at.get(&a), at.get(&b)) else { return Err("no arcs") };
@@ -163,7 +179,15 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             }
             let sides = side_points(&cycle, &corners);
             let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= FLAT_ANGLE;
-            let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds, s.relax_rounds);
+            let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
+            if alone.quads.len() > most_quads() {
+                return Err("too many quads");
+            }
+            let broken = alone.broken(s.normal);
+            // What the trial cannot see (thin walls) breaks parts as well as the whole: only a merge that breaks more is refused.
+            if broken > va.2.max(vb.2) {
+                return Err("merged fill broken");
+            }
             let Some(vm) = alone.value(s.target) else { return Err("merged unfilled") };
             let (qa, qb) = (va.1 as f64, vb.1 as f64);
             let together = (va.0 * qa + vb.0 * qb) / (qa + qb);

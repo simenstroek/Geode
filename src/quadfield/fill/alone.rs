@@ -72,3 +72,10 @@ impl Alone {
         Some(100.0 * squareness * (par / self.quads.len() as f64).min(1.0).powf(0.3) - penalty)
     }
 }
+
+impl Alone {
+    /// How many quads are folded over, flat, needle-cornered or face away from the surface normal.
+    pub fn broken(&self, normal: &dyn Fn(V3) -> V3) -> usize {
+        self.quads.iter().filter(|q| tile::judge::bad(q.map(|i| self.points[i as usize]), normal(self.points[q[0] as usize]))).count()
+    }
+}
