@@ -16,6 +16,28 @@ pub(in crate::quadfield) fn on() -> bool {
     *ON.get_or_init(|| std::env::var("GEODE_CLEAN").map_or(true, |v| v != "0"))
 }
 
+/// `GEODE_CLEAN_TILE=0` (read once, measuring): the searched filler does not clean each candidate before it chooses.
+pub(in crate::quadfield) fn in_candidates() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_CLEAN_TILE").map_or(true, |v| v != "0"))
+}
+
+/// Drops the points no quad uses (after collapses), renumbering the rest in order; the first `fixed` stay.
+pub(in crate::quadfield) fn compact(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>, fixed: usize) {
+    let mut used = vec![false; points.len()];
+    quads.iter().flatten().for_each(|&i| used[i as usize] = true);
+    let mut renumber = vec![0u32; points.len()];
+    let mut kept: Vec<V3> = Vec::new();
+    for k in 0..points.len() {
+        if k < fixed || used[k] {
+            renumber[k] = kept.len() as u32;
+            kept.push(points[k]);
+        }
+    }
+    quads.iter_mut().for_each(|q| q.iter_mut().for_each(|i| *i = renumber[*i as usize]));
+    *points = kept;
+}
+
 /// `GEODE_CLEAN_SLIDE=0` (read once, measuring) leaves out steps that leave as many irregular points but move them nearer the border.
 fn slides() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

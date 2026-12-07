@@ -667,6 +667,18 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
             let mapped: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| mine[&i])).collect();
             // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
             judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
+            // The topological cleanup on each candidate, so that the choice below is of what it can finish.
+            let (mut points, mut mapped) = (points, mapped);
+            if clean::on() && clean::in_candidates() {
+                let (p0, q0) = (points.clone(), mapped.clone());
+                if clean::run(&mut points, &mut mapped, n, &usual, spacing) {
+                    clean::compact(&mut points, &mut mapped, n);
+                    judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
+                    if judge::any_bad(&points, &mapped, &|_| up) && !judge::any_bad(&p0, &q0, &|_| up) {
+                        (points, mapped) = (p0, q0);
+                    }
+                }
+            }
             if judge::any_bad(&points, &mapped, normal) {
                 return None;
             }
