@@ -612,6 +612,17 @@ fn patch_layout_of_a_file() {
     }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
+    if std::env::var_os("GEODE_CROSS_DETAIL").is_some() {
+        let owner = |i: usize| spans.iter().find(|s| (s.2..s.3).contains(&i)).map_or(0, |s| s.0);
+        let mut users: HashMap<u32, HashSet<u32>> = HashMap::default();
+        faces.iter().enumerate().for_each(|(i, f)| f.iter().for_each(|&v| { users.entry(v).or_default().insert(owner(i)); }));
+        for (a, b) in overlap_lists(&positions_of_quads, &faces, target).0 {
+            for i in [a, b] {
+                let ps: Vec<String> = faces[i].iter().map(|&v| format!("{}{:.3?}", if users[&v].len() > 1 { "B" } else { "i" }, positions_of_quads[v as usize])).collect();
+                eprintln!("CROSS pair=({a},{b}) face={i} patch={} {}", owner(i), ps.join(" "));
+            }
+        }
+    }
     // Mirror symmetry of the quads about each coordinate plane the field itself mirrors about (fill_tests.rs).
     eprintln!("{}", super::fill_tests::symmetry_line(&distance, &positions_of_quads, &faces, &spans.iter().map(|s| (s.2, s.3)).collect::<Vec<_>>(), target));
     if std::env::var_os("GEODE_ATTR").is_some() {

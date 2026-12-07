@@ -179,6 +179,57 @@ fn plane(points: &[V3], quads: &[[u32; 4]]) -> V3 {
     if len(n) > 1e-300 { unit(n) } else { [0.0, 0.0, 1.0] }
 }
 
+/// The border seen from above (along its mean normal): a step may not leave a quad that lies across it, e.g. a quad that
+/// joins border points over a concave side (it would cross the neighbouring patch, which this patch never sees).
+struct Outline {
+    basis: [V3; 2],
+    ring: Vec<[f64; 2]>,
+}
+
+impl Outline {
+    fn new(points: &[V3], fixed: usize) -> Self {
+        let middle = mul(points[..fixed].iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / fixed.max(1) as f64);
+        let up = plane_of_border(points, fixed, middle);
+        let seed = if up[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let u = unit(cross(up, seed));
+        let basis = [u, cross(up, u)];
+        let ring = points[..fixed].iter().map(|&p| [dot(p, basis[0]), dot(p, basis[1])]).collect();
+        Outline { basis, ring }
+    }
+
+    fn inside(&self, p: V3) -> bool {
+        let (x, y) = (dot(p, self.basis[0]), dot(p, self.basis[1]));
+        let mut inside = false;
+        let n = self.ring.len();
+        for k in 0..n {
+            let (a, b) = (self.ring[k], self.ring[(k + 1) % n]);
+            if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// How many of these quads lie across the border: the middle outside, or an edge between border points that are not
+    /// neighbours on it with its middle outside.
+    fn across(&self, points: &[V3], quads: &[[u32; 4]], fixed: usize) -> usize {
+        let at = |i: u32| points[i as usize];
+        quads.iter().filter(|q| {
+            let middle = mul(q.iter().fold([0.0; 3], |s, &i| add(s, at(i))), 0.25);
+            !self.inside(middle) || (0..4).any(|k| {
+                let (a, b) = (q[k], q[(k + 1) % 4]);
+                let (a, b) = (a as usize, b as usize);
+                a < fixed && b < fixed && (a + 1) % fixed != b && (b + 1) % fixed != a && !self.inside(mul(add(at(a as u32), at(b as u32)), 0.5))
+            })
+        }).count()
+    }
+}
+
+fn plane_of_border(points: &[V3], fixed: usize, middle: V3) -> V3 {
+    let n = (0..fixed).fold([0.0; 3], |s, k| add(s, cross(sub(points[k], middle), sub(points[(k + 1) % fixed], middle))));
+    if len(n) > 1e-300 { unit(n) } else { [0.0, 0.0, 1.0] }
+}
+
 /// Settles the points `movable` among `quads` (the rest hold) a few rounds, flat in the quads' own plane, and returns the
 /// squareness summed, the least, and whether a quad is bad.
 fn settled(points: &mut [V3], quads: &[[u32; 4]], movable: &HashSet<u32>, spacing: f64) -> (f64, f64, bool) {
@@ -220,7 +271,7 @@ fn settled(points: &mut [V3], quads: &[[u32; 4]], movable: &HashSet<u32>, spacin
 
 /// The step's gain: the squareness it brings (summed over the quads that differ, each against the patch's mean `m0`) less
 /// the topology's price. Returns the gain and the points as the step leaves them.
-fn judge_step(points: &[V3], quads: &[[u32; 4]], g: &Graph, step: &Step, fixed: usize, spacing: f64, m0: f64) -> Option<(f64, Vec<V3>)> {
+fn judge_step(points: &[V3], quads: &[[u32; 4]], g: &Graph, step: &Step, fixed: usize, spacing: f64, m0: f64, outline: &Outline) -> Option<(f64, Vec<V3>)> {
     // The points that may move: the step's own points and their neighbours, but not border points.
     let mut changed: HashSet<u32> = HashSet::new();
     for &i in &step.old {
@@ -245,6 +296,11 @@ fn judge_step(points: &[V3], quads: &[[u32; 4]], g: &Graph, step: &Step, fixed: 
     if (new_bad && !old_bad) || new_least < old_least.min(0.25) - 1e-9 {
         return None;
     }
+    // Quads made only of border points are not in `after`: look at every quad the step's points are in.
+    let near = |list: &[[u32; 4]]| list.iter().filter(|q| q.iter().any(|v| changed.contains(v))).copied().collect::<Vec<_>>();
+    if outline.across(&new_points, &near(&step.quads), fixed) > outline.across(&old_points, &near(quads), fixed) {
+        return None;
+    }
     let gain = (new_sum - after.len() as f64 * m0) - (old_sum - before.len() as f64 * m0);
     Some((gain, new_points))
 }
@@ -254,6 +310,8 @@ fn judge_step(points: &[V3], quads: &[[u32; 4]], g: &Graph, step: &Step, fixed: 
 pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>, fixed: usize, usual: &[u8], spacing: f64) -> bool {
     let frame = Frame { fixed, usual };
     let n = points.len();
+    let outline = Outline::new(points, fixed);
+    let start_across = outline.across(points, quads, fixed);
     let mut used = vec![false; n];
     quads.iter().flatten().for_each(|&v| used[v as usize] = true);
     let mut changed = false;
@@ -344,7 +402,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         for &(gain_topology, place, idx) in ranked.iter().take(LOOKED) {
             let (step, place) = (&steps[idx].0, &place);
             let t0 = std::time::Instant::now();
-            let judged = judge_step(points, quads, &g, step, fixed, spacing, mean);
+            let judged = judge_step(points, quads, &g, step, fixed, spacing, mean, &outline);
             geo += t0.elapsed().as_secs_f64();
             evals += 1;
             let Some((squareness, moved)) = judged else { continue };
@@ -366,6 +424,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         changed = true;
     }
     if std::env::var_os("GEODE_CLEAN_STATS").is_some() {
+        eprintln!("CLEAN across={} start={start_across} fixed={fixed}", outline.across(points, quads, fixed));
         eprintln!("CLEAN quads={} passes={passes} evals={evals} geo={:.1}ms total={:.1}ms", quads.len(), geo * 1e3, started.elapsed().as_secs_f64() * 1e3);
     }
     changed
