@@ -2337,7 +2337,7 @@ impl Composer {
         if with_unsupported.get(self.layer).copied().unwrap_or(false) {
             ui.colored_label(crate::tone::WARNING, "This layer has nodes Geode cannot draw yet. They are left out, so anything built on them (emboss, deboss, push, avoid, shell) can look wrong.");
         }
-        egui::Panel::bottom("composer new shapes").frame(egui::Frame::NONE).show(ui, |ui| {
+        egui::Panel::top("composer new shapes").frame(egui::Frame::NONE).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                     for (brush, name) in BRUSHES {
                         if crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Add {}", name.to_lowercase()), None, true).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
