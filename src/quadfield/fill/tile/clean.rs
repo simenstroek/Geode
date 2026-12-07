@@ -23,10 +23,12 @@ fn slides() -> bool {
 }
 
 /// Settle rounds of the two meshes a step is judged on.
-const ROUNDS: usize = 12;
+const ROUNDS: usize = 6;
 /// Steps at most (each lowers the objective, so this is only a bound on the time).
 const STEPS: usize = 300;
 /// The least gain that makes a step.
+/// Steps looked at geometrically per pass, the best by topology first.
+const LOOKED: usize = 8;
 const GAIN: f64 = 1e-4;
 
 /// One step: the quads it leaves (all of them), the quads it replaces, and the point it removes.
@@ -233,7 +235,9 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
     let mut used = vec![false; n];
     quads.iter().flatten().for_each(|&v| used[v as usize] = true);
     let mut changed = false;
+    let (started, mut geo, mut evals, mut passes) = (std::time::Instant::now(), 0.0f64, 0usize, 0usize);
     for _ in 0..STEPS {
+        passes += 1;
         let g = graph(quads, n);
         let Some(now) = frame.price(&g, &used) else { break };
         if now < IRREGULAR - 1e-9 {
@@ -284,6 +288,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         }
         let mut best: Option<(f64, [i64; 6], usize, Vec<V3>)> = None;
         let mut taken_used = used.clone();
+        let mut ranked: Vec<(f64, [i64; 6], usize)> = Vec::new();
         for (idx, (step, place)) in steps.iter().enumerate() {
             // Cheap first: the irregular points the step leaves, from the quads its points gain and lose.
             let change: i64 = deltas(quads, &g, step).iter().map(|&(v, d)| {
@@ -310,7 +315,17 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
                     continue;
                 }
             }
-            let Some((squareness, moved)) = judge_step(points, quads, &g, step, fixed, spacing, mean) else { continue };
+            ranked.push((gain_topology, *place, idx));
+        }
+        // Geometry only for the few steps the topology likes best.
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for &(gain_topology, place, idx) in ranked.iter().take(LOOKED) {
+            let (step, place) = (&steps[idx].0, &place);
+            let t0 = std::time::Instant::now();
+            let judged = judge_step(points, quads, &g, step, fixed, spacing, mean);
+            geo += t0.elapsed().as_secs_f64();
+            evals += 1;
+            let Some((squareness, moved)) = judged else { continue };
             let gain = squareness + gain_topology;
             if gain <= GAIN {
                 continue;
@@ -327,6 +342,9 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         }
         *quads = step.quads;
         changed = true;
+    }
+    if std::env::var_os("GEODE_CLEAN_STATS").is_some() {
+        eprintln!("CLEAN quads={} passes={passes} evals={evals} geo={:.1}ms total={:.1}ms", quads.len(), geo * 1e3, started.elapsed().as_secs_f64() * 1e3);
     }
     changed
 }

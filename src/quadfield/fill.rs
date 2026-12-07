@@ -1255,7 +1255,7 @@ impl Quads<'_> {
             }
         }
         let quads: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| renumber[i as usize])).collect();
-        tile::judge::relax(&mut kept, &quads, n, spacing, 60, self.project, &|_| up);
+        tile::judge::relax(&mut kept, &quads, n, spacing, 20, self.project, &|_| up);
         // Nothing may come out folded that was not before, as the surface sees it.
         let folded = |points: &[V3], quads: &[[u32; 4]]| quads.iter().filter(|q| {
             let ps = q.map(|i| points[i as usize]);
@@ -1266,7 +1266,7 @@ impl Quads<'_> {
         original.truncate(n.max(0));
         original.extend(self.positions[first_point..].iter().copied());
         if folded(&kept, &quads) > 0 {
-            tile::judge::relax(&mut original, &before_quads, n, spacing, 60, self.project, &|_| up);
+            tile::judge::relax(&mut original, &before_quads, n, spacing, 20, self.project, &|_| up);
             if folded(&kept, &quads) > folded(&original, &before_quads) {
                 return;
             }
