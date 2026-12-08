@@ -124,3 +124,4 @@ One exe from the last commit; TopoTests vs `n0`, the targets vs `n0-t`, bank, ga
 
 ## Log
 - 2026-12-08 Plan written.
+- 2026-12-08 Phase 6: composer bench (outfit, 1000x1000, colours on) 13.7 ms; surface_color stubbed out 11.9-13.5 (noise), owner_shape stubbed (patch view) 11.9-13.2 vs 13.7-14.0, march-only (shading cut after the hit) 11.5-11.8 ms: the march is ~85% of the frame, so the two array stacks are not worth moving and were left. Coarse prepass not tried (needs a new pass and texture; the changed step sequence cannot promise identical bytes). Added kittests: text-field shift-copy/paste, Shift+click off a field is left alone, Shift+click multi-selects nodes in the graph editor and in the composer outliner; all pass without a fieldclip change.

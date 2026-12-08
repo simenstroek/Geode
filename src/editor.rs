@@ -1737,6 +1737,41 @@ mod tests {
         assert_eq!(g.nodes[&outside].pos, [600.0, 400.0]);
     }
 
+    /// Shift+click adds a node to the selection and takes it out again (with the Shift/Ctrl+click plugin installed).
+    #[test]
+    fn shift_click_multi_selects_nodes() {
+        let g = Graph::default_graph();
+        let (a, b) = (*g.nodes.keys().next().unwrap(), *g.nodes.keys().nth(1).unwrap());
+        let (pos_a, pos_b) = (g.nodes[&a].pos, g.nodes[&b].pos);
+        let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(900.0, 600.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, (ed, g): &mut (Editor, Graph)| {
+                egui_extras::install_image_loaders(ui.ctx());
+                crate::fieldclip::install(ui.ctx());
+                ed.debug_origin = ui.available_rect_before_wrap().min;
+                ed.show(ui, g, &BTreeMap::new());
+            },
+            (Editor::default(), g),
+        );
+        h.run();
+        let at = |h: &egui_kittest::Harness<'static, (Editor, Graph)>, pos: [f32; 2]| { let ed = &h.state().0; ed.to_screen(ed.debug_origin, [pos[0] + 12.0, pos[1] + 8.0]) };
+        let shift_click = |h: &mut egui_kittest::Harness<'static, (Editor, Graph)>, p: Pos2| {
+            h.hover_at(p);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+                h.run();
+            }
+        };
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.run();
+        let (pa, pb) = (at(&h, pos_a), at(&h, pos_b));
+        shift_click(&mut h, pa);
+        shift_click(&mut h, pb);
+        assert_eq!(h.state().0.selected, BTreeSet::from([a, b]));
+        shift_click(&mut h, pa);
+        assert_eq!(h.state().0.selected, BTreeSet::from([b]));
+    }
+
     #[test]
     fn arranging_puts_sources_left_of_what_they_feed_without_overlaps() {
         for name in Graph::TEMPLATES {
