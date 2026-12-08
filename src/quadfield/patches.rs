@@ -567,8 +567,8 @@ impl<'a> Layout<'a> {
         // A turn that is only a little over the corner threshold is a bend of the proxy's noise as often as a corner (real
         // turns of 45 degrees are common: the diagonals of rounded edges), and two mirror twins land on either side of it.
         // Beyond four corners the softest of them (under `soft_corner` degrees) are not corners.
-        let soft = soft_corner();
-        if straight < 1.5 && soft > 0.0 {
+        let soft = SOFT_CORNER;
+        if straight < 1.5 {
             let position: HashMap<u32, usize> = (0..n).map(|i| (border[i], i)).collect();
             while apart.len() > 4 {
                 // Soft against the others too: the corners of a regular hexagon are all 60 degrees and all real.
@@ -610,34 +610,22 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// GEODE_STRIP_CHORD=n: the longest cut across a strip, in its widths. A chord much longer than the width runs diagonally
-/// from a junction to a far corner and cuts the strip into a triangle and a trapezoid.
-fn strip_chord() -> f64 {
-    static CHORD: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *CHORD.get_or_init(|| std::env::var("GEODE_STRIP_CHORD").ok().and_then(|v| v.parse().ok()).unwrap_or(1.8))
-}
+/// The longest cut across a strip, in its widths. A chord much longer than the width runs diagonally from a junction to a far
+/// corner and cuts the strip into a triangle and a trapezoid (1.4 was tried: worse).
+const STRIP_CHORD: f64 = 1.8;
 
-/// GEODE_SOFT_CORNER=degrees: the turn under which a corner beyond the fourth does not count (0: all count; default 60).
-fn soft_corner() -> f64 {
-    static SOFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *SOFT.get_or_init(|| std::env::var("GEODE_SOFT_CORNER").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0))
-}
-
-/// GEODE_TIE=0: break ties by vertex/patch index as before. Otherwise by position (see `gkey`).
-fn geo_ties() -> bool {
-    static TIE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TIE.get_or_init(|| std::env::var("GEODE_TIE").map_or(true, |s| s != "0"))
-}
+/// The turn (degrees) under which a corner beyond the fourth does not count.
+const SOFT_CORNER: f64 = 60.0;
 
 /// A tie-break key that a reflection in a coordinate plane through the origin leaves alone: the absolute coordinates in
 /// units of `q`. Mirror twins have the same key; index order tells them apart only when the key does not.
 fn gkey(p: V3, q: f64) -> [i64; 3] {
-    if geo_ties() { p.map(|x| (x.abs() / q).round() as i64) } else { [0; 3] }
+    p.map(|x| (x.abs() / q).round() as i64)
 }
 
 /// A length or angle in steps of `q`, so that twins whose values differ by the proxy's noise tie.
 fn steps(x: f64, q: f64) -> i64 {
-    if geo_ties() { (x / q).round() as i64 } else { (x * 1e9).round() as i64 }
+    (x / q).round() as i64
 }
 
 pub(super) type Label = (usize, usize, u8, u32);
@@ -842,7 +830,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
             // From one junction to another across the strip: a cut that ends on a plain border leaves a new T there.
             let junctions: Vec<usize> = (0..n).filter(|&i| node[i]).collect();
             let best = junctions.iter().flat_map(|&i| junctions.iter().map(move |&j| (i, j)))
-                .filter(|&(i, j)| i < j && apart(i, j) && !rejected.contains(&border[i]) && len(sub(at(j), at(i))) <= strip_chord() * width)
+                .filter(|&(i, j)| i < j && apart(i, j) && !rejected.contains(&border[i]) && len(sub(at(j), at(i))) <= STRIP_CHORD * width)
                 .map(|(i, j)| (len(sub(at(j), at(i))), i, j))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             let Some((length, i, j)) = best else { continue };
@@ -1019,12 +1007,10 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32
         let mut touched: HashSet<u32> = HashSet::default();
         let (mut round, mut left) = (0, 0);
         let mut order: Vec<(&u32, &Vec<usize>)> = members.iter().collect();
-        if geo_ties() {
-            // Patch ids are union-find roots: twins on either side of a plane get unrelated ids, and the round order decides
-            // which of them is joined first. Go by position instead.
-            let key = |faces: &Vec<usize>| gkey(mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64), size);
-            order.sort_by_cached_key(|e| (key(e.1), *e.0));
-        }
+        // Patch ids are union-find roots: twins on either side of a plane get unrelated ids, and the round order decides
+        // which of them is joined first. Go by position instead.
+        let key = |faces: &Vec<usize>| gkey(mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64), size);
+        order.sort_by_cached_key(|e| (key(e.1), *e.0));
         for (&id, faces) in order {
             if stop() {
                 return (joined, 0);
@@ -1359,7 +1345,7 @@ fn trace_arcs(v: &[V3], triangles: &[[u32; 3]], layout: &Layout, patch: &[u32], 
             from = k;
         }
         let bend = (tile_fill && sides.len() >= 3).then(|| patch_bend(v, triangles, faces));
-        whole.push(bend.is_some_and(|b| b <= flat_angle()));
+        whole.push(bend.is_some_and(|b| b <= FLAT_ANGLE));
         bends.extend(bend.filter(|_| sides.len() >= 5));
         shapes.push(sides);
         ids.push(id);
@@ -1516,11 +1502,6 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             if k == 5 {
                 // Each corner could be cut to the middle of the side across from it; the shortest of those cuts is taken.
                 let cuts: Vec<(f64, usize, u32)> = (0..5).filter_map(|i| middle((i + 2) % 5).map(|m| (step(corners[i], m), i, m))).collect();
-                if std::env::var("GEODE_CUT_DEBUG").is_ok() {
-                    let at = |a: u32| v[a as usize];
-                    eprintln!("CUT5 patch {id}: corners {:?}", corners.iter().map(|&c| at(c)).collect::<Vec<_>>());
-                    cuts.iter().for_each(|c| eprintln!("  from corner {} {:?} to {:?}: {:.4}", c.1, at(corners[c.1]), at(c.2), c.0));
-                }
                 let i = (0..5).min_by(|&a, &b| {
                     let cost = |i: usize| cuts.iter().find(|c| c.1 == i).map_or(f64::MAX, |c| c.0);
                     // Costs within a fifth of a side tie (twins differ by the proxy's noise); then the corner's position.
@@ -1729,19 +1710,10 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
 }
 
 /// The most a patch may bend (degrees between the surface and the patch's mean plane, over all but `BENT_SHARE` of its
-/// area) for the searched filler to take it whole: it draws the patch in one plane. GEODE_FLAT_ANGLE (degrees) sets it,
-/// for measuring.
-/// `GEODE_NARROW_FACING` (read once): the least dot of mean normals for a narrow wall to fold into a neighbour.
-fn narrow_facing() -> Option<f64> {
-    static F: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    let f = *F.get_or_init(|| std::env::var("GEODE_NARROW_FACING").ok().and_then(|s| s.parse().ok()).unwrap_or(0.7));
-    (f > -1.0).then_some(f)
-}
-
-pub(super) fn flat_angle() -> f64 {
-    static ANGLE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *ANGLE.get_or_init(|| std::env::var("GEODE_FLAT_ANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(35.0))
-}
+/// area) for the searched filler to take it whole: it draws the patch in one plane. 55 was tried: Boat01 crossing 211 -> 377.
+pub(super) const FLAT_ANGLE: f64 = 35.0;
+/// The least dot of mean normals for a narrow wall to fold into a neighbour (see `GEODE_FOLD_NARROW`).
+const NARROW_FACING: f64 = 0.7;
 const BENT_SHARE: f64 = 0.02;
 
 /// How far the triangles `faces` turn from their mean plane: the angle (degrees) that all but `BENT_SHARE` of their area
@@ -1767,7 +1739,7 @@ fn patch_bend(v: &[V3], triangles: &[[u32; 3]], faces: &[usize]) -> f64 {
 
 /// Whether a patch is flat enough for the searched filler (`FLAT_ANGLE`).
 fn flat_patch(v: &[V3], triangles: &[[u32; 3]], faces: &[usize]) -> bool {
-    patch_bend(v, triangles, faces) <= flat_angle()
+    patch_bend(v, triangles, faces) <= FLAT_ANGLE
 }
 
 /// A cut over more than this share of its length next to the patch border squeezes along it, which leaves a sliver.
@@ -1883,7 +1855,7 @@ fn aimed_best(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], sides: &[Vec<u3
             let (cut_out, cut_back) = (sub(out, tip), sub(back, end));
             let score = [angle(cut_out, sub(after, tip)), angle(cut_out, sub(before, tip)), angle(cut_back, sub(forward, end)), angle(cut_back, sub(behind, end))]
                 .into_iter().fold(f64::MAX, f64::min);
-            let better = |b: (f64, usize, u32)| if geo_ties() { key(score, i, target) < key(b.0, b.1, b.2) } else { score > b.0 + 1e-9 };
+            let better = |b: (f64, usize, u32)| key(score, i, target) < key(b.0, b.1, b.2);
             if score >= LEAST_ANGLE && best.is_none_or(better) {
                 best = Some((score, i, target));
             }
@@ -2078,11 +2050,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     if resolution != o.resolution {
         note(&format!("  proxy resolution {resolution} (not {}) for the thinnest sheet", o.resolution));
     }
-    // GEODE_PROXY=plain: the old proxy (grid from the bounds, fixed diagonals); =grid: aligned grid, fixed diagonals.
-    let raw = match std::env::var("GEODE_PROXY").as_deref() {
-        Ok("plain") => crate::sdf_mesh::raw_mesh_from_fields(&fields, resolution, &stop)?,
-        _ => crate::sdf_mesh::raw_mesh_symmetric(&fields, resolution, &stop)?,
-    };
+    let raw = crate::sdf_mesh::raw_mesh_symmetric(&fields, resolution, &stop)?;
     lap("for the marching cubes proxy");
     cancelled()?;
     // Fewer triangles that keep the sharp edges, for the export experiment.
@@ -2164,18 +2132,6 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let grids = if o.primitives || stage_off("rings") { rings::Grids::default() } else { rings::Grids::of(&v, &triangles, &labels, &layers, mean_edge(&v, &triangles.iter().map(|t| t.to_vec()).collect::<Vec<_>>()), note) };
     lap("for the rings");
     let label = |p: V3| grids.refine(&layers, p, plain_label(p));
-    let labels: Vec<_> = if grids.is_empty() { labels } else { triangles.par_iter().map(|t| label(middle_of(t))).collect() };
-    lap("to label the triangles again with the rings");
-    if std::env::var_os("GEODE_DBG_OPEN").is_some() {
-        let mut count: BTreeMap<(usize, usize, u8), usize> = BTreeMap::new();
-        labels.iter().for_each(|l| *count.entry((l.0, l.1, l.2)).or_default() += 1);
-        for (l, (_, shapes)) in layers.iter().enumerate() {
-            for (n, s) in shapes.iter().enumerate() {
-                eprintln!("SHAPE layer={l} n={n} path={:?} kind={:?} centre={:.2?} half={:.2?} round={:.3} strength={:.3} scale={:.3} complicated={}", s.path, s.kind, s.centre, s.half, s.round, s.strength, s.scale, s.complicated);
-            }
-        }
-        eprintln!("LABELS {count:?}");
-    }
     let edges = edges_of(&triangles);
     cancelled()?;
     progress(250);
@@ -2411,7 +2367,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             let mut values: Vec<f64> = at.iter().map(|p| p[k]).collect();
             values.sort_by(f64::total_cmp);
             // The middle of an even count is between its two middle values, so that a flipped axis finds the same plane.
-            let mut cuts = vec![if geo_ties() && values.len() % 2 == 0 { (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0 } else { values[values.len() / 2] }];
+            let mut cuts = vec![if values.len() % 2 == 0 { (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0 } else { values[values.len() / 2] }];
             if holes.len() > 1 {
                 cuts.extend(holes.iter().map(|h| h[k]));
             }
@@ -2434,7 +2390,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
                 }
                 let score = (slivers, bad, pieces.len());
                 // Equal scores: the cut nearest the shape's middle, then the lower axis.
-                let nearer = best.as_ref().is_some_and(|b| score == b.0 && geo_ties() && steps(cut.abs(), 0.5 * size) < steps(b.3.abs(), 0.5 * size));
+                let nearer = best.as_ref().is_some_and(|b| score == b.0 && steps(cut.abs(), 0.5 * size) < steps(b.3.abs(), 0.5 * size));
                 if best.as_ref().is_none_or(|b| score < b.0) || nearer {
                     let sides = pieces.iter().map(|p| (trial[p[0]], side[&p[0]])).collect();
                     best = Some((score, faces.iter().map(|&i| (i, trial[i])).collect(), k, cut, sides));
@@ -2492,7 +2448,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // fills around so that its crossings rise 98 -> 109 even with the facing refusal (night-1208 log).
     if std::env::var("GEODE_FOLD_NARROW").is_ok_and(|s| s == "1") {
         let standing = edge_bands(&v, &triangles, &patch);
-        let (narrow, _) = fold(&v, &triangles, None, &mut patch, (0.5 * target).min(wide), &standing, Some(size), narrow_facing());
+        let (narrow, _) = fold(&v, &triangles, None, &mut patch, (0.5 * target).min(wide), &standing, Some(size), Some(NARROW_FACING));
         note(&format!("  {narrow} walls narrower than half a quad folded across their sharp borders"));
     }
     lap("to fold thin patches");
@@ -2528,11 +2484,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         note(&format!("TILEFILL_CUT curved_cut={bent}"));
     }
     // Not for `patches_only` (the Composer's preview and its parity tests read the labels as built, before this pass).
-    if let Some(tolerance) = merge::tolerance().filter(|_| !o.patches_only) {
+    if !o.patches_only {
         let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
         let off = |p: V3| distance(p).map_or(0.0, f64::abs) / target;
         let setup = merge::Setup { size, target, tris: o.tris, tile_fill: o.tile_fill, rounds: o.rounds, relax_rounds: o.relax_rounds, project: &on_surface, normal: &tile_normal, off: &off };
-        let n = merge::merge_cuts(&v, &triangles, &labels, &mut patch, &curved, &mut corners_of, &setup, tolerance, note);
+        let n = merge::merge_cuts(&v, &triangles, &labels, &mut patch, &curved, &mut corners_of, &setup);
         note(&format!("  {n} patches merged across cuts inside one face ({} patches left)", patch.iter().collect::<BTreeSet<_>>().len()));
         lap("to merge patches");
         prov::mirror("merge", &v, &triangles, &labels, &patch, size, Some(&corners_of), note);
@@ -2542,40 +2498,6 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         note(&format!("  {joined} poorly shaped patches joined into a neighbour"));
     }
     curved.sort_unstable();
-    if std::env::var_os("GEODE_DBG_OPEN").is_some() {
-        let edges = edges_of(&triangles);
-        let layout = Layout::new(&v, &triangles, &edges, size);
-        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
-        for (&id, faces) in &members {
-            let c = layout.corner_points(&patch, faces).map(|c| c.len());
-            let j = layout.junction_points(&patch, faces).map(|c| c.len());
-            let loops: Vec<usize> = layout.loops(&patch, faces).iter().map(Vec::len).collect();
-            if corners_of.contains_key(&id) && c.is_some_and(|c| (3..=6).contains(&c)) {
-                continue;
-            }
-            let mut near: BTreeMap<u32, usize> = BTreeMap::new();
-            for (&(a, b), f) in &edges {
-                if let [i, k] = f[..] {
-                    if (patch[i] == id) != (patch[k] == id) {
-                        let other = if patch[i] == id { patch[k] } else { patch[i] };
-                        let _ = (a, b);
-                        *near.entry(other).or_default() += 1;
-                    }
-                }
-            }
-            let middle = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
-            let kinds: BTreeSet<_> = faces.iter().map(|&i| (labels[i].1, labels[i].2)).collect();
-            let verts: HashSet<u32> = faces.iter().flat_map(|&i| triangles[i]).collect();
-            let tri = &triangles;
-            let sides: HashSet<(u32, u32)> = faces.iter().flat_map(|&i| (0..3).map(move |k| (tri[i][k].min(tri[i][(k + 1) % 3]), tri[i][k].max(tri[i][(k + 1) % 3])))).collect();
-            let repeated: Vec<usize> = layout.loops(&patch, faces).iter().map(|l| l.len() - l.iter().collect::<HashSet<_>>().len()).collect();
-            let open_sides = sides.iter().filter(|s| edges[s].iter().filter(|&&f| patch[f] == id).count() == 1).count();
-            let odd_sides = sides.iter().filter(|s| edges[s].iter().filter(|&&f| patch[f] == id).count() > 2).count();
-            eprintln!("OPENTOPO patch={id} V={} E={} F={} chi={} loop_repeats={repeated:?} border_sides={open_sides} sides_on_3plus={odd_sides}", verts.len(), sides.len(), faces.len(), verts.len() as i64 - sides.len() as i64 + faces.len() as i64);
-            eprintln!("OPEN patch={id} tris={} corners={c:?} junctions={j:?} in_corners_of={:?} loops={loops:?} at={middle:.2?} kinds={:?} neighbours(border edges)={near:?}", faces.len(), corners_of.get(&id).map(Vec::len), kinds.iter().take(4).collect::<Vec<_>>());
-        }
-    }
     if o.diagnose {
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
@@ -2619,17 +2541,6 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         return Ok(Some(Patched { v, triangles, patch, done: HashSet::default(), patches, positions: Vec::new(), faces: Vec::new(), quads: 0, target, corner: 0.0, bad: 0.0, size, curved, corners: corners_of, spans: Vec::new(), face_patch: Vec::new() }));
     }
     let edges = edges_of(&triangles);
-    let layout = Layout::new(&v, &triangles, &edges, size);
-    // A count for the notes only, and a field lookup per triangle: made when asked for.
-    if std::env::var_os("GEODE_DBG_TURNED").is_some() {
-        let turned = triangles.iter().filter(|t| {
-            let [a, b, c] = t.map(|i| v[i as usize]);
-            let middle = mul(add(add(a, b), c), 1.0 / 3.0);
-            dot(unit(cross(sub(b, a), sub(c, a))), unit(gradient(&distance, middle, size * 1e-2))) < -0.2
-        });
-        note(&format!("  {} of {} triangles turned", turned.count(), triangles.len()));
-    }
-    lap("to count the turned triangles");
     if o.simple > 0 {
         let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
         let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
@@ -2664,7 +2575,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to trace the arcs of the patches");
     if o.tile_fill {
         bends.sort_by(f64::total_cmp);
-        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= flat_angle()).count()));
+        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= FLAT_ANGLE).count()));
     }
     // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
     // wall.
@@ -2736,7 +2647,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     })).collect();
     // Arcs far shorter than a quad would still get two segments each and crowd their neighbours: where two junctions
     // lie that close, they become one point.
-    let (fill_arcs, fill_shapes) = if std::env::var_os("GEODE_KEEP_TINY_ARCS").is_some() || stage_off("junctions") { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
+    let (fill_arcs, fill_shapes) = if stage_off("junctions") { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
     lap("to check and join the arcs");
     let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &(dyn Fn(V3) -> V3 + Sync)), &whole, &|p| super::set_patch(p), note);

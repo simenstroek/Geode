@@ -234,10 +234,6 @@ fn merge_lines(fixed: &[f64], prints: &[(f64, f64)]) -> Vec<f64> {
 }
 
 impl Grids {
-    pub(super) fn is_empty(&self) -> bool {
-        self.faces.is_empty()
-    }
-
     /// The flat faces of `labels` (triangles labelled by centre) with footprints inside them, and their rings and grids.
     pub(super) fn of(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], layers: &Layers, size: f64, note: &dyn Fn(&str)) -> Grids {
         use crate::sdf_model::{PrimitiveKind, into_frame};
@@ -264,9 +260,6 @@ impl Grids {
             let area: f64 = normals.iter().map(|x| x.1).sum();
             let flat: f64 = normals.iter().filter(|(m, a)| *a > 0.0 && dot(unit(*m), n) > FLAT_DEGREES.to_radians().cos()).map(|x| x.1).sum();
             let least = if planar_face(h.kind, key.2) { PLANAR_FLAT_SHARE } else { FLAT_SHARE };
-            if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
-                note(&format!("RINGS_FACE {key:?} triangles={} flat={:.2} normal={:.2}", faces.len(), flat / area.max(1e-30), len(n)));
-            }
             if len(n) < 0.5 || flat < least * area {
                 continue;
             }
@@ -311,9 +304,6 @@ impl Grids {
                 // The shape that owns most of the triangles round the rim, other than the host.
                 let mut owners: BTreeMap<usize, usize> = BTreeMap::new();
                 beside[i].iter().flatten().for_each(|b| *owners.entry(b.1).or_default() += 1);
-                if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
-                    note(&format!("RINGS_LOOP {key:?} half={:.3} owners={owners:?} size={size:.4}", half_width(low, high)));
-                }
                 let Some((&cutter, &most)) = owners.iter().max_by_key(|e| *e.1) else { continue };
                 let single = most as f64 >= ONE_CUTTER * owners.values().sum::<usize>() as f64;
                 let c = &shapes[cutter];
@@ -431,9 +421,6 @@ impl Grids {
                 snap_lines(&merge_lines(&fixed[a], &centres), &continued[a], snap)
             });
             note(&format!("RINGS face={key:?} footprints={} notches={} rings={} lines u={:.3?} v={:.3?}", prints.len(), notches.len(), prints.iter().filter(|p| p.width > 0.0).count(), lines[0], lines[1]));
-            if std::env::var_os("GEODE_RINGS_DEBUG").is_some() {
-                note(&format!("RINGS_CONTINUED u={:.3?} v={:.3?} snap={snap:.4}", continued[0], continued[1]));
-            }
             if let Some(old) = grids.faces.get_mut(&key) {
                 // A second piece of the same face: its footprints join the first's, the lines are the first's.
                 old.prints.extend(prints);

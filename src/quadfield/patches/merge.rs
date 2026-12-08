@@ -7,37 +7,19 @@
 use super::*;
 use super::super::fill::alone::fill_alone;
 
-/// `GEODE_MERGE` (read once): off with `off`, else the value (game points) a merged patch may lose against its parts (default 0).
-pub(super) fn tolerance() -> Option<f64> {
-    static T: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *T.get_or_init(|| match std::env::var("GEODE_MERGE") { Ok(s) if s == "off" => None, Ok(s) => s.parse().ok().filter(|&t: &f64| t >= 0.0).or(Some(0.0)), Err(_) => Some(0.0) })
-}
+/// The least value (game points) a merged patch must gain over its parts. A gain near zero is a coin toss that mirror twins
+/// decide differently (tolerance 0 with margin 1 was tried: sym= 04 98 -> 66, 06 84 -> 52).
+const MARGIN: f64 = 3.0;
 
-/// `GEODE_MERGE_GAIN` (read once): the least value (game points) a merged patch must gain over its parts. A gain near zero is
-/// a coin toss that mirror twins decide differently.
-fn margin() -> f64 {
-    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE_GAIN").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0))
-}
+/// The most quads a merged patch may have (the trial fill reads a flat world; big curved patches near thin walls come out
+/// differently in the real fill).
+const MOST_QUADS: usize = 60;
 
-/// `GEODE_MERGE_QUADS` (read once): the most quads a merged patch may have (the trial fill reads a flat world; big curved
-/// patches near thin walls come out differently in the real fill).
-fn most_quads() -> usize {
-    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE_QUADS").ok().and_then(|s| s.parse().ok()).unwrap_or(60))
-}
+/// Smoothing and relaxing rounds of the trial fills (the real fill's are 30 and 60).
+const SETTLE: usize = 30;
 
-/// `GEODE_MERGE_SETTLE` (read once): smoothing and relaxing rounds of the trial fills (the real fill's are 30 and 60).
-fn settle() -> usize {
-    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE_SETTLE").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
-}
-
-/// `GEODE_MERGE_SIDES` (read once): the most corners a merged patch may have.
-fn most_sides() -> usize {
-    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("GEODE_MERGE_SIDES").ok().and_then(|s| s.parse().ok()).unwrap_or(4))
-}
+/// The most corners a merged patch may have.
+const MOST_SIDES: usize = 4;
 
 pub(super) struct Setup<'a> {
     pub size: f64,
@@ -53,7 +35,7 @@ pub(super) struct Setup<'a> {
 
 /// Merges patches in `patch`, updating `corners_of`. Returns how many merges were made.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32], curved: &[(u32, u32)], corners_of: &mut HashMap<u32, Vec<u32>>, s: &Setup, tolerance: f64, note: &dyn Fn(&str)) -> usize {
+pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32], curved: &[(u32, u32)], corners_of: &mut HashMap<u32, Vec<u32>>, s: &Setup) -> usize {
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, s.size);
     let curved: HashSet<(u32, u32)> = curved.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
@@ -61,7 +43,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
     let mut merged = 0;
     let mut value_cache: HashMap<u32, Option<(f64, usize, usize)>> = HashMap::default();
     let mut pair_cache: HashMap<(u32, u32), Result<(f64, Vec<u32>, usize), &'static str>> = HashMap::default();
-    for round in 0..8 {
+    for _ in 0..8 {
         let members = members_of(patch);
         // Pairs whose every border edge is a cut inside one face and not a bend.
         let mut pairs: BTreeMap<(u32, u32), bool> = BTreeMap::new();
@@ -107,7 +89,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
         let starts = |cycle: &[(usize, bool)]| -> Vec<usize> { cycle.iter().scan(0, |t, &(a, _)| { let k = *t; *t += points[a].len() - 1; Some(k) }).collect() };
         // A pair far over the quad limit is not tried: its area over the quad's says as much, and the fills are the cost.
         let area = |id: u32| members[&id].iter().map(|&i| { let [a, b, c] = triangles[i].map(|k| v[k as usize]); len(cross(sub(b, a), sub(c, a))) / 2.0 }).sum::<f64>() / (s.target * s.target);
-        let pairs: Vec<(u32, u32)> = pairs.into_iter().filter(|&(a, b)| area(a) + area(b) <= 1.5 * most_quads() as f64).collect();
+        let pairs: Vec<(u32, u32)> = pairs.into_iter().filter(|&(a, b)| area(a) + area(b) <= 1.5 * MOST_QUADS as f64).collect();
         let fresh: Vec<(u32, u32)> = pairs.iter().copied().filter(|p| !pair_cache.contains_key(p)).collect();
         {
             let ones: BTreeSet<u32> = fresh.iter().flat_map(|&(a, b)| [a, b]).filter(|id| !value_cache.contains_key(id)).collect();
@@ -122,7 +104,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
                 if sides.iter().any(|side| side.len() < 2) {
                     return (id, None);
                 }
-                let alone = fill_alone(&sides, whole[k], s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
+                let alone = fill_alone(&sides, whole[k], s.tris, s.project, s.normal, s.off, s.rounds.min(SETTLE), s.relax_rounds.min(2 * SETTLE));
                 (id, alone.value(s.target).map(|x| (x, alone.quads.len(), alone.broken(s.normal))))
             }).collect();
             value_cache.extend(values);
@@ -156,7 +138,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             let faces: Vec<usize> = members[&a].iter().chain(&members[&b]).copied().collect();
             let mut trial = patch.to_vec();
             members[&a].iter().for_each(|&i| trial[i] = b);
-            let Some(outline) = Outline::of(&layout, v, &trial, &faces, s.size).filter(|o| (3..=most_sides()).contains(&o.corners.len())) else { return Err("corner count") };
+            let Some(outline) = Outline::of(&layout, v, &trial, &faces, s.size).filter(|o| (3..=MOST_SIDES).contains(&o.corners.len())) else { return Err("corner count") };
             // A neighbour's corner on the merged border would stop being a place where three patches meet.
             let inside: HashSet<usize> = faces.iter().copied().collect();
             let lost = corners_of.iter().filter(|(p, _)| **p != a && **p != b).flat_map(|(_, c)| c).any(|&x| {
@@ -185,9 +167,9 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             if sides.iter().any(|side| side.len() < 2) {
                 return Err("a side of one point");
             }
-            let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= flat_angle();
-            let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
-            if alone.quads.len() > most_quads() {
+            let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= FLAT_ANGLE;
+            let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds.min(SETTLE), s.relax_rounds.min(2 * SETTLE));
+            if alone.quads.len() > MOST_QUADS {
                 return Err("too many quads");
             }
             let broken = alone.broken(s.normal);
@@ -201,20 +183,12 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             Ok((vm - together, outline.corners, alone.quads.len()))
         }).collect();
         pair_cache.extend(fresh.iter().copied().zip(outcomes));
-        let outcomes: Vec<&Result<(f64, Vec<u32>, usize), &'static str>> = pairs.iter().map(|p| &pair_cache[p]).collect();
-        let results: Vec<Option<(f64, Vec<u32>, usize)>> = outcomes.iter().map(|r| (*r).clone().ok()).collect();
-        if std::env::var_os("GEODE_MERGE_LIST").is_some() {
-            let mut why: BTreeMap<&str, usize> = BTreeMap::new();
-            outcomes.iter().filter_map(|r| r.as_ref().err()).for_each(|e| *why.entry(e).or_default() += 1);
-            note(&format!("MERGE refused: {why:?}"));
-            let gains: Vec<String> = results.iter().flatten().map(|r| format!("{:.1}", r.0)).collect();
-            note(&format!("MERGE round {round}: {} pairs inside a face, {} with both parts filled, {} merged patches filled; gains {gains:?}", pairs.len(), apart.chunks(2).filter(|c| c[0].is_some() && c[1].is_some()).count(), gains.len()));
-        }
+        let results: Vec<Option<(f64, Vec<u32>, usize)>> = pairs.iter().map(|p| pair_cache[p].clone().ok()).collect();
         // The largest gain first; ties by where the pair is; a patch joins once a round.
         let key = |a: u32| gkey(mul(members[&a].iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / members[&a].len() as f64), s.size);
         let mut order: Vec<(i64, [i64; 3], (u32, u32), usize)> = results.iter().enumerate().filter_map(|(pi, r)| {
             let (gain, _, _) = r.as_ref()?;
-            (*gain >= margin() - tolerance).then(|| (-((*gain * 20.0).round() as i64), key(pairs[pi].0), pairs[pi], pi))
+            (*gain >= MARGIN).then(|| (-((*gain * 20.0).round() as i64), key(pairs[pi].0), pairs[pi], pi))
         }).collect();
         order.sort();
         let mut touched: HashSet<u32> = HashSet::default();
@@ -223,7 +197,7 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             if touched.contains(&a) || touched.contains(&b) {
                 continue;
             }
-            let (gain, corners, quads) = results[pi].clone().unwrap();
+            let (_, corners, _) = results[pi].clone().unwrap();
             members[&a].iter().for_each(|&i| patch[i] = b);
             corners_of.remove(&a);
             corners_of.insert(b, corners);
@@ -232,9 +206,6 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             value_cache.remove(&a);
             value_cache.remove(&b);
             pair_cache.retain(|p, _| ![a, b].contains(&p.0) && ![a, b].contains(&p.1));
-            if std::env::var_os("GEODE_MERGE_LIST").is_some() {
-                note(&format!("MERGE round {round}: patches {a} and {b} ({} + {} triangles) at {:.3?}, gain {gain:.2}, {quads} quads", members[&a].len(), members[&b].len(), mul(members[&b].iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / members[&b].len() as f64)));
-            }
         }
         merged += done;
         if done == 0 {
