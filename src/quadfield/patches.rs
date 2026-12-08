@@ -2506,10 +2506,48 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
     // wall.
     let own: Vec<Vec<usize>> = ids.iter().map(|id| members[id].clone()).collect();
+    // The proxy's points by cells one triangle side wide, with the patches they belong to: a point the projection put
+    // on a wall is on its own patch's side of a sheet when a point of that patch is within a triangle side.
+    let cell = |p: V3| p.map(|x| (x / size).floor() as i64);
+    let mut by_cell: HashMap<[i64; 3], Vec<(u32, u32)>> = HashMap::default();
+    for (i, t) in triangles.iter().enumerate() {
+        for &k in t {
+            let list = by_cell.entry(cell(v[k as usize])).or_default();
+            if !list.contains(&(k, patch[i])) {
+                list.push((k, patch[i]));
+            }
+        }
+    }
+    // Points by the border may lie over a neighbour: that is no wall. The far side of a sheet is not a neighbour.
+    let mut next_to: HashMap<u32, HashSet<u32>> = HashMap::default();
+    for faces in edges.values().filter(|f| f.len() == 2 && patch[f[0]] != patch[f[1]]) {
+        next_to.entry(patch[faces[0]]).or_default().insert(patch[faces[1]]);
+        next_to.entry(patch[faces[1]]).or_default().insert(patch[faces[0]]);
+    }
+    // A neighbour can also be the far side (where a sheet's rim was too thin to keep): its points then face away from the
+    // patch's own points close by.
+    let mut point_normal = vec![[0.0; 3]; v.len()];
+    for t in &triangles {
+        let n = cross(sub(v[t[1] as usize], v[t[0] as usize]), sub(v[t[2] as usize], v[t[0] as usize]));
+        t.iter().for_each(|&k| point_normal[k as usize] = add(point_normal[k as usize], n));
+    }
+    let near_own = |p: V3, id: u32| {
+        let c = cell(p);
+        let around: Vec<(u32, u32)> = (0..27).filter_map(|n| by_cell.get(&[c[0] + n % 3 - 1, c[1] + n / 3 % 3 - 1, c[2] + n / 9 - 1])).flatten().copied().collect();
+        let close = |k: u32| len(sub(v[k as usize], p)) < size;
+        if around.iter().any(|&(k, q)| q == id && close(k)) {
+            return true;
+        }
+        let neighbour = |q: u32| next_to.get(&id).is_some_and(|n| n.contains(&q));
+        around.iter().filter(|&&(k, q)| neighbour(q) && close(k)).any(|&(k, _)| {
+            around.iter().any(|&(o, q)| q == id && dot(unit(point_normal[k as usize]), unit(point_normal[o as usize])) > -0.5)
+        })
+    };
     let to_patch = |p: V3| {
         let there = on_surface(p);
-        // A short way to the surface cannot have crossed a wall worth the search.
-        let Some(faces) = own.get(super::patch_now()).filter(|_| len(sub(there, p)) > 0.1 * target) else { return there };
+        // A short way to the surface that ends by the patch's own points has not crossed a wall: next to a sheet thinner
+        // than the patch's sag the nearest surface can be the far side, however short the way.
+        let Some(faces) = own.get(super::patch_now()).filter(|_| len(sub(there, p)) > 0.1 * target || !near_own(there, ids[super::patch_now()])) else { return there };
         let near = faces.iter().map(|&i| {
             let [a, b, c] = triangles[i].map(|k| v[k as usize]);
             on_triangle(p, a, b, c)
