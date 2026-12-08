@@ -66,3 +66,5 @@ Weekly usage was 89% at 19:45 and resets at 04:00 local (02:59Z). Before the res
   identical picture, 0% on the outfit (dense carving), 38% on a sparse 144-sphere scene; kept. Cache button not built.
   `bench_composer_view` (ignored) measures it.
 - 21:45 Weekly 93%: pausing until the 04:00 reset (background sleep), then C and D on Opus.
+- 22:30 User asked: buttons back above the outliner (0174a1f); released **v0.34.0** (main fast-forwarded to ca84e3a, pushed, tag, zip 21 MB with exe, ml/gen_terrain.nmlw, LICENSE, THIRD-PARTY.md). Night work continues on night-1208 after 04:00; no push of it unless asked.
+- 04:02 Weekly reset (0%). Starting C and D on Opus in parallel: D owns `src/quadfield/fill*` (fill.rs, fill/**), C owns everything else; a change in the other's files goes through the manager.
