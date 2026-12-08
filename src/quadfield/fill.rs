@@ -42,6 +42,9 @@ fn curved_facing() -> f64 {
     *ON.get_or_init(|| std::env::var("GEODE_CURVED_FACING").map_or(0.0, |v| v.parse().unwrap()))
 }
 
+/// Curved patches with more border points than this and a border more than that many spacings out of its plane go the usual way.
+const BIG_BENT: (usize, f64) = (40, 2.0);
+
 fn curved_bent() -> f64 {
     static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("GEODE_CURVED_BENT").map_or(f64::INFINITY, |v| v.parse().unwrap()))
@@ -1451,7 +1454,9 @@ impl Quads<'_> {
             (dot(a, b) / (len(a) * len(b)).max(1e-300)).clamp(-1.0, 1.0).acos().to_degrees() < 60.0
         });
         let facing = self.normal.map_or(1.0, |normal| ring.iter().map(|&p| dot(normal(p), up)).fold(1.0, f64::min));
-        !sharp && facing >= curved_facing() && ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) <= curved_bent() * spacing
+        // A large border far out of its plane is settled on the surface candidate by candidate: seconds for one patch.
+        let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
+        !sharp && facing >= curved_facing() && bent <= curved_bent() && (n <= BIG_BENT.0 || bent <= BIG_BENT.1)
     }
 
     /// Whether the quads made since `first` cross each other or turn over on the surface: a quad facing against the surface's
