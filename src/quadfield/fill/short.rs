@@ -162,7 +162,7 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
     };
     let fills = |p: usize, now: &[i64], with: &[usize]| fillable_counts(&sides_with(p, now, with), takes.get(p).copied().unwrap_or(false));
     // The cheapest chain from odd patch `t` to another odd one or the open border, not through `skip`: its arcs.
-    let chain = |t: usize, now: &[i64], skip: usize| -> Option<Vec<usize>> {
+    let chain = |t: usize, now: &[i64], skip: usize, avoid: usize| -> Option<Vec<usize>> {
         let odd = |p: usize| now_odd(patches, now, p);
         let mut best: std::collections::HashMap<usize, (f64, Option<(usize, usize)>)> = std::collections::HashMap::from([(t, (0.0, None))]);
         let mut queue = std::collections::BinaryHeap::from([std::cmp::Reverse((0u64, t))]);
@@ -171,7 +171,7 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
                 continue;
             }
             let came = best[&x].1.map(|b| b.1);
-            if x != t && (x == outside || odd(x) && fills(x, now, &[came.unwrap()])) {
+            if x != t && x != avoid && (x == outside || odd(x) && fills(x, now, &[came.unwrap()])) {
                 let mut arcs = Vec::new();
                 let mut at = x;
                 while let Some((y, a)) = best[&at].1 {
@@ -326,7 +326,7 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
         let mut ok = true;
         for &t in &ends[a] {
             if now_odd(patches, &chained, t) {
-                match chain(t, &chained, a) {
+                match chain(t, &chained, a, usize::MAX) {
                     Some(arcs) => arcs.iter().for_each(|&b| chained[b] = toggled(b, &chained)),
                     None => ok = false,
                 }
@@ -337,8 +337,24 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
         } else {
             no_chain += 1;
         }
-        if triangles && ends[a].iter().any(|&t| now_odd(patches, &alone, t)) {
-            tries.push(alone);
+        if triangles {
+            // A triangle in one patch and a chain from the other (not to the first), then triangles in both.
+            if let [x, y] = ends[a][..] {
+                for (keep, even) in [(x, y), (y, x)] {
+                    if now_odd(patches, &alone, keep) && now_odd(patches, &alone, even) {
+                        if let Some(arcs) = chain(even, &alone, a, keep) {
+                            let mut mixed = alone.clone();
+                            arcs.iter().for_each(|&b| mixed[b] = toggled(b, &mixed));
+                            if now_odd(patches, &mixed, keep) && !now_odd(patches, &mixed, even) {
+                                tries.push(mixed);
+                            }
+                        }
+                    }
+                }
+            }
+            if ends[a].iter().any(|&t| now_odd(patches, &alone, t)) {
+                tries.push(alone);
+            }
         }
         let mut done = false;
         for trying in tries {
