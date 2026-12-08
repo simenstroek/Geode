@@ -235,6 +235,8 @@ struct Search<'a> {
     root: usize,
     /// Chord counts tried go up to this many segments over the chord's length.
     more: usize,
+    /// The search as it was before the par ranking, the dedupe, the narrow chord window and the role shifts.
+    legacy: bool,
 }
 
 impl Search<'_> {
@@ -263,6 +265,9 @@ impl Search<'_> {
 
     /// The quad count the piece's area asks for.
     fn par(&self, piece: &Piece) -> f64 {
+        if self.legacy {
+            return f64::INFINITY;
+        }
         (self.area(piece).abs() / (self.spacing * self.spacing)).max(1.0)
     }
 
@@ -510,7 +515,7 @@ impl Search<'_> {
         out.sort_by(|x, y| y.value(par).total_cmp(&x.value(par)));
         // One layout is often found by several cut orders: keep each once, so the few kept differ.
         let keep = KEEP * widen().0;
-        if dedupe() {
+        if dedupe() && !self.legacy {
             let mut seen: std::collections::HashSet<Vec<[u32; 4]>> = std::collections::HashSet::new();
             let mut kept = Vec::with_capacity(keep);
             for c in out {
@@ -634,21 +639,38 @@ fn bent_limit() -> f64 {
 /// `GEODE_TILE_PAR=0` (read once) ranks the search's fills by mean squareness alone, as before.
 fn par_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_PAR").is_ok_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_PAR").map_or(true, |v| v != "0"))
 }
 
-/// `GEODE_TILE_CHORD=<less>,<more>` (read once, experiments): the chord counts tried round the chord's length over the spacing.
+/// The chord counts tried round the chord's length over the spacing: `less` below, `more` above (`fill_core` tries 2 above
+/// when nothing fits). `GEODE_TILE_CHORD=<less>,<more>` (read once; 1,2 is the old window).
 fn chord_window() -> (usize, usize) {
     static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_CHORD").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 2)))
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_CHORD").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1)))
+}
+
+/// `GEODE_TILE_DEDUPE=0` (read once): `solve` keeps a layout found by several cut orders several times, as before.
+/// Inside angles (degrees) of a corner that may also be read as a side point (`fill_core`).
+const SHIFT: (f64, f64) = (120.0, 250.0);
+
+/// `GEODE_TILE_SHIFT=<n>` (read once): how many corners of a patch of five or more are also read as side points.
+fn shifts() -> usize {
+    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_SHIFT").map_or(1, |v| v.parse().unwrap()))
 }
 
 fn dedupe() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_DEDUPE").is_ok_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_DEDUPE").map_or(true, |v| v != "0"))
 }
 
+/// The search, and when every fill it finds folds, the search as it was before (`legacy`): its wider chord counts find a
+/// layout that settles on some tight patches where the narrower one finds only folding ones.
 fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), first: u32) -> Option<Found> {
+    fill_searched(positions, sides, project, normal, first, false).or_else(|| fill_searched(positions, sides, project, normal, first, true))
+}
+
+fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), first: u32, legacy: bool) -> Option<Found> {
     let started = std::time::Instant::now();
     let mut border: Vec<u32> = Vec::new();
     let mut corner_at = Vec::new();
@@ -709,7 +731,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         tiled: Vec::new(),
         prefetched: None,
     };
-    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: chord_window().1 };
+    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: if legacy { 2 } else { chord_window().1 }, legacy };
     let ids: Vec<u32> = (0..n as u32).collect();
     let kind: Vec<Kind> = (0..n).map(|k| {
         if !corner_at.contains(&k) {
@@ -728,6 +750,21 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         (search.more, search.looked) = (2, 0);
         search.solved.clear();
         candidates = search.solve(&root, depth).iter().cloned().collect();
+    }
+    // Border role shifts, as people make them on patches of five corners or more: the corners nearest a straight angle are
+    // also read as side points (each alone, with a budget of its own); all readings' fills compete.
+    if corners >= 5 && shifts() > 0 && !legacy {
+        let mut soft: Vec<(f64, usize)> = corner_at.iter().map(|&k| (search.angle(ids[(k + n - 1) % n], ids[k], ids[(k + 1) % n]), k)).filter(|(a, _)| (SHIFT.0..=SHIFT.1).contains(a)).map(|(a, k)| ((a - 180.0).abs(), k)).collect();
+        soft.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, k) in soft.iter().take(shifts()) {
+            let mut kind = root.kind.clone();
+            kind[k] = Kind::Side;
+            search.looked = 0;
+            let found = search.solve(&Piece { points: ids.clone(), kind }, depth.saturating_sub(1).max(2));
+            candidates.extend(found.iter().cloned());
+        }
+        let par = search.par(&root);
+        candidates.sort_by(|x, y| y.value(par).total_cmp(&x.value(par)));
     }
     phase(0, t);
     let t = std::time::Instant::now();
@@ -1014,6 +1051,17 @@ mod tests {
         out
     }
 
+    /// Every quad centre within 3/1000 of one of the reference's, one to one.
+    fn assert_near(got: &[[i64; 2]], want: &[[i64; 2]]) {
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        let mut left: Vec<[i64; 2]> = want.to_vec();
+        for g in got {
+            let at = left.iter().position(|w| (w[0] - g[0]).abs() <= 3 && (w[1] - g[1]).abs() <= 3);
+            assert!(at.is_some(), "{g:?} not in {want:?}");
+            left.swap_remove(at.unwrap());
+        }
+    }
+
     // The references are what `C:\Dev\TileGarden\fill` (the crate this was learned in) gives for the same outlines.
 
     #[test]
@@ -1032,17 +1080,14 @@ mod tests {
 
     #[test]
     // The slanted ell is read from its canonical corner now (fill/canon.rs): the same layout as the crate's, settled from the other end (and
-    // first flat, then on the surface: `prerank`), a few thousandths off.
+    // first flat, then on the surface: `prerank`), a few thousandths off: compared within 3/1000.
     fn a_slanted_ell_and_a_house_come_out_as_in_the_crate() {
         let got = centres(&[[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.5, 2.5], [2.0, 5.0], [0.0, 5.0]], &[5, 2, 3, 3, 2, 5]);
         let crate_made = [[519, 4518], [524, 524], [557, 3554], [571, 1569], [585, 2581], [1561, 4560], [1568, 571], [1682, 3679], [1740, 1741], [1793, 2789], [2580, 584], [2788, 1792], [3553, 556], [3678, 1681], [4518, 519], [4560, 1561]];
-        let mut crate_made = crate_made.to_vec();
-        crate_made.sort_unstable();
-        assert_eq!(got, crate_made);
+        assert_near(&got, &crate_made);
         let got = centres(&[[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 5.0], [0.0, 3.0]], &[4, 3, 3, 3, 3]);
-        let mut crate_made = [[500, 485], [504, 1447], [527, 2377], [794, 3162], [1355, 3790], [1500, 464], [1504, 1370], [1527, 2203], [1627, 2890], [2000, 3383], [2000, 4377], [2372, 2890], [2473, 2203], [2496, 1370], [2500, 464], [2645, 3790], [3206, 3162], [3473, 2378], [3496, 1446], [3500, 485]].to_vec();
-        crate_made.sort_unstable();
-        assert_eq!(got, crate_made);
+        let crate_made = [[500, 485], [504, 1447], [527, 2377], [794, 3162], [1355, 3790], [1500, 464], [1504, 1370], [1527, 2203], [1627, 2890], [2000, 3383], [2000, 4377], [2372, 2890], [2473, 2203], [2496, 1370], [2500, 464], [2645, 3790], [3206, 3162], [3473, 2378], [3496, 1446], [3500, 485]];
+        assert_near(&got, &crate_made);
     }
 
     #[test]
