@@ -694,7 +694,7 @@ fn a_fill_with_a_triangle_survives_the_mesh_nodes() {
     triangles.extend(&alone.triangles);
     let positions: Vec<[f32; 3]> = alone.points.iter().map(|p| p.map(|x| x as f32)).collect();
     let border: Vec<(u32, u32)> = (0..n as u32).map(|i| (i.min((i + 1) % n as u32), i.max((i + 1) % n as u32))).collect();
-    let mesh = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: border.clone() };
+    let mesh = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: border.clone(), ..Default::default() };
     // Paired back for export: every quad again, the triangle alone.
     let poly = PolyMesh::from_triangles(&mesh);
     assert_eq!((poly.quad_count(), poly.faces.len() - poly.quad_count()), (alone.quads.len(), 1));
@@ -766,7 +766,7 @@ fn quad_mesh_triangle_pairs() {
         let bent = faces.iter().filter(|f| f.len() == 4 && crate::polymesh::quad_quality([0, 1, 2, 3].map(|k| at(f[k]).map(|x| x as f32))) <= 0.0).count();
         eprintln!("TRIPAIRS {name}.obj faces={} quads={} triangles={tris} good_pairs={} quads_too_bent_to_pair={bent}", faces.len(), faces.len() - tris, pairs(&faces, &at));
         if name == "tris" {
-            let raw = crate::surface::RawMesh { positions: mesh.positions.clone(), normals: vec![[0.0, 0.0, 1.0]; mesh.positions.len()], triangles: mesh.triangles.clone(), patch_edges: Vec::new() };
+            let raw = crate::surface::RawMesh { positions: mesh.positions.clone(), normals: vec![[0.0, 0.0, 1.0]; mesh.positions.len()], triangles: mesh.triangles.clone(), patch_edges: Vec::new(), ..Default::default() };
             let poly = PolyMesh::from_triangles(&raw);
             let at = |i: u32| { let p = poly.positions[i as usize]; [p[0] as f64, p[1] as f64, p[2] as f64] };
             eprintln!("TRIPAIRS paired faces={} quads={} triangles={} good_pairs={}", poly.faces.len(), poly.quad_count(), poly.faces.len() - poly.quad_count(), pairs(&poly.faces, &at));
@@ -785,7 +785,7 @@ fn obj_triangles_paired_back() {
     let positions: Vec<[f32; 3]> = text.lines().filter(|l| l.starts_with("v ")).map(|l| { let w: Vec<f32> = l.split_whitespace().skip(1).take(3).map(|x| x.parse().unwrap()).collect(); [w[0], w[1], w[2]] }).collect();
     let faces: Vec<Vec<u32>> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().skip(1).map(|w| w.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
     let triangles: Vec<[u32; 3]> = faces.iter().flat_map(|f| (1..f.len() - 1).map(move |k| [f[0], f[k], f[k + 1]])).collect();
-    let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: Vec::new() };
+    let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: Vec::new(), ..Default::default() };
     let poly = PolyMesh::from_triangles(&raw);
     let quads = faces.iter().filter(|f| f.len() == 4).count();
     eprintln!("PAIRBACK file quads={quads} triangles={} -> paired quads={} triangles={}", faces.len() - quads, poly.quad_count(), poly.faces.len() - poly.quad_count());
