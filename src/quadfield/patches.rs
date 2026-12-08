@@ -286,6 +286,41 @@ fn dissolve_twisted(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f
     done
 }
 
+/// The border sides of every band along an edge: a patch whose two neighbours with the longest borders meet roughly
+/// square (mean normals more than 60 degrees from parallel or opposite).
+fn edge_bands(v: &[V3], triangles: &[[u32; 3]], patch: &[u32]) -> Vec<(u32, u32)> {
+    let mut normal: HashMap<u32, V3> = HashMap::default();
+    for (i, t) in triangles.iter().enumerate() {
+        let n = cross(sub(v[t[1] as usize], v[t[0] as usize]), sub(v[t[2] as usize], v[t[0] as usize]));
+        let m = normal.entry(patch[i]).or_insert([0.0; 3]);
+        *m = add(*m, n);
+    }
+    let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
+    let mut sides: HashMap<u32, Vec<(u32, u32)>> = HashMap::default();
+    for (&(a, b), faces) in &edges_of(triangles) {
+        if let [i, j] = faces[..] {
+            let (p, q) = (patch[i], patch[j]);
+            if p != q {
+                let l = len(sub(v[a as usize], v[b as usize]));
+                *shared.entry(p).or_default().entry(q).or_default() += l;
+                *shared.entry(q).or_default().entry(p).or_default() += l;
+                sides.entry(p).or_default().push((a, b));
+                sides.entry(q).or_default().push((a, b));
+            }
+        }
+    }
+    let band = |p: u32| {
+        let Some(near) = shared.get(&p) else { return false };
+        let mut near: Vec<(f64, u32)> = near.iter().map(|(&q, &l)| (l, q)).collect();
+        near.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+        near.len() >= 2 && dot(unit(normal[&near[0].1]), unit(normal[&near[1].1])).abs() < 0.5
+    };
+    let mut standing: Vec<(u32, u32)> = sides.into_iter().filter(|&(p, _)| band(p)).flat_map(|(_, s)| s).collect();
+    standing.sort_unstable();
+    standing.dedup();
+    standing
+}
+
 /// The triangles less the connected pieces (through shared points) whose area is under `least`.
 fn without_crumbs(v: &[V3], triangles: Vec<[u32; 3]>, least: f64) -> Vec<[u32; 3]> {
     let mut parent: Vec<u32> = (0..v.len() as u32).collect();
@@ -2432,6 +2467,15 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
     let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), &mut patch, wide, &curved, Some(size)) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
+    // A wall narrower than half a quad and than the fold width (the side of a shallow relief, a slit between reliefs, when
+    // the quads are only a few proxy triangles long) cannot hold a row of quads of its own: it folds into a neighbour
+    // across a sharp border and a label change too. Wider walls (a sheet's rim at a large edge) keep their borders, and so
+    // does the band along a rounded edge (its two neighbours meet square): the quads keep its loop.
+    if !stage_off("fold_narrow") {
+        let standing = edge_bands(&v, &triangles, &patch);
+        let (narrow, _) = fold(&v, &triangles, None, &mut patch, (0.5 * target).min(wide), &standing, Some(size));
+        note(&format!("  {narrow} walls narrower than half a quad folded across their sharp borders"));
+    }
     lap("to fold thin patches");
     prov::mirror("fold", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
