@@ -1950,10 +1950,14 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // Patches are laid out without chamfers. shortcut: the quads stay on that sharp surface too, until a projection step
     // puts them back on the real one.
     let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
+    let resolution = crate::sdf_mesh::resolution_for_sheets(&fields, o.resolution);
+    if resolution != o.resolution {
+        note(&format!("  proxy resolution {resolution} (not {}) for the thinnest sheet", o.resolution));
+    }
     // GEODE_PROXY=plain: the old proxy (grid from the bounds, fixed diagonals); =grid: aligned grid, fixed diagonals.
     let raw = match std::env::var("GEODE_PROXY").as_deref() {
-        Ok("plain") => crate::sdf_mesh::raw_mesh_from_fields(&fields, o.resolution, &stop)?,
-        _ => crate::sdf_mesh::raw_mesh_symmetric(&fields, o.resolution, &stop)?,
+        Ok("plain") => crate::sdf_mesh::raw_mesh_from_fields(&fields, resolution, &stop)?,
+        _ => crate::sdf_mesh::raw_mesh_symmetric(&fields, resolution, &stop)?,
     };
     lap("for the marching cubes proxy");
     cancelled()?;

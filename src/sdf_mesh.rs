@@ -47,6 +47,27 @@ pub fn raw_mesh_symmetric(fields: &[crate::sdf_model::LayerField], resolution: u
     Ok(mesh)
 }
 
+/// The samples along the longest side so that the thinnest sheet of these layers is at least `SHEET_STEPS` samples thick:
+/// `resolution`, or more (up to `MOST_RESOLUTION`) where a Shell wall (`2 (strength + 0.01)` thick) is thinner than that.
+/// Thinner, the mesher tears the sheet and its rims, and its two sides run together. Only Shell walls: thin added shapes
+/// (DemoCharacterOutfit01's cuffs) gave a finer proxy that resolved shallow reliefs into more narrow patches and tangles.
+pub fn resolution_for_sheets(fields: &[crate::sdf_model::LayerField], resolution: usize) -> usize {
+    use crate::sdf_model::Mode;
+    const SHEET_STEPS: f64 = 3.0;
+    const MOST_RESOLUTION: usize = 1000;
+    let thinnest = fields.iter().flat_map(|f| f.primitives_with_polygons()).filter_map(|s| match s.mode {
+        Mode::Shell => Some(2.0 * (s.strength + 0.01 * s.scale)),
+        _ => None,
+    }).filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
+    let Some((lo, hi)) = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k])))) else {
+        return resolution;
+    };
+    // As in `raw_mesh_core`: the longest side and its padding.
+    let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6) * 1.06;
+    let wanted = (SHEET_STEPS * longest / thinnest).ceil();
+    if wanted.is_finite() && wanted > resolution as f64 { (wanted as usize).min(MOST_RESOLUTION).max(resolution) } else { resolution }
+}
+
 /// The two triangles `surface_nets` emits for each quad ([q0,q1,q2], [q0,q2,q3]) re-cut along the shorter diagonal, a tie
 /// (within 0.1%) along the one through the vertex nearest the origin: a rule a mirror about a plane through the origin keeps.
 fn split_quads_symmetrically(mesh: &mut RawMesh) {
@@ -202,6 +223,15 @@ mod tests {
         assert_eq!(band.positions, full.positions);
         assert_eq!(band.triangles, full.triangles);
         assert_eq!(band.normals, full.normals);
+    }
+
+    /// GEODE_SDF: prints the proxy resolution `resolution_for_sheets` picks for the file's visible layers.
+    #[test]
+    #[ignore = "reads a file named by GEODE_SDF"]
+    fn sheet_resolution_of_a_file() {
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
+        let fields: Vec<_> = layer_fields(&SdfFile::load(Path::new(&path)).unwrap()).into_iter().filter(|f| !f.hidden).collect();
+        eprintln!("RES {} {path}", resolution_for_sheets(&fields, 420));
     }
 
     #[test]
