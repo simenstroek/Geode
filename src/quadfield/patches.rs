@@ -2384,6 +2384,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         if faces.len() < 100 || layout.corners(&patch, &faces).is_some_and(|c| (3..=6).contains(&c)) {
             continue;
         }
+        // A flat patch of seven corners or more goes whole to the searched filler, which cuts it itself when it cannot
+        // take it (`Quads::cut`).
+        if o.tile_fill && !stage_off("whole7") && layout.corners(&patch, &faces).is_some_and(|c| c >= 7) && flat_patch(&v, &triangles, &faces) {
+            continue;
+        }
         let (l, n, _, _) = labels[faces[0]];
         let (field, shapes) = &layers[l];
         let local = |p: V3| shapes.get(n).map_or(p, |s| into_frame(&s.frame, sub(field.to_assembly(p), s.centre)));
