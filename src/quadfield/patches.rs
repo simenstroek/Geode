@@ -788,21 +788,71 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
     // Points whose cut did not leave two sound pieces.
     let mut rejected: HashSet<u32> = HashSet::default();
     let (mut done, mut tried) = (0, 0);
-    // One cut per patch and round.
-    for _ in 0..40 {
-        if stop() {
-            break;
-        }
-        let edges = edges_of(triangles);
-        let layout = Layout::new(v, triangles, &edges, size);
+    let members_of = |patch: &[u32]| {
         let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
-        let centre = |v: &[V3], t: [u32; 3]| mul(t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
-        // (patch, its corners, the vertex cut from, the chord's middle, its plane's normal, its length)
+        members
+    };
+    let centre = |v: &[V3], t: [u32; 3]| mul(t.iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0);
+    // (patch, its corners, the vertex cut from, the chord's middle, its plane's normal, its length): the cuts of the last
+    // round, judged on the next round's layout (one layout per round: the triangles change only where cuts split them).
+    let mut pending: Vec<(u32, usize, u32, V3, V3, f64)> = Vec::new();
+    // One cut per patch and round.
+    for round in 0..=40 {
+        let edges = edges_of(triangles);
+        let layout = Layout::new(v, triangles, &edges, size);
+        let mut members = members_of(patch);
+        for &(id, corners, from, middle, across, length) in &pending {
+            let faces = &members[&id];
+            let side: HashMap<usize, bool> = faces.iter().map(|&i| (i, dot(sub(centre(v, triangles[i]), middle), across) > 0.0)).collect();
+            // The pieces: triangles joined by a side, unless the two are across the cut from each other.
+            let mut seen: HashSet<usize> = HashSet::default();
+            let mut pieces: Vec<Vec<usize>> = Vec::new();
+            for &first in faces {
+                if !seen.insert(first) {
+                    continue;
+                }
+                let mut piece = vec![first];
+                let mut k = 0;
+                while k < piece.len() {
+                    let i = piece[k];
+                    for &j in &layout.beside[i] {
+                        let cut = side.get(&j) != side.get(&i) && len(sub(centre(v, triangles[i]), middle)) < 0.75 * length + size;
+                        if side.contains_key(&j) && !cut && seen.insert(j) {
+                            piece.push(j);
+                        }
+                    }
+                    k += 1;
+                }
+                pieces.push(piece);
+            }
+            let mut trial = patch.clone();
+            for (n, piece) in pieces.iter().enumerate() {
+                piece.iter().for_each(|&i| trial[i] = next + n as u32);
+            }
+            if pieces.len() == 2 && pieces.iter().all(|p| layout.corners(&trial, p).is_some_and(|c| c <= corners.max(6) && (c >= 3 || corners < 3))) {
+                *patch = trial;
+                prov::born([next, next + 1], "strips", id);
+                next += 2;
+                done += 1;
+            } else {
+                rejected.insert(from);
+            }
+        }
+        if !pending.is_empty() {
+            members = members_of(patch);
+        }
+        if round == 40 || stop() {
+            break;
+        }
         let mut cuts: Vec<(u32, usize, u32, V3, V3, f64)> = Vec::new();
         for (&id, faces) in &members {
-            let Some(corners) = layout.corners(patch, faces) else { continue };
-            let border = layout.loops(patch, faces).remove(0);
+            // The border first: most patches are no strip, and that is cheaper to see than their corners.
+            let mut loops = layout.loops(patch, faces);
+            if loops.len() != 1 {
+                continue;
+            }
+            let border = loops.remove(0);
             let n = border.len();
             let at = |j: usize| v[border[j] as usize];
             let mut along = vec![0.0; n + 1];
@@ -819,6 +869,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
             if total < 12.0 * width {
                 continue;
             }
+            let Some(corners) = layout.corners(patch, faces) else { continue };
             let node: Vec<bool> = border.iter().map(|&a| layout.around(a).iter().map(|&j| patch[j]).collect::<BTreeSet<_>>().len() >= 3).collect();
             // Far enough apart along the border to be on opposite sides, not round an end.
             let apart = |i: usize, j: usize| {
@@ -866,47 +917,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
             }
         }
         split_triangles(triangles, labels, patch, &split);
-        let edges = edges_of(triangles);
-        let layout = Layout::new(v, triangles, &edges, size);
-        let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-        patch.iter().enumerate().for_each(|(i, &p)| members.entry(p).or_default().push(i));
-        for &(id, corners, from, middle, across, length) in &cuts {
-            let faces = &members[&id];
-            let side: HashMap<usize, bool> = faces.iter().map(|&i| (i, dot(sub(centre(v, triangles[i]), middle), across) > 0.0)).collect();
-            // The pieces: triangles joined by a side, unless the two are across the cut from each other.
-            let mut seen: HashSet<usize> = HashSet::default();
-            let mut pieces: Vec<Vec<usize>> = Vec::new();
-            for &first in faces {
-                if !seen.insert(first) {
-                    continue;
-                }
-                let mut piece = vec![first];
-                let mut k = 0;
-                while k < piece.len() {
-                    let i = piece[k];
-                    for &j in &layout.beside[i] {
-                        let cut = side.get(&j) != side.get(&i) && len(sub(centre(v, triangles[i]), middle)) < 0.75 * length + size;
-                        if side.contains_key(&j) && !cut && seen.insert(j) {
-                            piece.push(j);
-                        }
-                    }
-                    k += 1;
-                }
-                pieces.push(piece);
-            }
-            let mut trial = patch.clone();
-            for (n, piece) in pieces.iter().enumerate() {
-                piece.iter().for_each(|&i| trial[i] = next + n as u32);
-            }
-            if pieces.len() == 2 && pieces.iter().all(|p| layout.corners(&trial, p).is_some_and(|c| c <= corners.max(6) && (c >= 3 || corners < 3))) {
-                *patch = trial;
-                prov::born([next, next + 1], "strips", id);
-                next += 2;
-                done += 1;
-            } else {
-                rejected.insert(from);
-            }
-        }
+        pending = cuts;
     }
     note(&format!("  strips: {done} of {tried} cuts across thin patches taken"));
 }
@@ -915,7 +926,7 @@ fn strips(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label
 /// surface turns by 30 degrees or more or it does not; a border from junction to junction is marked as a whole when more
 /// than half its length does.
 // shortcut: a fixed angle and reach; a node setting when a model needs another.
-fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Vec<(u32, u32)> {
+fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, normal: &(dyn Fn(V3) -> V3 + Sync), on_surface: &(dyn Fn(V3) -> V3 + Sync)) -> Vec<(u32, u32)> {
     let mut border: Vec<(u32, u32)> = edges_of(triangles).into_iter().filter(|(_, f)| f.iter().any(|&i| patch[i] != patch[f[0]])).map(|(e, _)| e).collect();
     border.sort_unstable();
     let mut along: HashMap<u32, Vec<u32>> = HashMap::default();
@@ -934,12 +945,12 @@ fn curved_borders(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], size: f64, no
         }
         v[at as usize]
     };
-    let bent: HashSet<(u32, u32)> = border.iter().copied().filter(|&(a, b)| {
+    let bent: HashSet<(u32, u32)> = border.par_iter().copied().filter(|&(a, b)| {
         let middle = mul(add(v[a as usize], v[b as usize]), 0.5);
         let across = unit(cross(normal(middle), sub(walk(b, a), walk(a, b))));
         let side = |s: f64| normal(on_surface(add(middle, mul(across, s * 2.0 * size))));
         dot(side(1.0), side(-1.0)) < 30f64.to_radians().cos()
-    }).collect();
+    }).collect::<Vec<_>>().into_iter().collect();
     // One vote per border: walked from each junction first, then what is left are closed loops.
     let key = |a: u32, b: u32| (a.min(b), a.max(b));
     let mut seen: HashSet<(u32, u32)> = HashSet::default();
@@ -1547,6 +1558,10 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
     // The mesh paths the cuts took, to be evened out.
     let mut paths: Vec<Vec<u32>> = Vec::new();
     for round in 0..2 {
+        // Nothing to cut: the layout stays as it is (most calls after the first).
+        if plans.is_empty() {
+            break;
+        }
         let mut leftover: Vec<u32> = Vec::new();
         // Split the triangles along the plane of each cut, so that there are mesh edges to follow.
         let mut planes: HashMap<u32, (V3, V3)> = HashMap::default();
@@ -1865,6 +1880,9 @@ fn aimed_best(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], sides: &[Vec<u3
 /// The second cut of each patch in `leftover` (five corners, as `corners_of` has them in order round the border): from a
 /// corner to a point of the side across from it.
 fn second_cuts(v: &[V3], triangles: &[[u32; 3]], patch: &[u32], leftover: &[u32], corners_of: &HashMap<u32, Vec<u32>>, size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Vec<CutPlan> {
+    if leftover.is_empty() {
+        return Vec::new();
+    }
     let edges = edges_of(triangles);
     let layout = Layout::new(v, triangles, &edges, size);
     let mut plans = Vec::new();
@@ -1913,7 +1931,9 @@ fn split_triangles(triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch
 /// Per patch named in `of`: how many pieces it is in, its Euler number, and the border points where it pinches.
 fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> BTreeMap<u32, (usize, i64, usize)> {
     let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    patch.iter().enumerate().filter(|(_, p)| of.contains_key(p)).for_each(|(i, &p)| members.entry(p).or_default().push(i));
+    // `of` holds a few patches: a list is quicker to ask than the hash map, once per triangle.
+    let ids: Vec<u32> = of.keys().copied().collect();
+    patch.iter().enumerate().filter(|(_, p)| ids.contains(p)).for_each(|(i, &p)| members.entry(p).or_default().push(i));
     members.into_iter().map(|(id, faces)| {
         let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
         let mut points: HashSet<u32> = HashSet::default();
@@ -1957,7 +1977,8 @@ fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> B
 #[allow(clippy::too_many_arguments)]
 fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<Label>, patch: &mut Vec<u32>, sides: &HashMap<u32, bool>, value: &dyn Fn(V3) -> f64, clear: f64, on_surface: &dyn Fn(V3) -> V3, keep: &HashSet<u32>) -> bool {
     let mut split: HashMap<(u32, u32), u32> = HashMap::default();
-    for i in (0..triangles.len()).filter(|&i| sides.contains_key(&patch[i])) {
+    let ids: Vec<u32> = sides.keys().copied().collect();
+    for i in (0..triangles.len()).filter(|&i| ids.contains(&patch[i])) {
         for k in 0..3 {
             let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
             let key = (a.min(b), a.max(b));
@@ -1978,7 +1999,7 @@ fn straighten(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec<L
     }
     let was = (topology(triangles, patch, sides), triangles.clone(), labels.clone(), patch.clone());
     split_triangles(triangles, labels, patch, &split);
-    let faces: Vec<usize> = (0..patch.len()).filter(|&i| sides.contains_key(&patch[i])).collect();
+    let faces: Vec<usize> = (0..patch.len()).filter(|&i| ids.contains(&patch[i])).collect();
     let side: HashMap<usize, bool> = faces.iter().map(|&i| (i, value(mul(triangles[i].iter().fold([0.0; 3], |s, &a| add(s, v[a as usize])), 1.0 / 3.0)) > 0.0)).collect();
     let mut across: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
     for &i in &faces {
