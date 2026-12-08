@@ -42,8 +42,12 @@ pub(crate) fn quad_quality(p: [[f32; 3]; 4]) -> f32 {
     1.0 - worst
 }
 
+/// The longest alternating chain (in pairs changed) a lone triangle is paired again along.
+const CHAIN: usize = 12;
+
 impl PolyMesh {
-    /// Pairs the triangles of `mesh` into quads, best quads first; a triangle without a good partner stays a triangle.
+    /// Pairs the triangles of `mesh` into quads, best quads first, then lone triangles along alternating chains; a triangle
+    /// without a good partner stays a triangle.
     pub fn from_triangles(mesh: &RawMesh) -> PolyMesh {
         // Every edge, by its two corners (low, high), with the triangles that use it.
         let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
@@ -72,17 +76,84 @@ impl PolyMesh {
             }
         }
         pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-        let mut used = vec![false; mesh.triangles.len()];
+        let count = mesh.triangles.len();
+        // The pairs each triangle may be in (index into `pairs`), and the pair it is in.
+        let mut options: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (i, &(_, t1, t2, _)) in pairs.iter().enumerate() {
+            options[t1 as usize].push(i);
+            options[t2 as usize].push(i);
+        }
+        let mut mate: Vec<Option<usize>> = vec![None; count];
+        for (i, &(_, t1, t2, _)) in pairs.iter().enumerate() {
+            if mate[t1 as usize].is_none() && mate[t2 as usize].is_none() {
+                mate[t1 as usize] = Some(i);
+                mate[t2 as usize] = Some(i);
+            }
+        }
+        // Best first leaves triangles alone where a quad took one half of each of two quads (an edge turned): such a
+        // triangle is paired again along a short alternating chain (alone, paired, ..., alone), which gives every
+        // triangle on it a partner.
+        let other = |i: usize, t: usize| if pairs[i].1 as usize == t { pairs[i].2 as usize } else { pairs[i].1 as usize };
+        for start in 0..count {
+            if mate[start].is_some() {
+                continue;
+            }
+            // Breadth-first over the triangles reached at the end of a chain, each with how it was reached.
+            let mut from: HashMap<usize, (usize, usize)> = HashMap::new();
+            let mut frontier = vec![start];
+            let mut found = None;
+            'search: for _ in 0..CHAIN {
+                // A mesh with many triangles that pair with nothing (not from quads) is not searched far.
+                if from.len() > 4 * CHAIN * CHAIN {
+                    break;
+                }
+                let mut next = Vec::new();
+                for &x in &frontier {
+                    for &i in &options[x] {
+                        let y = other(i, x);
+                        if y == start || from.contains_key(&y) {
+                            continue;
+                        }
+                        match mate[y] {
+                            None => {
+                                from.insert(y, (x, i));
+                                found = Some(y);
+                                break 'search;
+                            }
+                            Some(j) => {
+                                let z = other(j, y);
+                                if z == start || from.contains_key(&z) {
+                                    continue;
+                                }
+                                from.insert(y, (x, i));
+                                from.insert(z, (y, j));
+                                next.push(z);
+                            }
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            // Along the chain back to the start, every second pair goes in and the others out.
+            let Some(mut at) = found else { continue };
+            loop {
+                let (x, i) = from[&at];
+                mate[at] = Some(i);
+                mate[x] = Some(i);
+                if x == start {
+                    break;
+                }
+                at = from[&x].0;
+            }
+        }
         let mut faces = Vec::new();
-        for (_, t1, t2, quad) in pairs {
-            if !used[t1 as usize] && !used[t2 as usize] {
-                used[t1 as usize] = true;
-                used[t2 as usize] = true;
+        for (i, &(_, t1, _, quad)) in pairs.iter().enumerate() {
+            if mate[t1 as usize] == Some(i) && mate[pairs[i].2 as usize] == Some(i) {
                 faces.push(quad.to_vec());
             }
         }
         for (t, tri) in mesh.triangles.iter().enumerate() {
-            if !used[t] {
+            if mate[t].is_none() {
                 faces.push(tri.to_vec());
             }
         }
@@ -139,6 +210,26 @@ mod tests {
             }
         }
         mesh
+    }
+
+    /// Points moved about make some quads of halves of two neighbours squarer than the true ones: best first alone then
+    /// leaves lone triangles in chains; the alternating chains pair most of them back.
+    #[test]
+    fn a_jittered_grid_pairs_back_into_quads() {
+        let mut mesh = grid(12);
+        let mut seed = 12345u32;
+        for p in mesh.positions.iter_mut() {
+            if p[0] > 0.0 && p[0] < 12.0 && p[1] > 0.0 && p[1] < 12.0 {
+                for c in 0..2 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    p[c] += 0.9 * ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5);
+                }
+            }
+        }
+        let poly = PolyMesh::from_triangles(&mesh);
+        // Best first alone leaves 22 triangles here (133 quads); some of the cut quads are concave and cannot pair.
+        let lone = poly.faces.len() - poly.quad_count();
+        assert!(lone <= 10, "{lone} triangles");
     }
 
     #[test]
