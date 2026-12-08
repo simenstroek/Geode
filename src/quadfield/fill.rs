@@ -105,6 +105,9 @@ fn spacing_cost(n: i64, length: f64) -> f64 {
     n as f64 * (n as f64 / length.max(0.05)).ln().powi(2)
 }
 
+/// A side shorter than this many wanted segments may take one segment (`GEODE_SHORT_ODD`) instead of the even count's two.
+const SHORT: f64 = 1.3;
+
 /// The integer problem of the arc counts: one variable per arc, so each arc can follow its own length.
 struct Counts<'a> {
     target: &'a [f64],
@@ -1538,6 +1541,14 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     let solve_started = std::time::Instant::now();
     let m = solve(&wanted, patches, tris, whole);
     note(&format!("  took: {:.2} s to solve the segment counts", solve_started.elapsed().as_secs_f32()));
+    {
+        // Patch sides shorter than `SHORT` wanted segments, and those of them given 2 segments (the even count's floor).
+        let sides: Vec<(i64, f64)> = patches.iter().flatten().map(|side| side.iter().fold((0, 0.0), |(c, l), &(a, _)| (c + m[a], l + wanted[a]))).collect();
+        let short = sides.iter().filter(|s| s.1 < SHORT).count();
+        let short2 = sides.iter().filter(|s| s.1 < SHORT && s.0 == 2).count();
+        let one = sides.iter().filter(|s| s.0 == 1).count();
+        note(&format!("SHORTSIDES sides={} short={short} short2={short2} one={one}", sides.len()));
+    }
     if std::env::var_os("GEODE_DBG_PATCH").is_some() {
         for (p, patch) in patches.iter().enumerate() {
             let counts: Vec<i64> = patch.iter().map(|side| side.iter().map(|&(a, _)| m[a]).sum()).collect();

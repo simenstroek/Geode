@@ -609,6 +609,14 @@ fn patch_layout_of_a_file() {
         }
         eprintln!("DIAG open edges belong to patches {owners:?}");
     }
+    {
+        // Shortest edges against the wanted length (night-1209 phase 1: short sides given two segments).
+        let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+        let mut ratio: Vec<f64> = edges.iter().map(|&(a, b)| len(sub(positions_of_quads[a as usize], positions_of_quads[b as usize])) / target).collect();
+        ratio.sort_by(f64::total_cmp);
+        let at = |q: f64| ratio.get(((ratio.len().max(1) - 1) as f64 * q) as usize).copied().unwrap_or(0.0);
+        eprintln!("EDGES min={:.3} p1={:.3} p5={:.3} under_half={}", at(0.0), at(0.01), at(0.05), ratio.iter().filter(|&&r| r < 0.5).count());
+    }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
     if std::env::var_os("GEODE_CROSS_DETAIL").is_some() {
