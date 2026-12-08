@@ -2936,19 +2936,20 @@ fn merge_close_junctions(v: &[V3], arcs: &[Vec<u32>], shapes: &[fill::Patch], sh
     for a in order {
         let (x, y) = ends(a);
         let (x, y) = (find(&mut rep, x), find(&mut rep, y));
+        // An arc that is all that is left of a side stays, also when its ends are joined already: a side with no arc
+        // leaves the patch without a border to fill (DemoCharacterOutfit01 as saved 2026-12-08 20:18 panicked in merge).
+        let uses = |patch: &fill::Patch| patch.iter().flatten().any(|&(b, _)| b == a);
+        if shapes.iter().any(|patch| uses(patch) && patch.iter().any(|side| side.iter().all(|&(b, _)| b == a || dropped.contains(&b)))) {
+            whole += 1;
+            continue;
+        }
         if x == y {
             dropped.insert(a);
             continue;
         }
         let mut blocked = false;
         for patch in shapes {
-            let uses = patch.iter().flatten().any(|&(b, _)| b == a);
-            if uses && patch.iter().any(|side| side.iter().all(|&(b, _)| b == a || dropped.contains(&b))) {
-                whole += 1;
-                blocked = true;
-                break;
-            }
-            if !uses {
+            if !uses(patch) {
                 let nodes: HashSet<u32> = patch.iter().flatten().flat_map(|&(b, _)| [ends(b).0, ends(b).1]).map(|n| find(&mut rep, n)).collect();
                 if nodes.contains(&x) && nodes.contains(&y) {
                     touching += 1;
@@ -3490,6 +3491,17 @@ mod split_tests {
         let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
         let mut patch = start.clone();
         assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &all).0, 0);
+    }
+
+    #[test]
+    fn a_side_of_one_short_arc_keeps_it_when_its_ends_are_joined() {
+        // Arc 0 (0 to 1, 0.1 long) goes first and joins 1 into 0; arc 1 (1 to 0, about 0.14) then has both ends at 0, but it
+        // is a whole side and must stay.
+        let v: Vec<V3> = vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [5.0, 0.0, 0.0], [0.05, 0.05, 0.0]];
+        let arcs = vec![vec![0, 1], vec![1, 3, 0], vec![1, 2], vec![2, 0]];
+        let shapes: Vec<fill::Patch> = vec![vec![vec![(1, false)], vec![(0, false), (2, false)], vec![(3, false)]]];
+        let (_, kept) = merge_close_junctions(&v, &arcs, &shapes, 1.0, &|_| ());
+        assert!(kept[0].iter().all(|side| !side.is_empty()), "{kept:?}");
     }
 
     #[test]
