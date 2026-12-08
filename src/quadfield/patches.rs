@@ -2533,11 +2533,13 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     let near_own = |p: V3, id: u32| {
         let c = cell(p);
-        let around: Vec<(u32, u32)> = (0..27).filter_map(|n| by_cell.get(&[c[0] + n % 3 - 1, c[1] + n / 3 % 3 - 1, c[2] + n / 9 - 1])).flatten().copied().collect();
+        let map = &by_cell;
+        let cells = || (0..27).filter_map(move |n| map.get(&[c[0] + n % 3 - 1, c[1] + n / 3 % 3 - 1, c[2] + n / 9 - 1])).flatten();
         let close = |k: u32| len(sub(v[k as usize], p)) < size;
-        if around.iter().any(|&(k, q)| q == id && close(k)) {
+        if cells().any(|&(k, q)| q == id && close(k)) {
             return true;
         }
+        let around: Vec<(u32, u32)> = cells().copied().collect();
         let neighbour = |q: u32| next_to.get(&id).is_some_and(|n| n.contains(&q));
         around.iter().filter(|&&(k, q)| neighbour(q) && close(k)).any(|&(k, _)| {
             around.iter().any(|&(o, q)| q == id && dot(unit(point_normal[k as usize]), unit(point_normal[o as usize])) > -0.5)

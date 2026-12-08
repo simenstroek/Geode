@@ -214,15 +214,51 @@ mod tests {
         let Ok(path) = std::env::var("GEODE_SDF") else { return };
         let res = std::env::var("GEODE_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(420);
         let fields: Vec<_> = layer_fields(&SdfFile::load(Path::new(&path)).unwrap()).into_iter().filter(|f| !f.hidden).collect();
-        let t = std::time::Instant::now();
-        let band = raw_mesh_core(&fields, res, &|| false, true, true).unwrap();
-        let banded = t.elapsed().as_secs_f32();
-        let t = std::time::Instant::now();
-        let full = raw_mesh_core(&fields, res, &|| false, true, false).unwrap();
-        eprintln!("band {banded:.2} s, full {:.2} s, {} vertices", t.elapsed().as_secs_f32(), full.positions.len());
-        assert_eq!(band.positions, full.positions);
-        assert_eq!(band.triangles, full.triangles);
-        assert_eq!(band.normals, full.normals);
+        for aligned in [true, false] {
+            let t = std::time::Instant::now();
+            let band = raw_mesh_core(&fields, res, &|| false, aligned, true).unwrap();
+            let banded = t.elapsed().as_secs_f32();
+            let t = std::time::Instant::now();
+            let full = raw_mesh_core(&fields, res, &|| false, aligned, false).unwrap();
+            eprintln!("BAND aligned={aligned} band {banded:.2} s, full {:.2} s, {} vertices", t.elapsed().as_secs_f32(), full.positions.len());
+            assert_eq!(band.positions, full.positions);
+            assert_eq!(band.triangles, full.triangles);
+            assert_eq!(band.normals, full.normals);
+        }
+    }
+
+    /// A shape hollowed to a 0.02 Shell wall, the sphere `scale` across: the same sphere with its Shell and without.
+    fn shell_file(shell: bool) -> SdfFile {
+        let shape = |mode: &str, brush: &str, scale: f64| format!(r#"{{"name":"","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0,0,0],
+            "scale":[{scale},{scale},{scale}],"color":[1,1,1],"mode":"{mode}","chamfer":false,"blend":0,"blend_strength":0,"mirror_x":false,"mirror_y":false,
+            "mirror_z":false,"mirror_blend":0,"brush":"{brush}","bevel":0,"round":0,"thickness":1,"cone":0,"star":0,"points":6,
+            "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}"#);
+        let mut shapes = vec![shape("add", "sphere", 2.0)];
+        if shell {
+            shapes.push(shape("shell", "cube", 1.5));
+        }
+        let json = format!(r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
+            "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#, shapes.join(","));
+        SdfFile::from_json(&json).unwrap()
+    }
+
+    #[test]
+    fn a_thin_shell_wall_gets_a_finer_proxy() {
+        let res = |shell| resolution_for_sheets(&layer_fields(&shell_file(shell)), 64);
+        assert_eq!(res(false), 64);
+        // 3 samples across 0.02 over about 2.1 units.
+        assert!((300..=340).contains(&res(true)), "{}", res(true));
+    }
+
+    #[test]
+    fn the_narrow_band_gives_the_full_grids_mesh() {
+        let fields = layer_fields(&shell_file(true));
+        for aligned in [true, false] {
+            let band = raw_mesh_core(&fields, 150, &|| false, aligned, true).unwrap();
+            let full = raw_mesh_core(&fields, 150, &|| false, aligned, false).unwrap();
+            assert!(full.triangles.len() > 1000);
+            assert_eq!((band.positions, band.triangles), (full.positions, full.triangles));
+        }
     }
 
     /// GEODE_SDF: prints the proxy resolution `resolution_for_sheets` picks for the file's visible layers.
