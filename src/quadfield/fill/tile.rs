@@ -500,7 +500,7 @@ impl Search<'_> {
                 ranked.push((value, a, b));
             }
             ranked.sort_by(|x, y| y.0.total_cmp(&x.0));
-            for (_, a, b) in ranked.into_iter().take(BRANCH[depth.min(BRANCH.len() - 1)] * widen().1) {
+            for (_, a, b) in ranked.into_iter().take(BRANCH[depth.min(BRANCH.len() - 1)]) {
                 let (fa, fb) = (self.solve(&a, depth - 1), self.solve(&b, depth - 1));
                 for x in fa.iter().take(3) {
                     for y in fb.iter().take(3) {
@@ -514,7 +514,7 @@ impl Search<'_> {
         let par = self.par(piece);
         out.sort_by(|x, y| y.value(par).total_cmp(&x.value(par)));
         // One layout is often found by several cut orders: keep each once, so the few kept differ.
-        let keep = KEEP * widen().0;
+        let keep = KEEP;
         if dedupe() && !self.legacy {
             let mut seen: std::collections::HashSet<Vec<[u32; 4]>> = std::collections::HashSet::new();
             let mut kept = Vec::with_capacity(keep);
@@ -623,17 +623,6 @@ fn finished(done: Vec<Priced>, keep: usize, template: impl Fn(usize) -> bool, se
         }
     }
     done.into_iter().map(|(d, _)| d).collect()
-}
-
-/// `GEODE_TILE_WIDEN=<keep>,<branch>` (read once, for experiments): multiplies `KEEP` and `BRANCH`.
-fn widen() -> (usize, usize) {
-    static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_WIDEN").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1)))
-}
-
-fn bent_limit() -> f64 {
-    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_PRERANK_BENT").map_or(f64::INFINITY, |v| v.parse().unwrap()))
 }
 
 /// `GEODE_TILE_PAR=0` (read once) ranks the search's fills by mean squareness alone, as before.
@@ -821,10 +810,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
     let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - if obj::on() { obj::penalty(points, mapped, n, &usual, budget) } else { 0.0 };
     // Ranked on a cheap settle (`prerank`); only the best few get the full settle on the surface at the end.
-    // A border that leaves its plane by more than `bent_limit()` spacings is settled on the surface throughout: the flat
-    // settle there can put points across a crease that the projection then cannot sort out.
-    let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
-    let pre = prerank().filter(|_| bent <= bent_limit());
+    let pre = prerank();
     let flat_settle = |p: V3| p;
     let quick: &(dyn Fn(V3) -> V3 + Sync) = match pre { Some((true, _, _)) => &flat_settle, _ => project };
     let quick_rounds = pre.map_or(ROUNDS, |p| p.1);
@@ -982,7 +968,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
     let base = first;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };
     if debug() {
-        eprintln!("TILE patch={} bent={bent:.2} border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par} score={score:.2}", crate::quadfield::patch_now(), search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
+        eprintln!("TILE patch={} border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par} score={score:.2}", crate::quadfield::patch_now(), search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
     }
     phase(8, started);
     let report = Report { found, winner: rank, score, quads: quads.len(), par, seconds: started.elapsed().as_secs_f64(), sides: sides.len() };
