@@ -169,6 +169,8 @@ def analyse(points, quads, n_pins, cls):
 
 
 def game_score(par, points, quads):
+    if not quads:  # a fill with no quads (the filler gave up) scores 0 instead of crashing the whole run
+        return 0.0, 0.0
     mean = np.mean([squareness(np.array(points)[q]) for q in quads])
     return 100 * mean * min(1, par / len(quads)) ** 0.3, mean
 
