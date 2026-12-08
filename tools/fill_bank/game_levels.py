@@ -204,7 +204,7 @@ def score(out):
         corners = sum(1 for c in cls.values() if c)
         klass = "round" if corners <= 2 else "7+" if corners >= 7 else str(corners)
         s, _ = game_score(puzzle["par"], job["points"], job["quads"])
-        mine = [a for a in attempts if a["puzzle"] == pid and a["completed"]]
+        mine = [a for a in attempts if a["puzzle"] == pid and a["completed"] and all(len(q) == 4 for q in a["quads"])]
         row = dict(id=pid, name=puzzle["name"], corners=corners, klass=klass, par=puzzle["par"], quads=len(job["quads"]), score=s,
                    geode=analyse(job["points"], job["quads"], n, cls), bad=pid.startswith("bad_"))
         if mine:

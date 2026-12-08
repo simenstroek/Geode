@@ -117,6 +117,14 @@ impl Candidate {
     fn mean(&self) -> f64 {
         self.sum / self.quads.len().max(1) as f64
     }
+
+    /// The game's score of the fill (in 0..1) for a piece that asks for `par` quads: many small square quads lose to fewer.
+    fn value(&self, par: f64) -> f64 {
+        if !par_on() {
+            return self.mean();
+        }
+        self.mean() * (par / self.quads.len().max(1) as f64).min(1.0).powf(0.3)
+    }
 }
 
 /// Whether sides of counts `s` split exactly from one middle point, every spoke at least one segment (odd sides too).
@@ -223,6 +231,10 @@ struct Search<'a> {
     leaves: HashMap<(Vec<u32>, Vec<Kind>), Option<Rc<Candidate>>>,
     solved: HashMap<(Vec<u32>, Vec<Kind>, usize), Rc<Vec<Candidate>>>,
     looked: usize,
+    /// The patch's border length (the root piece is points 0..root).
+    root: usize,
+    /// Chord counts tried go up to this many segments over the chord's length.
+    more: usize,
 }
 
 impl Search<'_> {
@@ -247,6 +259,11 @@ impl Search<'_> {
         } else {
             Kind::Inward
         }
+    }
+
+    /// The quad count the piece's area asks for.
+    fn par(&self, piece: &Piece) -> f64 {
+        (self.area(piece).abs() / (self.spacing * self.spacing)).max(1.0)
     }
 
     fn area(&self, piece: &Piece) -> f64 {
@@ -431,7 +448,7 @@ impl Search<'_> {
                     continue;
                 }
                 let base = (d / self.spacing).round().max(1.0) as usize;
-                for count in base.saturating_sub(1).max(1)..=base + 2 {
+                for count in base.saturating_sub(chord_window().0).max(1)..=base + self.more {
                     if (j - i + count) % 2 != 0 || j - i + count < 4 || m - (j - i) + count < 4 {
                         continue;
                     }
@@ -446,7 +463,7 @@ impl Search<'_> {
     /// A guess of how square a piece will come out, before it is filled.
     fn guess(&mut self, piece: &Piece) -> f64 {
         if let Some(leaf) = self.leaf(piece) {
-            return leaf.mean();
+            return leaf.value(self.par(piece));
         }
         let corners = piece.kind.iter().filter(|&&k| k == Kind::Corner).count() as f64;
         let inward = piece.kind.iter().filter(|&&k| k == Kind::Inward).count() as f64;
@@ -478,7 +495,7 @@ impl Search<'_> {
                 ranked.push((value, a, b));
             }
             ranked.sort_by(|x, y| y.0.total_cmp(&x.0));
-            for (_, a, b) in ranked.into_iter().take(BRANCH[depth.min(BRANCH.len() - 1)]) {
+            for (_, a, b) in ranked.into_iter().take(BRANCH[depth.min(BRANCH.len() - 1)] * widen().1) {
                 let (fa, fb) = (self.solve(&a, depth - 1), self.solve(&b, depth - 1));
                 for x in fa.iter().take(3) {
                     for y in fb.iter().take(3) {
@@ -489,8 +506,34 @@ impl Search<'_> {
                 }
             }
         }
-        out.sort_by(|x, y| y.mean().total_cmp(&x.mean()));
-        out.truncate(KEEP);
+        let par = self.par(piece);
+        out.sort_by(|x, y| y.value(par).total_cmp(&x.value(par)));
+        // One layout is often found by several cut orders: keep each once, so the few kept differ.
+        let keep = KEEP * widen().0;
+        if dedupe() {
+            let mut seen: std::collections::HashSet<Vec<[u32; 4]>> = std::collections::HashSet::new();
+            let mut kept = Vec::with_capacity(keep);
+            for c in out {
+                if kept.len() == keep {
+                    break;
+                }
+                let mut q: Vec<[u32; 4]> = c.quads.iter().map(|q| {
+                    let k = (0..4).min_by_key(|&k| q[k]).unwrap();
+                    [q[k], q[(k + 1) % 4], q[(k + 2) % 4], q[(k + 3) % 4]]
+                }).collect();
+                q.sort_unstable();
+                if seen.insert(q) {
+                    kept.push(c);
+                }
+            }
+            out = kept;
+        }
+        if debug() && piece.points.iter().enumerate().all(|(k, &p)| p == k as u32) && piece.points.len() == self.root {
+            let mut c: Vec<(usize, f64)> = out.iter().map(|c| (c.quads.len(), c.value(par))).collect();
+            c.truncate(40);
+            eprintln!("TILE root candidates {} (quads, mean sq): {:?}", out.len(), c.iter().map(|(q, m)| format!("{q}:{m:.2}")).collect::<Vec<_>>());
+        }
+        out.truncate(keep);
         let out = Rc::new(out);
         self.solved.insert(key, out.clone());
         out
@@ -540,6 +583,69 @@ pub(super) fn fill_numbered(positions: &[V3], sides: &[Vec<u32>], project: &(dyn
     found.points.iter_mut().for_each(|p| *p = mirror.point(*p));
     found.quads.iter_mut().for_each(|q| *q = canon::turned(q.map(|i| if i < border.len() as u32 { border[i as usize] } else { i })));
     Some(found)
+}
+
+/// How the candidates are ranked: on a settle of `rounds` (flat: not projected onto the surface, which is most of the settle's
+/// cost), with the full settle on the surface only for the best `keep` and the best template. `GEODE_PRERANK` (read once):
+/// `flat|proj,<rounds>,<keep>`, or `0` for the full settle of every candidate (the old way; 2.8x the thread time, same bank).
+fn prerank() -> Option<(bool, usize, usize)> {
+    static ON: std::sync::OnceLock<Option<(bool, usize, usize)>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let v = std::env::var("GEODE_PRERANK").unwrap_or_else(|_| "flat,200,3".into());
+        let w: Vec<&str> = v.split(',').collect();
+        (w.len() == 3).then(|| (w[0] == "flat", w[1].parse().unwrap(), w[2].parse().unwrap()))
+    })
+}
+
+type Priced = Option<(f64, Vec<[u32; 4]>, Vec<V3>, usize)>;
+
+/// The full settle (`settle`) for the best `keep` of the cheaply ranked fills and the best template (`template(k)`); the rest
+/// are dropped, unless none of those survives the full settle, when the rest get it too.
+fn finished(done: Vec<Priced>, keep: usize, template: impl Fn(usize) -> bool, settle: impl Fn(usize, (f64, Vec<[u32; 4]>, Vec<V3>, usize)) -> Priced + Sync) -> Vec<Priced> {
+    let mut order: Vec<usize> = (0..done.len()).filter(|&k| done[k].is_some()).collect();
+    order.sort_by(|&a, &b| done[b].as_ref().unwrap().0.total_cmp(&done[a].as_ref().unwrap().0).then(a.cmp(&b)));
+    let best_template = order.iter().copied().find(|&k| template(k));
+    let first: Vec<bool> = (0..done.len()).map(|k| order.iter().take(keep).any(|&o| o == k) || Some(k) == best_template).collect();
+    let mut done: Vec<(Priced, bool)> = done.into_iter().zip(first.iter().map(|&f| !f)).collect();
+    for pass in [false, true] {
+        let out: Vec<(Priced, bool)> = done.into_par_iter().enumerate().map(|(k, (d, later))| {
+            if later != pass { return (d, later) }
+            (d.and_then(|d| settle(k, d)), false)
+        }).collect();
+        done = out;
+        if !pass && done.iter().any(|(d, later)| !later && d.is_some()) {
+            return done.into_iter().map(|(d, later)| if later { None } else { d }).collect();
+        }
+    }
+    done.into_iter().map(|(d, _)| d).collect()
+}
+
+/// `GEODE_TILE_WIDEN=<keep>,<branch>` (read once, for experiments): multiplies `KEEP` and `BRANCH`.
+fn widen() -> (usize, usize) {
+    static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_WIDEN").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1)))
+}
+
+fn bent_limit() -> f64 {
+    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_PRERANK_BENT").map_or(f64::INFINITY, |v| v.parse().unwrap()))
+}
+
+/// `GEODE_TILE_PAR=0` (read once) ranks the search's fills by mean squareness alone, as before.
+fn par_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_PAR").is_ok_and(|v| v != "0"))
+}
+
+/// `GEODE_TILE_CHORD=<less>,<more>` (read once, experiments): the chord counts tried round the chord's length over the spacing.
+fn chord_window() -> (usize, usize) {
+    static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_CHORD").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 2)))
+}
+
+fn dedupe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_DEDUPE").is_ok_and(|v| v != "0"))
 }
 
 fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), first: u32) -> Option<Found> {
@@ -603,7 +709,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         tiled: Vec::new(),
         prefetched: None,
     };
-    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0 };
+    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: chord_window().1 };
     let ids: Vec<u32> = (0..n as u32).collect();
     let kind: Vec<Kind> = (0..n).map(|k| {
         if !corner_at.contains(&k) {
@@ -617,6 +723,12 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let depth = corners.saturating_sub(2).clamp(2, 5);
     let t = std::time::Instant::now();
     let mut candidates: Vec<Candidate> = search.solve(&root, depth).iter().cloned().collect();
+    // Chords near their length first (fewer pieces, so the budget reaches further); longer counts when nothing fits that way.
+    if candidates.is_empty() && search.more < 2 {
+        (search.more, search.looked) = (2, 0);
+        search.solved.clear();
+        candidates = search.solve(&root, depth).iter().cloned().collect();
+    }
     phase(0, t);
     let t = std::time::Instant::now();
     // One grid over the whole patch, as a floor.
@@ -671,6 +783,15 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let budget = obj::budget(&sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
     let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - if obj::on() { obj::penalty(points, mapped, n, &usual, budget) } else { 0.0 };
+    // Ranked on a cheap settle (`prerank`); only the best few get the full settle on the surface at the end.
+    // A border that leaves its plane by more than `bent_limit()` spacings is settled on the surface throughout: the flat
+    // settle there can put points across a crease that the projection then cannot sort out.
+    let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
+    let pre = prerank().filter(|_| bent <= bent_limit());
+    let flat_settle = |p: V3| p;
+    let quick: &(dyn Fn(V3) -> V3 + Sync) = match pre { Some((true, _, _)) => &flat_settle, _ => project };
+    let quick_rounds = pre.map_or(ROUNDS, |p| p.1);
+    let flat_pre = matches!(pre, Some((true, _, _)));
     // Settled first, as built; the cleanup then goes only to the best few distinct ones (and the best template).
     let settled: Vec<(Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, f64)> = layouts
         .into_par_iter()
@@ -690,11 +811,19 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
                 }
             }
             let mut points: Vec<V3> = order.iter().map(|&i| built[i as usize]).collect();
-            points[n..].iter_mut().for_each(|p| *p = project(*p));
+            points[n..].iter_mut().for_each(|p| *p = quick(*p));
+            phase(10, t);
             let mapped: Vec<[u32; 4]> = quads.iter().map(|q| q.map(|i| mine[&i])).collect();
             // Settled against the plane's normal (a field lookup per quad corner and round is slow); judged on the surface's.
-            judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
-            let pre = price(&points, &mapped) - if judge::any_bad(&points, &mapped, normal) { 1e3 } else { 0.0 };
+            let t1 = std::time::Instant::now();
+            judge::relax(&mut points, &mapped, n, spacing, quick_rounds, quick, &|_| up);
+            phase(11, t1);
+            let t1 = std::time::Instant::now();
+            let p0 = price(&points, &mapped);
+            phase(12, t1);
+            let t1 = std::time::Instant::now();
+            let pre = p0 - if judge::any_bad(&points, &mapped, normal) { 1e3 } else { 0.0 };
+            phase(13, t1);
             phase(1, t);
             (mapped, points, order, rank, pre)
         })
@@ -721,34 +850,71 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         .zip(wanted)
         .map(|(&k, wanted)| {
             crate::quadfield::set_patch(scope);
-            let (mut mapped, mut points) = (settled[k].0.clone(), settled[k].1.clone());
-            // The topological cleanup, so that the choice below is of what it can finish.
-            if wanted && clean::on() && clean::in_candidates() {
-                let (p0, q0) = (points.clone(), mapped.clone());
-                let t = std::time::Instant::now();
-                let changed = clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED);
-                phase(3, t);
-                if changed {
+            let cleaned = |mut points: Vec<V3>, mut mapped: Vec<[u32; 4]>, settle: &(dyn Fn(V3) -> V3 + Sync), rounds: usize| {
+                // The topological cleanup, so that the choice below is of what it can finish.
+                if wanted && clean::on() && clean::in_candidates() {
+                    let (p0, q0) = (points.clone(), mapped.clone());
                     let t = std::time::Instant::now();
-                    clean::compact(&mut points, &mut mapped, n);
-                    judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
-                    if judge::any_bad(&points, &mapped, &|_| up) && !judge::any_bad(&p0, &q0, &|_| up) {
-                        (points, mapped) = (p0, q0);
+                    let changed = clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED);
+                    phase(3, t);
+                    if changed {
+                        let t = std::time::Instant::now();
+                        clean::compact(&mut points, &mut mapped, n);
+                        judge::relax(&mut points, &mapped, n, spacing, rounds, settle, &|_| up);
+                        if judge::any_bad(&points, &mapped, &|_| up) && !judge::any_bad(&p0, &q0, &|_| up) {
+                            (points, mapped) = (p0, q0);
+                        }
+                        phase(4, t);
                     }
-                    phase(4, t);
                 }
+                if judge::any_bad(&points, &mapped, normal) {
+                    return None;
+                }
+                // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
+                let t = std::time::Instant::now();
+                let score = price(&points, &mapped);
+                phase(5, t);
+                let squint = obj::squint_count(&points, &mapped);
+                Some((score, mapped, points, squint))
+            };
+            cleaned(settled[k].1.clone(), settled[k].0.clone(), quick, quick_rounds).or_else(|| {
+                // Folded after the flat settle: the old way, settled on the surface from the points as built (a small, tight
+                // patch can fold flat where it does not on the surface).
+                if !flat_pre {
+                    return None;
+                }
+                let mut points: Vec<V3> = settled[k].2.iter().map(|&i| built[i as usize]).collect();
+                points[n..].iter_mut().for_each(|p| *p = project(*p));
+                judge::relax(&mut points, &settled[k].0, n, spacing, ROUNDS, project, &|_| up);
+                cleaned(points, settled[k].0.clone(), project, ROUNDS)
+            })
+        })
+        .collect();
+    let done = match pre {
+        Some((flat, _, keep)) => finished(done, keep, |k| settled[distinct[k]].3.is_none(), |k, (_, mapped, mut points, _)| {
+            crate::quadfield::set_patch(scope);
+            let t = std::time::Instant::now();
+            if flat {
+                points[n..].iter_mut().for_each(|p| *p = project(*p));
             }
+            judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
+            // From the flat settle a small, tight patch can fold where the settle from the points as built does not: an
+            // uncleaned candidate gets that second try (the old way).
+            let first = &settled[distinct[k]];
+            if flat && judge::any_bad(&points, &mapped, normal) && mapped == first.0 {
+                points = first.2.iter().map(|&i| built[i as usize]).collect();
+                points[n..].iter_mut().for_each(|p| *p = project(*p));
+                judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
+            }
+            phase(9, t);
             if judge::any_bad(&points, &mapped, normal) {
                 return None;
             }
-            // The game's score less what the people's habits take off (`obj`): smooth sizes, few irregular points, no knots.
-            let t = std::time::Instant::now();
-            let score = price(&points, &mapped);
-            phase(5, t);
             let squint = obj::squint_count(&points, &mapped);
-            Some((score, mapped, points, squint))
-        })
-        .collect();
+            Some((price(&points, &mapped), mapped, points, squint))
+        }),
+        None => done,
+    };
     let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, usize)>> = (0..settled.len())
         .map(|k| {
             let at = distinct.iter().position(|&d| d == rep[k]).unwrap();
@@ -756,6 +922,11 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
         })
         .collect();
     let mut clean: Vec<_> = evaluated.into_iter().flatten().collect();
+    if debug() {
+        for c in &clean {
+            eprintln!("TILE candidate rank={:?} quads={} score={:.2} game={:.2} squint={}", c.4, c.1.len(), c.0, judge::score(&c.2, &c.1, par), c.5);
+        }
+    }
     // The squarest, and among near ties the one whose quad count is nearest the wanted one. Four sides keep the best
     // template unless a search fill beats it by `TEMPLATE_MARGIN`.
     let top = clean.iter().map(|c| c.0).fold(f64::MIN, f64::max);
@@ -774,7 +945,7 @@ fn fill_core(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 +
     let base = first;
     let to_global = |i: u32| if (i as usize) < n { border[i as usize] } else { base + i - n as u32 };
     if debug() {
-        eprintln!("TILE border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par}", search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
+        eprintln!("TILE patch={} bent={bent:.2} border={n} corners={corners} looked={} leaves={} found={found} search={searched:.2}s total={:.2}s quads={} par={par} score={score:.2}", crate::quadfield::patch_now(), search.looked, search.leaves.len(), started.elapsed().as_secs_f64(), quads.len());
     }
     phase(8, started);
     let report = Report { found, winner: rank, score, quads: quads.len(), par, seconds: started.elapsed().as_secs_f64(), sides: sides.len() };
@@ -860,15 +1031,16 @@ mod tests {
     }
 
     #[test]
-    // The slanted ell is read from its canonical corner now (fill/canon.rs): the same layout as the crate's, settled from the other end, a few thousandths off.
+    // The slanted ell is read from its canonical corner now (fill/canon.rs): the same layout as the crate's, settled from the other end (and
+    // first flat, then on the surface: `prerank`), a few thousandths off.
     fn a_slanted_ell_and_a_house_come_out_as_in_the_crate() {
         let got = centres(&[[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.5, 2.5], [2.0, 5.0], [0.0, 5.0]], &[5, 2, 3, 3, 2, 5]);
-        let crate_made = [[519, 4518], [524, 524], [557, 3554], [571, 1569], [585, 2581], [1561, 4560], [1568, 570], [1682, 3679], [1740, 1740], [1793, 2789], [2579, 583], [2787, 1792], [3553, 556], [3678, 1681], [4518, 519], [4560, 1561]];
+        let crate_made = [[519, 4518], [524, 524], [557, 3554], [571, 1569], [585, 2581], [1561, 4560], [1568, 571], [1682, 3679], [1740, 1741], [1793, 2789], [2580, 584], [2788, 1792], [3553, 556], [3678, 1681], [4518, 519], [4560, 1561]];
         let mut crate_made = crate_made.to_vec();
         crate_made.sort_unstable();
         assert_eq!(got, crate_made);
         let got = centres(&[[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 5.0], [0.0, 3.0]], &[4, 3, 3, 3, 3]);
-        let mut crate_made = [[500, 485], [504, 1447], [527, 2378], [794, 3163], [1355, 3790], [1500, 464], [1504, 1371], [1527, 2204], [1627, 2891], [2000, 3384], [2000, 4377], [2372, 2891], [2473, 2204], [2496, 1371], [2500, 464], [2645, 3790], [3206, 3163], [3473, 2378], [3496, 1447], [3500, 485]].to_vec();
+        let mut crate_made = [[500, 485], [504, 1447], [527, 2377], [794, 3162], [1355, 3790], [1500, 464], [1504, 1370], [1527, 2203], [1627, 2890], [2000, 3383], [2000, 4377], [2372, 2890], [2473, 2203], [2496, 1370], [2500, 464], [2645, 3790], [3206, 3162], [3473, 2378], [3496, 1446], [3500, 485]].to_vec();
         crate_made.sort_unstable();
         assert_eq!(got, crate_made);
     }

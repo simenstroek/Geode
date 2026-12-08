@@ -277,6 +277,10 @@ fn fill_bank() {
         }
     }
     println!("BANK wall time {:.1} s for {} patches in {} banks", started.elapsed().as_secs_f64(), all.len(), files.len());
+    if super::fill::tile::phases_on() {
+        let p: Vec<String> = super::fill::tile::PHASE_US.iter().map(|a| format!("{:.2}", a.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect();
+        println!("PHASES thread-seconds: {}", p.join(" "));
+    }
     for r in all.iter().filter(|r| !r.matches) {
         println!("REPLAY DIFF {} patch {}: full run {} quads way {:?}, alone {} quads way {:?}", r.model, r.id, r.truth.0, r.truth.1, r.alone.before, r.alone.way);
     }
@@ -457,6 +461,8 @@ fn fill_game_levels() {
         assert!(status.success());
     }
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "level")).collect();
+    let only = std::env::var("GEODE_GAME_ONLY").unwrap_or_default();
+    files.retain(|p| p.file_stem().unwrap().to_string_lossy().contains(&only));
     files.sort();
     let d = super::patches::Options::default();
     let flat_normal = |_: V3| [0.0, 0.0, 1.0];

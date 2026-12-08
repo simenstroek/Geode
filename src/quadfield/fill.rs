@@ -9,7 +9,7 @@ use rayon::prelude::*;
 mod relax;
 pub mod alone;
 mod canon;
-mod tile;
+pub(super) mod tile;
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
@@ -1781,7 +1781,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     note(&format!("  took: {:.2} s filling the patches one by one: grids {:.2}, transition rows {:.2}, moved corners or cut {:.2}, wedges {:.2}, searched filler {:.2}; the slowest patch {:.2} s ({} sides)", started.elapsed().as_secs_f32(), way_time[0], way_time[1], way_time[2], way_time[3], way_time[4], way_slowest.0, way_slowest.2));
     if tile::phases_on() {
         let p: Vec<String> = tile::PHASE_US.iter().map(|a| format!("{:.2}", a.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect();
-        note(&format!("PHASES thread-seconds: search {} settle {} pick {} clean_run {} post_clean_settle {} price {} templates {} Quads_cleaned {} fill_core_total {}", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]));
+        note(&format!("PHASES thread-seconds: search {} settle {} pick {} clean_run {} post_clean_settle {} price {} templates {} Quads_cleaned {} fill_core_total {} final_settle {} [settle: project {} relax {} price {} any_bad {}]", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13]));
     }
     note(&format!("  patches as grids or split from the middle {}, with transition rows {}, by moving corners or cutting in two {}, with a wedge {}, whole by the searched filler {}", ways[0], ways[1], ways[2], ways[3], ways[4]));
     if whole.iter().any(|&w| w) {
