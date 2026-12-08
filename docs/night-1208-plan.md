@@ -101,3 +101,55 @@ Weekly usage was 89% at 19:45 and resets at 04:00 local (02:59Z). Before the res
 - 14:15 C: crescent horns, 2 attempts failed, reverted (nothing committed). horn_corners in trace_arcs (3-cornered patch: flattest corner >120 deg moves to the sharpest plain side point, arcs split there). A1 (sharp<60): Outfit 0.02 bad 8.08->9.97 crossing 448->692, Boat01 0.1 open 18->22 bad 15.89->16.98 (fires on 29+11 patches, many tiny/noisy). A2 (crescents only: sharp<40, kept corners<60, border>=40 pts; same-tree baseline c_28base): Outfit bad 8.08->8.92 crossing 448->616, Boat01 bad 15.89->16.56, TopoChallenge equal. The crescent itself gets rows along it (target/topo-shots/c26/outfit26_0.02q0.png vs outfit25), but the patch next to the horn and the T it gets fill worse. Part (b) border spacing is in fill.rs (arc point counts are chosen in fill::fill), so it is D's area: count the outer and inner arc of a 3-sided crescent together (equal segment length, not equal counts).
 - 14:15 Manager: crescent builder fix failed twice (Outfit worse: the wrapping neighbour gets a T), reverted; phase C closed. Waiting for D (curved-fill cost, F part 2), then G.
 - D: 51f087a curved searched fill only for patches <= 40 border points (TopoTest08 gained nothing from bigger ones), and bent patches > 40 points flat-ranked. Fill stage, no curved fill -> now (thread s / wall s): TopoChallenge 0.05 10.1/0.71 -> 12.8/0.95 (1.27x), TopoChallenge 0.1 3.3/0.24 -> 4.2/0.31, TopoTest08 0.05 55.7/5.75 -> 65.6/5.79 (1.18x), Outfit 0.02 34.0/2.25 -> 43.1/3.07. Gains kept on TopoChallenge (0.05 bad 0.72->0.65, 0.1 bad 2.62->1.98) and outfit (model 9.18->8.08%, bank 7.55%/crossing 151); main bank keeps about half (irregular off 4768, before cap 4615, now 4686). Same commit: F part 2 switch cleanup in fill files + GEODE_LOOSE_CUTS/GLOBAL_SMOOTH with Quads::repair (patches.rs lines touched there only); RECORNER and UNTANGLE code removed (in a18c8a3). run_all tables identical d_47 vs d_48, banks identical, quadfield tests pass.
+
+## State at the end of the night
+
+Measured with one exe built from the last commit (`target/scratch/g_final.exe`); tables in `target/topo-shots/night-final` (TopoTests) and `night-final-t` (targets). Release build of the branch: ok.
+
+### Before / after
+| | before tonight | now |
+|---|---|---|
+| TopoTests totals (27 runs) | patches 3585, flipped 372, crossing 0, folded 12, bad sum 20.33 | patches 3593, flipped 372, crossing 0, folded 12, bad sum 20.24 |
+| TopoChallenge 0.1 | bad 2.62, crossing 4 (38 s) | bad 1.98, crossing 4 (29 s) |
+| TopoChallenge 0.05 | bad 0.70, crossing 14 (48 s) | bad 0.65, crossing 14 (39 s) |
+| Boat01 0.1 | open 302, flipped 421, crossing 1448 (pairs), folded 191, bad 24.3 (53 s) | open 18, flipped 30, crossing 96, folded 36, bad 15.9 (79 s) |
+| Boat01 0.05 | open 352, flipped 717, crossing 4084, folded 342, bad 21.7 (86 s) | open 18, flipped 53, crossing 276, folded 57, bad 6.2 (97 s) |
+| Outfit 0.02 | flipped 103, crossing 527, folded 84, bad 9.0 (160 s) | flipped 92, crossing 448, folded 78, bad 8.1 (115 s) |
+| Bank (21 banks, 2683 patches) | bad 0.42, irregular 4768 | bad 0.40, irregular 4686, crossing 3, folded 9; 484 thread-s, 44.7 s wall |
+| Game levels (163), gap>5 | all 23%, 3 corners 33%, 5: 35%, 6: 11%, 7+: 36% | all 17%, 3: 14%, 5: 18%, 6: 6%, 7+: 29% (irregular 7+ 3.50 -> 2.43) |
+| Filler stage (TopoTest08 0.05) | 11.5 s (flat 172 thread-s of fill_core) | 5.8 s wall (65.6 thread-s) |
+| Proxy (Boat01 / TopoChallenge) | 5.9 s / 7.2 s | 0.7 s / 1.6 s |
+| Composer, Outfit 1000x1000 | 21-23 ms | 12.3 ms |
+
+Times of the target runs are wall time of the whole test, run one after another on a quiet machine, but the base times were measured on a different load.
+Boat01 0.1 got slower (53 -> 79 s) because the proxy resolution rises to 888 for the Shell walls and the fill now fills what used to be open.
+TopoTests tables (bad per run) differ from `final` by 0.00-0.5 only (TopoTest09 0.05 0.85 -> 1.12 is the largest rise, TopoTest05 0.08 1.82 -> 1.29 the largest fall); flipped, crossing, folded are equal in every run.
+
+### Per goal
+1. **Quad targets.** Boat01: cause was the Shell walls (0.02 thick) lost by the proxy grid; the proxy resolution now follows the thinnest wall, crumbs under a quad are dropped, small non-disk patches are given to their neighbours, filler projection checks its own patch. Open 302 -> 18, flipped 421 -> 30. Outfit: patches 632 -> 634, bad 9.0 -> 8.1, crossing 527 -> 448 (better, not solved). 7+ sided: flat 7+ patches skip the plane split (`whole7`) and the filler's search is par-aware with chord lengths and a corner role shift; game 7+ gap>5 36 -> 29%, 3 and 5 corner classes about halved. Curved 3/4-sided patches of at most 40 border points go to the searched filler (TopoChallenge 0.1 bad 2.62 -> 1.98).
+2. **Speed.** Flat pre-rank: surface projection only for the best 3 candidates; fill_core thread time 172 -> 61 s on TopoTest08 0.05 (before curved fill was added back, which costs about 1.2x of the stage), results equal within noise. Proxy narrow band 5-8x faster.
+3. **Composer speed.** Interpreter stack in two vec4 registers: Outfit 21-23 -> 12.3 ms. Per-node bounds kept (0% on the outfit, 38% on a sparse scene). Cache button not built (not needed after this).
+4. **UI.** Layers panel resizable with eye icons, outliner buttons (new primitives above the list, organisation buttons as a right bar), content frames, Material Color works in the Composer.
+5. **Shift-click.** `src/fieldclip.rs`: shift+right click copies, shift+left click pastes into any DragValue, Slider, TextEdit. Only checked in kittest (number to number), never by hand in the app.
+6. **Cleanup.** Removed about 25 decided switches (see `docs/quad-filler-plan.md`), plus `Options.fix` and `GEODE_LAYOUT_FIX` (no effect). `Quads::smooth` keeps its rails/fix parameters (its body uses them; its test uses them).
+
+### What failed (two honest attempts each, all reverted or off)
+- 2 samples across the Shell wall: panics in fill/alone.rs; 3 kept.
+- Narrow fold (`GEODE_FOLD_NARROW=1`, off): Outfit crossing 498 -> 259 but Boat01 crossing up and TopoTests flipped up; refusal conditions did not fix Boat01.
+- Cutting or dissolving the 4 Moebius strips on Boat01: open 22 -> 64, or a neighbour turns non-disk.
+- Crescent horn corners in the builder (two variants): Outfit worse (bad 8.1 -> 8.9/10.0, crossing 448 -> 616/692).
+- Filler-side corner move (RECORNER) and tangle cut (UNTANGLE): worse or not better, code removed.
+- FLAT_ANGLE 55, own-patch-only projection, mean patch normal projection: worse.
+- Cache button for the Composer: not tried.
+
+### Still wrong
+- Boat01 is not closed: 4 patches are twisted (Moebius strips where tilted slit boxes graze the sail), open 18, crossing 96 pairs at 0.1.
+- Outfit 0.02 about 8% bad, 448 crossing pairs: chest Deboss slits, 0.005 reliefs at edge 0.02, crescent patches on the glove shoulder pads (corners 31/31/132 degrees, border spacing 0.16-2.1x the mean; an arc-count fix by length in `fill::fill` was not tried).
+- Edge flow (rows following the shape) was not measured, only looked at in pictures.
+- Curved searched fill costs about 1.2x of the fill stage; bank gains only about half of the ungated variant.
+- 7+ sided: game gap>5 still 29%; builder does not route all flat 7+ patches to the filler.
+- Round levels in the game: gap>5 53%.
+- TopoTest04 0.05 flipped 169 (thin groove strips), TopoTest09 bad 0.85 / 3.7 / 3.9.
+
+### Debug switches that remain
+Patch builder: `GEODE_PROV`, `GEODE_MIRROR`, `GEODE_BANK` (+`GEODE_BANK_STOP`), `GEODE_OFF=<stage,..>`, `GEODE_FOLD_NARROW=1`, `GEODE_LAYOUT_DIAG`. Filler: `GEODE_PHASES`, `GEODE_CLEAN`, `GEODE_CLEAN_TILE`, `GEODE_CLEAN_STATS`, `GEODE_FILL_SERIAL`, `GEODE_TILE_DEBUG`, `GEODE_CANON`, `GEODE_TILE_THREE`, `GEODE_TILE_FOUR`, `GEODE_OBJ`, `GEODE_PRERANK=0`, `GEODE_DBG_PATCH`, `GEODE_LOOSE_CUTS`, `GEODE_GLOBAL_SMOOTH`, `GEODE_QUAD_STRETCH`. Harness: `GEODE_SDF`, `GEODE_LAYOUT_*` (EDGE, TRIS, SMOOTH, RELAX_ROUNDS, CHUNK, PRIMITIVES, NO_SPLIT, PATCHES_ONLY, ...), `GEODE_QUAD_PNG`, `GEODE_QUAD_DEFECTS`, `GEODE_BENCH_*`, `GEODE_GAME`. Removed tonight: `GEODE_LAYOUT_FIX` and the list in `docs/quad-filler-plan.md`.
