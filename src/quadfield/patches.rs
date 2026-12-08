@@ -443,6 +443,174 @@ fn part_point(v: &mut Vec<V3>, triangles: &mut [[u32; 3]], a: u32, around: &[usi
     copies
 }
 
+/// The most a narrow ring and its island may cover, in quads, for the ring to take the island in (`cut_rings`).
+const ISLAND_QUADS: f64 = 8.0;
+
+/// A patch that is a ring (two border loops, as round a boss the labels did not part from it) is no disk and stays
+/// unfilled. It is cut across twice, along the shortest mesh paths from loop to loop, the second as far round the loops
+/// from the first as it can be (a quarter of each loop kept clear of the first's ends): two strips of four corners that
+/// fill as rows. A ring narrower than a quad round a small island takes the island in instead. Returns how many rings
+/// were cut and how many took their island in.
+fn cut_rings(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, target: f64) -> (usize, usize) {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let mut next = patch.iter().copied().max().map_or(0, |m| m + 1);
+    let (mut cut, mut joined) = (0, 0);
+    for (id, faces) in members_of(patch) {
+        if layout.corners(patch, &faces).is_some() {
+            continue;
+        }
+        let loops = layout.loops(patch, &faces);
+        let points: HashSet<u32> = faces.iter().flat_map(|&i| triangles[i]).collect();
+        let sides: HashSet<(u32, u32)> = faces.iter().flat_map(|&i| (0..3).map(move |k| (i, k))).map(|(i, k)| {
+            let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+            (a.min(b), a.max(b))
+        }).collect();
+        // A ring: two loops and Euler characteristic 0.
+        if loops.len() != 2 || points.len() as i64 - sides.len() as i64 + faces.len() as i64 != 0 {
+            continue;
+        }
+        // A ring narrower than a quad round a small island (both less than `ISLAND_QUADS`) holds no row of quads: the island's
+        // patches join it, which leaves one disk; the patch outside keeps its hole as it was.
+        let length = |l: &Vec<u32>| (0..l.len()).map(|i| len(sub(v[l[(i + 1) % l.len()] as usize], v[l[i] as usize]))).sum::<f64>();
+        let area_of = |faces: &[usize]| faces.iter().map(|&i| {
+            let [a, b, c] = triangles[i].map(|k| v[k as usize]);
+            len(cross(sub(b, a), sub(c, a))) / 2.0
+        }).sum::<f64>();
+        let area = area_of(&faces);
+        if 2.0 * area / (length(&loops[0]) + length(&loops[1])) < target {
+            let ring: HashSet<usize> = faces.iter().copied().collect();
+            let inner = if length(&loops[0]) <= length(&loops[1]) { &loops[0] } else { &loops[1] };
+            let mut island: Vec<usize> = (0..inner.len()).flat_map(|i| {
+                let (a, b) = (inner[i], inner[(i + 1) % inner.len()]);
+                edges[&(a.min(b), a.max(b))].iter().copied().filter(|f| !ring.contains(f)).collect::<Vec<_>>()
+            }).collect();
+            island.sort_unstable();
+            island.dedup();
+            let mut seen: HashSet<usize> = island.iter().copied().collect();
+            let (most, mut k, mut small) = (ISLAND_QUADS * target * target, 0, true);
+            let mut grown = area_of(&island);
+            while k < island.len() {
+                if grown + area > most {
+                    small = false;
+                    break;
+                }
+                let t = triangles[island[k]];
+                for j in 0..3 {
+                    for &f in &edges[&(t[j].min(t[(j + 1) % 3]), t[j].max(t[(j + 1) % 3]))] {
+                        if !ring.contains(&f) && seen.insert(f) {
+                            island.push(f);
+                            grown += area_of(&[f]);
+                        }
+                    }
+                }
+                k += 1;
+            }
+            if small && !island.is_empty() {
+                let mut trial = patch.to_vec();
+                island.iter().for_each(|&i| trial[i] = id);
+                let all: Vec<usize> = faces.iter().chain(&island).copied().collect();
+                if layout.corners(&trial, &all).is_some() {
+                    patch.copy_from_slice(&trial);
+                    joined += 1;
+                    continue;
+                }
+            }
+        }
+        let mut beside: HashMap<u32, Vec<u32>> = HashMap::default();
+        for &(a, b) in &sides {
+            beside.entry(a).or_default().push(b);
+            beside.entry(b).or_default().push(a);
+        }
+        beside.values_mut().for_each(|l| l.sort_unstable());
+        let on_loop: HashMap<u32, usize> = loops.iter().enumerate().flat_map(|(n, l)| l.iter().map(move |&a| (a, n))).collect();
+        // Distance along each loop from its first point.
+        let along: HashMap<u32, f64> = loops.iter().flat_map(|l| {
+            let mut gone = 0.0;
+            (0..l.len()).map(move |i| {
+                let here = gone;
+                gone += len(sub(v[l[(i + 1) % l.len()] as usize], v[l[i] as usize]));
+                (l[i], here)
+            }).collect::<Vec<_>>()
+        }).collect();
+        let total: Vec<f64> = loops.iter().map(|l| (0..l.len()).map(|i| len(sub(v[l[(i + 1) % l.len()] as usize], v[l[i] as usize]))).sum()).collect();
+        // The shortest path from loop 0 to loop 1 through inner points not in `blocked`, from its point on loop 1 back.
+        let shortest = |blocked: &HashSet<u32>| -> Option<Vec<u32>> {
+            let mut best: HashMap<u32, (f64, u32)> = HashMap::default();
+            let mut queue = std::collections::BinaryHeap::new();
+            for &a in loops[0].iter().filter(|a| !blocked.contains(a)) {
+                best.insert(a, (0.0, a));
+                queue.push(std::cmp::Reverse((0u64, a)));
+            }
+            while let Some(std::cmp::Reverse((d, x))) = queue.pop() {
+                if f64::from_bits(d) > best[&x].0 {
+                    continue;
+                }
+                if on_loop.get(&x) == Some(&1) {
+                    let mut path = vec![x];
+                    while best[&path[path.len() - 1]].1 != path[path.len() - 1] {
+                        path.push(best[&path[path.len() - 1]].1);
+                    }
+                    return Some(path);
+                }
+                for &y in beside.get(&x).into_iter().flatten() {
+                    // On to an inner point, or to loop 1; never along loop 0.
+                    if blocked.contains(&y) || on_loop.get(&y) == Some(&0) {
+                        continue;
+                    }
+                    let there = best[&x].0 + len(sub(v[x as usize], v[y as usize]));
+                    if best.get(&y).is_none_or(|old| there < old.0) {
+                        best.insert(y, (there, x));
+                        queue.push(std::cmp::Reverse((there.to_bits(), y)));
+                    }
+                }
+            }
+            None
+        };
+        let Some(first) = shortest(&HashSet::default()) else { continue };
+        let ends = [first[first.len() - 1], first[0]];
+        let near = |a: u32| on_loop.get(&a).is_some_and(|&n| {
+            let d = (along[&a] - along[&ends[n]]).abs();
+            d.min(total[n] - d) < total[n] / 4.0
+        });
+        let blocked: HashSet<u32> = points.iter().copied().filter(|&a| near(a)).chain(first.iter().copied()).collect();
+        let Some(second) = shortest(&blocked) else { continue };
+        let along_cuts: HashSet<(u32, u32)> = first.windows(2).chain(second.windows(2)).map(|w| (w[0].min(w[1]), w[0].max(w[1]))).collect();
+        let inside: HashSet<usize> = faces.iter().copied().collect();
+        let mut seen: HashSet<usize> = HashSet::default();
+        let mut pieces: Vec<Vec<usize>> = Vec::new();
+        for &start in &faces {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut piece = vec![start];
+            let mut k = 0;
+            while k < piece.len() {
+                let t = triangles[piece[k]];
+                for j in 0..3 {
+                    let key = (t[j].min(t[(j + 1) % 3]), t[j].max(t[(j + 1) % 3]));
+                    if !along_cuts.contains(&key) {
+                        piece.extend(edges[&key].iter().copied().filter(|f| inside.contains(f) && seen.insert(*f)));
+                    }
+                }
+                k += 1;
+            }
+            pieces.push(piece);
+        }
+        let mut trial = patch.to_vec();
+        for (n, piece) in pieces.iter().enumerate() {
+            piece.iter().for_each(|&i| trial[i] = next + n as u32);
+        }
+        if pieces.len() == 2 && pieces.iter().all(|p| layout.corners(&trial, p).is_some()) {
+            patch.copy_from_slice(&trial);
+            prov::born([next, next + 1], "ring", id);
+            next += 2;
+            cut += 1;
+        }
+    }
+    (cut, joined)
+}
+
 /// Where a thin sheet is grazed by a cut, the mesher's surface can touch itself at a point inside a patch: the patch is
 /// then a disk with two of its inner points made one, which no border walk sees and the filler cannot take. Such a point,
 /// all of whose triangles are in one patch that is no disk, gets a copy for each fan. Returns how many copies were made.
@@ -2505,6 +2673,15 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to absorb patches of two corners");
     prov::mirror("absorb", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
+    // Off by default (GEODE_RING_CUT=1 turns it on): on the Outfit as saved 2026-12-08 20:18 it closes the 84 open edges
+    // but its rings are bands under a fifth of a quad wide where two layers interleave, and the strips fill tangled
+    // (crossing 1125 -> 1491, flipped 350 -> 442); 8 patches of 0-1 corners stay unfilled either way.
+    if std::env::var("GEODE_RING_CUT").is_ok_and(|s| s == "1") {
+        let (rings, joined) = cut_rings(&v, &triangles, &mut patch, size, target);
+        if rings + joined > 0 {
+            note(&format!("  ring patches: {rings} cut across in two, {joined} narrow round a small island took it in"));
+        }
+    }
     if !stage_off("points") {
         let parted = part_pinched_points(&mut v, &mut triangles, &patch, size);
         if parted > 0 {
@@ -3491,6 +3668,25 @@ mod split_tests {
         let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
         let mut patch = start.clone();
         assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &all).0, 0);
+    }
+
+    #[test]
+    fn a_ring_patch_is_cut_into_two_disks() {
+        // A flat ring, 16 steps round and 3 across, as one patch.
+        let (round, across) = (16u32, 4u32);
+        let v: Vec<V3> = (0..round * across).map(|i| {
+            let (a, r) = ((i % round) as f64 * std::f64::consts::TAU / round as f64, 1.0 + 0.3 * (i / round) as f64);
+            [r * a.cos(), r * a.sin(), 0.0]
+        }).collect();
+        let at = |k: u32, j: u32| j * round + k % round;
+        let triangles: Vec<[u32; 3]> = (0..round).flat_map(|k| (0..across - 1).flat_map(move |j| [[at(k, j), at(k + 1, j), at(k + 1, j + 1)], [at(k, j), at(k + 1, j + 1), at(k, j + 1)]])).collect();
+        let mut patch = vec![0; triangles.len()];
+        assert_eq!(cut_rings(&v, &triangles, &mut patch, 0.3, 0.3), (1, 0));
+        let edges = edges_of(&triangles);
+        let layout = Layout::new(&v, &triangles, &edges, 0.3);
+        let members = members_of(&patch);
+        assert_eq!(members.len(), 2);
+        assert!(members.values().all(|faces| layout.corners(&patch, faces).is_some()), "{patch:?}");
     }
 
     #[test]
