@@ -237,6 +237,79 @@ pub(super) fn edges_of(triangles: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<usize>
     edges
 }
 
+/// Gives the triangles of each small patch that is no disk (a Moebius strip or a ring where the mesher's surface passes
+/// from one side of a sheet to the other as the sheet thins out under the sampling) to the patches around it, from the
+/// border inwards, each to the neighbour it shares most sides with. Kept only when every patch that grew is still a disk.
+/// Returns how many patches went.
+fn dissolve_twisted(v: &[V3], triangles: &[[u32; 3]], patch: &mut [u32], size: f64, most: usize) -> usize {
+    let edges = edges_of(triangles);
+    let layout = Layout::new(v, triangles, &edges, size);
+    let across = |i: usize| -> Vec<usize> {
+        (0..3).flat_map(|k| {
+            let (a, b) = (triangles[i][k], triangles[i][(k + 1) % 3]);
+            edges[&(a.min(b), a.max(b))].iter().copied().filter(|&j| j != i).collect::<Vec<_>>()
+        }).collect()
+    };
+    let mut done = 0;
+    for (id, faces) in members_of(patch) {
+        if faces.len() > most || layout.corners(patch, &faces).is_some() {
+            continue;
+        }
+        let before: Vec<(usize, u32)> = faces.iter().map(|&i| (i, patch[i])).collect();
+        let mut left = faces.clone();
+        let mut grew: BTreeSet<u32> = BTreeSet::new();
+        while !left.is_empty() {
+            let mut moves = Vec::new();
+            for &i in &left {
+                let mut count: BTreeMap<u32, usize> = BTreeMap::new();
+                across(i).into_iter().filter(|&j| patch[j] != id).for_each(|j| *count.entry(patch[j]).or_default() += 1);
+                if let Some((&q, _)) = count.iter().max_by_key(|e| (*e.1, std::cmp::Reverse(*e.0))) {
+                    moves.push((i, q));
+                }
+            }
+            if moves.is_empty() {
+                break;
+            }
+            for &(i, q) in &moves {
+                patch[i] = q;
+                grew.insert(q);
+            }
+            left.retain(|&i| patch[i] == id);
+        }
+        let members = members_of(patch);
+        if left.is_empty() && grew.iter().all(|q| layout.corners(patch, &members[q]).is_some()) {
+            done += 1;
+        } else {
+            before.iter().for_each(|&(i, p)| patch[i] = p);
+        }
+    }
+    done
+}
+
+/// The triangles less the connected pieces (through shared points) whose area is under `least`.
+fn without_crumbs(v: &[V3], triangles: Vec<[u32; 3]>, least: f64) -> Vec<[u32; 3]> {
+    let mut parent: Vec<u32> = (0..v.len() as u32).collect();
+    fn root(parent: &mut [u32], mut a: u32) -> u32 {
+        while parent[a as usize] != a {
+            parent[a as usize] = parent[parent[a as usize] as usize];
+            a = parent[a as usize];
+        }
+        a
+    }
+    for t in &triangles {
+        for k in 1..3 {
+            let (a, b) = (root(&mut parent, t[0]), root(&mut parent, t[k]));
+            parent[a.max(b) as usize] = a.min(b);
+        }
+    }
+    let area = |t: &[u32; 3]| 0.5 * len(cross(sub(v[t[1] as usize], v[t[0] as usize]), sub(v[t[2] as usize], v[t[0] as usize])));
+    let mut total: HashMap<u32, f64> = HashMap::default();
+    for t in &triangles {
+        *total.entry(root(&mut parent, t[0])).or_default() += area(t);
+    }
+    triangles.into_iter().filter(|t| total[&root(&mut parent, t[0])] >= least).collect()
+}
+
 /// Where two sheets of the mesher's surface touch, an edge has four triangles and no border can be walked past it. The
 /// sheets are parted: such an edge gets a point of its own for each pair of triangles that bound the same solid, moved a
 /// little their way, and a corner point still shared by two fans is doubled. Returns how many edges were parted.
@@ -1246,7 +1319,7 @@ fn trace_arcs(v: &[V3], triangles: &[[u32; 3]], layout: &Layout, patch: &[u32], 
             from = k;
         }
         let bend = (tile_fill && sides.len() >= 3).then(|| patch_bend(v, triangles, faces));
-        whole.push(bend.is_some_and(|b| b <= FLAT_ANGLE));
+        whole.push(bend.is_some_and(|b| b <= flat_angle()));
         bends.extend(bend.filter(|_| sides.len() >= 5));
         shapes.push(sides);
         ids.push(id);
@@ -1616,8 +1689,12 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
 }
 
 /// The most a patch may bend (degrees between the surface and the patch's mean plane, over all but `BENT_SHARE` of its
-/// area) for the searched filler to take it whole: it draws the patch in one plane.
-const FLAT_ANGLE: f64 = 35.0;
+/// area) for the searched filler to take it whole: it draws the patch in one plane. GEODE_FLAT_ANGLE (degrees) sets it,
+/// for measuring.
+pub(super) fn flat_angle() -> f64 {
+    static ANGLE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ANGLE.get_or_init(|| std::env::var("GEODE_FLAT_ANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(35.0))
+}
 const BENT_SHARE: f64 = 0.02;
 
 /// How far the triangles `faces` turn from their mean plane: the angle (degrees) that all but `BENT_SHARE` of their area
@@ -1643,7 +1720,7 @@ fn patch_bend(v: &[V3], triangles: &[[u32; 3]], faces: &[usize]) -> f64 {
 
 /// Whether a patch is flat enough for the searched filler (`FLAT_ANGLE`).
 fn flat_patch(v: &[V3], triangles: &[[u32; 3]], faces: &[usize]) -> bool {
-    patch_bend(v, triangles, faces) <= FLAT_ANGLE
+    patch_bend(v, triangles, faces) <= flat_angle()
 }
 
 /// A cut over more than this share of its length next to the patch border squeezes along it, which leaves a sliver.
@@ -1978,6 +2055,18 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to weld and part pinches");
     if parted > 0 {
         note(&format!("  {parted} edges where the surface touches itself parted"));
+    }
+    // Pieces of the surface smaller than one quad (crumbs where a sheet thins out under a cut, below the sampling) cannot
+    // hold a quad: they go, or they stay as patches nothing fills.
+    {
+        let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
+        let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
+        let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);
+        let before = triangles.len();
+        triangles = without_crumbs(&v, triangles, target * target);
+        if triangles.len() < before {
+            note(&format!("  {} triangles in pieces smaller than a quad dropped", before - triangles.len()));
+        }
     }
     let layers: Vec<_> = fields.into_iter().map(|f| {
         let shapes = f.primitives_with_polygons();
@@ -2351,6 +2440,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to absorb patches of two corners");
     prov::mirror("absorb", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
+    let twisted = dissolve_twisted(&v, &triangles, &mut patch, size, 400);
+    if twisted > 0 {
+        note(&format!("  {twisted} small patches that are no disk given to their neighbours"));
+    }
     let mut bent = 0;
     let (mut corners_of, mut cut, mut uncut) = four_corners(&mut v, &mut triangles, &mut labels, &mut patch, &mut curved, size, o.tile_fill.then_some(&mut bent), &normal, &on_surface);
     // Seven corners and more are cut in two, which can leave five or six: cut again until nothing is cut.
@@ -2410,6 +2503,13 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
             }
             let middle = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
             let kinds: BTreeSet<_> = faces.iter().map(|&i| (labels[i].1, labels[i].2)).collect();
+            let verts: HashSet<u32> = faces.iter().flat_map(|&i| triangles[i]).collect();
+            let tri = &triangles;
+            let sides: HashSet<(u32, u32)> = faces.iter().flat_map(|&i| (0..3).map(move |k| (tri[i][k].min(tri[i][(k + 1) % 3]), tri[i][k].max(tri[i][(k + 1) % 3])))).collect();
+            let repeated: Vec<usize> = layout.loops(&patch, faces).iter().map(|l| l.len() - l.iter().collect::<HashSet<_>>().len()).collect();
+            let open_sides = sides.iter().filter(|s| edges[s].iter().filter(|&&f| patch[f] == id).count() == 1).count();
+            let odd_sides = sides.iter().filter(|s| edges[s].iter().filter(|&&f| patch[f] == id).count() > 2).count();
+            eprintln!("OPENTOPO patch={id} V={} E={} F={} chi={} loop_repeats={repeated:?} border_sides={open_sides} sides_on_3plus={odd_sides}", verts.len(), sides.len(), faces.len(), verts.len() as i64 - sides.len() as i64 + faces.len() as i64);
             eprintln!("OPEN patch={id} tris={} corners={c:?} junctions={j:?} in_corners_of={:?} loops={loops:?} at={middle:.2?} kinds={:?} neighbours(border edges)={near:?}", faces.len(), corners_of.get(&id).map(Vec::len), kinds.iter().take(4).collect::<Vec<_>>());
         }
     }
@@ -2501,7 +2601,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to trace the arcs of the patches");
     if o.tile_fill {
         bends.sort_by(f64::total_cmp);
-        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= FLAT_ANGLE).count()));
+        note(&format!("TILEFILL_BEND five_plus={} flat={} bends={bends:.0?}", bends.len(), bends.iter().filter(|&&b| b <= flat_angle()).count()));
     }
     // While a patch is filled, its new points go to its own triangles, so that none lands on the far side of a thin
     // wall.
@@ -3272,6 +3372,14 @@ mod split_tests {
         let little = |p: V3| if p[0] < 1.0 { ridge(p) } else { flat(p) };
         assert_eq!(curved_borders(&v, &triangles, &patch, 0.5, &most, &|p| p).len(), 4);
         assert!(curved_borders(&v, &triangles, &patch, 0.5, &little, &|p| p).is_empty());
+    }
+
+    #[test]
+    fn crumbs_smaller_than_a_quad_are_dropped() {
+        // A unit square of two triangles and a tiny one apart from it.
+        let v = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [5.0, 0.0, 0.0], [5.1, 0.0, 0.0], [5.0, 0.1, 0.0]];
+        let kept = without_crumbs(&v, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6]], 0.5);
+        assert_eq!(kept, vec![[0, 1, 2], [0, 2, 3]]);
     }
 
     #[test]

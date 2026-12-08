@@ -118,6 +118,10 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
                 let st = starts(&cycle);
                 let corners: Vec<usize> = shapes[k].iter().scan(0, |t, side| { let c = st[*t]; *t += side.len(); Some(c) }).collect();
                 let sides = side_points(&cycle, &corners);
+                // A side of one point (two corners in one place) is no patch the filler can be asked about.
+                if sides.iter().any(|side| side.len() < 2) {
+                    return (id, None);
+                }
                 let alone = fill_alone(&sides, whole[k], s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
                 (id, alone.value(s.target).map(|x| (x, alone.quads.len(), alone.broken(s.normal))))
             }).collect();
@@ -178,7 +182,10 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
                 return Err("corner mapping");
             }
             let sides = side_points(&cycle, &corners);
-            let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= FLAT_ANGLE;
+            if sides.iter().any(|side| side.len() < 2) {
+                return Err("a side of one point");
+            }
+            let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= flat_angle();
             let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds.min(settle()), s.relax_rounds.min(2 * settle()));
             if alone.quads.len() > most_quads() {
                 return Err("too many quads");
