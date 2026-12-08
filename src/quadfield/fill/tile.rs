@@ -53,6 +53,17 @@ const LEAST_SPLIT: f64 = 40.0;
 const KEEP: usize = 6;
 /// Cuts followed per piece, by how many cuts deep may still follow (index 0 unused).
 const BRANCH: [usize; 6] = [0, 12, 8, 5, 4, 3];
+/// Patches of at most this many border points get the old settle on the surface for a candidate that folds after the flat
+/// one (the small, tight patches it was for; on large curved ones it costs seconds per candidate).
+const RETRY_BORDER: usize = 16;
+fn flat_bent() -> f64 {
+    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_FLAT_BENT").map_or(2.0, |v| v.parse().unwrap()))
+}
+fn retry_border() -> usize {
+    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_RETRY_BORDER").map_or(RETRY_BORDER, |v| v.parse().unwrap()))
+}
 /// Candidates settled at the end.
 const SETTLED: usize = 10;
 /// Distinct layouts (best by score as built) the cleanup goes to, besides the best template.
@@ -810,7 +821,10 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
     let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - if obj::on() { obj::penalty(points, mapped, n, &usual, budget) } else { 0.0 };
     // Ranked on a cheap settle (`prerank`); only the best few get the full settle on the surface at the end.
-    let pre = prerank();
+    // A border far out of its plane is settled on the surface throughout (the old way): the flat settle folds most of its
+    // candidates, and settling each again costs more than doing it once.
+    let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
+    let pre = prerank().filter(|_| bent <= flat_bent());
     let flat_settle = |p: V3| p;
     let quick: &(dyn Fn(V3) -> V3 + Sync) = match pre { Some((true, _, _)) => &flat_settle, _ => project };
     let quick_rounds = pre.map_or(ROUNDS, |p| p.1);
@@ -903,7 +917,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             cleaned(settled[k].1.clone(), settled[k].0.clone(), quick, quick_rounds).or_else(|| {
                 // Folded after the flat settle: the old way, settled on the surface from the points as built (a small, tight
                 // patch can fold flat where it does not on the surface).
-                if !flat_pre {
+                if !flat_pre || n > retry_border() {
                     return None;
                 }
                 let mut points: Vec<V3> = settled[k].2.iter().map(|&i| built[i as usize]).collect();
@@ -924,7 +938,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             // From the flat settle a small, tight patch can fold where the settle from the points as built does not: an
             // uncleaned candidate gets that second try (the old way).
             let first = &settled[distinct[k]];
-            if flat && judge::any_bad(&points, &mapped, normal) && mapped == first.0 {
+            if flat && n <= retry_border() && judge::any_bad(&points, &mapped, normal) && mapped == first.0 {
                 points = first.2.iter().map(|&i| built[i as usize]).collect();
                 points[n..].iter_mut().for_each(|p| *p = project(*p));
                 judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);

@@ -4,7 +4,7 @@
 use super::super::{V3, add, cross, dot, len, mul, sub, unit};
 
 /// Two directions across `n`, with `n` a right-handed frame.
-pub(super) fn basis(n: V3) -> (V3, V3) {
+pub(in crate::quadfield) fn basis(n: V3) -> (V3, V3) {
     let u = unit(cross(n, if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
     (u, cross(n, u))
 }

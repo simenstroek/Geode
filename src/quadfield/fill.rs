@@ -11,6 +11,42 @@ pub mod alone;
 mod canon;
 pub(super) mod tile;
 
+/// Inside angles (degrees, reach two points) over which a corner of a three-sided patch counts as flat (`recornered`).
+const FLAT_CORNER: f64 = 150.0;
+/// Inside angles under which a side point counts as a sharp turn (`recornered`).
+const SHARP_SIDE: f64 = 75.0;
+
+/// `GEODE_RECORNER=1` (read once) turns `recornered` on (off by default: on the outfit it gives the crescents rows along them but
+/// folds a few rounder patches).
+fn recorner_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_RECORNER").is_ok_and(|v| v != "0"))
+}
+
+/// `GEODE_TILE_CURVED=1` (read once): curved three- and four-sided patches go to the searched filler too (it refuses those that
+/// wrap round the surface: they then go the usual way).
+fn tile_curved() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_TILE_CURVED").map_or(true, |v| v != "0"))
+}
+
+/// `GEODE_UNTANGLE=1` (read once): a fill that crosses itself is refused and the patch cut (off: on Boat01 0.1 the cut fills
+/// were worse, bad 16.2 -> 19.4%, crossing 115 -> 147).
+fn untangle_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_UNTANGLE").is_ok_and(|v| v != "0"))
+}
+
+fn curved_facing() -> f64 {
+    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_CURVED_FACING").map_or(0.0, |v| v.parse().unwrap()))
+}
+
+fn curved_bent() -> f64 {
+    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GEODE_CURVED_BENT").map_or(f64::INFINITY, |v| v.parse().unwrap()))
+}
+
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
 
@@ -1226,12 +1262,24 @@ impl Quads<'_> {
     /// `patch_inner` on the canonical reading of the border (`canon`): the same patch rotated in its labels or mirrored is
     /// filled as the same mesh (reflected back), whichever corner the loop starts at.
     fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
+        let moved = self.recornered(sides);
+        let sides = moved.as_deref().unwrap_or(sides);
         let (first, first_point, triangles, variant) = (self.quads.len(), self.positions.len(), self.triangles.len(), self.redo.variant.is_some());
-        let way = self.patch_canon(sides);
+        let mut way = self.patch_canon(sides);
         if way.is_some() && !variant && triangles == self.triangles.len() && tile::clean::on() {
             let t = std::time::Instant::now();
             self.cleaned(sides, first, first_point);
             tile::phase(7, t);
+        }
+        // A fill that crosses itself is refused: the patch is cut in two and each piece filled the usual way.
+        if way.is_some() && sides.len() >= 4 && untangle_on() && self.depth < MOST_WEDGES && self.tangled(first) {
+            self.quads.truncate(first);
+            self.positions.truncate(first_point);
+            self.triangles.truncate(triangles);
+            self.depth += 1;
+            self.cut(sides);
+            self.depth -= 1;
+            way = Some(2);
         }
         way
     }
@@ -1343,6 +1391,123 @@ impl Quads<'_> {
     /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
     /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
     /// fewer than four segments or an odd number of them.
+    /// A three-sided patch whose corner lies where its border runs straight (over `FLAT_CORNER` degrees inside) while a side
+    /// point turns sharply (under `SHARP_SIDE`): the corner moves there (border points stay; only which one is a corner
+    /// changes). Crescents on curved walls come this way: rows from a flat corner pair points that do not face each other.
+    fn recornered(&self, sides: &[Vec<u32>]) -> Option<Vec<Vec<u32>>> {
+        if sides.len() != 3 || !recorner_on() {
+            return None;
+        }
+        let ring: Vec<u32> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().copied()).collect();
+        let n = ring.len();
+        if n < 8 {
+            return None;
+        }
+        let at = |i: usize| self.positions[ring[i % n] as usize];
+        let inside = |i: usize| {
+            let (u, v) = (sub(at(i + 2), at(i)), sub(at(i + n - 2), at(i)));
+            (dot(u, v) / (len(u) * len(v)).max(1e-300)).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let (mut corners, mut c) = (Vec::new(), 0);
+        for s in sides {
+            corners.push(c);
+            c += s.len() - 1;
+        }
+        let (flat, &worst) = corners.iter().enumerate().max_by(|a, b| inside(*a.1).total_cmp(&inside(*b.1)))?;
+        if inside(worst) < FLAT_CORNER {
+            return None;
+        }
+        let near = |i: usize| corners.iter().any(|&c| (i + n - c) % n < 2 || (c + n - i) % n < 2);
+        let sharp = (0..n).filter(|&i| !near(i)).min_by(|&a, &b| inside(a).total_cmp(&inside(b)).then(a.cmp(&b)))?;
+        if inside(sharp) > SHARP_SIDE {
+            return None;
+        }
+        corners[flat] = sharp;
+        corners.sort_unstable();
+        Some((0..3).map(|k| {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            let run = (b + n - a) % n;
+            (0..=run).map(|j| ring[(a + j) % n]).collect()
+        }).collect())
+    }
+
+    /// Whether a curved patch goes to the searched filler too: its border leaves its mean plane by at most `curved_bent()`
+    /// mean border segments (strongly bent strips flip there).
+    fn gently_curved(&self, sides: &[Vec<u32>]) -> bool {
+        if !tile_curved() {
+            return false;
+        }
+        let ring: Vec<V3> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().map(|&i| self.positions[i as usize])).collect();
+        let n = ring.len();
+        let middle = mul(ring.iter().fold([0.0; 3], |m, &p| add(m, p)), 1.0 / n as f64);
+        let up = unit((0..n).fold([0.0; 3], |s, k| add(s, cross(sub(ring[k], middle), sub(ring[(k + 1) % n], middle)))));
+        let spacing = (0..n).map(|k| len(sub(ring[(k + 1) % n], ring[k]))).sum::<f64>() / n as f64;
+        // No corner sharper than 60 degrees (inside, reach one segment): such near-triangles fold in the later relax.
+        let mut k = 0;
+        let sharp = sides.iter().any(|s| {
+            let c = ring[k];
+            k += s.len() - 1;
+            let (a, b) = (sub(ring[(k + n - s.len() + 2) % n], c), sub(ring[(k + n - s.len()) % n], c));
+            (dot(a, b) / (len(a) * len(b)).max(1e-300)).clamp(-1.0, 1.0).acos().to_degrees() < 60.0
+        });
+        let facing = self.normal.map_or(1.0, |normal| ring.iter().map(|&p| dot(normal(p), up)).fold(1.0, f64::min));
+        !sharp && facing >= curved_facing() && ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) <= curved_bent() * spacing
+    }
+
+    /// Whether the quads made since `first` cross each other or turn over on the surface: a quad facing against the surface's
+    /// normal at its corners, or two edges without a shared point that cross in the tangent plane where they meet.
+    fn tangled(&self, first: usize) -> bool {
+        let Some(normal) = self.normal else { return false };
+        let quads = &self.quads[first..];
+        let mut used: Vec<u32> = quads.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let up: std::collections::HashMap<u32, V3> = used.iter().map(|&i| (i, normal(self.positions[i as usize]))).collect();
+        let at = |i: u32| self.positions[i as usize];
+        let turned = quads.iter().any(|q| {
+            let n = cross(sub(at(q[2]), at(q[0])), sub(at(q[3]), at(q[1])));
+            dot(n, q.iter().fold([0.0; 3], |m, i| add(m, up[i]))) <= 0.0
+        });
+        if turned {
+            return true;
+        }
+        // Folded: across an edge two quads share, both lie on the same side of it.
+        let mut by_edge: std::collections::HashMap<(u32, u32), Vec<u32>> = std::collections::HashMap::new();
+        for q in quads {
+            for k in 0..4 {
+                let (a, b) = (q[k], q[(k + 1) % 4]);
+                by_edge.entry((a.min(b), a.max(b))).or_default().push(q[(k + 2) % 4]);
+            }
+        }
+        let folded = by_edge.iter().any(|(&(a, b), far)| {
+            far.len() == 2 && {
+                let n = add(up[&a], up[&b]);
+                let side = |p: u32| dot(cross(sub(at(b), at(a)), sub(at(p), at(a))), n);
+                side(far[0]) * side(far[1]) > 0.0
+            }
+        });
+        if folded {
+            return true;
+        }
+        let mut edges: Vec<(u32, u32)> = quads.iter().flat_map(|q| (0..4).map(move |k| (q[k].min(q[(k + 1) % 4]), q[k].max(q[(k + 1) % 4])))).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let reach = edges.iter().map(|&(a, b)| len(sub(at(a), at(b)))).fold(0.0, f64::max);
+        let mid: Vec<V3> = edges.iter().map(|&(a, b)| mul(add(at(a), at(b)), 0.5)).collect();
+        (0..edges.len()).any(|e| (e + 1..edges.len()).any(|f| {
+            let ((a, b), (c, d)) = (edges[e], edges[f]);
+            if a == c || a == d || b == c || b == d || len(sub(mid[e], mid[f])) > reach {
+                return false;
+            }
+            let n = unit([a, b, c, d].iter().fold([0.0; 3], |m, i| add(m, up[i])));
+            let (u, v) = tile::judge::basis(n);
+            let flat = |i: u32| (dot(sub(at(i), mid[e]), u), dot(sub(at(i), mid[e]), v));
+            let o = |o: (f64, f64), x: (f64, f64), y: (f64, f64)| (x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0);
+            let (pa, pb, pc, pd) = (flat(a), flat(b), flat(c), flat(d));
+            o(pa, pb, pc) * o(pa, pb, pd) < 0.0 && o(pc, pd, pa) * o(pc, pd, pb) < 0.0
+        }))
+    }
+
     fn patch_inner(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
         let whole = std::mem::take(&mut self.whole);
         let variant = self.redo.variant.take();
@@ -1378,7 +1543,7 @@ impl Quads<'_> {
             return Some(2);
         }
         // Three sides of a flat patch: the searched filler, which also weighs the split from the middle.
-        if n == 3 && whole && variant == Variant::default() && tile_three() {
+        if n == 3 && (whole || self.gently_curved(sides)) && variant == Variant::default() && tile_three() {
             if let Some(normal) = self.normal {
                 if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
                     self.tiled.push(found.report);
@@ -1403,7 +1568,7 @@ impl Quads<'_> {
             self.ending = takes_triangles(four, self.tris);
             // Unequal opposite sides of a flat patch: the searched filler, which also weighs the transition rows.
             let unequal = four[0] != four[2] || four[1] != four[3];
-            if whole && unequal && !self.ending && variant == Variant::default() && tile_four() {
+            if (whole || self.gently_curved(sides)) && unequal && !self.ending && variant == Variant::default() && tile_four() {
                 if let Some(normal) = self.normal {
                     if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
                         self.tiled.push(found.report);

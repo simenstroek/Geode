@@ -225,7 +225,18 @@ fn fill_bank() {
         let normal = |p: V3| unit3(gradient(&distance, p, target * 1e-3));
         let off = |p: V3| distance(p).map_or(0.0, f64::abs) / target;
         let normal_measured = |p: V3| unit3(gradient(&measure, p, target * 1e-3));
-        let rows: Vec<Row> = bank.entries.par_iter().map(|e| {
+        let ids: Vec<u32> = std::env::var("GEODE_BANK_PATCH").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
+        let rows: Vec<Row> = bank.entries.par_iter().filter(|e| ids.is_empty() || ids.contains(&(e.id as u32))).map(|e| {
+            if !ids.is_empty() {
+                let k = e.sides.len();
+                let angle = |i: usize| {
+                    let (a, b) = (&e.sides[i], &e.sides[(i + k - 1) % k]);
+                    let (u, v) = (unit3(sub3(a[1], a[0])), unit3(sub3(b[b.len() - 2], a[0])));
+                    dot3(u, v).clamp(-1.0, 1.0).acos().to_degrees()
+                };
+                let length = |s: &Vec<V3>| s.windows(2).map(|w| norm3(sub3(w[1], w[0]))).sum::<f64>() / target;
+                println!("BORDER {} whole={} counts={:?} lengths={:.1?} corner_angles={:.0?} at={:.2?}", e.id, e.whole, e.sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>(), e.sides.iter().map(length).collect::<Vec<_>>(), (0..k).map(angle).collect::<Vec<_>>(), e.sides[0][0]);
+            }
             let alone = fill_alone(&e.sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
             // Border points: the patch's own corners are convex or reflex by the turn there, all the others straight.
             let mut turn = vec![0.0; alone.border];
@@ -239,6 +250,17 @@ fn fill_bank() {
             }
             alone.sides.iter().for_each(|side| turn[side[0] as usize] = if alone.sides.len() <= 4 || !(-150.0..0.0).contains(&measured[side[0] as usize]) { 90.0 } else { -90.0 });
             let stats = stats(&alone.points, &alone.quads, &alone.triangles, &turn, &normal_measured, target);
+            if let (false, Ok(out)) = (ids.is_empty(), std::env::var("GEODE_BANK_DUMP")) {
+                let mut text = format!("b {}
+", alone.border);
+                alone.points.iter().for_each(|p| text += &format!("v {} {} {}
+", p[0], p[1], p[2]));
+                alone.quads.iter().for_each(|q| text += &format!("f {} {} {} {}
+", q[0], q[1], q[2], q[3]));
+                alone.sides.iter().for_each(|side| text += &format!("c {}
+", side[0]));
+                std::fs::write(format!("{out}_{}.txt", e.id), text).unwrap();
+            }
             let matches = alone.before == e.truth_quads && alone.way == e.truth_way;
             let seconds = alone.seconds;
             Row { model: model.clone(), id: e.id, sides: e.sides.len(), flat: e.whole, alone, stats, matches, truth: (e.truth_quads, e.truth_way), seconds }
