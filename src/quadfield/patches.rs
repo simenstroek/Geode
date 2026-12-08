@@ -1085,8 +1085,9 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32
 /// With `labels`, a thin patch only joins a neighbour on the same face and stretch tile of the same shape: it drops an
 /// axis cut that runs next to another border, never a face, cap or tile border. A speck (narrower than one and a half
 /// triangle sides) joins any neighbour.
+/// With `facing`, a thin patch only joins a neighbour whose mean normal is within that dot of its own.
 /// Returns how many were folded and how many narrow ones are left.
-fn fold(v: &[V3], triangles: &[[u32; 3]], labels: Option<&[Label]>, patch: &mut [u32], wide: f64, sharp: &[(u32, u32)], size: Option<f64>) -> (usize, usize) {
+fn fold(v: &[V3], triangles: &[[u32; 3]], labels: Option<&[Label]>, patch: &mut [u32], wide: f64, sharp: &[(u32, u32)], size: Option<f64>, facing: Option<f64>) -> (usize, usize) {
     let edges = edges_of(triangles);
     let layout = size.map(|size| Layout::new(v, triangles, &edges, size));
     let usable = |layout: &Layout, patch: &[u32], faces: &[usize]| layout.corner_points(patch, faces).is_some_and(|c| (3..=6).contains(&c.len()));
@@ -1099,10 +1100,14 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], labels: Option<&[Label]>, patch: &mut 
         }
         // Per patch: area, and the length of border shared with each neighbour.
         let mut area: HashMap<u32, f64> = HashMap::default();
+        let mut normal: HashMap<u32, V3> = HashMap::default();
         let mut shared: HashMap<u32, BTreeMap<u32, f64>> = HashMap::default();
         for (i, t) in triangles.iter().enumerate() {
             let [a, b, c] = t.map(|k| v[k as usize]);
-            *area.entry(patch[i]).or_default() += len(cross(sub(b, a), sub(c, a))) / 2.0;
+            let n = cross(sub(b, a), sub(c, a));
+            *area.entry(patch[i]).or_default() += len(n) / 2.0;
+            let m = normal.entry(patch[i]).or_insert([0.0; 3]);
+            *m = add(*m, n);
         }
         for (&(a, b), faces) in &edges {
             if let [i, j] = faces[..] {
@@ -1139,7 +1144,7 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], labels: Option<&[Label]>, patch: &mut 
         let same_place = |p: u32, n: u32| labels.is_none() || speck(p) || place.get(&p).copied().flatten().is_some_and(|k| place.get(&n).copied().flatten() == Some(k));
         for p in todo {
             let free = |n: u32, joined: &HashMap<u32, Vec<u32>>| !held.contains(&(p, n)) && joined.get(&n).is_none_or(|with| with.iter().all(|&q| !held.contains(&(p, q))));
-            let mut candidates: Vec<(f64, u32)> = shared[&p].iter().filter(|(n, _)| !thin.contains(n) && free(**n, &joined) && same_place(p, **n)).map(|(&n, &l)| (l, n)).collect();
+            let mut candidates: Vec<(f64, u32)> = shared[&p].iter().filter(|(n, _)| !thin.contains(n) && free(**n, &joined) && same_place(p, **n) && facing.is_none_or(|f| dot(unit(normal[&p]), unit(normal[n])) >= f)).map(|(&n, &l)| (l, n)).collect();
             candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             let best = match &layout {
                 None => candidates.first().map(|c| c.1),
@@ -1726,6 +1731,13 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
 /// The most a patch may bend (degrees between the surface and the patch's mean plane, over all but `BENT_SHARE` of its
 /// area) for the searched filler to take it whole: it draws the patch in one plane. GEODE_FLAT_ANGLE (degrees) sets it,
 /// for measuring.
+/// `GEODE_NARROW_FACING` (read once): the least dot of mean normals for a narrow wall to fold into a neighbour.
+fn narrow_facing() -> Option<f64> {
+    static F: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let f = *F.get_or_init(|| std::env::var("GEODE_NARROW_FACING").ok().and_then(|s| s.parse().ok()).unwrap_or(0.7));
+    (f > -1.0).then_some(f)
+}
+
 pub(super) fn flat_angle() -> f64 {
     static ANGLE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *ANGLE.get_or_init(|| std::env::var("GEODE_FLAT_ANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(35.0))
@@ -2093,7 +2105,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     // Pieces of the surface smaller than one quad (crumbs where a sheet thins out under a cut, below the sampling) cannot
     // hold a quad: they go, or they stay as patches nothing fills.
-    {
+    if !stage_off("crumbs") {
         let low = v.iter().fold([f64::MAX; 3], |m, p| [0, 1, 2].map(|k| m[k].min(p[k])));
         let high = v.iter().fold([f64::MIN; 3], |m, p| [0, 1, 2].map(|k| m[k].max(p[k])));
         let target = o.edge.unwrap_or_else(|| len(sub(high, low)) / o.quads);
@@ -2470,15 +2482,17 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to mark the curved borders");
     let wide = o.thin * size;
     note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
-    let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), &mut patch, wide, &curved, Some(size)) };
+    let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), &mut patch, wide, &curved, Some(size), None) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     // A wall narrower than half a quad and than the fold width (the side of a shallow relief, a slit between reliefs, when
     // the quads are only a few proxy triangles long) cannot hold a row of quads of its own: it folds into a neighbour
     // across a sharp border and a label change too. Wider walls (a sheet's rim at a large edge) keep their borders, and so
     // does the band along a rounded edge (its two neighbours meet square): the quads keep its loop.
-    if !stage_off("fold_narrow") {
+    // Off by default (GEODE_FOLD_NARROW=1 turns it on): it cuts the Outfit's crossings 498 -> 291, but moves Boat01's
+    // fills around so that its crossings rise 98 -> 109 even with the facing refusal (night-1208 log).
+    if std::env::var("GEODE_FOLD_NARROW").is_ok_and(|s| s == "1") {
         let standing = edge_bands(&v, &triangles, &patch);
-        let (narrow, _) = fold(&v, &triangles, None, &mut patch, (0.5 * target).min(wide), &standing, Some(size));
+        let (narrow, _) = fold(&v, &triangles, None, &mut patch, (0.5 * target).min(wide), &standing, Some(size), narrow_facing());
         note(&format!("  {narrow} walls narrower than half a quad folded across their sharp borders"));
     }
     lap("to fold thin patches");
@@ -2489,7 +2503,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to absorb patches of two corners");
     prov::mirror("absorb", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
-    let twisted = dissolve_twisted(&v, &triangles, &mut patch, size, 400);
+    let twisted = if stage_off("twisted") { 0 } else { dissolve_twisted(&v, &triangles, &mut patch, size, 400) };
     if twisted > 0 {
         note(&format!("  {twisted} small patches that are no disk given to their neighbours"));
     }
@@ -3439,11 +3453,11 @@ mod split_tests {
         let triangles: Vec<[u32; 3]> = (0..4).flat_map(|a| [[a, a + 1, a + 6], [a, a + 6, a + 5]]).collect();
         let start = [0, 0, 1, 1, 2, 2, 3, 3];
         let mut patch = start;
-        assert_eq!(fold(&v, &triangles, None, &mut patch, 1.0, &[], None), (2, 0));
+        assert_eq!(fold(&v, &triangles, None, &mut patch, 1.0, &[], None, None), (2, 0));
         assert_eq!(patch, [0, 0, 0, 0, 3, 3, 3, 3]);
         // The border between the first two is sharp: the second may not join the first, and has no other wide neighbour.
         let mut patch = start;
-        assert_eq!(fold(&v, &triangles, None, &mut patch, 1.0, &[(1, 6)], None), (2, 0));
+        assert_eq!(fold(&v, &triangles, None, &mut patch, 1.0, &[(1, 6)], None, None), (2, 0));
         assert_eq!(patch, [0, 0, 3, 3, 3, 3, 3, 3]);
     }
 
