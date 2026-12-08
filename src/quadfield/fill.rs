@@ -703,6 +703,8 @@ pub struct Quads<'a> {
     whole: bool,
     /// How each patch `tile` filled came out.
     pub tiled: Vec<tile::Report>,
+    /// For each triangle, the patch whose fill made it (`fill`): a triangle cut off at a corner has only border points.
+    pub triangle_patch: Vec<usize>,
 }
 
 impl Quads<'_> {
@@ -1242,7 +1244,7 @@ impl Quads<'_> {
         let proj = self.project;
         let project = move |p: V3| mirror.point(proj(mirror.point(p)));
         let normal = self.normal.map(|f| move |p: V3| mirror.vector(f(mirror.point(p))));
-        let mut other = Quads { positions: border.iter().map(|&i| mirror.point(self.positions[i as usize])).collect(), quads: Vec::new(), triangles: Vec::new(), tris: self.tris, ending: false, depth: self.depth, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &project, normal: normal.as_ref().map(|f| f as &(dyn Fn(V3) -> V3 + Sync)), whole, tiled: Vec::new() };
+        let mut other = Quads { positions: border.iter().map(|&i| mirror.point(self.positions[i as usize])).collect(), quads: Vec::new(), triangles: Vec::new(), tris: self.tris, ending: false, depth: self.depth, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &project, normal: normal.as_ref().map(|f| f as &(dyn Fn(V3) -> V3 + Sync)), whole, tiled: Vec::new(), triangle_patch: Vec::new() };
         let way = other.patch_inner(&inner);
         let first = self.positions.len() as u32;
         let back = |i: u32| if (i as usize) < border.len() { border[i as usize] } else { first + i - border.len() as u32 };
@@ -1696,7 +1698,7 @@ fn fill_one(p: usize, patch: &Patch, border_points: &[V3], points: &[Vec<u32>], 
         super::set_patch(p);
         project(x)
     };
-    let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole, tiled: Vec::new() };
+    let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole, tiled: Vec::new(), triangle_patch: Vec::new() };
     let way = one.patch(&inner);
     Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
 }
@@ -1740,7 +1742,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         // Which patches the searched filler takes whole (as `patch_inner` decides), so take any counts of an even total.
         let takes: Vec<bool> = {
             let (positions, points) = place(v, arcs, &lines, &m, project);
-            let all = Quads { positions, quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
+            let all = Quads { positions, quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
             patches.iter().enumerate().map(|(p, patch)| {
                 let w = whole.get(p).copied().unwrap_or(false);
                 normal.is_some() && (w || (patch.len() == 3 || patch.len() == 4) && all.gently_curved(&sides_of(patch, &points)))
@@ -1754,7 +1756,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     } else {
         m
     };
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
     let points;
     (out.positions, points) = place(v, arcs, &lines, &m, project);
     // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
@@ -1778,6 +1780,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         out.positions.extend_from_slice(&one.positions[one.border.len()..]);
         out.quads.extend(one.quads.iter().map(|q| q.map(back)));
         out.triangles.extend(one.triangles.iter().map(|t| t.map(back)));
+        out.triangle_patch.resize(out.triangles.len(), p);
         out.tiled.extend(one.tiled);
         let (way, took) = (one.way, one.took);
         if let Some(w) = way {
@@ -1839,7 +1842,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -1864,7 +1867,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat, normal: None, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
@@ -1895,7 +1898,7 @@ mod tests {
 
     fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> (usize, usize) {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| corners[k % n];
         for k in 0..n {
@@ -1982,7 +1985,7 @@ mod tests {
     fn four_unfolded(corners: [[f64; 2]; 4], counts: [usize; 4]) -> (usize, usize) {
         let corners: Vec<V3> = corners.iter().map(|c| [c[0], c[1], 0.0]).collect();
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
         let total: usize = counts.iter().sum();
         for k in 0..4 {
             for i in 0..counts[k] {

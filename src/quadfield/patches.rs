@@ -2844,8 +2844,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         face_patch[first..end].fill(id);
     }
     for (t, triangle) in quads.triangles.iter().enumerate() {
-        // A triangle takes the patch that owns one of its points; one with only border points has none.
-        let owner = triangle.iter().filter_map(|&j| quads.owner.get(j as usize).copied()).find(|&o| o != usize::MAX);
+        // A triangle takes the patch whose fill made it (`fill::Quads::triangle_patch`), else the one owning one of its points.
+        let owner = quads.triangle_patch.get(t).copied().or_else(|| triangle.iter().filter_map(|&j| quads.owner.get(j as usize).copied()).find(|&o| o != usize::MAX));
         face_patch[count + t] = owner.and_then(|o| ids.get(o).copied()).unwrap_or(u32::MAX);
     }
     let positions = std::mem::take(&mut quads.positions);

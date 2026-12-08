@@ -654,3 +654,40 @@ fn fill_equivariance() {
     println!("run to run (e): {} of {} patches differ", rows.iter().filter(|r| r.4[3] > 0.0).count(), rows.len());
     println!("HASH {hash:016x} threads={}", rayon::current_num_threads());
 }
+
+/// A fill with one triangle (an odd border) goes through what follows the Quad Mesh node: the triangle mesh it hands on,
+/// Subdivide (midpoint), Auto UVs by patches, and OBJ export with quads paired back, read in again.
+#[test]
+fn a_fill_with_a_triangle_survives_the_mesh_nodes() {
+    let corners = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let counts = [5usize, 1, 5, 2];
+    let sides: Vec<Vec<V3>> = (0..4).map(|k| (0..=counts[k]).map(|i| {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let t = i as f64 / counts[k] as f64;
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0.0]
+    }).collect()).collect();
+    let d = super::patches::Options::default();
+    let alone = fill_alone(&sides, true, 0.0, &|p| p, &|_| [0.0, 0.0, 1.0], &|_| 0.0, d.rounds, d.relax_rounds);
+    assert_eq!(alone.triangles.len(), 1);
+    let n = alone.border;
+    let mut triangles: Vec<[u32; 3]> = alone.quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+    triangles.extend(&alone.triangles);
+    let positions: Vec<[f32; 3]> = alone.points.iter().map(|p| p.map(|x| x as f32)).collect();
+    let border: Vec<(u32, u32)> = (0..n as u32).map(|i| (i.min((i + 1) % n as u32), i.max((i + 1) % n as u32))).collect();
+    let mesh = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: border.clone() };
+    // Paired back for export: every quad again, the triangle alone.
+    let poly = PolyMesh::from_triangles(&mesh);
+    assert_eq!((poly.quad_count(), poly.faces.len() - poly.quad_count()), (alone.quads.len(), 1));
+    let path = std::env::temp_dir().join(format!("geode_triangle_{}.obj", std::process::id()));
+    poly.write_obj(&path).unwrap();
+    let back = crate::mesh::Mesh::load_obj(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(back.triangles.len(), mesh.triangles.len());
+    // Subdivide: four for each, the patch border carried (halved).
+    let params = crate::subdivide::SubdivideParams { method: crate::subdivide::SubdivideMethod::Midpoint, levels: 1, ..Default::default() };
+    let fine = crate::subdivide::subdivide(&mesh, &params).unwrap();
+    assert_eq!((fine.triangles.len(), fine.patch_edges.len()), (4 * mesh.triangles.len(), 2 * border.len()));
+    // Auto UVs by patches: one island, every triangle kept.
+    let uv = crate::uvgen::generate(&fine, &crate::uvgen::UvParams { patches: true, ..Default::default() }).unwrap();
+    assert_eq!(uv.triangles.len(), fine.triangles.len());
+}
