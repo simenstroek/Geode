@@ -46,11 +46,11 @@ impl Grade {
         self.triangles == 0 && self.bad <= even.bad && self.irregular <= even.irregular && self.value() >= even.value() - 1e-9
     }
 
-    /// Whether `self` (a fill with one triangle) beats `even` clearly: no more bad quads, a triangle with no angle under
-    /// 30 degrees, no lower `value`, and its shortest edge `TRI_SHORT_GAIN` times as long or `TRI_IRREGULAR_GAIN` irregular
-    /// points fewer.
+    /// Whether `self` (a fill with one triangle) beats `even` clearly: no more bad quads, fewer irregular points (the
+    /// user's flow ratings follow the irregular count best), a triangle with no angle under 30 degrees, no lower `value`, and
+    /// its shortest edge `TRI_SHORT_GAIN` times as long or `TRI_IRREGULAR_GAIN` irregular points fewer.
     fn clear_win(&self, even: &Grade) -> bool {
-        self.triangles == 1 && self.bad <= even.bad && self.irregular <= even.irregular && self.tri_angle >= 30.0 && self.value() >= even.value() - 1e-9
+        self.triangles == 1 && self.bad <= even.bad && self.irregular < even.irregular && self.tri_angle >= 30.0 && self.value() >= even.value() - 1e-9
             && (self.short >= TRI_SHORT_GAIN * even.short || self.irregular + TRI_IRREGULAR_GAIN <= even.irregular)
     }
 }
@@ -227,6 +227,12 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
             }
             pass
         }).fold(true, |x, y| x && y);
+        if pass {
+            for &p in &changed {
+                let join = |c: Vec<i64>| c.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("-");
+                note(&format!("SHORTODD_KEPT arc={a} patch={p} odd={} before={}_{} after={}_{}", now_odd(patches, trying, p), p, join(counts_of(now, p)), p, join(counts_of(trying, p))));
+            }
+        }
         (pass, changed.iter().any(|&p| now_odd(patches, trying, p)))
     };
     // First the rings of short sides (a strip whose two ends are short, next to the same along a ring): every short arc

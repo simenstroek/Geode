@@ -691,3 +691,82 @@ fn a_fill_with_a_triangle_survives_the_mesh_nodes() {
     let uv = crate::uvgen::generate(&fine, &crate::uvgen::UvParams { patches: true, ..Default::default() }).unwrap();
     assert_eq!(uv.triangles.len(), fine.triangles.len());
 }
+
+/// `GEODE_PANEL_SDF=file.sdf` (`GEODE_QUAD_EDGE`, default 0.1): the Quad Mesh node alone, written as quads (its own faces)
+/// and as triangles paired back (`PolyMesh::from_triangles`, what the OutMesh node does after any other node); prints the
+/// triangles and the pairs of triangles that share an edge and would make a fair quad (squareness over 0.3).
+#[test]
+#[ignore = "reads a file named by GEODE_PANEL_SDF, needs a GPU"]
+fn quad_mesh_triangle_pairs() {
+    use crate::graph::{Graph, NodeKind};
+    use crate::meshgraph::{MeshCache, OutParams, Runner};
+    let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
+    let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+    let dir = std::env::temp_dir().join(format!("geode-tripairs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let edge = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    let mut g = Graph::default();
+    let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge, ..Default::default() }), [0.0; 2]);
+    for (name, as_quads) in [("quads", true), ("tris", false)] {
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: name.into(), quads: as_quads, ..Default::default() }), [0.0; 2]);
+        g.connect(quads, out, 0);
+    }
+    let mut cache = MeshCache::default();
+    let mut lines = Vec::new();
+    let mut note = |s: &str| lines.push(s.to_string());
+    Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+    lines.iter().filter(|l| l.contains("triangles")).for_each(|l| eprintln!("LOG {l}"));
+    let pairs = |faces: &[Vec<u32>], at: &dyn Fn(u32) -> V3| {
+        let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (i, f) in faces.iter().enumerate() {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                on.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        on.iter().filter(|&(&(a, b), list)| {
+            let [x, y] = list[..] else { return false };
+            let (f, h) = (&faces[x], &faces[y]);
+            if f.len() != 3 || h.len() != 3 {
+                return false;
+            }
+            let c = *f.iter().find(|&&v| v != a && v != b).unwrap();
+            let d = *h.iter().find(|&&v| v != a && v != b).unwrap();
+            squareness([at(c), at(a), at(d), at(b)]) > 0.3
+        }).count()
+    };
+    for name in ["quads", "tris"] {
+        let path = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().starts_with(name)) && p.extension().is_some_and(|x| x == "obj")).unwrap();
+        let mesh = crate::mesh::Mesh::load_obj(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let faces: Vec<Vec<u32>> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().skip(1).map(|w| w.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
+        let positions: Vec<V3> = text.lines().filter(|l| l.starts_with("v ")).map(|l| { let w: Vec<f64> = l.split_whitespace().skip(1).take(3).map(|x| x.parse().unwrap()).collect(); [w[0], w[1], w[2]] }).collect();
+        let at = |i: u32| positions[i as usize];
+        let tris = faces.iter().filter(|f| f.len() == 3).count();
+        let bent = faces.iter().filter(|f| f.len() == 4 && crate::polymesh::quad_quality([0, 1, 2, 3].map(|k| at(f[k]).map(|x| x as f32))) <= 0.0).count();
+        eprintln!("TRIPAIRS {name}.obj faces={} quads={} triangles={tris} good_pairs={} quads_too_bent_to_pair={bent}", faces.len(), faces.len() - tris, pairs(&faces, &at));
+        if name == "tris" {
+            let raw = crate::surface::RawMesh { positions: mesh.positions.clone(), normals: vec![[0.0, 0.0, 1.0]; mesh.positions.len()], triangles: mesh.triangles.clone(), patch_edges: Vec::new() };
+            let poly = PolyMesh::from_triangles(&raw);
+            let at = |i: u32| { let p = poly.positions[i as usize]; [p[0] as f64, p[1] as f64, p[2] as f64] };
+            eprintln!("TRIPAIRS paired faces={} quads={} triangles={} good_pairs={}", poly.faces.len(), poly.quad_count(), poly.faces.len() - poly.quad_count(), pairs(&poly.faces, &at));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `GEODE_PAIR_OBJ=file.obj`: its faces cut into triangles (quads along the 0-2 diagonal) and paired back into quads by
+/// `PolyMesh::from_triangles`, as the OutMesh node and the view do: quads and triangles before and after.
+#[test]
+#[ignore = "reads an OBJ named by GEODE_PAIR_OBJ"]
+fn obj_triangles_paired_back() {
+    let Ok(path) = std::env::var("GEODE_PAIR_OBJ") else { return };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let positions: Vec<[f32; 3]> = text.lines().filter(|l| l.starts_with("v ")).map(|l| { let w: Vec<f32> = l.split_whitespace().skip(1).take(3).map(|x| x.parse().unwrap()).collect(); [w[0], w[1], w[2]] }).collect();
+    let faces: Vec<Vec<u32>> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().skip(1).map(|w| w.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
+    let triangles: Vec<[u32; 3]> = faces.iter().flat_map(|f| (1..f.len() - 1).map(move |k| [f[0], f[k], f[k + 1]])).collect();
+    let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: Vec::new() };
+    let poly = PolyMesh::from_triangles(&raw);
+    let quads = faces.iter().filter(|f| f.len() == 4).count();
+    eprintln!("PAIRBACK file quads={quads} triangles={} -> paired quads={} triangles={}", faces.len() - quads, poly.quad_count(), poly.faces.len() - poly.quad_count());
+}

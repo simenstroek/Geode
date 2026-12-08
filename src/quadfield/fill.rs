@@ -1638,10 +1638,14 @@ pub fn border_points(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64
 
 /// The points of every arc for the counts `m`, spread along its line and projected: all points, and each arc's ids into
 /// them, ends included (arcs meeting at an end share its point).
-fn place(v: &[V3], arcs: &[Vec<u32>], lines: &[Vec<V3>], m: &[i64], project: &(dyn Fn(V3) -> V3 + Sync)) -> (Vec<V3>, Vec<Vec<u32>>) {
+/// With `only`, the arcs it leaves out get no points (an empty list).
+fn place(v: &[V3], arcs: &[Vec<u32>], lines: &[Vec<V3>], m: &[i64], project: &(dyn Fn(V3) -> V3 + Sync), only: Option<&[bool]>) -> (Vec<V3>, Vec<Vec<u32>>) {
     let mut positions: Vec<V3> = Vec::new();
     let mut ends = std::collections::HashMap::new();
     let points = arcs.iter().enumerate().map(|(a, arc)| {
+        if only.is_some_and(|o| !o[a]) {
+            return Vec::new();
+        }
         let n = m[a] as usize;
         let mut end = |positions: &mut Vec<V3>, id: u32| *ends.entry(id).or_insert_with(|| {
             positions.push(v[id as usize]);
@@ -1733,15 +1737,31 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         let was = super::patch_now();
         let trial = |m: &[i64], list: &[usize]| -> Vec<Option<short::Grade>> {
             super::set_patch(was);
-            let (positions, points) = place(v, arcs, &lines, m, project);
+            // Only the arcs of the patches filled: placing every arc for each trial cost more than the fills.
+            let mut only = vec![false; arcs.len()];
+            list.iter().for_each(|&p| patches[p].iter().flatten().for_each(|&(a, _)| only[a] = true));
+            let (positions, points) = place(v, arcs, &lines, m, project, Some(&only));
             list.par_iter().map(|&p| {
                 let one = fill_one(p, &patches[p], &positions, &points, tris, project, normal, whole.get(p).copied().unwrap_or(false), entering)?;
+                if let Ok(dir) = std::env::var("GEODE_SHORT_DUMP") {
+                    // Every trial fill, for pictures of the patches the short sides change (`short::KEPT` lines name them).
+                    let counts: Vec<String> = patches[p].iter().flatten().map(|&(a, _)| m[a].to_string()).collect();
+                    let mut text = format!("b {}
+", one.border.len());
+                    one.positions.iter().for_each(|x| text += &format!("v {} {} {}
+", x[0], x[1], x[2]));
+                    one.quads.iter().for_each(|q| text += &format!("q {} {} {} {}
+", q[0], q[1], q[2], q[3]));
+                    one.triangles.iter().for_each(|t| text += &format!("t {} {} {}
+", t[0], t[1], t[2]));
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{p}_{}.txt", counts.join("-"))), text);
+                }
                 Some(short::grade(&one, &sides_of(&patches[p], &points), target, project, normal, p))
             }).collect()
         };
         // Which patches the searched filler takes whole (as `patch_inner` decides), so take any counts of an even total.
         let takes: Vec<bool> = {
-            let (positions, points) = place(v, arcs, &lines, &m, project);
+            let (positions, points) = place(v, arcs, &lines, &m, project, None);
             let all = Quads { positions, quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
             patches.iter().enumerate().map(|(p, patch)| {
                 let w = whole.get(p).copied().unwrap_or(false);
@@ -1758,7 +1778,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     };
     let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new(), triangle_patch: Vec::new() };
     let points;
-    (out.positions, points) = place(v, arcs, &lines, &m, project);
+    (out.positions, points) = place(v, arcs, &lines, &m, project, None);
     // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
     // `patch_canon`), and the results are joined in patch order below.
     let started = std::time::Instant::now();
