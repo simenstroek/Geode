@@ -237,7 +237,27 @@ fn fill_bank() {
                 let length = |s: &Vec<V3>| s.windows(2).map(|w| norm3(sub3(w[1], w[0]))).sum::<f64>() / target;
                 println!("BORDER {} whole={} counts={:?} lengths={:.1?} corner_angles={:.0?} at={:.2?}", e.id, e.whole, e.sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>(), e.sides.iter().map(length).collect::<Vec<_>>(), (0..k).map(angle).collect::<Vec<_>>(), e.sides[0][0]);
             }
-            let alone = fill_alone(&e.sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
+            // GEODE_BANK_RECOUNT=c1,c2,..: the chosen patches' sides respaced evenly to these counts (what other counts would give).
+            let recount: Vec<usize> = std::env::var("GEODE_BANK_RECOUNT").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
+            let sides: Vec<Vec<V3>> = if recount.len() == e.sides.len() && !ids.is_empty() {
+                e.sides.iter().zip(&recount).map(|(s, &c)| {
+                    let at: Vec<f64> = std::iter::once(0.0).chain(s.windows(2).scan(0.0, |t, w| { *t += norm3(sub3(w[1], w[0])); Some(*t) })).collect();
+                    let total = at[at.len() - 1];
+                    (0..=c).map(|k| {
+                        let want = total * k as f64 / c as f64;
+                        let j = at.partition_point(|&x| x < want).clamp(1, s.len() - 1);
+                        let f = ((want - at[j - 1]) / (at[j] - at[j - 1]).max(1e-300)).clamp(0.0, 1.0);
+                        let p = add3(s[j - 1], [(s[j][0] - s[j - 1][0]) * f, (s[j][1] - s[j - 1][1]) * f, (s[j][2] - s[j - 1][2]) * f]);
+                        if k == 0 || k == c { p } else { project(p) }
+                    }).collect()
+                }).collect()
+            } else {
+                e.sides.clone()
+            };
+            let alone = fill_alone(&sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
+            if !ids.is_empty() {
+                println!("WAY {} {:?}", e.id, alone.way);
+            }
             // Border points: the patch's own corners are convex or reflex by the turn there, all the others straight.
             let mut turn = vec![0.0; alone.border];
             let measured = turns(&alone.points[..alone.border], &normal);

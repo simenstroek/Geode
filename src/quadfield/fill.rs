@@ -106,6 +106,17 @@ fn spacing_cost(n: i64, length: f64) -> f64 {
     n as f64 * (n as f64 / length.max(0.05)).ln().powi(2)
 }
 
+/// A three-sided patch one side of which is this many times as long as the other two together (wanted segments)...
+const WRAPPED: f64 = 1.3;
+/// ...and at least this long is wrapped round a bend (outfit shoulder pads): no split from the middle fits it.
+const WRAPPED_LEAST: f64 = 4.0;
+
+/// Whether three sides of these lengths (wanted segments) are such a wrapped patch (`WRAPPED`).
+fn wrapped(lengths: &[f64]) -> bool {
+    let long = lengths.iter().copied().fold(0.0, f64::max);
+    lengths.len() == 3 && long >= WRAPPED_LEAST && long > WRAPPED * (lengths.iter().sum::<f64>() - long)
+}
+
 /// A side shorter than this many wanted segments may take one segment (`GEODE_SHORT_ODD`) instead of the even count's two.
 const SHORT: f64 = 1.3;
 
@@ -162,6 +173,11 @@ impl<'a> Counts<'a> {
         let sides: Vec<i64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| n[self.slot[a]]).sum()).collect();
         let lengths: Vec<f64> = self.patches[p].iter().map(|side| side.iter().map(|&(a, _)| self.target[a]).sum()).collect();
         let (broken, nudge, aspect) = patch_cost(&sides, &lengths, self.tris);
+        if wrapped(&lengths) && !super::stage_off("wrapped") {
+            // Split from the middle, the long side would force the other two to share its count: only odd sides count, and
+            // the counts follow the lengths (the fill moves its corners or searches).
+            return (CONSTRAINT * sides.iter().filter(|c| *c % 2 != 0).count() as f64, nudge, aspect);
+        }
         if self.whole.get(p).copied().unwrap_or(false) && (sides.len() == 5 || sides.len() == 6) {
             // Only the odd sides count: `tile` fills any even total.
             return (CONSTRAINT * sides.iter().filter(|c| *c % 2 != 0).count() as f64, nudge, aspect);
@@ -1893,6 +1909,12 @@ mod tests {
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
         assert!(out.positions[1][1] == 0.0 && (out.positions[1][0] - 1.0).abs() < 0.05, "{:?}", out.positions[1]);
         assert!(len(sub(out.positions[4], [1.0, 1.0, 0.0])) < 0.05, "{:?}", out.positions[4]);
+    }
+
+    #[test]
+    fn a_three_sided_patch_round_a_bend_is_wrapped() {
+        assert!(wrapped(&[1.6, 5.5, 16.8]) && wrapped(&[23.0, 3.9, 0.8]));
+        assert!(!wrapped(&[4.0, 5.0, 6.0]) && !wrapped(&[0.4, 0.5, 3.6]) && !wrapped(&[1.0, 1.0, 5.0, 1.0]));
     }
 
     #[test]
