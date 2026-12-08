@@ -23,7 +23,7 @@ pub struct Alone {
 #[allow(clippy::too_many_arguments)]
 pub fn fill_alone(sides: &[Vec<V3>], whole: bool, tris: f64, project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), off: &(dyn Fn(V3) -> f64 + Sync), rounds: usize, relax_rounds: usize) -> Alone {
     let started = std::time::Instant::now();
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project, normal: Some(normal), whole, tiled: Vec::new(), prefetched: None };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal: Some(normal), whole, tiled: Vec::new() };
     let mut ids: Vec<Vec<u32>> = Vec::new();
     for side in sides {
         let first = out.positions.len() as u32;
@@ -35,7 +35,6 @@ pub fn fill_alone(sides: &[Vec<V3>], whole: bool, tris: f64, project: &(dyn Fn(V
         ids[k].push(next);
     }
     let border = out.positions.len();
-    out.redo.borders.push(ids.clone());
     let way = out.patch(&ids);
     out.owner.resize(border, usize::MAX);
     out.owner.resize(out.positions.len(), 0);
@@ -68,7 +67,7 @@ impl Alone {
         let corners: Vec<usize> = self.sides.iter().scan(0, |at, s| { let k = *at; *at += s.len() - 1; Some(k) }).collect();
         let usual = tile::obj::usual_of(ring, &corners, up, self.sides.len() <= 4);
         let budget = tile::obj::budget(&self.sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
-        let penalty = if tile::obj::on() { tile::obj::penalty(&self.points, &self.quads, n, &usual, budget) } else { 0.0 };
+        let penalty = tile::obj::penalty(&self.points, &self.quads, n, &usual, budget);
         Some(100.0 * squareness * (par / self.quads.len() as f64).min(1.0).powf(0.3) - penalty)
     }
 }

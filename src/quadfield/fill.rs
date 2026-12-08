@@ -11,44 +11,9 @@ pub mod alone;
 mod canon;
 pub(super) mod tile;
 
-/// Inside angles (degrees, reach two points) over which a corner of a three-sided patch counts as flat (`recornered`).
-const FLAT_CORNER: f64 = 150.0;
-/// Inside angles under which a side point counts as a sharp turn (`recornered`).
-const SHARP_SIDE: f64 = 75.0;
-
-/// `GEODE_RECORNER=1` (read once) turns `recornered` on (off by default: on the outfit it gives the crescents rows along them but
-/// folds a few rounder patches).
-fn recorner_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_RECORNER").is_ok_and(|v| v != "0"))
-}
-
-/// `GEODE_TILE_CURVED=1` (read once): curved three- and four-sided patches go to the searched filler too (it refuses those that
-/// wrap round the surface: they then go the usual way).
-fn tile_curved() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_CURVED").map_or(true, |v| v != "0"))
-}
-
-/// `GEODE_UNTANGLE=1` (read once): a fill that crosses itself is refused and the patch cut (off: on Boat01 0.1 the cut fills
-/// were worse, bad 16.2 -> 19.4%, crossing 115 -> 147).
-fn untangle_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_UNTANGLE").is_ok_and(|v| v != "0"))
-}
-
-fn curved_facing() -> f64 {
-    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_CURVED_FACING").map_or(0.0, |v| v.parse().unwrap()))
-}
-
-/// Curved patches with more border points than this and a border more than that many spacings out of its plane go the usual way.
-const BIG_BENT: (usize, f64) = (40, 2.0);
-
-fn curved_bent() -> f64 {
-    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_CURVED_BENT").map_or(f64::INFINITY, |v| v.parse().unwrap()))
-}
+/// Curved patches with more border points than this go the usual way: the search's settles on the surface cost seconds per
+/// large patch (TopoTest08 0.05: fill 2x slower) and gained nothing there.
+const CURVED_MOST: usize = 40;
 
 /// A patch: its sides in order round it, each a run of border arcs (index, walked backwards).
 pub type Patch = Vec<Vec<(usize, bool)>>;
@@ -439,8 +404,6 @@ fn narrowing(mut a: usize, c: usize) -> Vec<usize> {
 
 /// A three- or four-sided patch with a corner sharper than this (radians) gets a wedge (`Quads::wedged`).
 const SHARP: f64 = 0.70;
-/// The sharpest corner `Quads::repair` may wedge.
-const WIDE_SHARP: f64 = 1.2;
 /// Wedges one inside the other.
 const MOST_WEDGES: usize = 2;
 
@@ -495,19 +458,6 @@ fn transitions(s: [usize; 4], triangles: bool) -> Option<(usize, Vec<usize>)> {
     })
 }
 
-/// `GEODE_OLD_TEMPLATES=1` (read once, for measuring): four sides whose opposite counts differ take the first plan of
-/// `transitions` as before, not the best of `Quads::four_best`.
-fn old_templates() -> bool {
-    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OLD.get_or_init(|| std::env::var("GEODE_OLD_TEMPLATES").is_ok_and(|v| v == "1"))
-}
-
-/// `GEODE_FILL_SERIAL=1` (read once, for measuring): patches are filled one after the other, in place.
-fn serial_fill() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_FILL_SERIAL").is_ok_and(|v| v == "1"))
-}
-
 /// A patch filled on its own (see `fill`): its border's global ids, its points (the border's first, as numbered locally), quads, triangles.
 struct Alone {
     border: Vec<u32>,
@@ -519,49 +469,14 @@ struct Alone {
     took: f64,
 }
 
-/// `GEODE_TILE_FOUR=0` (read once, for measuring): the searched filler leaves flat four-sided patches to the templates.
-fn tile_four() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_FOUR").map_or(true, |v| v != "0"))
-}
-
-/// `GEODE_TILE_THREE=0` (read once, for measuring): the searched filler leaves flat three-sided patches to the templates.
-fn tile_three() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_THREE").map_or(true, |v| v != "0"))
-}
-
 /// What moving the corners costs in `Quads::four_best`, in mean squareness: its grid looks square before smoothing,
-/// but puts irregular points on the border and bends quads round the real corners. `GEODE_MOVED_PENALTY` (measuring).
-fn moved_penalty() -> f64 {
-    static PENALTY: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *PENALTY.get_or_init(|| std::env::var("GEODE_MOVED_PENALTY").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
-}
+/// but puts irregular points on the border and bends quads round the real corners.
+const MOVED_PENALTY: f64 = 1.0;
 
-/// Curved strips fewer rows high than this, and at least `LONG_STRIP` long, take no `Rows::Spread` (`Quads::four_best`).
+/// Curved strips fewer rows high than this, and at least `LONG_STRIP` long, take no `Rows::Spread` (`Quads::four_best`): their
+/// layout tends to fold already (more folded quads on TopoTest04), while short ones (TopoTest01's) come out squarer with them.
 const THIN_STRIP: usize = 4;
 const LONG_STRIP: usize = 10;
-
-/// `GEODE_THIN_RULE` (measuring), where curved patches take no `Rows::Spread`: 0 nowhere, 1 rows across a strip under
-/// `THIN_STRIP` rows high, 3 everywhere, 4 (the default) in long thin curved strips (a pair of sides under
-/// `THIN_STRIP` segments, the other `LONG_STRIP` or more), whose layout tends to fold already: more rows there meant
-/// more folded quads on TopoTest04, while short ones (TopoTest01's) come out squarer with them.
-fn thin_rule() -> u8 {
-    static RULE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *RULE.get_or_init(|| std::env::var("GEODE_THIN_RULE").ok().and_then(|v| v.parse().ok()).unwrap_or(4))
-}
-
-/// Settle rounds before `Quads::four_best` judges a template (`GEODE_SETTLE_ROUNDS`, measuring; 0 judges as built).
-fn settle_rounds() -> usize {
-    static ROUNDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *ROUNDS.get_or_init(|| std::env::var("GEODE_SETTLE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
-}
-
-/// Weight of the number of folded quads in `Quads::settled_score` (`GEODE_FOLDED_WEIGHT`, measuring).
-fn folded_weight() -> f64 {
-    static WEIGHT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *WEIGHT.get_or_init(|| std::env::var("GEODE_FOLDED_WEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
-}
 
 /// How the transition rows of four sides are laid: as few as fit next to the longer side (`Stacked`, the plan of
 /// `transitions`), or spread over the height there is, each row's count following a straight line from the longer
@@ -777,7 +692,6 @@ pub struct Quads<'a> {
     pub arcs: Vec<Vec<u32>>,
     /// The line each arc was laid along.
     pub lines: Vec<Vec<V3>>,
-    redo: Redo,
     project: &'a (dyn Fn(V3) -> V3 + Sync),
     /// The surface normal, for the filler of whole patches (`tile`); None leaves every patch to the usual fills.
     normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>,
@@ -785,34 +699,6 @@ pub struct Quads<'a> {
     whole: bool,
     /// How each patch `tile` filled came out.
     pub tiled: Vec<tile::Report>,
-    /// The searched filler's answer for the patch about to be filled, made ahead on another thread (`fill` does that for the
-    /// patches of five sides or more): `Some(None)` is "it refused".
-    prefetched: Option<Option<tile::Found>>,
-}
-
-/// How a patch can be filled other than the usual way.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Variant {
-    /// No wedge.
-    plain: bool,
-    /// One grid with its corners moved along the border.
-    moved: bool,
-    /// Looks for sharp corners under `WIDE_SHARP`, and takes the wedge at the `corner`th sharpest.
-    wide: bool,
-    corner: usize,
-    /// Wedges that fit and are passed over.
-    skip: usize,
-}
-
-/// What `Quads::repair` needs to fill a patch again.
-#[derive(Default)]
-struct Redo {
-    /// For each patch, its sides as runs of points.
-    borders: Vec<Vec<Vec<u32>>>,
-    /// For each patch, the arcs of its border.
-    arcs: Vec<Vec<usize>>,
-    /// The fill the next call of `patch` takes instead of the usual one.
-    variant: Option<Variant>,
 }
 
 impl Quads<'_> {
@@ -1158,18 +1044,10 @@ impl Quads<'_> {
         let mut options: Vec<Option<(usize, Vec<usize>, Rows)>> = Vec::new();
         for style in [Rows::Stacked, Rows::Spread] {
             for turn in 0..4 {
-                // Rows spread along a strip only a few rows high fold where the strip bends.
-                let height = s[(turn + 1) % 4].min(s[(turn + 3) % 4]);
                 // A long thin strip: one pair of sides under `THIN_STRIP` segments, the other at least `LONG_STRIP`.
                 let (narrow, long) = { let (x, y) = (s[0].min(s[2]), s[1].min(s[3])); (x.min(y), x.max(y)) };
                 let strip = narrow < THIN_STRIP && long >= LONG_STRIP;
-                let skip = match thin_rule() {
-                    0 => false,
-                    1 => height < THIN_STRIP,
-                    3 => true,
-                    _ => strip,
-                };
-                if style == Rows::Spread && curved && skip {
+                if style == Rows::Spread && curved && strip {
                     continue;
                 }
                 if let Some((turns, rows)) = plan(s, style, Some(turn)) {
@@ -1197,7 +1075,7 @@ impl Quads<'_> {
                 Some((turns, rows, style)) => self.four_as(ordered(), *turns, rows, *style),
                 None => self.moved_corners(sides),
             }
-            let score = self.settled_score(&ring, points, quads, border_up, &usual, budget) - if option.is_none() { moved_penalty() } else { 0.0 };
+            let score = self.settled_score(&ring, points, quads, border_up, &usual, budget) - if option.is_none() { MOVED_PENALTY } else { 0.0 };
             if best.is_none_or(|b| score > b.0 + 1e-9) {
                 best = Some((score, index));
             }
@@ -1217,9 +1095,8 @@ impl Quads<'_> {
         }
     }
 
-    /// Mean squareness of the quads made since `quads` (a folded one counts -1), the points made since `points`
-    /// settled first a few rounds on the surface, against its normal, when there is one (`SETTLE_ROUNDS`): the template
-    /// as smoothing will leave it, not as built. Nothing in `self` changes.
+    /// Mean squareness of the quads made since `quads` (a folded one counts -1), the template as built, less the objective's
+    /// penalty (`tile::obj`). Nothing in `self` changes.
     fn settled_score(&self, ring: &[u32], points: usize, quads: usize, border_up: V3, usual: &[u8], budget: f64) -> f64 {
         let made = &self.quads[quads..];
         if made.is_empty() {
@@ -1238,51 +1115,32 @@ impl Quads<'_> {
             }
             Some(out)
         }).collect::<Option<Vec<[u32; 4]>>>() else { return -1.0 };
-        // Normals looked up once per point; settling asks the nearest.
+        // Normals looked up once per point; a quad asks the nearest.
         let normals: Vec<V3> = match self.normal {
             Some(normal) => at.iter().map(|&p| normal(p)).collect(),
             None => vec![border_up; at.len()],
         };
-        let sites = at.clone();
         let nearest = |p: V3| {
-            let k = (0..sites.len()).min_by(|&a, &b| len(sub(sites[a], p)).total_cmp(&len(sub(sites[b], p)))).unwrap_or(0);
+            let k = (0..at.len()).min_by(|&a, &b| len(sub(at[a], p)).total_cmp(&len(sub(at[b], p)))).unwrap_or(0);
             normals[k]
         };
-        if self.normal.is_some() && settle_rounds() > 0 {
-            let spacing = (0..ring.len()).map(|k| len(sub(at[(k + 1) % ring.len()], at[k]))).sum::<f64>() / ring.len() as f64;
-            tile::judge::relax(&mut at, &mapped, ring.len(), spacing, settle_rounds(), self.project, &nearest);
-        }
-        let (sum, folded) = mapped.iter().fold((0.0, 0usize), |(sum, folded), q| {
+        let sum = mapped.iter().fold(0.0, |sum, q| {
             let ps = q.map(|i| at[i as usize]);
             let middle = mul(ps.iter().fold([0.0; 3], |m, &p| add(m, p)), 0.25);
-            if tile::judge::bad(ps, nearest(middle)) { (sum - 1.0, folded + 1) } else { (sum + tile::judge::squareness(ps), folded) }
+            if tile::judge::bad(ps, nearest(middle)) { sum - 1.0 } else { sum + tile::judge::squareness(ps) }
         });
-        // Folded quads count by number too, against the border's length: where every way folds, the one with fewest.
-        let objective = if tile::obj::on() { tile::obj::penalty(&at, &mapped, ring.len(), usual, budget) / 100.0 } else { 0.0 };
-        sum / mapped.len() as f64 - folded_weight() * folded as f64 / ring.len() as f64 - objective
+        sum / mapped.len() as f64 - tile::obj::penalty(&at, &mapped, ring.len(), usual, budget) / 100.0
     }
 
     /// `patch_inner` on the canonical reading of the border (`canon`): the same patch rotated in its labels or mirrored is
     /// filled as the same mesh (reflected back), whichever corner the loop starts at.
     fn patch(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
-        let moved = self.recornered(sides);
-        let sides = moved.as_deref().unwrap_or(sides);
-        let (first, first_point, triangles, variant) = (self.quads.len(), self.positions.len(), self.triangles.len(), self.redo.variant.is_some());
-        let mut way = self.patch_canon(sides);
-        if way.is_some() && !variant && triangles == self.triangles.len() && tile::clean::on() {
+        let (first, first_point, triangles) = (self.quads.len(), self.positions.len(), self.triangles.len());
+        let way = self.patch_canon(sides);
+        if way.is_some() && triangles == self.triangles.len() {
             let t = std::time::Instant::now();
             self.cleaned(sides, first, first_point);
             tile::phase(7, t);
-        }
-        // A fill that crosses itself is refused: the patch is cut in two and each piece filled the usual way.
-        if way.is_some() && sides.len() >= 4 && untangle_on() && self.depth < MOST_WEDGES && self.tangled(first) {
-            self.quads.truncate(first);
-            self.positions.truncate(first_point);
-            self.triangles.truncate(triangles);
-            self.depth += 1;
-            self.cut(sides);
-            self.depth -= 1;
-            way = Some(2);
         }
         way
     }
@@ -1358,7 +1216,7 @@ impl Quads<'_> {
     }
 
     fn patch_canon(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
-        if self.prefetched.is_some() || sides.len() < 2 || !canon::on() {
+        if sides.len() < 2 {
             return self.patch_inner(sides);
         }
         let (r, mirror) = canon::reading(&|i| self.positions[i as usize], sides);
@@ -1367,7 +1225,7 @@ impl Quads<'_> {
             return self.patch_inner(&sides);
         }
         // Mirrored: filled on its own in the reflected world (only the border's points, numbered from 0), then brought back.
-        let (whole, variant) = (std::mem::take(&mut self.whole), self.redo.variant.take());
+        let whole = std::mem::take(&mut self.whole);
         let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
         let mut border: Vec<u32> = Vec::new();
         for &i in sides.iter().flatten() {
@@ -1380,7 +1238,7 @@ impl Quads<'_> {
         let proj = self.project;
         let project = move |p: V3| mirror.point(proj(mirror.point(p)));
         let normal = self.normal.map(|f| move |p: V3| mirror.vector(f(mirror.point(p))));
-        let mut other = Quads { positions: border.iter().map(|&i| mirror.point(self.positions[i as usize])).collect(), quads: Vec::new(), triangles: Vec::new(), tris: self.tris, ending: false, depth: self.depth, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Redo { variant, ..Default::default() }, project: &project, normal: normal.as_ref().map(|f| f as &(dyn Fn(V3) -> V3 + Sync)), whole, tiled: Vec::new(), prefetched: None };
+        let mut other = Quads { positions: border.iter().map(|&i| mirror.point(self.positions[i as usize])).collect(), quads: Vec::new(), triangles: Vec::new(), tris: self.tris, ending: false, depth: self.depth, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &project, normal: normal.as_ref().map(|f| f as &(dyn Fn(V3) -> V3 + Sync)), whole, tiled: Vec::new() };
         let way = other.patch_inner(&inner);
         let first = self.positions.len() as u32;
         let back = |i: u32| if (i as usize) < border.len() { border[i as usize] } else { first + i - border.len() as u32 };
@@ -1391,60 +1249,13 @@ impl Quads<'_> {
         way
     }
 
-    /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
-    /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
-    /// fewer than four segments or an odd number of them.
-    /// A three-sided patch whose corner lies where its border runs straight (over `FLAT_CORNER` degrees inside) while a side
-    /// point turns sharply (under `SHARP_SIDE`): the corner moves there (border points stay; only which one is a corner
-    /// changes). Crescents on curved walls come this way: rows from a flat corner pair points that do not face each other.
-    fn recornered(&self, sides: &[Vec<u32>]) -> Option<Vec<Vec<u32>>> {
-        if sides.len() != 3 || !recorner_on() {
-            return None;
-        }
-        let ring: Vec<u32> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().copied()).collect();
-        let n = ring.len();
-        if n < 8 {
-            return None;
-        }
-        let at = |i: usize| self.positions[ring[i % n] as usize];
-        let inside = |i: usize| {
-            let (u, v) = (sub(at(i + 2), at(i)), sub(at(i + n - 2), at(i)));
-            (dot(u, v) / (len(u) * len(v)).max(1e-300)).clamp(-1.0, 1.0).acos().to_degrees()
-        };
-        let (mut corners, mut c) = (Vec::new(), 0);
-        for s in sides {
-            corners.push(c);
-            c += s.len() - 1;
-        }
-        let (flat, &worst) = corners.iter().enumerate().max_by(|a, b| inside(*a.1).total_cmp(&inside(*b.1)))?;
-        if inside(worst) < FLAT_CORNER {
-            return None;
-        }
-        let near = |i: usize| corners.iter().any(|&c| (i + n - c) % n < 2 || (c + n - i) % n < 2);
-        let sharp = (0..n).filter(|&i| !near(i)).min_by(|&a, &b| inside(a).total_cmp(&inside(b)).then(a.cmp(&b)))?;
-        if inside(sharp) > SHARP_SIDE {
-            return None;
-        }
-        corners[flat] = sharp;
-        corners.sort_unstable();
-        Some((0..3).map(|k| {
-            let (a, b) = (corners[k], corners[(k + 1) % 3]);
-            let run = (b + n - a) % n;
-            (0..=run).map(|j| ring[(a + j) % n]).collect()
-        }).collect())
-    }
-
-    /// Whether a curved patch goes to the searched filler too: its border leaves its mean plane by at most `curved_bent()`
-    /// mean border segments (strongly bent strips flip there).
+    /// Whether a curved patch goes to the searched filler too: at most `CURVED_MOST` border points, no sharp corner, and the
+    /// surface faces the border's plane all round (where it turns away the fill flips).
     fn gently_curved(&self, sides: &[Vec<u32>]) -> bool {
-        if !tile_curved() {
-            return false;
-        }
         let ring: Vec<V3> = sides.iter().flat_map(|s| s[..s.len() - 1].iter().map(|&i| self.positions[i as usize])).collect();
         let n = ring.len();
         let middle = mul(ring.iter().fold([0.0; 3], |m, &p| add(m, p)), 1.0 / n as f64);
         let up = unit((0..n).fold([0.0; 3], |s, k| add(s, cross(sub(ring[k], middle), sub(ring[(k + 1) % n], middle)))));
-        let spacing = (0..n).map(|k| len(sub(ring[(k + 1) % n], ring[k]))).sum::<f64>() / n as f64;
         // No corner sharper than 60 degrees (inside, reach one segment): such near-triangles fold in the later relax.
         let mut k = 0;
         let sharp = sides.iter().any(|s| {
@@ -1454,101 +1265,22 @@ impl Quads<'_> {
             (dot(a, b) / (len(a) * len(b)).max(1e-300)).clamp(-1.0, 1.0).acos().to_degrees() < 60.0
         });
         let facing = self.normal.map_or(1.0, |normal| ring.iter().map(|&p| dot(normal(p), up)).fold(1.0, f64::min));
-        // A large border far out of its plane is settled on the surface candidate by candidate: seconds for one patch.
-        let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
-        !sharp && facing >= curved_facing() && bent <= curved_bent() && (n <= BIG_BENT.0 || bent <= BIG_BENT.1)
+        !sharp && n <= CURVED_MOST && facing >= 0.0
     }
 
-    /// Whether the quads made since `first` cross each other or turn over on the surface: a quad facing against the surface's
-    /// normal at its corners, or two edges without a shared point that cross in the tangent plane where they meet.
-    fn tangled(&self, first: usize) -> bool {
-        let Some(normal) = self.normal else { return false };
-        let quads = &self.quads[first..];
-        let mut used: Vec<u32> = quads.iter().flatten().copied().collect();
-        used.sort_unstable();
-        used.dedup();
-        let up: std::collections::HashMap<u32, V3> = used.iter().map(|&i| (i, normal(self.positions[i as usize]))).collect();
-        let at = |i: u32| self.positions[i as usize];
-        let turned = quads.iter().any(|q| {
-            let n = cross(sub(at(q[2]), at(q[0])), sub(at(q[3]), at(q[1])));
-            dot(n, q.iter().fold([0.0; 3], |m, i| add(m, up[i]))) <= 0.0
-        });
-        if turned {
-            return true;
-        }
-        // Folded: across an edge two quads share, both lie on the same side of it.
-        let mut by_edge: std::collections::HashMap<(u32, u32), Vec<u32>> = std::collections::HashMap::new();
-        for q in quads {
-            for k in 0..4 {
-                let (a, b) = (q[k], q[(k + 1) % 4]);
-                by_edge.entry((a.min(b), a.max(b))).or_default().push(q[(k + 2) % 4]);
-            }
-        }
-        let folded = by_edge.iter().any(|(&(a, b), far)| {
-            far.len() == 2 && {
-                let n = add(up[&a], up[&b]);
-                let side = |p: u32| dot(cross(sub(at(b), at(a)), sub(at(p), at(a))), n);
-                side(far[0]) * side(far[1]) > 0.0
-            }
-        });
-        if folded {
-            return true;
-        }
-        let mut edges: Vec<(u32, u32)> = quads.iter().flat_map(|q| (0..4).map(move |k| (q[k].min(q[(k + 1) % 4]), q[k].max(q[(k + 1) % 4])))).collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let reach = edges.iter().map(|&(a, b)| len(sub(at(a), at(b)))).fold(0.0, f64::max);
-        let mid: Vec<V3> = edges.iter().map(|&(a, b)| mul(add(at(a), at(b)), 0.5)).collect();
-        (0..edges.len()).any(|e| (e + 1..edges.len()).any(|f| {
-            let ((a, b), (c, d)) = (edges[e], edges[f]);
-            if a == c || a == d || b == c || b == d || len(sub(mid[e], mid[f])) > reach {
-                return false;
-            }
-            let n = unit([a, b, c, d].iter().fold([0.0; 3], |m, i| add(m, up[i])));
-            let (u, v) = tile::judge::basis(n);
-            let flat = |i: u32| (dot(sub(at(i), mid[e]), u), dot(sub(at(i), mid[e]), v));
-            let o = |o: (f64, f64), x: (f64, f64), y: (f64, f64)| (x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0);
-            let (pa, pb, pc, pd) = (flat(a), flat(b), flat(c), flat(d));
-            o(pa, pb, pc) * o(pa, pb, pd) < 0.0 && o(pc, pd, pa) * o(pc, pd, pb) < 0.0
-        }))
-    }
-
+    /// Fills the disk whose sides, in order round it, are these runs of points, and says how: 0 as one grid or split
+    /// from the middle, 1 with transition rows, 2 some other way (moved corners, or cut in two), 3 with a wedge. None (and nothing added) only for a border of
+    /// fewer than four segments or an odd number of them.
     fn patch_inner(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
         let whole = std::mem::take(&mut self.whole);
-        let variant = self.redo.variant.take();
         let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
         let total = s.iter().sum::<i64>() as usize;
         if total < 4 || total % 2 != 0 {
             return None;
         }
         let n = s.len();
-        // Filled whole by the searched filler (`tile`); a refill of `repair` goes the usual way.
-        let ahead = self.prefetched.take();
-        if whole && n >= 5 && variant.is_none() {
-            if let Some(normal) = self.normal {
-                let found = match ahead {
-                    Some(made) => made.map(|f| f.relocate(self.positions.len() as u32)),
-                    None => tile::fill(&self.positions, sides, self.project, normal),
-                };
-                if let Some(found) = found {
-                    self.tiled.push(found.report);
-                    self.positions.extend(found.points);
-                    self.quads.extend(found.quads);
-                    return Some(4);
-                }
-            }
-        }
-        let variant = variant.unwrap_or_default();
-        if n > 6 {
-            self.cut(sides);
-            return Some(2);
-        }
-        if variant.moved {
-            self.moved_corners(sides);
-            return Some(2);
-        }
-        // Three sides of a flat patch: the searched filler, which also weighs the split from the middle.
-        if n == 3 && (whole || self.gently_curved(sides)) && variant == Variant::default() && tile_three() {
+        // Filled whole by the searched filler (`tile`).
+        if whole && n >= 5 {
             if let Some(normal) = self.normal {
                 if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
                     self.tiled.push(found.report);
@@ -1558,10 +1290,25 @@ impl Quads<'_> {
                 }
             }
         }
-        if (n == 3 || n == 4) && self.depth < MOST_WEDGES && !variant.plain {
-            if let Some(corner) = self.sharp_corner(sides, variant) {
+        if n > 6 {
+            self.cut(sides);
+            return Some(2);
+        }
+        // Three sides of a flat patch: the searched filler, which also weighs the split from the middle.
+        if n == 3 && (whole || self.gently_curved(sides)) {
+            if let Some(normal) = self.normal {
+                if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
+                    self.tiled.push(found.report);
+                    self.positions.extend(found.points);
+                    self.quads.extend(found.quads);
+                    return Some(4);
+                }
+            }
+        }
+        if (n == 3 || n == 4) && self.depth < MOST_WEDGES {
+            if let Some(corner) = self.sharp_corner(sides) {
                 self.depth += 1;
-                let done = self.wedged(sides, corner, variant.skip);
+                let done = self.wedged(sides, corner);
                 self.depth -= 1;
                 if let Some(way) = done {
                     return Some(way);
@@ -1573,7 +1320,7 @@ impl Quads<'_> {
             self.ending = takes_triangles(four, self.tris);
             // Unequal opposite sides of a flat patch: the searched filler, which also weighs the transition rows.
             let unequal = four[0] != four[2] || four[1] != four[3];
-            if (whole || self.gently_curved(sides)) && unequal && !self.ending && variant == Variant::default() && tile_four() {
+            if (whole || self.gently_curved(sides)) && unequal && !self.ending {
                 if let Some(normal) = self.normal {
                     if let Some(found) = tile::fill(&self.positions, sides, self.project, normal) {
                         self.tiled.push(found.report);
@@ -1584,7 +1331,7 @@ impl Quads<'_> {
                 }
             }
             if let Some((turns, rows)) = transitions(four, self.ending) {
-                if !self.ending && !rows.is_empty() && !old_templates() {
+                if !self.ending && !rows.is_empty() {
                     return Some(if self.four_best(sides, self.normal.is_none() || !whole) { 1 } else { 2 });
                 }
                 self.four([sides[0].clone(), sides[1].clone(), reversed(&sides[2]), reversed(&sides[3])], turns, &rows);
@@ -1616,7 +1363,7 @@ impl Quads<'_> {
     }
 
     /// The sharpest corner of three or four sides if it is under `SHARP`: the index of the side that starts there.
-    fn sharp_corner(&self, sides: &[Vec<u32>], variant: Variant) -> Option<usize> {
+    fn sharp_corner(&self, sides: &[Vec<u32>]) -> Option<usize> {
         let n = sides.len();
         let angle = |i: usize| {
             let (after, before) = (&sides[i], &sides[(i + n - 1) % n]);
@@ -1628,16 +1375,15 @@ impl Quads<'_> {
             let b = unit(sub(self.positions[before[before.len() - 3] as usize], tip));
             dot(a, b).clamp(-1.0, 1.0).acos()
         };
-        let limit = if variant.wide { WIDE_SHARP } else { SHARP };
-        let mut corners: Vec<(f64, usize)> = (0..n).map(|i| (angle(i), i)).filter(|&(a, _)| a < limit).collect();
+        let mut corners: Vec<(f64, usize)> = (0..n).map(|i| (angle(i), i)).filter(|&(a, _)| a < SHARP).collect();
         corners.sort_by(|a, b| a.0.total_cmp(&b.0));
-        corners.get(variant.corner).map(|c| c.1)
+        corners.first().map(|c| c.1)
     }
 
     /// A thin wedge at the sharp corner where side `i` starts: a strip of quads that narrows towards the tip, ending in one
     /// quad, between the two sides and a line across (or the third side of a triangle). What is left is filled as a patch of
     /// its own, and a wedge that leaves a patch the templates fill is preferred. None, and nothing added, when there is none.
-    fn wedged(&mut self, sides: &[Vec<u32>], i: usize, skip: usize) -> Option<usize> {
+    fn wedged(&mut self, sides: &[Vec<u32>], i: usize) -> Option<usize> {
         let n = sides.len();
         let last = &sides[(i + n - 1) % n];
         let (x, y) = (&sides[i], reversed(last));
@@ -1645,17 +1391,10 @@ impl Quads<'_> {
         let border: f64 = sides.iter().flat_map(|s| s.windows(2)).map(|v| len(sub(self.positions[v[1] as usize], self.positions[v[0] as usize]))).sum();
         let segments = sides.iter().map(|s| s.len() - 1).sum::<usize>();
         let others: Vec<usize> = (1..n - 1).map(|k| sides[(i + k) % n].len() - 1).collect();
-        let mut seen: Vec<(usize, usize)> = Vec::new();
         for (strict, w) in [true, false].into_iter().flat_map(|strict| (2..=p.min(q)).rev().map(move |w| (strict, w))) {
             if n == 3 && p == q && w == p {
                 let base = &sides[(i + 1) % n];
                 if ladder_widths(base.len() - 1, w).is_some() {
-                    if !seen.contains(&(w, 0)) {
-                        seen.push((w, 0));
-                    }
-                    if seen.iter().position(|&k| k == (w, 0)).unwrap() < skip {
-                        continue;
-                    }
                     self.wedge(&x[..=w], &y[..=w], base);
                     return Some(3);
                 }
@@ -1673,12 +1412,6 @@ impl Quads<'_> {
                 ladder_widths(c, w).is_some() && counts.iter().sum::<usize>() >= 4 && (!strict || fillable(&counts))
             };
             let Some(c) = (0..=nearest / 2 + 2).flat_map(|d| [nearest + 2 * d, nearest.wrapping_sub(2 * d)]).find(|&c| c >= 2 && c < usize::MAX / 2 && fits(c)) else { continue };
-            if !seen.contains(&(w, c)) {
-                seen.push((w, c));
-            }
-            if seen.iter().position(|&k| k == (w, c)).unwrap() < skip {
-                continue;
-            }
             let cut = self.line(y[w], x[w], c);
             self.wedge(&x[..=w], &y[..=w], &reversed(&cut));
             let mut rest: Vec<Vec<u32>> = Vec::new();
@@ -1816,7 +1549,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
         }
     }
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project, normal, whole: false, tiled: Vec::new(), prefetched: None };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
     let mut ends = std::collections::HashMap::new();
     let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
         let n = m[a] as usize;
@@ -1846,13 +1579,9 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         }).collect()
     };
     // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
-    // `patch_canon`), and the results are joined in patch order below. `GEODE_FILL_SERIAL=1` fills them one after the other
-    // in place instead (for comparing).
+    // `patch_canon`), and the results are joined in patch order below.
     let started = std::time::Instant::now();
-    let serial = serial_fill();
-    let mut alone: Vec<Option<Alone>> = if serial {
-        Vec::new()
-    } else {
+    let mut alone: Vec<Option<Alone>> = {
         let (border_points, project, normal) = (&out.positions, out.project, out.normal);
         patches.par_iter().enumerate().map(|(p, patch)| {
             if crate::sdf_quads::stop() {
@@ -1876,24 +1605,10 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
                 super::set_patch(p);
                 project(x)
             };
-            let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &here, normal, whole: whole.get(p).copied().unwrap_or(false), tiled: Vec::new(), prefetched: None };
+            let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole: whole.get(p).copied().unwrap_or(false), tiled: Vec::new() };
             let way = one.patch(&inner);
             Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
         }).collect()
-    };
-    let mut ahead: Vec<Option<Option<tile::Found>>> = match out.normal.filter(|_| serial) {
-        Some(normal) => {
-            let border_points = &out.positions;
-            let project = out.project;
-            patches.par_iter().enumerate().map(|(p, patch)| {
-                if patch.len() < 5 || !whole.get(p).copied().unwrap_or(false) || crate::sdf_quads::stop() {
-                    return None;
-                }
-                entering(p);
-                Some(tile::fill_numbered(border_points, &sides_of(patch), project, normal, tile::AHEAD))
-            }).collect()
-        }
-        None => Vec::new(),
     };
     let mut ways = [0; 5];
     let mut way_time = [0.0f64; 5];
@@ -1903,35 +1618,16 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         if crate::sdf_quads::stop() {
             return false;
         }
-        let done = alone.get_mut(p).and_then(Option::take);
-        if !serial && done.is_none() {
-            return false;
-        }
-        if serial {
-            entering(p);
-        }
+        let Some(one) = alone.get_mut(p).and_then(Option::take) else { return false };
         let sides = sides_of(patch);
-        out.prefetched = ahead.get_mut(p).and_then(Option::take);
-        out.redo.borders.push(sides.clone());
-        out.redo.arcs.push(patch.iter().flatten().map(|&(a, _)| a).collect());
         let first = out.quads.len();
         let first_point = out.positions.len();
-        out.whole = whole.get(p).copied().unwrap_or(false);
-        let patch_started = std::time::Instant::now();
-        let (way, took) = match done {
-            Some(one) => {
-                let back = |i: u32| if (i as usize) < one.border.len() { one.border[i as usize] } else { first_point as u32 + i - one.border.len() as u32 };
-                out.positions.extend_from_slice(&one.positions[one.border.len()..]);
-                out.quads.extend(one.quads.iter().map(|q| q.map(back)));
-                out.triangles.extend(one.triangles.iter().map(|t| t.map(back)));
-                out.tiled.extend(one.tiled);
-                (one.way, one.took)
-            }
-            None => {
-                let way = out.patch(&sides);
-                (way, patch_started.elapsed().as_secs_f64())
-            }
-        };
+        let back = |i: u32| if (i as usize) < one.border.len() { one.border[i as usize] } else { first_point as u32 + i - one.border.len() as u32 };
+        out.positions.extend_from_slice(&one.positions[one.border.len()..]);
+        out.quads.extend(one.quads.iter().map(|q| q.map(back)));
+        out.triangles.extend(one.triangles.iter().map(|t| t.map(back)));
+        out.tiled.extend(one.tiled);
+        let (way, took) = (one.way, one.took);
         if let Some(w) = way {
             way_time[w] += took;
             if took > way_slowest.0 {
@@ -1980,349 +1676,6 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     (out, filled)
 }
 
-/// A patch's fill as `Quads::repair` tries it: its quads, its new points, and where its loose border points were put.
-struct Candidate {
-    quads: Vec<[u32; 4]>,
-    points: Vec<V3>,
-    border: Vec<V3>,
-    way: Option<usize>,
-}
-
-type Across = std::collections::HashMap<(u32, u32), Vec<usize>>;
-
-fn faces_across(faces: &[&[u32]]) -> Across {
-    let mut across = Across::new();
-    for (f, q) in faces.iter().enumerate() {
-        for k in 0..q.len() {
-            let (a, b) = (q[k], q[(k + 1) % q.len()]);
-            across.entry((a.min(b), a.max(b))).or_default().push(f);
-        }
-    }
-    across
-}
-
-impl Quads<'_> {
-    /// Faces turned against the surface, folded back over a neighbour, or passing through another face, among `ring`.
-    fn defects(&self, faces: &[&[u32]], grid: &FaceGrid, across: &Across, ring: &[usize], normal: &dyn Fn(V3) -> V3, edge_length: f64) -> [usize; 3] {
-        let positions = &self.positions;
-        let area = |f: usize| {
-            let q = faces[f];
-            (0..q.len()).fold([0.0; 3], |s, k| add(s, cross(positions[q[k] as usize], positions[q[(k + 1) % q.len()] as usize])))
-        };
-        let (mut flips, mut folds) = (0, 0);
-        for &f in ring {
-            let q = faces[f];
-            let middle = mul(q.iter().fold([0.0; 3], |s, &j| add(s, positions[j as usize])), 1.0 / q.len() as f64);
-            flips += (dot(area(f), normal(middle)) < 0.0) as usize;
-            let mine = unit(area(f));
-            for k in 0..q.len() {
-                let (a, b) = (q[k], q[(k + 1) % q.len()]);
-                if let Some(&g) = across[&(a.min(b), a.max(b))].iter().find(|&&g| g != f) {
-                    folds += (dot(mine, unit(area(g))) < FOLD_COS) as usize;
-                }
-            }
-        }
-        let moved = |f: usize| {
-            let mut p = [[0.0; 3]; 4];
-            for (slot, &j) in p.iter_mut().zip(faces[f]) {
-                *slot = positions[j as usize];
-            }
-            (p, faces[f].len())
-        };
-        let mut crossing = 0;
-        for &f in ring {
-            let (corners, n) = moved(f);
-            let mine: Vec<[u32; 3]> = (1..n - 1).map(|k| [faces[f][0], faces[f][k], faces[f][k + 1]]).collect();
-            let mut others = grid.near(&corners[..n], 2.0 * edge_length);
-            others.sort_unstable();
-            others.dedup();
-            for g in others {
-                let g = g as usize;
-                if g == f {
-                    continue;
-                }
-                let theirs: Vec<[u32; 3]> = (1..faces[g].len() - 1).map(|k| [faces[g][0], faces[g][k], faces[g][k + 1]]).collect();
-                let hit = mine.iter().any(|a| theirs.iter().any(|b| !a.iter().any(|j| b.contains(j)) && triangles_cross(a.map(|j| positions[j as usize]), b.map(|j| positions[j as usize]))));
-                crossing += hit as usize;
-            }
-        }
-        [flips, folds, crossing]
-    }
-
-    /// How bad the fill of patch `p` and the faces about it are: defects count far more than squinting corners.
-    fn judge(&self, p: usize, normal: &dyn Fn(V3) -> V3, edge_length: f64) -> f64 {
-        let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).collect();
-        let (first, end, _) = self.spans[p];
-        let touching: std::collections::HashSet<u32> = faces[first..end].iter().flat_map(|q| q.iter().copied()).collect();
-        let ring: Vec<usize> = (0..faces.len()).filter(|&f| (first..end).contains(&f) || faces[f].iter().any(|j| touching.contains(j))).collect();
-        let across = faces_across(&faces);
-        let grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
-        let defects = self.defects(&faces, &grid, &across, &ring, normal, edge_length).iter().sum::<usize>();
-        let squinting = self.quads[first..end].iter().filter(|q| (0..4).any(|k| {
-            let [at, next, last] = [k, k + 1, k + 3].map(|j| self.positions[q[j % 4] as usize]);
-            !(30.0..=150.0).contains(&dot(unit(sub(next, at)), unit(sub(last, at))).clamp(-1.0, 1.0).acos().to_degrees())
-        })).count();
-        100.0 * defects as f64 + squinting as f64
-    }
-
-    /// The patches that own a face turned over, folded or passing through another, with how many such faces, worst first.
-    fn defective_patches(&self, normal: &dyn Fn(V3) -> V3, edge_length: f64) -> Vec<(usize, usize)> {
-        let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).collect();
-        let across = faces_across(&faces);
-        let grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
-        let mut count = vec![0usize; self.spans.len()];
-        for f in 0..faces.len() {
-            if self.defects(&faces, &grid, &across, &[f], normal, edge_length).iter().sum::<usize>() > 0 {
-                let patch = self.spans.partition_point(|s| s.1 <= f);
-                if let Some(c) = count.get_mut(patch) {
-                    *c += 1;
-                }
-            }
-        }
-        let mut out: Vec<(usize, usize)> = count.into_iter().enumerate().filter(|&(_, c)| c > 0).collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1));
-        out
-    }
-
-    /// Puts `candidate` in place of the fill of patch `p`: the points from `points` on, its quads, and its border points.
-    fn install(&mut self, p: usize, owner: usize, points: usize, border: &[u32], candidate: &Candidate) {
-        let (first, end, _) = self.spans[p];
-        self.positions.truncate(points);
-        self.positions.extend_from_slice(&candidate.points);
-        self.owner.truncate(points);
-        self.owner.resize(self.positions.len(), owner);
-        self.quads.splice(first..end, candidate.quads.iter().copied());
-        self.spans[p] = (first, first + candidate.quads.len(), candidate.way);
-        for (&i, &at) in border.iter().zip(&candidate.border) {
-            self.positions[i as usize] = at;
-        }
-    }
-
-    /// Fills patches that ended up with turned, folded or crossing faces again, in the other ways there are (no wedge, a
-    /// wedge elsewhere or of another width, moved corners), keeping what leaves the faces about them in best order after
-    /// smoothing that patch alone. The border points stay, so patches still meet. `rails` are the real arcs. Returns
-    /// how many patches were filled again.
-    pub fn repair(&mut self, rails: &[usize], rounds: usize, normal: &dyn Fn(V3) -> V3, off: &dyn Fn(V3) -> f64, entering: &dyn Fn(usize)) -> usize {
-        if self.tris > 0.0 || self.redo.borders.len() != self.spans.len() || self.owner.len() != self.positions.len() {
-            return 0;
-        }
-        let edge_length = {
-            let (sum, count) = self.quads.iter().flat_map(|q| (0..4).map(move |k| (q[k], q[(k + 1) % 4]))).fold((0.0, 0usize), |(s, c), (a, b)| (s + len(sub(self.positions[a as usize], self.positions[b as usize])), c + 1));
-            sum / count.max(1) as f64
-        };
-        // The ends of every arc keep their place while a patch is smoothed; the points between slide along real arcs.
-        let mut fixed = vec![false; self.positions.len()];
-        for arc in &self.arcs {
-            fixed[arc[0] as usize] = true;
-            fixed[arc[arc.len() - 1] as usize] = true;
-        }
-        let diag = std::env::var_os("GEODE_REPAIR_DIAG").is_some();
-        if diag {
-            eprintln!("REPAIR totals before (flips, folds, crossing) {:?}", self.totals(normal, edge_length));
-        }
-        let mut redone = 0;
-        for _ in 0..3 {
-            let bad = self.defective_patches(normal, edge_length);
-            if std::env::var_os("GEODE_REPAIR_DIAG").is_some() {
-                eprintln!("REPAIR defective patches {}: {:?}", bad.len(), &bad[..bad.len().min(12)]);
-            }
-            let before = redone;
-            for (p, _) in bad {
-                redone += self.redo_patch(p, rails, &fixed, rounds, normal, off, entering, edge_length) as usize;
-            }
-            if redone == before {
-                break;
-            }
-        }
-        if diag {
-            eprintln!("REPAIR totals after {:?}", self.totals(normal, edge_length));
-        }
-        self.compact();
-        redone
-    }
-
-    fn redo_patch(&mut self, p: usize, rails: &[usize], fixed: &[bool], rounds: usize, normal: &dyn Fn(V3) -> V3, off: &dyn Fn(V3) -> f64, entering: &dyn Fn(usize), edge_length: f64) -> bool {
-        let (first, end, way) = self.spans[p];
-        let sides = self.redo.borders[p].clone();
-        let n = sides.len();
-        let mut around: Vec<Vec<u32>> = vec![Vec::new(); self.positions.len()];
-        for (f, q) in self.quads.iter().enumerate() {
-            q.iter().for_each(|&j| around[j as usize].push(f as u32));
-        }
-        // The faces of the patch, then two rings of faces about them: trying a fill smooths and judges only these.
-        let mut region: Vec<usize> = (first..end).collect();
-        let mut taken: std::collections::HashSet<usize> = region.iter().copied().collect();
-        let mut frontier = region.clone();
-        for _ in 0..2 {
-            let mut next = Vec::new();
-            for &f in &frontier {
-                for &j in &self.quads[f] {
-                    for &g in &around[j as usize] {
-                        if taken.insert(g as usize) {
-                            next.push(g as usize);
-                        }
-                    }
-                }
-            }
-            region.extend(&next);
-            frontier = next;
-        }
-        // Faces of other patches that pass close by, though they share no point, can be crossed too.
-        let reach = 3.0 * edge_length;
-        let faces_at = |q: &[u32; 4]| q.map(|j| self.positions[j as usize]);
-        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-        for &f in &region {
-            for c in faces_at(&self.quads[f]) {
-                for k in 0..3 {
-                    low[k] = low[k].min(c[k] - reach);
-                    high[k] = high[k].max(c[k] + reach);
-                }
-            }
-        }
-        for f in 0..self.quads.len() {
-            if !taken.contains(&f) {
-                let middle = mul(faces_at(&self.quads[f]).iter().fold([0.0; 3], |s, &c| add(s, c)), 0.25);
-                if (0..3).all(|k| low[k] <= middle[k] && middle[k] <= high[k]) {
-                    region.push(f);
-                }
-            }
-        }
-        let mut back: Vec<u32> = Vec::new();
-        let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-        let mut quads = Vec::new();
-        for &f in &region {
-            let mut q = self.quads[f];
-            for j in q.iter_mut() {
-                let old = *j;
-                *j = *local.entry(old).or_insert_with(|| {
-                    back.push(old);
-                    back.len() as u32 - 1
-                });
-            }
-            quads.push(q);
-        }
-        let mut arcs = Vec::new();
-        let mut lines = Vec::new();
-        for &a in &self.redo.arcs[p] {
-            if rails.contains(&a) && self.arcs[a].iter().all(|j| local.contains_key(j)) {
-                arcs.push(self.arcs[a].iter().map(|j| local[j]).collect());
-                lines.push(self.lines[a].clone());
-            }
-        }
-        let patch_rails: Vec<usize> = (0..arcs.len()).collect();
-        let side_ids: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|j| local[j]).collect()).collect();
-        // Border points that are not fixed move when the patch is smoothed.
-        let mut border_main: Vec<u32> = sides.iter().flat_map(|s| s.iter().copied()).filter(|&i| !fixed[i as usize]).collect();
-        border_main.sort_unstable();
-        border_main.dedup();
-        let border: Vec<u32> = border_main.iter().map(|j| local[j]).collect();
-        let sub_points = back.len();
-        let mut sub = Quads {
-            positions: back.iter().map(|&j| self.positions[j as usize]).collect(),
-            quads,
-            triangles: Vec::new(),
-            tris: 0.0,
-            ending: false,
-            depth: 0,
-            spans: vec![(0, end - first, way)],
-            owner: back.iter().map(|&j| self.owner[j as usize]).collect(),
-            arcs,
-            lines,
-            redo: Redo { borders: vec![side_ids.clone()], arcs: Vec::new(), variant: None },
-            project: self.project,
-            normal: None,
-            whole: false,
-            tiled: Vec::new(), prefetched: None,
-        };
-        let now = sub.judge(0, normal, edge_length);
-        if now < 100.0 {
-            return false;
-        }
-        let border_at = |q: &Self| border.iter().map(|&i| q.positions[i as usize]).collect::<Vec<V3>>();
-        let original = Candidate { quads: sub.quads[..end - first].to_vec(), points: Vec::new(), border: border_at(&sub), way };
-        let mut variants = vec![Variant { plain: true, ..Default::default() }, Variant { moved: true, ..Default::default() }];
-        if n == 3 || n == 4 {
-            for corner in 0..2 {
-                for skip in 0..4 {
-                    variants.push(Variant { wide: true, corner, skip, ..Default::default() });
-                }
-            }
-        }
-        let mut best = (now, None::<Candidate>);
-        for variant in variants {
-            sub.install(0, p, sub_points, &border, &original);
-            let mark = sub.quads.len();
-            sub.redo.variant = Some(variant);
-            sub.depth = 0;
-            sub.ending = false;
-            let made = sub.patch(&side_ids);
-            sub.redo.variant = None;
-            let quads = sub.quads.split_off(mark);
-            let fresh = Candidate { quads, points: sub.positions[sub_points..].to_vec(), border: border_at(&sub), way: made };
-            sub.install(0, p, sub_points, &border, &fresh);
-            let mut pinned = vec![true; sub.positions.len()];
-            pinned[sub_points..].fill(false);
-            border.iter().for_each(|&i| pinned[i as usize] = false);
-            sub.smooth(&pinned, &patch_rails, rounds, true, normal, off, entering);
-            let judged = sub.judge(0, normal, edge_length);
-            if std::env::var_os("GEODE_REPAIR_DIAG").is_some() {
-                eprintln!("REPAIR patch {p} sides {n} now {now} variant corner {} skip {} plain {} moved {} -> {judged} ({} quads)", variant.corner, variant.skip, variant.plain, variant.moved, sub.spans[0].1);
-            }
-            if judged < best.0 {
-                let (_, end, way) = sub.spans[0];
-                best = (judged, Some(Candidate { quads: sub.quads[..end].to_vec(), points: sub.positions[sub_points..].to_vec(), border: border_at(&sub), way }));
-            }
-            if best.0 < 1.0 {
-                break;
-            }
-        }
-        let Some(chosen) = best.1 else { return false };
-        let points = self.positions.len();
-        let to_main = |l: u32| if (l as usize) < back.len() { back[l as usize] } else { points as u32 + l - back.len() as u32 };
-        let chosen = Candidate { quads: chosen.quads.iter().map(|q| q.map(to_main)).collect(), points: chosen.points, border: chosen.border, way: chosen.way };
-        self.install(p, p, points, &border_main, &chosen);
-        let after = self.spans[p].1;
-        for later in p + 1..self.spans.len() {
-            self.spans[later].0 = self.spans[later].0 + after - end;
-            self.spans[later].1 = self.spans[later].1 + after - end;
-        }
-        true
-    }
-
-    /// Turned faces, folded edges (each from both sides) and crossing faces (each from both sides), for the diagnostics.
-    fn totals(&self, normal: &dyn Fn(V3) -> V3, edge_length: f64) -> [usize; 3] {
-        let faces: Vec<&[u32]> = self.quads.iter().map(|q| &q[..]).collect();
-        let across = faces_across(&faces);
-        let grid = FaceGrid::new(&self.positions, &faces, 4.0 * edge_length);
-        let all: Vec<usize> = (0..faces.len()).collect();
-        self.defects(&faces, &grid, &across, &all, normal, edge_length)
-    }
-
-    /// Drops the points no face or arc uses any more.
-    fn compact(&mut self) {
-        let mut used = vec![false; self.positions.len()];
-        let faces = self.quads.iter().flat_map(|q| q.iter()).chain(self.triangles.iter().flat_map(|t| t.iter())).chain(self.arcs.iter().flatten());
-        faces.for_each(|&i| used[i as usize] = true);
-        let mut new = vec![0u32; used.len()];
-        let mut count = 0;
-        for (i, &u) in used.iter().enumerate() {
-            new[i] = count;
-            count += u as u32;
-        }
-        let keep = |v: &mut Vec<V3>| {
-            let mut i = 0;
-            v.retain(|_| (used[i], i += 1).0);
-        };
-        keep(&mut self.positions);
-        let mut i = 0;
-        self.owner.retain(|_| (used[i], i += 1).0);
-        self.quads.iter_mut().for_each(|q| q.iter_mut().for_each(|j| *j = new[*j as usize]));
-        self.triangles.iter_mut().for_each(|t| t.iter_mut().for_each(|j| *j = new[*j as usize]));
-        self.arcs.iter_mut().for_each(|a| a.iter_mut().for_each(|j| *j = new[*j as usize]));
-        self.redo.borders.iter_mut().flatten().for_each(|side| side.iter_mut().for_each(|j| *j = new[*j as usize]));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2334,7 +1687,7 @@ mod tests {
         let flat = |p: V3| [p[0], p[1], 0.0];
         let positions = (0..9).map(|i| if i == 4 { [1.7, 1.2, 0.0] } else { [(i % 3) as f64, (i / 3) as f64, 0.0] }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let before = out.positions.clone();
         let mut pinned = [false; 9];
         pinned[4] = true;
@@ -2359,7 +1712,7 @@ mod tests {
             _ => [(i % 3) as f64, (i / 3) as f64, 0.0],
         }).collect();
         let quads = [0, 1, 3, 4].map(|a| [a, a + 1, a + 4, a + 3]).to_vec();
-        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
+        let mut out = Quads { positions, quads, triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: vec![vec![0, 1, 2]], lines: vec![vec![[0.0; 3], [2.0, 0.0, 0.0]]], project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let mut pinned = [false; 9];
         pinned[..3].fill(true);
         out.smooth(&pinned, &[0], 60, true, &up, &|p| p[2].abs(), &|_| {});
@@ -2390,7 +1743,7 @@ mod tests {
 
     fn check_corners(corners: &[V3], counts: &[usize], tris: f64) -> (usize, usize) {
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let (n, total) = (counts.len(), counts.iter().sum::<usize>());
         let corner = |k: usize| corners[k % n];
         for k in 0..n {
@@ -2470,7 +1823,7 @@ mod tests {
     fn four_unfolded(corners: [[f64; 2]; 4], counts: [usize; 4]) -> (usize, usize) {
         let corners: Vec<V3> = corners.iter().map(|c| [c[0], c[1], 0.0]).collect();
         let flat = |p: V3| p;
-        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), redo: Default::default(), project: &flat, normal: None, whole: false, tiled: Vec::new(), prefetched: None };
+        let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris: 0.0, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &flat, normal: None, whole: false, tiled: Vec::new() };
         let total: usize = counts.iter().sum();
         for k in 0..4 {
             for i in 0..counts[k] {

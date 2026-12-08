@@ -7,12 +7,6 @@
 
 use super::*;
 
-/// `GEODE_OBJ=0` (read once, for measuring) leaves the ranking to squareness alone.
-pub(in crate::quadfield) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_OBJ").map_or(true, |v| v != "0"))
-}
-
 /// What one irregular point costs, in quads' worth of squareness (about 0.9 game points on a patch of 25 quads).
 pub(super) const IRREGULAR: f64 = 0.25;
 /// What one more costs for each irregular point in a knot (3 or more within two edges): about 1.5 game points more at 25 quads.
@@ -28,24 +22,14 @@ const RATIO_P90: f64 = 1.15;
 const RATIO_COST: f64 = 0.5;
 const SPREAD: f64 = 1.5;
 const SPREAD_COST: f64 = 0.17;
-/// `GEODE_OBJ_SCALE` (read once, measuring): the irregular, knot and pair charges times this.
-fn scale() -> f64 {
-    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("GEODE_OBJ_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6))
-}
-
-/// `GEODE_OBJ_SMOOTH` (read once, measuring): the size-smoothness charges times this.
-fn smooth() -> f64 {
-    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("GEODE_OBJ_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
-}
+/// The irregular, knot and pair charges times this.
+const SCALE: f64 = 0.6;
+/// The size-smoothness charges times this.
+const SMOOTH: f64 = 0.3;
 
 /// A quad with a corner outside 30..150 degrees (the harness' `bad`), in quads' worth: a layout that saves an irregular
-/// point with squinting quads (small curved patches, where one point weighs most) does not win. `GEODE_OBJ_SQUINT` measuring.
-fn squint_cost() -> f64 {
-    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("GEODE_OBJ_SQUINT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
-}
+/// point with squinting quads (small curved patches, where one point weighs most) does not win.
+const SQUINT_COST: f64 = 0.3;
 
 fn squints(p: [V3; 4]) -> bool {
     (0..4).any(|k| {
@@ -209,5 +193,5 @@ pub(in crate::quadfield) fn penalty(points: &[V3], quads: &[[u32; 4]], fixed: us
     let spread = sizes.iter().copied().fold(0.0, f64::max) / sizes.iter().copied().fold(f64::MAX, f64::min).max(1e-300);
     let n = quads.len() as f64;
     let squint = squint_count(points, quads) as f64;
-    100.0 * ((t * scale() + squint_cost() * squint + OVER_BUDGET * (irregular - budget).max(0.0)) / n + smooth() * (RATIO_COST * (p90 - RATIO_P90).max(0.0) + SPREAD_COST * (spread - SPREAD).max(0.0)))
+    100.0 * ((t * SCALE + SQUINT_COST * squint + OVER_BUDGET * (irregular - budget).max(0.0)) / n + SMOOTH * (RATIO_COST * (p90 - RATIO_P90).max(0.0) + SPREAD_COST * (spread - SPREAD).max(0.0)))
 }

@@ -2741,18 +2741,13 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         }
         note(&format!("SPACING long_arcs={long} short_arcs={short} log_sd={:.3} four_sided={four} unequal_opposite={unequal}", (squares / weighed.max(1) as f64).sqrt()));
     }
-    // Every patch border is kept by default; GEODE_LOOSE_CUTS=1 lets the quads be smoothed across the cuts that are not
-    // real borders.
-    let keep_all = std::env::var_os("GEODE_LOOSE_CUTS").is_none();
+    // Every patch border is kept: the quads are smoothed inside each patch only.
     let pins = |quads: &fill::Quads| {
         let mut pinned = vec![false; quads.positions.len()];
-        let mut loose = vec![false; quads.positions.len()];
-        for (points, &real) in quads.arcs.iter().zip(&real) {
-            points.iter().for_each(|&p| if real || keep_all { pinned[p as usize] = true } else { loose[p as usize] = true });
-        }
-        (pinned, loose)
+        quads.arcs.iter().flatten().for_each(|&p| pinned[p as usize] = true);
+        pinned
     };
-    let (pinned, loose) = pins(&quads);
+    let pinned = pins(&quads);
     note(&format!("  {} of {} arcs are real borders", real.iter().filter(|r| **r).count(), arcs.len()));
     // Corner angles: mean distance from a right angle, and the share of quads with a corner under 30 or over 150.
     let angles = |q: &fill::Quads| {
@@ -2771,17 +2766,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (off, bad) = angles(&quads);
     note(&format!("  before smoothing: {off:.1} degrees from square on average, {bad:.1}% bad quads"));
     let rounds = o.rounds;
-    // Border points never move: smoothing only relaxes the inside of each patch. GEODE_GLOBAL_SMOOTH=1 brings back
-    // sliding along real borders, guarded rounds and refilling patches.
-    let global = std::env::var_os("GEODE_GLOBAL_SMOOTH").is_some();
-    let rails: Vec<usize> = (0..arcs.len()).filter(|&a| global && real[a]).collect();
+    // Border points never move: smoothing only relaxes the inside of each patch.
     lap("to measure the quads before smoothing");
-    quads.smooth(&pinned, &rails, rounds, o.fix && global, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p));
-    let redone = if global { quads.repair(&rails, rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p)) } else { 0 };
+    quads.smooth(&pinned, &[], rounds, false, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p));
     lap("to smooth (and repair)");
-    note(&format!("  {redone} patches filled again after smoothing"));
     note(&format!("  {}", quads.irregular_report()));
-    let (pinned, loose) = pins(&quads);
+    let pinned = pins(&quads);
     let stats = |q: &fill::Quads| {
         // Per patch: mean and worst corner deviation from 90 degrees, and mean and worst edge length ratio of a quad.
         let (mut mean_off, mut max_off, mut mean_ratio, mut max_ratio, mut patches) = (0.0, 0.0f64, 0.0, 0.0f64, 0usize);

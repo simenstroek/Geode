@@ -56,14 +56,12 @@ const BRANCH: [usize; 6] = [0, 12, 8, 5, 4, 3];
 /// Patches of at most this many border points get the old settle on the surface for a candidate that folds after the flat
 /// one (the small, tight patches it was for; on large curved ones it costs seconds per candidate).
 const RETRY_BORDER: usize = 16;
-fn flat_bent() -> f64 {
-    static ON: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_FLAT_BENT").map_or(2.0, |v| v.parse().unwrap()))
-}
-fn retry_border() -> usize {
-    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_RETRY_BORDER").map_or(RETRY_BORDER, |v| v.parse().unwrap()))
-}
+/// A border further than this many mean spacings out of its plane is settled on the surface from the start (the flat settle
+/// folds most of its candidates).
+const FLAT_BENT: f64 = 2.0;
+/// Patches of more border points than this are ranked on the flat settle however bent (the surface settle of every
+/// candidate costs seconds there; the small bent ones, crescents, need it).
+const BENT_MOST: usize = 40;
 /// Candidates settled at the end.
 const SETTLED: usize = 10;
 /// Distinct layouts (best by score as built) the cleanup goes to, besides the best template.
@@ -101,16 +99,6 @@ pub(super) struct Found {
     pub report: Report,
 }
 
-impl Found {
-    /// A fill made with its new points numbered from `AHEAD`, renumbered from `first`.
-    pub fn relocate(mut self, first: u32) -> Found {
-        for q in &mut self.quads {
-            *q = q.map(|i| if i >= AHEAD { i - AHEAD + first } else { i });
-        }
-        self
-    }
-}
-
 #[derive(Clone)]
 struct Piece {
     points: Vec<u32>,
@@ -131,9 +119,6 @@ impl Candidate {
 
     /// The game's score of the fill (in 0..1) for a piece that asks for `par` quads: many small square quads lose to fewer.
     fn value(&self, par: f64) -> f64 {
-        if !par_on() {
-            return self.mean();
-        }
         self.mean() * (par / self.quads.len().max(1) as f64).min(1.0).powf(0.3)
     }
 }
@@ -464,7 +449,7 @@ impl Search<'_> {
                     continue;
                 }
                 let base = (d / self.spacing).round().max(1.0) as usize;
-                for count in base.saturating_sub(chord_window().0).max(1)..=base + self.more {
+                for count in base.saturating_sub(1).max(1)..=base + self.more {
                     if (j - i + count) % 2 != 0 || j - i + count < 4 || m - (j - i) + count < 4 {
                         continue;
                     }
@@ -526,7 +511,7 @@ impl Search<'_> {
         out.sort_by(|x, y| y.value(par).total_cmp(&x.value(par)));
         // One layout is often found by several cut orders: keep each once, so the few kept differ.
         let keep = KEEP;
-        if dedupe() && !self.legacy {
+        if !self.legacy {
             let mut seen: std::collections::HashSet<Vec<[u32; 4]>> = std::collections::HashSet::new();
             let mut kept = Vec::with_capacity(keep);
             for c in out {
@@ -570,12 +555,9 @@ pub(super) fn fill(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -
     fill_numbered(positions, sides, project, normal, positions.len() as u32)
 }
 
-/// The ids that stand for the first new point of a fill made ahead of its turn (`Found::relocate` puts the real ones in).
-pub(super) const AHEAD: u32 = 1 << 31;
-
 /// `fill`, with the new points numbered on from `first` instead of from `positions.len()`.
 pub(super) fn fill_numbered(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), first: u32) -> Option<Found> {
-    if sides.len() < 2 || !canon::on() {
+    if sides.len() < 2 {
         return fill_core(positions, sides, project, normal, first);
     }
     let (r, mirror) = canon::reading(&|i| positions[i as usize], sides);
@@ -601,17 +583,11 @@ pub(super) fn fill_numbered(positions: &[V3], sides: &[Vec<u32>], project: &(dyn
     Some(found)
 }
 
-/// How the candidates are ranked: on a settle of `rounds` (flat: not projected onto the surface, which is most of the settle's
-/// cost), with the full settle on the surface only for the best `keep` and the best template. `GEODE_PRERANK` (read once):
-/// `flat|proj,<rounds>,<keep>`, or `0` for the full settle of every candidate (the old way; 2.8x the thread time, same bank).
-fn prerank() -> Option<(bool, usize, usize)> {
-    static ON: std::sync::OnceLock<Option<(bool, usize, usize)>> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let v = std::env::var("GEODE_PRERANK").unwrap_or_else(|_| "flat,200,3".into());
-        let w: Vec<&str> = v.split(',').collect();
-        (w.len() == 3).then(|| (w[0] == "flat", w[1].parse().unwrap(), w[2].parse().unwrap()))
-    })
-}
+/// The candidates are ranked on a settle of `PRE_ROUNDS` flat (not projected onto the surface, which is most of the settle's
+/// cost), with the full settle on the surface only for the best `PRE_KEEP` and the best template (the full settle of every
+/// candidate took 2.8x the thread time for the same bank).
+const PRE_ROUNDS: usize = 200;
+const PRE_KEEP: usize = 3;
 
 type Priced = Option<(f64, Vec<[u32; 4]>, Vec<V3>, usize)>;
 
@@ -636,33 +612,8 @@ fn finished(done: Vec<Priced>, keep: usize, template: impl Fn(usize) -> bool, se
     done.into_iter().map(|(d, _)| d).collect()
 }
 
-/// `GEODE_TILE_PAR=0` (read once) ranks the search's fills by mean squareness alone, as before.
-fn par_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_PAR").map_or(true, |v| v != "0"))
-}
-
-/// The chord counts tried round the chord's length over the spacing: `less` below, `more` above (`fill_core` tries 2 above
-/// when nothing fits). `GEODE_TILE_CHORD=<less>,<more>` (read once; 1,2 is the old window).
-fn chord_window() -> (usize, usize) {
-    static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_CHORD").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1, 1)))
-}
-
-/// `GEODE_TILE_DEDUPE=0` (read once): `solve` keeps a layout found by several cut orders several times, as before.
 /// Inside angles (degrees) of a corner that may also be read as a side point (`fill_core`).
 const SHIFT: (f64, f64) = (120.0, 250.0);
-
-/// `GEODE_TILE_SHIFT=<n>` (read once): how many corners of a patch of five or more are also read as side points.
-fn shifts() -> usize {
-    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_SHIFT").map_or(1, |v| v.parse().unwrap()))
-}
-
-fn dedupe() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_TILE_DEDUPE").map_or(true, |v| v != "0"))
-}
 
 /// The search, and when every fill it finds folds, the search as it was before (`legacy`): its wider chord counts find a
 /// layout that settles on some tight patches where the narrower one finds only folding ones.
@@ -724,14 +675,13 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
         owner: Vec::new(),
         arcs: Vec::new(),
         lines: Vec::new(),
-        redo: Default::default(),
+       
         project: &unprojected,
         normal: None,
         whole: false,
         tiled: Vec::new(),
-        prefetched: None,
     };
-    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: if legacy { 2 } else { chord_window().1 }, legacy };
+    let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: if legacy { 2 } else { 1 }, legacy };
     let ids: Vec<u32> = (0..n as u32).collect();
     let kind: Vec<Kind> = (0..n).map(|k| {
         if !corner_at.contains(&k) {
@@ -753,10 +703,11 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
     }
     // Border role shifts, as people make them on patches of five corners or more: the corners nearest a straight angle are
     // also read as side points (each alone, with a budget of its own); all readings' fills compete.
-    if corners >= 5 && shifts() > 0 && !legacy {
+    if corners >= 5 && !legacy {
         let mut soft: Vec<(f64, usize)> = corner_at.iter().map(|&k| (search.angle(ids[(k + n - 1) % n], ids[k], ids[(k + 1) % n]), k)).filter(|(a, _)| (SHIFT.0..=SHIFT.1).contains(a)).map(|(a, k)| ((a - 180.0).abs(), k)).collect();
         soft.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for &(_, k) in soft.iter().take(shifts()) {
+        // The one nearest a straight angle.
+        for &(_, k) in soft.iter().take(1) {
             let mut kind = root.kind.clone();
             kind[k] = Kind::Side;
             search.looked = 0;
@@ -819,16 +770,15 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
     let usual = obj::usual_of(&ring, &corner_at, up, sides.len() <= 4);
     let budget = obj::budget(&sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>());
     let layouts: Vec<(usize, Vec<[u32; 4]>)> = candidates.into_iter().map(|c| c.quads).chain(templates).enumerate().collect();
-    let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - if obj::on() { obj::penalty(points, mapped, n, &usual, budget) } else { 0.0 };
+    let price = |points: &[V3], mapped: &[[u32; 4]]| judge::score(points, mapped, par) - obj::penalty(points, mapped, n, &usual, budget);
     // Ranked on a cheap settle (`prerank`); only the best few get the full settle on the surface at the end.
     // A border far out of its plane is settled on the surface throughout (the old way): the flat settle folds most of its
     // candidates, and settling each again costs more than doing it once.
     let bent = ring.iter().map(|&p| dot(sub(p, middle), up).abs()).fold(0.0, f64::max) / spacing;
-    let pre = prerank().filter(|_| bent <= flat_bent());
+    let flat = bent <= FLAT_BENT || n > BENT_MOST;
     let flat_settle = |p: V3| p;
-    let quick: &(dyn Fn(V3) -> V3 + Sync) = match pre { Some((true, _, _)) => &flat_settle, _ => project };
-    let quick_rounds = pre.map_or(ROUNDS, |p| p.1);
-    let flat_pre = matches!(pre, Some((true, _, _)));
+    let quick: &(dyn Fn(V3) -> V3 + Sync) = if flat { &flat_settle } else { project };
+    let quick_rounds = if flat { PRE_ROUNDS } else { ROUNDS };
     // Settled first, as built; the cleanup then goes only to the best few distinct ones (and the best template).
     let settled: Vec<(Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, f64)> = layouts
         .into_par_iter()
@@ -889,7 +839,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             crate::quadfield::set_patch(scope);
             let cleaned = |mut points: Vec<V3>, mut mapped: Vec<[u32; 4]>, settle: &(dyn Fn(V3) -> V3 + Sync), rounds: usize| {
                 // The topological cleanup, so that the choice below is of what it can finish.
-                if wanted && clean::on() && clean::in_candidates() {
+                if wanted {
                     let (p0, q0) = (points.clone(), mapped.clone());
                     let t = std::time::Instant::now();
                     let changed = clean::run(&mut points, &mut mapped, n, &usual, spacing, clean::LOOKED);
@@ -917,7 +867,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             cleaned(settled[k].1.clone(), settled[k].0.clone(), quick, quick_rounds).or_else(|| {
                 // Folded after the flat settle: the old way, settled on the surface from the points as built (a small, tight
                 // patch can fold flat where it does not on the surface).
-                if !flat_pre || n > retry_border() {
+                if !flat || n > RETRY_BORDER {
                     return None;
                 }
                 let mut points: Vec<V3> = settled[k].2.iter().map(|&i| built[i as usize]).collect();
@@ -927,18 +877,16 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             })
         })
         .collect();
-    let done = match pre {
-        Some((flat, _, keep)) => finished(done, keep, |k| settled[distinct[k]].3.is_none(), |k, (_, mapped, mut points, _)| {
+    let done = if !flat { done } else {
+        finished(done, PRE_KEEP, |k| settled[distinct[k]].3.is_none(), |k, (_, mapped, mut points, _)| {
             crate::quadfield::set_patch(scope);
             let t = std::time::Instant::now();
-            if flat {
-                points[n..].iter_mut().for_each(|p| *p = project(*p));
-            }
+            points[n..].iter_mut().for_each(|p| *p = project(*p));
             judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
             // From the flat settle a small, tight patch can fold where the settle from the points as built does not: an
             // uncleaned candidate gets that second try (the old way).
             let first = &settled[distinct[k]];
-            if flat && n <= retry_border() && judge::any_bad(&points, &mapped, normal) && mapped == first.0 {
+            if n <= RETRY_BORDER && judge::any_bad(&points, &mapped, normal) && mapped == first.0 {
                 points = first.2.iter().map(|&i| built[i as usize]).collect();
                 points[n..].iter_mut().for_each(|p| *p = project(*p));
                 judge::relax(&mut points, &mapped, n, spacing, ROUNDS, project, &|_| up);
@@ -949,8 +897,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
             }
             let squint = obj::squint_count(&points, &mapped);
             Some((price(&points, &mapped), mapped, points, squint))
-        }),
-        None => done,
+        })
     };
     let evaluated: Vec<Option<(f64, Vec<[u32; 4]>, Vec<V3>, Vec<u32>, Option<usize>, usize)>> = (0..settled.len())
         .map(|k| {

@@ -10,18 +10,6 @@ use super::*;
 use super::obj::{Frame, Graph, graph, IRREGULAR};
 use std::collections::HashSet;
 
-/// `GEODE_CLEAN=0` (read once, for measuring) turns the cleanup off.
-pub(in crate::quadfield) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_CLEAN").map_or(true, |v| v != "0"))
-}
-
-/// `GEODE_CLEAN_TILE=0` (read once, measuring): the searched filler does not clean each candidate before it chooses.
-pub(in crate::quadfield) fn in_candidates() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_CLEAN_TILE").map_or(true, |v| v != "0"))
-}
-
 /// Drops the points no quad uses (after collapses), renumbering the rest in order; the first `fixed` stay.
 pub(in crate::quadfield) fn compact(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>, fixed: usize) {
     let mut used = vec![false; points.len()];
@@ -36,12 +24,6 @@ pub(in crate::quadfield) fn compact(points: &mut Vec<V3>, quads: &mut Vec<[u32; 
     }
     quads.iter_mut().for_each(|q| q.iter_mut().for_each(|i| *i = renumber[*i as usize]));
     *points = kept;
-}
-
-/// `GEODE_CLEAN_SLIDE=0` (read once, measuring) leaves out steps that leave as many irregular points but move them nearer the border.
-fn slides() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GEODE_CLEAN_SLIDE").map_or(true, |v| v != "0"))
 }
 
 /// Settle rounds of the two meshes a step is judged on.
@@ -311,13 +293,10 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
     let frame = Frame { fixed, usual };
     let n = points.len();
     let outline = Outline::new(points, fixed);
-    let start_across = outline.across(points, quads, fixed);
     let mut used = vec![false; n];
     quads.iter().flatten().for_each(|&v| used[v as usize] = true);
     let mut changed = false;
-    let (started, mut geo, mut evals, mut passes) = (std::time::Instant::now(), 0.0f64, 0usize, 0usize);
     for _ in 0..STEPS {
-        passes += 1;
         let g = graph(quads, n);
         let Some(now) = frame.price(&g, &used) else { break };
         if now < IRREGULAR - 1e-9 {
@@ -377,7 +356,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
                 let bad = |faces: usize| faces != 0 && if v < fixed { faces != usual[v] as usize } else { faces != 4 };
                 bad(now) as i64 - bad(was) as i64
             }).sum();
-            if change > 0 || (change == 0 && !slides()) {
+            if change > 0 {
                 continue;
             }
             let g2 = graph(&step.quads, n);
@@ -401,10 +380,7 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         for &(gain_topology, place, idx) in ranked.iter().take(looked) {
             let (step, place) = (&steps[idx].0, &place);
-            let t0 = std::time::Instant::now();
             let judged = judge_step(points, quads, &g, step, fixed, spacing, mean, &outline);
-            geo += t0.elapsed().as_secs_f64();
-            evals += 1;
             let Some((squareness, moved)) = judged else { continue };
             let gain = squareness + gain_topology;
             if gain <= GAIN {
@@ -422,11 +398,6 @@ pub(in crate::quadfield) fn run(points: &mut Vec<V3>, quads: &mut Vec<[u32; 4]>,
         }
         *quads = step.quads;
         changed = true;
-    }
-    static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *STATS.get_or_init(|| std::env::var_os("GEODE_CLEAN_STATS").is_some()) {
-        eprintln!("CLEAN across={} start={start_across} fixed={fixed}", outline.across(points, quads, fixed));
-        eprintln!("CLEAN quads={} passes={passes} evals={evals} geo={:.1}ms total={:.1}ms", quads.len(), geo * 1e3, started.elapsed().as_secs_f64() * 1e3);
     }
     changed
 }
