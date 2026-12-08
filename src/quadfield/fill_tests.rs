@@ -529,6 +529,10 @@ fn fill_game_levels() {
         for q in &alone.quads {
             fill += &format!("f {} {} {} {}\n", q[0], q[1], q[2], q[3]);
         }
+        // Triangles (an odd border) on lines of their own: the scorer reads quads only.
+        for t in &alone.triangles {
+            fill += &format!("t {} {} {}\n", t[0], t[1], t[2]);
+        }
         std::fs::write(path.with_extension("fill"), fill).unwrap();
         format!("{id} {} {} {} {:?} {} {} {:.3} ({},{},{}|{}) {} {:.2} {} {:.0}", turn.iter().filter(|&&t| t != 0.0).count(), sides.len(), s.quads, alone.way, s.flipped, s.bad, s.squareness, s.interior[0], s.interior[1], s.interior[2], s.border_irregular, s.knot, s.ratio_p90, if s.euler_ok { "ok" } else if alone.way.is_none() { "unfilled" } else { "EULER" }, 1000.0 * alone.seconds)
     }).collect();

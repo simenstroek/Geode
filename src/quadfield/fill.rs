@@ -9,6 +9,7 @@ use rayon::prelude::*;
 mod relax;
 pub mod alone;
 mod canon;
+mod short;
 pub(super) mod tile;
 
 /// Curved patches with more border points than this go the usual way: the search's settles on the surface cost seconds per
@@ -1278,6 +1279,11 @@ impl Quads<'_> {
         let whole = std::mem::take(&mut self.whole);
         let s: Vec<i64> = sides.iter().map(|s| s.len() as i64 - 1).collect();
         let total = s.iter().sum::<i64>() as usize;
+        // An odd border has no all-quad fill: one triangle (a fixed odd border, as some game levels have, or `short`).
+        if total % 2 != 0 && total >= 5 {
+            self.whole = whole;
+            return self.with_triangle(sides);
+        }
         if total < 4 || total % 2 != 0 {
             return None;
         }
@@ -1346,6 +1352,99 @@ impl Quads<'_> {
         }
         self.moved_corners(sides);
         Some(2)
+    }
+
+    /// A border of an odd number of segments (`short`): one triangle cut off at a corner, between the points either side of
+    /// it, and the rest (now even) filled the usual way. Every corner is tried, and where both sides there go on, the new
+    /// segment ends either side's run; the fill that scores best as `four_best` ranks (the rest's quads, a triangle with
+    /// an angle under 30 degrees counting as a folded quad) is kept. None, and nothing added, when no rest fills.
+    fn with_triangle(&mut self, sides: &[Vec<u32>]) -> Option<usize> {
+        let whole = std::mem::take(&mut self.whole);
+        let n = sides.len();
+        let mut options: Vec<(Vec<Vec<u32>>, [u32; 3])> = Vec::new();
+        for i in 0..n {
+            let (before, after) = (&sides[(i + n - 1) % n], &sides[i]);
+            let (p, v, q) = (before[before.len() - 2], after[0], after[1]);
+            let mut rests: Vec<Vec<Vec<u32>>> = Vec::new();
+            let others = |rest: &mut Vec<Vec<u32>>| rest.extend((1..n - 1).map(|k| sides[(i + k) % n].clone()));
+            if before.len() == 2 || after.len() == 2 {
+                // A one-segment side goes into its neighbour's run.
+                let mut rest = Vec::new();
+                if before.len() == 2 {
+                    let mut joined = vec![p];
+                    joined.extend_from_slice(&after[1..]);
+                    rest.push(joined);
+                    others(&mut rest);
+                } else {
+                    rest.push(sides[(i + 1) % n].clone());
+                    rest.extend((2..n - 1).map(|k| sides[(i + k) % n].clone()));
+                    let mut joined = before[..before.len() - 1].to_vec();
+                    joined.push(q);
+                    rest.push(joined);
+                }
+                rests.push(rest);
+            } else {
+                for corner_at_p in [true, false] {
+                    let mut rest = Vec::new();
+                    let mut first = if corner_at_p { vec![p] } else { Vec::new() };
+                    first.extend_from_slice(&after[1..]);
+                    rest.push(first);
+                    others(&mut rest);
+                    let mut last = before[..before.len() - 1].to_vec();
+                    if !corner_at_p {
+                        last.push(q);
+                    }
+                    rest.push(last);
+                    rests.push(rest);
+                }
+            }
+            for rest in rests {
+                if rest.iter().all(|s| s.len() >= 2) && rest.iter().map(|s| s.len() - 1).sum::<usize>() >= 4 {
+                    options.push((rest, [p, v, q]));
+                }
+            }
+        }
+        let (points, quads, triangles, tiled) = (self.positions.len(), self.quads.len(), self.triangles.len(), self.tiled.len());
+        let mut best: Option<(f64, usize)> = None;
+        let mut fill = |this: &mut Self, k: usize| {
+            let (rest, _) = &options[k];
+            this.whole = whole;
+            let way = this.patch_inner(rest);
+            if way.is_some() && this.triangles.len() == triangles {
+                this.cleaned(rest, quads, points);
+            }
+            way
+        };
+        for k in 0..options.len() {
+            if fill(self, k).is_some() {
+                let (rest, t) = &options[k];
+                let ring: Vec<u32> = rest.iter().flat_map(|s| s[..s.len() - 1].iter().copied()).collect();
+                let at = |i: u32| self.positions[i as usize];
+                let middle = mul(ring.iter().fold([0.0; 3], |m, &i| add(m, at(i))), 1.0 / ring.len() as f64);
+                let up = unit((0..ring.len()).fold([0.0; 3], |m, j| add(m, cross(sub(at(ring[j]), middle), sub(at(ring[(j + 1) % ring.len()]), middle)))));
+                let corners: Vec<usize> = rest.iter().scan(0, |at, s| { let j = *at; *at += s.len() - 1; Some(j) }).collect();
+                let ring_points: Vec<V3> = ring.iter().map(|&i| at(i)).collect();
+                let usual = tile::obj::usual_of(&ring_points, &corners, up, rest.len() <= 4);
+                let counts: Vec<usize> = rest.iter().map(|s| s.len() - 1).collect();
+                let narrow = (0..3).map(|j| {
+                    let (a, b, c) = (at(t[j]), at(t[(j + 1) % 3]), at(t[(j + 2) % 3]));
+                    dot(unit(sub(b, a)), unit(sub(c, a))).clamp(-1.0, 1.0).acos().to_degrees()
+                }).fold(180.0, f64::min) < 30.0;
+                let made = (self.quads.len() - quads) as f64;
+                let score = self.settled_score(&ring, points, quads, up, &usual, tile::obj::budget(&counts)) - if narrow { 2.0 / made.max(1.0) } else { 0.0 };
+                if best.is_none_or(|b| score > b.0 + 1e-9) {
+                    best = Some((score, k));
+                }
+            }
+            self.positions.truncate(points);
+            self.quads.truncate(quads);
+            self.triangles.truncate(triangles);
+            self.tiled.truncate(tiled);
+        }
+        let (_, k) = best?;
+        let way = fill(self, k);
+        self.triangles.push(options[k].1);
+        way
     }
 
     /// Three, five or six sides split from one middle point into a grid per corner; the counts must split exactly
@@ -1535,6 +1634,73 @@ pub fn border_points(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64
     }).collect()
 }
 
+/// The points of every arc for the counts `m`, spread along its line and projected: all points, and each arc's ids into
+/// them, ends included (arcs meeting at an end share its point).
+fn place(v: &[V3], arcs: &[Vec<u32>], lines: &[Vec<V3>], m: &[i64], project: &(dyn Fn(V3) -> V3 + Sync)) -> (Vec<V3>, Vec<Vec<u32>>) {
+    let mut positions: Vec<V3> = Vec::new();
+    let mut ends = std::collections::HashMap::new();
+    let points = arcs.iter().enumerate().map(|(a, arc)| {
+        let n = m[a] as usize;
+        let mut end = |positions: &mut Vec<V3>, id: u32| *ends.entry(id).or_insert_with(|| {
+            positions.push(v[id as usize]);
+            positions.len() as u32 - 1
+        });
+        let mut ids = vec![end(&mut positions, arc[0])];
+        for k in 1..n {
+            positions.push(project(along(&lines[a], k as f64 / n as f64)));
+            ids.push(positions.len() as u32 - 1);
+        }
+        ids.push(end(&mut positions, arc[arc.len() - 1]));
+        ids
+    }).collect();
+    (positions, points)
+}
+
+/// A patch's sides as runs of point ids (`place`'s).
+fn sides_of(patch: &Patch, points: &[Vec<u32>]) -> Vec<Vec<u32>> {
+    patch.iter().map(|side| {
+        let mut ids: Vec<u32> = Vec::new();
+        for &(a, back) in side {
+            let mut run = points[a].clone();
+            if back {
+                run.reverse();
+            }
+            ids.pop();
+            ids.extend(run);
+        }
+        ids
+    }).collect()
+}
+
+/// Patch `p` filled on its own, in a `Quads` that holds only its border (as a mirrored reading is in `patch_canon`).
+#[allow(clippy::too_many_arguments)]
+fn fill_one(p: usize, patch: &Patch, border_points: &[V3], points: &[Vec<u32>], tris: f64, project: &(dyn Fn(V3) -> V3 + Sync), normal: Option<&(dyn Fn(V3) -> V3 + Sync)>, whole: bool, entering: &(dyn Fn(usize) + Sync)) -> Option<Alone> {
+    if crate::sdf_quads::stop() {
+        return None;
+    }
+    entering(p);
+    let started = std::time::Instant::now();
+    let sides = sides_of(patch, points);
+    let mut border: Vec<u32> = Vec::new();
+    let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for &i in sides.iter().flatten() {
+        local.entry(i).or_insert_with(|| {
+            border.push(i);
+            border.len() as u32 - 1
+        });
+    }
+    let inner: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|i| local[i]).collect()).collect();
+    // The thread's patch (`patch_now`) is set again at every projection: a thread that waits inside this patch's own
+    // parallel work may be given another patch meanwhile.
+    let here = move |x: V3| {
+        super::set_patch(p);
+        project(x)
+    };
+    let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole, tiled: Vec::new() };
+    let way = one.patch(&inner);
+    Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
+}
+
 pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a (dyn Fn(V3) -> V3 + Sync), normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>, whole: &[bool], entering: &(dyn Fn(usize) + Sync), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
@@ -1560,67 +1726,42 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
             note(&format!("COUNTS patch_index={p} counts={counts:?} lengths={lengths:?} broken={broken}"));
         }
     }
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
-    let mut ends = std::collections::HashMap::new();
-    let points: Vec<Vec<u32>> = arcs.iter().enumerate().map(|(a, arc)| {
-        let n = m[a] as usize;
-        let mut end = |out: &mut Quads, id: u32| *ends.entry(id).or_insert_with(|| out.point(v[id as usize]));
-        let mut ids = vec![end(&mut out, arc[0])];
-        for k in 1..n {
-            let p = (project)(along(&lines[a], k as f64 / n as f64));
-            ids.push(out.point(p));
-        }
-        ids.push(end(&mut out, arc[arc.len() - 1]));
-        ids
-    }).collect();
-    // The searched filler's work on patches of five sides or more does not depend on the others (it reads only the points of
-    // the borders, which all exist by now), so it is done side by side first and handed over when each patch's turn comes.
-    let sides_of = |patch: &Patch| -> Vec<Vec<u32>> {
-        patch.iter().map(|side| {
-            let mut ids: Vec<u32> = Vec::new();
-            for &(a, back) in side {
-                let mut run = points[a].clone();
-                if back {
-                    run.reverse();
-                }
-                ids.pop();
-                ids.extend(run);
-            }
-            ids
-        }).collect()
+    let m = if short::on() {
+        // Borders are projected as the caller left this thread's patch (`patch_now`): the trial fills below set their own.
+        let was = super::patch_now();
+        let trial = |m: &[i64], list: &[usize]| -> Vec<Option<short::Grade>> {
+            super::set_patch(was);
+            let (positions, points) = place(v, arcs, &lines, m, project);
+            list.par_iter().map(|&p| {
+                let one = fill_one(p, &patches[p], &positions, &points, tris, project, normal, whole.get(p).copied().unwrap_or(false), entering)?;
+                Some(short::grade(&one, &sides_of(&patches[p], &points), target, project, normal, p))
+            }).collect()
+        };
+        // Which patches the searched filler takes whole (as `patch_inner` decides), so take any counts of an even total.
+        let takes: Vec<bool> = {
+            let (positions, points) = place(v, arcs, &lines, &m, project);
+            let all = Quads { positions, quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
+            patches.iter().enumerate().map(|(p, patch)| {
+                let w = whole.get(p).copied().unwrap_or(false);
+                normal.is_some() && (w || (patch.len() == 3 || patch.len() == 4) && all.gently_curved(&sides_of(patch, &points)))
+            }).collect()
+        };
+        let picked = short::pick(&wanted, patches, &takes, true, m, &trial, note);
+        super::set_patch(was);
+        let sides: Vec<(i64, f64)> = patches.iter().flatten().map(|side| side.iter().fold((0, 0.0), |(c, l), &(a, _)| (c + picked[a], l + wanted[a]))).collect();
+        note(&format!("SHORTSIDES after short=1: short2={} one={}", sides.iter().filter(|s| s.1 < SHORT && s.0 == 2).count(), sides.iter().filter(|s| s.0 == 1).count()));
+        picked
+    } else {
+        m
     };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal, whole: false, tiled: Vec::new() };
+    let points;
+    (out.positions, points) = place(v, arcs, &lines, &m, project);
     // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
     // `patch_canon`), and the results are joined in patch order below.
     let started = std::time::Instant::now();
-    let mut alone: Vec<Option<Alone>> = {
-        let (border_points, project, normal) = (&out.positions, out.project, out.normal);
-        patches.par_iter().enumerate().map(|(p, patch)| {
-            if crate::sdf_quads::stop() {
-                return None;
-            }
-            entering(p);
-            let started = std::time::Instant::now();
-            let sides = sides_of(patch);
-            let mut border: Vec<u32> = Vec::new();
-            let mut local: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-            for &i in sides.iter().flatten() {
-                local.entry(i).or_insert_with(|| {
-                    border.push(i);
-                    border.len() as u32 - 1
-                });
-            }
-            let inner: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|i| local[i]).collect()).collect();
-            // The thread's patch (`patch_now`) is set again at every projection: a thread that waits inside this patch's own
-            // parallel work may be given another patch meanwhile.
-            let here = move |x: V3| {
-                super::set_patch(p);
-                project(x)
-            };
-            let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole: whole.get(p).copied().unwrap_or(false), tiled: Vec::new() };
-            let way = one.patch(&inner);
-            Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
-        }).collect()
-    };
+    let mut alone: Vec<Option<Alone>> = patches.par_iter().enumerate().map(|(p, patch)| fill_one(p, patch, &out.positions, &points, tris, project, normal, whole.get(p).copied().unwrap_or(false), entering)).collect();
+    let sides_of = |patch: &Patch| sides_of(patch, &points);
     let mut ways = [0; 5];
     let mut way_time = [0.0f64; 5];
     let mut way_slowest = (0.0f64, 0usize, 0usize);
@@ -1828,6 +1969,13 @@ mod tests {
         }
         // A surplus line each way ends in one triangle each; too large a difference, or none allowed, stays all quads.
         assert_eq!([check_patch(&[8, 6, 6, 6], 0.5), check_patch(&[8, 8, 6, 6], 0.5), check_patch(&[20, 6, 6, 6], 0.5), check_patch(&[8, 6, 6, 6], 0.0)], [2, 4, 0, 0]);
+    }
+
+    #[test]
+    fn an_odd_border_fills_with_one_triangle() {
+        for counts in [vec![1, 2, 2, 2], vec![3, 4, 5, 3], vec![5, 1, 7], vec![2, 3, 2, 2, 2], vec![1, 6, 1, 7], vec![3, 3, 3, 3, 3, 4, 2]] {
+            assert_eq!(check_patch(&counts, 0.0), 1, "{counts:?}");
+        }
     }
 
     /// The quads `patch` makes for four flat corners, none folded or turned over (`tile::judge::bad`), and the way.
