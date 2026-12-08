@@ -1,0 +1,126 @@
+# Unattended run plan (written 2026-12-08, branch `night-1209` from `main` at 2819cf7)
+
+The new idea first (short sides with a triangle), then what the last runs left open. Sources: `docs/night-1208-plan.md`
+("State at the end of the night"), `docs/quad-filler-plan.md` (open items), the user's notes below.
+
+## The user's notes (2026-12-08)
+- **Short sides and triangles.** Every side between two corners gets an even segment count (the "midpoint rule", the count
+  solver in `src/quadfield/fill.rs`). A side about one target edge long then gets 2 segments, so edges much shorter than the
+  target. Idea: let a short side take 1 segment; a patch whose total turns odd then needs a triangle. The filler may use a
+  triangle only where it raises quality a lot: **the threshold is high**.
+- **Holes:** not needed for now.
+- **The game's triangle (joker) levels are not great**; their solves are of limited use for calibration.
+- **Edge flow** is the real goal and is hard to put in numbers: internal edges aligned with border directions, 3- and 5-edge
+  points where they disturb least, rectangular quads. The user judges it at a glance in pictures.
+- Solves were fetched on 2026-12-08: 1314 in `E:\_TileGarden\data\solves` (1212 before). 211 levels, 13 with holes
+  (skipped), 41 allow jokers.
+
+## Phases
+| | Work | Model | Depends on |
+|---|---|---|---|
+| 0 | Baselines and tooling | Haiku | - |
+| 1 | Short sides with a triangle | Opus | 0 |
+| 2 | Edge flow: a measure and a picture sheet for the user | Sonnet | 0 |
+| 3 | Boat01 closed mesh and its slowdown | Opus | 0 (runs beside 1; different files, see below) |
+| 4 | Crescents: arc counts by length | Opus | 1 (same file) |
+| 5 | Small leftovers | Sonnet | 1, 3, 4 |
+| 6 | Composer and Shift-click leftovers | Sonnet | any time (no quad files) |
+| G | Final check and write-up | Sonnet | all |
+
+**At most two Opus agents at once** (three agents together reached 97% of the 5-hour window in two hours last time).
+
+### 0. Baselines and tooling (Haiku, then manager review)
+- Build the test exe from `main` once, copy it to `target/scratch/n0.exe`; run `tools/topotests/run_all.sh` with
+  `TOPO_EXE` into `target/topo-shots/n0`, and the targets (TopoChallenge 0.1/0.05, Boat01 0.1/0.05, Outfit 0.02, the env in
+  `target/topo-shots/night-base/.runall.sh`) into `n0-t`. Bank and game levels with `target/d/bank.sh` and `game.sh`.
+- Re-export the game levels from the new solves (`tools/fill_bank/game_levels.py`, read its header) so the scorer sees all
+  1314 solves; record how many solves and levels count, and that joker solves (with triangles) are still skipped.
+- Fix `tools/topotests/sheet.py` so it takes any edge, not only `*_0.08*`.
+- Correct the "Debug switches that remain" list at the end of `docs/night-1208-plan.md` against `src/` (it lists filler
+  switches that were removed, e.g. `GEODE_CLEAN`, `GEODE_CANON`, `GEODE_PRERANK`).
+
+### 1. Short sides with a triangle (Opus; owns `src/quadfield/fill.rs`, `fill/**`, `fill_tests.rs`)
+1. **Measure the problem first:** a harness line with the shortest edge / target edge (p1, p5) and the count of sides that
+   got 2 segments while shorter than 1.3 target edges, per model.
+2. **Count solver:** behind `GEODE_SHORT_ODD=1` (off at first), a side shorter than about 1.3 target edges may take 1
+   segment when that lowers the spacing cost. First let the solver pair odd sides inside a patch (two odd sides keep the
+   total even: no triangle); only a patch left odd gets a triangle.
+3. **The filler with one triangle:** the patch is filled with exactly one triangle, placed by the short side's corner (or
+   wherever the search finds least disruptive); quads only elsewhere.
+4. **The high bar:** per patch, keep the triangle fill only if it beats the even-count fill clearly: no new bad, flipped or
+   crossing quads, and a large gain in shortest-edge ratio or irregular points (set the margin from the data, write it
+   down). Otherwise the patch goes back to the even count (which may need the neighbour's count back too: handle it in the
+   solver, not after).
+5. **Gate for default-on:** TopoTests flipped/crossing/folded not worse, bad sum not worse; TopoChallenge, Boat01, Outfit
+   not worse; triangle count per model reported (expected small); pictures of the changed patches (the user judges flow).
+   If it does not pass after two honest attempts, leave it off and record why.
+6. Triangles must survive the rest of the pipeline: the mesh output, Subdivide, Auto UVs patches, OBJ export (check that a
+   quad-dominant mesh with a few triangles is written and read back right; the Quad Mesh node already writes bent quads
+   as two triangles, so the paths exist).
+
+### 2. Edge flow (Sonnet; tools and tests only, no filler change)
+- Write a candidate measure in a tool (e.g. `tools/fill_bank/flow.py`): per fill, the angle between each internal edge and
+  the direction of the nearest border side (or the nearest border-parallel family), plus where the 3/5 points sit (distance
+  to corners and to the border, in rows). Compute it for the Geode and the best human fill of every game level, and report
+  how it relates to the game score and to irregular counts.
+- Make a **blind picture sheet for the user**: 16 levels, each with two fills (Geode and best human) in random left/right
+  order, drawn the same way (same orientation for both! the last sheet drew the human fill rotated, with corners in the wrong
+  place), corners marked, irregular points marked; a key file with which side is which. Save as
+  `docs/flow-rating/sheet_*.png` + `key.json`, and a one-line instruction for the user in the final report. Pick the levels
+  so half are ones where the score says Geode is better and half human.
+
+### 3. Boat01 (Opus; owns `src/quadfield/patches.rs`, `patches/**`, `src/sdf_mesh.rs`, `src/sdf_quads.rs`)
+- **Closed mesh:** 4 twisted patches (Moebius strips where tilted slit boxes graze the 0.02 sail; open 18). Both builder
+  fixes failed (cutting: open 22 -> 64; dissolving: a neighbour turns non-disk). New angle: fix it before the builder, in the
+  proxy (a finer local sampling where a cut grazes a sheet, or treating the grazed sliver as part of the sail by snapping),
+  or a two-patch dissolve that keeps both neighbours disks. Two honest attempts.
+- **Slowdown:** Boat01 0.1 went 53 -> 79 s (proxy resolution 888 for the Shell walls, and patches filled that used to be open).
+  Split the time by stage (`--timings`-style output of the test or `GEODE_PHASES`) and take the cheap wins (e.g. the
+  resolution only near Shell parts, not the whole box).
+- Gate as before (TopoTests, TopoChallenge, Outfit not worse).
+
+### 4. Crescents (Opus, after 1, same files as 1)
+The outfit's glove shoulder pads (bank ids 213794 / twin 162319): the outer arc's segments are about twice the inner arc's
+(0.16x to 2.1x the mean). Let `fill::fill` count the facing arcs of a 3-sided crescent together, aiming at equal segment
+length rather than equal counts. Gate on the outfit bank and the TopoTests. Two honest attempts.
+
+### 5. Small leftovers (Sonnet; after 1, 3 and 4)
+- TopoChallenge 0.05: 14 crossing pairs (unchanged for two runs): find where, report the cause, fix if small.
+- Curved fill cap: 40 border points (bank keeps half its gain) vs 60 (more gain, TopoTest08 1.7x thread time): measure both
+  on a quiet machine and pick by the rule "fill stage at most 1.5x of no curved fill".
+- Round levels of the game (gap>5 53%): look at 6 of them with the picture tool and write down why.
+- TopoTest04 0.05 flipped 169 on the thin groove strips: pictures, cause, fix if small.
+
+### 6. Composer and Shift-click leftovers (Sonnet; any time)
+- Composer: the register stack is not used by `surface_color` and `owner_shape`; measure whether it matters (patch view,
+  colours on). A coarse prepass to cut march steps near silhouettes was not tried: measure one quick version with
+  `bench_composer_view`; keep only a clear gain with the same picture.
+- Shift-click (`src/fieldclip.rs`): kittest for the text-field paste path, and that Shift+click still multi-selects in the
+  node graph and the composer outliner (it must only act over a value field).
+
+### G. Final (Sonnet)
+One exe from the last commit; TopoTests vs `n0`, the targets vs `n0-t`, bank, game levels; `cargo build --release`;
+"State at the end" section in this file; update `docs/shape-quads-plan.md` "Current state" if numbers changed.
+
+## Manager rules (survive compaction; follow them all run)
+- The manager runs agents, checks each report against this plan, sends unfinished work back (SendMessage), starts the next
+  phase. **Never ask the user anything, never stop early, never set a timer that waits for a clock time** (usage pauses
+  excepted). The run ends when every phase is done or recorded as failed after two honest attempts.
+- Usage: check `get_usage` about every 30-45 minutes while agents run. At about 85% of the 5-hour window, tell every agent
+  to commit what passed and pause, then sleep (background) until `resetsAt` and resume them. Same at the weekly limit.
+- Every background run: an estimate and a timed check at most 2x it; progress output. Overruns: investigate, kill **by PID**
+  only processes you started; never kill geode.exe by name.
+- One build folder (`E:\_Noiser\target`), no `CARGO_TARGET_DIR`, no worktrees. **File ownership is strict:** phase 1/4 own
+  `fill*`; phase 3 owns `patches*`, `sdf_mesh.rs`, `sdf_quads.rs`; no one else edits those while an owner runs. Each agent
+  commits only its own files (`git add <paths>`, for a shared file only its own hunks). Measure with copied exes
+  (`target/scratch/<phase>_<n>.exe`) and compare only runs of the same exe or exes built back to back.
+- Tests: only the area's (`cargo test --release quadfield`, `sdf_mesh`, `composer`, ...), never the full suite.
+- Commits on `night-1209`, messages end `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **No push, no merge, no
+  release.** Never commit `E:\_NoiserML\opentopo.key`. The SDF library is read-only. Tile Garden (`E:\_TileGarden`) is read
+  only: never commit or push there (a push deploys the live game); never read its `.env`. Back up and restore
+  `%APPDATA%\Geode\data\app.ron` around any app launch.
+- Quality gate for any quad change: TopoTests totals (bad, flipped, crossing, folded, sym=) not meaningfully worse than
+  `n0`; TopoChallenge, Boat01, Outfit not worse than `n0-t`; pictures of changed patches looked at for flow, not only numbers.
+
+## Log
+- 2026-12-08 Plan written.
