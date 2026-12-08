@@ -35,14 +35,14 @@ pub fn raw_mesh_from_file(file: &SdfFile, resolution: usize) -> Result<RawMesh, 
 
 /// The same of these layers, hidden or not. Once `give_up` says so the rest is not sampled and the mesh is useless.
 pub fn raw_mesh_from_fields(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool) -> Result<RawMesh, String> {
-    raw_mesh_core(fields, resolution, give_up, false)
+    raw_mesh_core(fields, resolution, give_up, false, true)
 }
 
 /// `raw_mesh_from_fields` for a mesh that is its own mirror image where the field is: the samples lie on the coordinate
 /// planes through 0, and every quad is split along a diagonal that a mirror maps to the diagonal of the mirrored quad
 /// (the shorter, else the one through the vertex nearest the origin). Phase 2 of docs/quad-filler-plan.md.
 pub fn raw_mesh_symmetric(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool) -> Result<RawMesh, String> {
-    let mut mesh = raw_mesh_core(fields, resolution, give_up, true)?;
+    let mut mesh = raw_mesh_core(fields, resolution, give_up, true, true)?;
     split_quads_symmetrically(&mut mesh);
     Ok(mesh)
 }
@@ -82,7 +82,7 @@ fn split_quads_symmetrically(mesh: &mut RawMesh) {
     mesh.triangles = out;
 }
 
-fn raw_mesh_core(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool, aligned: bool) -> Result<RawMesh, String> {
+fn raw_mesh_core(fields: &[crate::sdf_model::LayerField], resolution: usize, give_up: &dyn Fn() -> bool, aligned: bool, band: bool) -> Result<RawMesh, String> {
     let mut bounds: Option<([f64; 3], [f64; 3])> = None;
     for field in fields {
         if let Some((lo, hi)) = field.world_bounds() {
@@ -111,6 +111,23 @@ fn raw_mesh_core(fields: &[crate::sdf_model::LayerField], resolution: usize, giv
     }
     let dims: [usize; 3] = std::array::from_fn(|a| ((hi[a] - lo[a]) / step).ceil() as usize + 1);
     let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
+    let sample = |p: [f64; 3]| fields.iter().filter_map(|field| field.distance(p)).fold(f64::INFINITY, f64::min);
+    // Narrow band: a coarse grid every COARSE samples first; a coarse cell whose corners all lie on one side, further from
+    // the surface than `margin`, holds no fine cell the surface crosses, so its fine samples only need that sign (surface
+    // nets reads values only in cells with a sign change). The margin allows a field steeper than a distance by 2x.
+    const COARSE: usize = 4;
+    let cd: [usize; 3] = std::array::from_fn(|a| (dims[a] - 1) / COARSE + 2);
+    let coarse: Vec<f32> = (0..cd[0] * cd[1] * cd[2]).into_par_iter().map(|n| {
+        let (i, j, k) = (n % cd[0], n / cd[0] % cd[1], n / (cd[0] * cd[1]));
+        sample([lo[0] + (i * COARSE) as f64 * step, lo[1] + (j * COARSE) as f64 * step, lo[2] + (k * COARSE) as f64 * step]) as f32
+    }).collect();
+    let margin = (2.0 * 3f64.sqrt() * (COARSE + 1) as f64 * step) as f32;
+    let far: Vec<f32> = (0..(cd[0] - 1) * (cd[1] - 1) * (cd[2] - 1)).into_par_iter().map(|n| {
+        let (i, j, k) = (n % (cd[0] - 1), n / (cd[0] - 1) % (cd[1] - 1), n / ((cd[0] - 1) * (cd[1] - 1)));
+        let c: [f32; 8] = std::array::from_fn(|b| coarse[(i + (b & 1)) + (j + (b >> 1 & 1)) * cd[0] + (k + (b >> 2 & 1)) * cd[0] * cd[1]]);
+        let same = c.iter().all(|&x| x > 0.0) || c.iter().all(|&x| x < 0.0);
+        if band && same && c.iter().all(|x| x.abs() > margin) { margin.copysign(c[0]) } else { 0.0 }
+    }).collect();
     let raw = surface_nets(nx, ny, nz, |k| {
         let mut values = vec![0.0f32; nx * ny];
         if give_up() {
@@ -118,9 +135,8 @@ fn raw_mesh_core(fields: &[crate::sdf_model::LayerField], resolution: usize, giv
         }
         values.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
             for (i, value) in row.iter_mut().enumerate() {
-                let p = [lo[0] + i as f64 * step, lo[1] + j as f64 * step, lo[2] + k as f64 * step];
-                let d = fields.iter().filter_map(|field| field.distance(p)).fold(f64::INFINITY, f64::min);
-                *value = d as f32;
+                let known = far[i / COARSE + j / COARSE * (cd[0] - 1) + k / COARSE * (cd[0] - 1) * (cd[1] - 1)];
+                *value = if known != 0.0 { known } else { sample([lo[0] + i as f64 * step, lo[1] + j as f64 * step, lo[2] + k as f64 * step]) as f32 };
             }
         });
         values
@@ -168,6 +184,24 @@ mod tests {
         }
         let mesh = crate::meshformats::load(&path).unwrap();
         assert!(mesh.triangles.len() > 5000 && mesh.positions.len() > 2000, "{} triangles", mesh.triangles.len());
+    }
+
+    /// GEODE_SDF (and GEODE_RES): the narrow band gives the same proxy as sampling every point.
+    #[test]
+    #[ignore = "reads a file named by GEODE_SDF"]
+    fn the_narrow_band_changes_nothing() {
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
+        let res = std::env::var("GEODE_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(420);
+        let fields: Vec<_> = layer_fields(&SdfFile::load(Path::new(&path)).unwrap()).into_iter().filter(|f| !f.hidden).collect();
+        let t = std::time::Instant::now();
+        let band = raw_mesh_core(&fields, res, &|| false, true, true).unwrap();
+        let banded = t.elapsed().as_secs_f32();
+        let t = std::time::Instant::now();
+        let full = raw_mesh_core(&fields, res, &|| false, true, false).unwrap();
+        eprintln!("band {banded:.2} s, full {:.2} s, {} vertices", t.elapsed().as_secs_f32(), full.positions.len());
+        assert_eq!(band.positions, full.positions);
+        assert_eq!(band.triangles, full.triangles);
+        assert_eq!(band.normals, full.normals);
     }
 
     #[test]
