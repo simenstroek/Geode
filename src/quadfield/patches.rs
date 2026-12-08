@@ -412,27 +412,54 @@ fn unpinch(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>) -> usize {
     }
     for &a in &ends {
         let around: Vec<usize> = (0..triangles.len()).filter(|&i| triangles[i].contains(&a)).collect();
-        let mut fan: Vec<usize> = (0..around.len()).collect();
-        // Faces that share a side from `a` are one fan.
-        for i in 0..around.len() {
-            for j in 0..i {
-                if triangles[around[i]].iter().any(|&c| c != a && triangles[around[j]].contains(&c)) && fan[i] != fan[j] {
-                    let (from, to) = (fan[i], fan[j]);
-                    fan.iter_mut().filter(|f| **f == from).for_each(|f| *f = to);
-                }
-            }
-        }
-        for other in fan.iter().copied().collect::<BTreeSet<_>>().into_iter().skip(1) {
-            v.push(v[a as usize]);
-            let copy = v.len() as u32 - 1;
-            for (n, &i) in around.iter().enumerate() {
-                if fan[n] == other {
-                    triangles[i].iter_mut().filter(|c| **c == a).for_each(|c| *c = copy);
-                }
+        part_point(v, triangles, a, &around);
+    }
+    parted
+}
+
+/// Gives point `a` a copy for each fan of the triangles `around` it (those that share a side from it) after the first.
+/// Returns how many copies were made.
+fn part_point(v: &mut Vec<V3>, triangles: &mut [[u32; 3]], a: u32, around: &[usize]) -> usize {
+    let mut fan: Vec<usize> = (0..around.len()).collect();
+    for i in 0..around.len() {
+        for j in 0..i {
+            if triangles[around[i]].iter().any(|&c| c != a && triangles[around[j]].contains(&c)) && fan[i] != fan[j] {
+                let (from, to) = (fan[i], fan[j]);
+                fan.iter_mut().filter(|f| **f == from).for_each(|f| *f = to);
             }
         }
     }
-    parted
+    let mut copies = 0;
+    for other in fan.iter().copied().collect::<BTreeSet<_>>().into_iter().skip(1) {
+        v.push(v[a as usize]);
+        let copy = v.len() as u32 - 1;
+        for (n, &i) in around.iter().enumerate() {
+            if fan[n] == other {
+                triangles[i].iter_mut().filter(|c| **c == a).for_each(|c| *c = copy);
+            }
+        }
+        copies += 1;
+    }
+    copies
+}
+
+/// Where a thin sheet is grazed by a cut, the mesher's surface can touch itself at a point inside a patch: the patch is
+/// then a disk with two of its inner points made one, which no border walk sees and the filler cannot take. Such a point,
+/// all of whose triangles are in one patch that is no disk, gets a copy for each fan. Returns how many copies were made.
+fn part_pinched_points(v: &mut Vec<V3>, triangles: &mut [[u32; 3]], patch: &[u32], size: f64) -> usize {
+    let mut found: Vec<(u32, Vec<usize>)> = Vec::new();
+    {
+        let edges = edges_of(triangles);
+        let layout = Layout::new(v, triangles, &edges, size);
+        for (id, faces) in members_of(patch) {
+            if layout.corners(patch, &faces).is_some() {
+                continue;
+            }
+            let points: BTreeSet<u32> = faces.iter().flat_map(|&i| triangles[i]).collect();
+            found.extend(points.into_iter().filter(|&a| layout.around(a).iter().all(|&i| patch[i] == id)).map(|a| (a, layout.around(a).to_vec())));
+        }
+    }
+    found.into_iter().map(|(a, around)| part_point(v, triangles, a, &around)).sum()
 }
 
 /// The patch of each triangle: the connected runs of one label.
@@ -2478,6 +2505,12 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     lap("to absorb patches of two corners");
     prov::mirror("absorb", &v, &triangles, &labels, &patch, size, None, note);
     cancelled()?;
+    if !stage_off("points") {
+        let parted = part_pinched_points(&mut v, &mut triangles, &patch, size);
+        if parted > 0 {
+            note(&format!("  {parted} points where a patch touches itself parted"));
+        }
+    }
     let twisted = if stage_off("twisted") { 0 } else { dissolve_twisted(&v, &triangles, &mut patch, size, 400) };
     if twisted > 0 {
         note(&format!("  {twisted} small patches that are no disk given to their neighbours"));
@@ -2856,6 +2889,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     });
     let covered = patch.iter().filter(|p| done.contains(p)).count();
     note(&format!("  filled {} of {} patches ({:.1}% of triangles) with {} quads; filled/all by sides {by_sides:?}; {} arcs", done.len(), members.len(), 100.0 * covered as f64 / patch.len() as f64, quads.quads.len(), arcs.len()));
+    for (id, faces) in members.iter().filter(|(id, _)| !done.contains(id)) {
+        let middle = mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64);
+        let kinds: BTreeSet<_> = faces.iter().map(|&i| labels[i]).collect();
+        note(&format!("UNFILLED patch={id} tris={} corners={:?} loops={:?} at={middle:.3?} labels={kinds:?}", faces.len(), layout.corners(&patch, faces), layout.loops(&patch, faces).iter().map(Vec::len).collect::<Vec<_>>()));
+    }
     let count = quads.quads.len();
     let spans: Vec<(u32, usize, usize, usize, Option<usize>)> = ids.iter().zip(&shapes).zip(&quads.spans).map(|((&id, sides), &(a, b, way))| (id, sides.len(), a, b, way)).collect();
     let faces: Vec<Vec<u32>> = quads.quads.iter().map(|q| q.to_vec()).chain(quads.triangles.iter().map(|t| t.to_vec())).collect();
@@ -3452,6 +3490,20 @@ mod split_tests {
         let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
         let mut patch = start.clone();
         assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &all).0, 0);
+    }
+
+    #[test]
+    fn sheets_that_touch_at_a_point_are_parted() {
+        // Two tetrahedra on one shared point 0, on opposite sides of it.
+        let mut v: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        let solid = |a: u32, b: u32, c: u32| [[0, b, a], [0, c, b], [0, a, c], [a, b, c]];
+        let mut triangles: Vec<[u32; 3]> = solid(1, 2, 3).into_iter().chain(solid(4, 5, 6)).collect();
+        // One patch that is no disk: the point is parted. As two patches, each a closed surface, it is not theirs alone.
+        assert_eq!(part_pinched_points(&mut v.clone(), &mut triangles.clone(), &[0, 0, 0, 0, 1, 1, 1, 1], 1.0), 0);
+        assert_eq!(part_pinched_points(&mut v, &mut triangles, &[0; 8], 1.0), 1);
+        assert_eq!(v.len(), 8);
+        let used = |faces: &[[u32; 3]]| faces.iter().flatten().copied().collect::<HashSet<u32>>();
+        assert!(used(&triangles[..4]).is_disjoint(&used(&triangles[4..])), "{triangles:?}");
     }
 
     #[test]
