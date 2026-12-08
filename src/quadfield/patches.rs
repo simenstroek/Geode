@@ -35,8 +35,6 @@ pub(super) struct Options {
     pub rounds: usize,
     /// Rounds of per-patch relaxation of the points inside each patch (0: none).
     pub relax_rounds: usize,
-    /// Fewer bad quads for less straight loops (docs/shape-quads-plan.md, M3 log).
-    pub fix: bool,
     pub primitives: bool,
     pub no_split: bool,
     /// Stop with the patches as the filler would get them: no quads, and no error for what it could not trace.
@@ -57,7 +55,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, fix: true, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true }
+        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true }
     }
 }
 
