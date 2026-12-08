@@ -2680,6 +2680,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         let (rings, joined) = cut_rings(&v, &triangles, &mut patch, size, target);
         if rings + joined > 0 {
             note(&format!("  ring patches: {rings} cut across in two, {joined} narrow round a small island took it in"));
+            // Patches of two corners or fewer that only had a ring beside them can join a piece of it now.
+            let (absorbed, few) = absorb(&v, &triangles, &mut patch, size, &curved);
+            note(&format!("  then {absorbed} patches of two corners or fewer joined into a neighbour, {few} left"));
         }
     }
     if !stage_off("points") {
@@ -3259,7 +3262,13 @@ pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strip
     let (open, many, one_way) = edge_defects(&made.faces);
     let unfilled = made.patches - made.done.len();
     let pinched = made.faces.iter().filter(|f| (0..f.len()).any(|k| f[k + 1..].contains(&f[k]))).count();
-    if made.faces.is_empty() || unfilled + open + many + one_way + pinched > 0 {
+    // A few patches the filler could not take leave holes: the mesh comes out with them and a warning, rather than
+    // nothing (the user's re-saved DemoCharacterOutfit01 has rings of two layers interleaving at the waist). Anything
+    // else that is not a closed manifold, or holes in a mirrored half, is still an error.
+    let holes_only = unfilled > 0 && many + one_way + pinched == 0 && planes.is_empty() && !made.faces.is_empty();
+    if holes_only {
+        log(&format!("  warning: {unfilled} of {} patches could not be filled; the mesh has holes there ({open} open edges)", made.patches));
+    } else if made.faces.is_empty() || unfilled + open + many + one_way + pinched > 0 {
         return Err(format!("shape patches could not close this shape ({unfilled} of {} patches unfilled, {open} open edges, {many} edges on 3 or more faces, {one_way} wound the wrong way, {pinched} faces with a point twice): try another edge length, or Field-aligned", made.patches));
     }
     log(&format!("  {} patches, {} quads and {} triangles, {:.1}% bad quads", made.patches, made.quads, made.faces.len() - made.quads, made.bad));
@@ -3668,6 +3677,17 @@ mod split_tests {
         let all: Vec<(u32, u32)> = edges_of(&triangles).into_keys().collect();
         let mut patch = start.clone();
         assert_eq!(dissolve(&v, &triangles, &[(0, 0, 0, 0); 32], &mut patch, 1.0, &all).0, 0);
+    }
+
+    /// GEODE_SDF, GEODE_LAYOUT_EDGE: what the Quad Mesh node's Shape patches gives for the file (a mesh or its error).
+    #[test]
+    #[ignore = "reads a file named by GEODE_SDF"]
+    fn the_node_on_a_file() {
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
+        let edge = std::env::var("GEODE_LAYOUT_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.05);
+        let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+        let result = shape_patches_file(&file, edge, "", true, 2.5, 60, true, &mut |l| if !l.contains("took:") { eprintln!("{l}") }, &|_| {});
+        eprintln!("NODE {}", match result { Ok((mesh, faces, _)) => format!("ok: {} faces, {} triangles", faces.len(), mesh.triangles.len()), Err(e) => format!("error: {e}") });
     }
 
     #[test]
