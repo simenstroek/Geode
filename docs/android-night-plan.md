@@ -193,6 +193,7 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   parity, 9423ba7 re-select fix); 30/30 tests; manager looked at the tablet screenshot. The tablet dropped off adb at
   the end: it has the 2c3d992 build, `mobile/dist` has 9423ba7 (install when it's back). Open: new shapes are large
   (1/6 of view distance); left toolbars take four rows. 5-hour 79%: **paused until the 00:40 reset**, then phase C.
+- 00:43 Window reset (0% used, weekly 12%), tablet on adb with the 9423ba7 build. Phase C started (Sonnet).
 
 ## Morning report
 
