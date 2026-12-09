@@ -635,7 +635,7 @@ impl Runner<'_> {
             }
         }
 // A Load SDF node knows where its shape is, so it can stand in for a mesh as the place to look for the surface.
-        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.values().filter_map(|n| if let NodeKind::LoadSdf(p) = &n.kind { p.field_bounds() } else { None }).collect();
+        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.values().filter_map(|n| match &n.kind { NodeKind::LoadSdf(p) => p.field_bounds(), NodeKind::SplineTree(p) => p.field_bounds(), _ => None }).collect();
         objects.extend(sdf_boxes.iter().copied());
         if loaded.is_empty() && sdf_boxes.is_empty() && require_mesh {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());

@@ -46,6 +46,7 @@ mod landscape_detail;
 mod terrain_maps;
 mod scatter;
 mod scatter_surface;
+mod spline_tree;
 mod mesh_convert;
 mod tone;
 mod wire_values;

@@ -95,7 +95,7 @@ impl Ty {
 
 /// Nodes whose outputs are the components of the one vector their function returns (Separate XYZ, Surface Measure).
 fn splits(kind: &NodeKind) -> bool {
-    matches!(kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. })
+    matches!(kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. } | NodeKind::SplineTree(_))
 }
 
 /// Surface Measure: curvature, occlusion and thickness of `f(q)` (the input field, a function of a point) at `p`, as
@@ -217,6 +217,8 @@ struct Gen<'a> {
     eps: f32,
     /// Load SDF nodes whose interpreter the shader needs.
     sdf_used: BTreeSet<NodeId>,
+    /// Spline Tree nodes whose function is written.
+    trees: BTreeSet<NodeId>,
     /// Surface Measure reads a baked grid (see `compile_eps`); the nodes that do.
     baked: bool,
     measures: Vec<(NodeId, usize)>,
@@ -334,6 +336,8 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
                 params.extend(p.shader_params(loaded.as_ref().as_ref().ok()));
             }
             NodeKind::ScatterSurface(p) => params.extend(p.shader_params()),
+            // The header; the tree itself is appended after every node's parameters (below).
+            NodeKind::SplineTree(_) => params.extend([0.0; crate::spline_tree::HEADER]),
             // The unit, then the baked grid: where it starts in the parameters, origin (3), cell, counts (3).
             NodeKind::SurfaceMeasure { unit, radius } => params.extend([*unit, 0.0, 0.0, 0.0, 0.0, *radius, 0.0, 0.0, 0.0]),
             NodeKind::ColorSelect { color, threshold, softness } => params.extend([color[0], color[1], color[2], *threshold, *softness]),
@@ -360,8 +364,17 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
         grids.insert(*id, params.len());
         params.extend([0.0; 8]);
     }
+    // Each Spline Tree's segments and grid, after everything else, so their size moves no node's slot (and a new seed
+    // does not change the shader).
+    for (id, n) in &g.nodes {
+        if let NodeKind::SplineTree(p) = &n.kind {
+            let (header, data) = p.header_and_data(params.len());
+            params[slots[id]..slots[id] + crate::spline_tree::HEADER].copy_from_slice(&header);
+            params.extend(data);
+        }
+    }
     let mesh_slots: Vec<NodeId> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::LoadMesh(_))).map(|(id, _)| *id).collect();
-    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), baked, measures: Vec::new(), grids, grids_used: Vec::new(), out: String::new() };
+    let mut cg = Gen { g, caches, slots, types: BTreeMap::new(), done: BTreeSet::new(), building: BTreeSet::new(), kinds: BTreeSet::new(), mesh_slots: mesh_slots.clone(), eps, sdf_used: BTreeSet::new(), trees: BTreeSet::new(), baked, measures: Vec::new(), grids, grids_used: Vec::new(), out: String::new() };
     // Reading wires, the outputs are not needed (and may not compile, as an Erosion node before them does not).
     let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
     let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
@@ -708,6 +721,14 @@ impl Gen<'_> {
                 }
             }
             // Copies of a shape on any surface: the surface, its gradient and the mask become functions of a point.
+            // A tree: one function giving (distance, flow); readers pick a component.
+            NodeKind::SplineTree(_) => {
+                let q = self.operand(id, 0, Ty::V, "p");
+                if self.trees.insert(id) {
+                    self.out += &crate::spline_tree::wgsl(id, s);
+                }
+                (Ty::V, format!("tree{id}({q})"))
+            }
             NodeKind::ScatterSurface(p) => {
                 let displace = self.operand(id, 1, Ty::F, "0.0");
                 self.point_fn(id, 0, &format!("ssurf{id}_surf"), "1.0e6")?;
