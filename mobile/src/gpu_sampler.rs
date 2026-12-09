@@ -49,6 +49,10 @@ impl Sampler {
         Sampler { device, queue, pipeline, shapes, ops, op_count, deep }
     }
 
+    pub fn device(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
+
     /// The samples of each chunk (SIDE^3 each, chunks.rs's order), `cull` the bounds-test margin (0: none).
     pub fn sample(&self, lattice: &Lattice, chunks: &[[usize; 3]], cull: f32) -> Vec<Vec<f32>> {
         let per = SIDE * SIDE * SIDE;

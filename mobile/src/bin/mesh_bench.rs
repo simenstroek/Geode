@@ -58,6 +58,12 @@ fn main() {
     let tris: usize = meshes.iter().map(|m| m.triangles.len()).sum();
     println!("surface nets           {:8.1} ms  -> {tris} triangles", ms(t));
 
+    // Drawing them, as the ray marcher's bench frames the file (yaw 0.45, distance 1.8x the size is close enough).
+    let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) as f32;
+    let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
+    let (device, queue) = gpu.device();
+    println!("draw 1000x1000          {:8.2} ms/frame (median of 9)", geode_mobile::viewport::draw_ms(device, queue, &meshes, target, size * 1.8));
+
     // An edit: the 8 chunks around the middle of the live ones.
     let mid = live[live.len() / 2];
     let dirty: Vec<[usize; 3]> = live.iter().filter(|c| (0..3).all(|a| c[a].abs_diff(mid[a]) <= 1)).take(8).copied().collect();

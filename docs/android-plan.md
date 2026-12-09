@@ -28,8 +28,21 @@ First device run: enable USB debugging, `build-apk.ps1 -Install`, `adb logcat -s
 shown on screen). Check: the robot appears and orbits; timings in the header at 160 and 256; pause/resume the app; on the
 Input tab, pen hover, pressure (`force`), side button and pen vs finger.
 
-Not done: the ray marcher's frame time beside these numbers (its bench, `bench_composer_view`, is in the desktop crate),
-remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
+Against the ray marcher (desktop GPU, 1000x1000, median of 9; `bench_composer_view` vs `mesh_bench`, which draws the
+same way):
+
+| File | Ray marcher, per frame (culled) | Mesh: draw per frame | Mesh: build at 160 / 256 | Remesh 8 chunks |
+|---|---|---|---|---|
+| ToyRobot (9 shapes) | 1.4 ms | 0.1 ms | 8 / 25 ms | 1.2 ms |
+| DemoCharacterOutfit01 (63) | 16.7 ms | 0.1 ms | 13 / 37 ms | 1.8 ms |
+| Willow01 (39) | 12.7 ms | 0.1 ms | 13 / 40 ms | 1.3 ms |
+
+The ray marcher pays its cost on every frame and grows with shapes x pixels; the mesh pays about two ray-marched frames
+once, then drawing is at the timer's floor (0.1 ms is mostly submit and wait). An edit that touches a few chunks costs
+less than one ray-marched frame. On a phone GPU (several times slower, and worse at the interpreter's loop) the ray
+marcher would be well under 30 fps for the outfit; the mesh view should not care.
+
+Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
 

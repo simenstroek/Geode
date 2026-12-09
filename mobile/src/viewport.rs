@@ -108,20 +108,7 @@ impl Viewport {
             let (zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y));
             self.distance /= zoom * (wheel * 0.002).exp();
         }
-        let (cy, sy, cp, sp) = (self.yaw.cos(), self.yaw.sin(), self.pitch.cos(), self.pitch.sin());
-        let back = [sy * cp, sp, cy * cp];
-        let eye = [0, 1, 2].map(|a| self.target[a] + back[a] * self.distance);
-        let forward = back.map(|x| -x);
-        let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
-        let up = cross(right, forward);
-        let tan = (0.4f32).tan();
-        let aspect = rect.width() / rect.height().max(1.0);
-        let uniform: [f32; 24] = [
-            eye[0], eye[1], eye[2], 0.0, right[0], right[1], right[2], 0.0, up[0], up[1], up[2], 0.0,
-            forward[0], forward[1], forward[2], 0.0,
-            1.0 / (tan * aspect), 1.0 / tan, self.distance * 0.02, self.distance * 10.0,
-            0.48, 0.75, 0.45, if srgb { 1.0 } else { 0.0 },
-        ];
+        let uniform = camera(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0), srgb);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
     }
 }
@@ -139,20 +126,82 @@ impl egui_wgpu::CallbackTrait for Draw {
     }
 
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
-        let Some(gpu) = res.get::<Gpu>() else { return };
-        pass.set_pipeline(&gpu.pipeline);
-        pass.set_bind_group(0, &gpu.bind, &[]);
-        for (vertices, indices, count) in &gpu.meshes {
+        if let Some(gpu) = res.get::<Gpu>() {
+            gpu.draw(pass);
+        }
+    }
+}
+
+/// Frame time of drawing these meshes into a 1000x1000 picture, as `bench_composer_view` times the ray marcher (median of 9
+/// after 3, submit to finished).
+pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh], target: [f32; 3], distance: f32) -> f32 {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut gpu = Gpu::with(device, format);
+    gpu.meshes = meshes.iter().filter(|m| !m.triangles.is_empty()).map(|m| upload(device, m)).collect();
+    let texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: 1000, height: 1000, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+    }).create_view(&Default::default());
+    let color = texture(format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let depth = texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&camera(0.6, 0.3, distance, target, 1.0, true)));
+    let mut samples = Vec::new();
+    for _ in 0..12 {
+        let t = std::time::Instant::now();
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            gpu.draw(&mut pass);
+        }
+        queue.submit([enc.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        samples.push(t.elapsed().as_secs_f32() * 1e3);
+    }
+    samples.drain(..3);
+    samples.sort_by(f32::total_cmp);
+    samples[samples.len() / 2]
+}
+
+/// The viewport's uniform for an orbit camera.
+fn camera(yaw: f32, pitch: f32, distance: f32, target: [f32; 3], aspect: f32, srgb: bool) -> [f32; 24] {
+    let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
+    let back = [sy * cp, sp, cy * cp];
+    let eye = [0, 1, 2].map(|a| target[a] + back[a] * distance);
+    let forward = back.map(|x| -x);
+    let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
+    let up = cross(right, forward);
+    let tan = (0.4f32).tan();
+    [
+        eye[0], eye[1], eye[2], 0.0, right[0], right[1], right[2], 0.0, up[0], up[1], up[2], 0.0,
+        forward[0], forward[1], forward[2], 0.0,
+        1.0 / (tan * aspect), 1.0 / tan, distance * 0.02, distance * 10.0,
+        0.48, 0.75, 0.45, if srgb { 1.0 } else { 0.0 },
+    ]
+}
+
+impl Gpu {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        for (vertices, indices, count) in &self.meshes {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
     }
-}
 
-impl Gpu {
     fn new(rs: &egui_wgpu::RenderState) -> Gpu {
-        let device = &rs.device;
+        Gpu::with(&rs.device, rs.target_format)
+    }
+
+    fn with(device: &wgpu::Device, format: wgpu::TextureFormat) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("viewport"), source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()) });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viewport"),
@@ -163,7 +212,7 @@ impl Gpu {
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3] })],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(rs.target_format.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
