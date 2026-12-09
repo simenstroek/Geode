@@ -189,6 +189,10 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   Samsung handwriting; picker copy button shows a missing glyph; **launch opens the bundled ToyRobot with the save path
   of the user's own ToyRobot.sdf (Save would overwrite it): fixed first in B.** 5-hour 61% (Opus used 40% in 21 min).
   Phase B started (Sonnet).
+- 21:02 Phase B done (1edd9e3 launch no longer overwrites the user's file, c734d1b context actions, 2c3d992 tree and layer
+  parity, 9423ba7 re-select fix); 30/30 tests; manager looked at the tablet screenshot. The tablet dropped off adb at
+  the end: it has the 2c3d992 build, `mobile/dist` has 9423ba7 (install when it's back). Open: new shapes are large
+  (1/6 of view distance); left toolbars take four rows. 5-hour 79%: **paused until the 00:40 reset**, then phase C.
 
 ## Morning report
 
