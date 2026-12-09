@@ -50,6 +50,31 @@ fn files_dir() -> std::path::PathBuf {
     FILES_DIR.get_or_init(|| std::env::var_os("GEODE_MOBILE_FILES").map(Into::into).unwrap_or_else(|| "mobile_files".into())).clone()
 }
 
+/// Where a bundled example is saved: `name.sdf`, else `name 2.sdf`, `name 3.sdf` ... the first that is not taken.
+fn example_save_path(dir: &std::path::Path, name: &str, taken: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
+    let first = dir.join(format!("{name}.sdf"));
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{name} {n}.sdf"))).find(|p| !taken(p)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_save_never_targets_a_taken_name() {
+        let dir = std::path::Path::new("d");
+        let none = |_: &std::path::Path| false;
+        assert_eq!(example_save_path(dir, "ToyRobot", none), dir.join("ToyRobot.sdf"));
+        let one = |p: &std::path::Path| p == dir.join("ToyRobot.sdf");
+        assert_eq!(example_save_path(dir, "ToyRobot", one), dir.join("ToyRobot 2.sdf"));
+        let two = |p: &std::path::Path| p == dir.join("ToyRobot.sdf") || p == dir.join("ToyRobot 2.sdf");
+        assert_eq!(example_save_path(dir, "ToyRobot", two), dir.join("ToyRobot 3.sdf"));
+    }
+}
+
 /// The `.sdf` files in the folder, by name.
 fn folder_files() -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(files_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "sdf")).collect();
@@ -70,11 +95,16 @@ impl Spike {
         app
     }
 
-    /// A bundled example; Save writes it into the folder under its name.
+    /// A bundled example; the folder's own file of that name is opened instead when there is one (it may be the user's edited
+    /// copy). Save of the bundled one never targets an existing file.
     fn open_example(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
         let (name, json) = viewport::EXAMPLES[example];
+        let own = files_dir().join(format!("{name}.sdf"));
+        if own.exists() && sdf_file::SdfFile::load(&own).is_ok() {
+            return self.open_file(rs, &own);
+        }
         match sdf_file::SdfFile::from_json(json) {
-            Ok(file) => self.open(rs, edit::Doc::new(name, file, files_dir().join(format!("{name}.sdf")))),
+            Ok(file) => self.open(rs, edit::Doc::new(name, file, example_save_path(&files_dir(), name, |p| p.exists()))),
             Err(e) => self.error = Some(e),
         }
     }
