@@ -433,6 +433,9 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
     let mut path = vec![(p, d, radius(0.0))];
     let mut walked = 0.0;
     let most = length * (1.0 + w.drape.max(0.0));
+    // How far the root has turned round the surface's normal lately (radians, fading over a quarter of its length).
+    let mut winding = 0.0f64;
+    let mut normal = [0.0, 1.0, 0.0];
     loop {
         if radius(walked) < w.floor {
             break;
@@ -453,6 +456,7 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         let mut on = false;
         if s < capture {
             let n = shape.gradient(p);
+            normal = n;
             if n[1] > -0.5 {
                 on = true;
                 let tangent = |a: V3| sub(a, scale(n, a[0] * n[0] + a[1] * n[1] + a[2] * n[2]));
@@ -485,7 +489,12 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
                 d = add(scale(before, most_turn.cos()), scale(norm(across), most_turn.sin()));
             }
         }
-        if walked >= if on { most } else { length } {
+        // A root that keeps turning one way (circling a hollow, curling into a spiral) ends after half a turn.
+        let turn = (d[0] * before[0] + d[1] * before[1] + d[2] * before[2]).clamp(-1.0, 1.0).acos();
+        let c = cross(before, d);
+        let sign = if c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2] >= 0.0 { 1.0 } else { -1.0 };
+        winding = winding * (-step / (0.25 * length)).exp() + if on { sign * turn } else { 0.0 };
+        if winding.abs() > std::f64::consts::PI || walked >= if on { most } else { length } {
             break;
         }
         p = add(p, scale(d, step));
