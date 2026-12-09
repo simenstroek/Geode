@@ -108,8 +108,10 @@ whose centre is within a chunk radius plus the node's blend of the node's own su
 whole field now leaves empty are dropped unsampled. Checked on desktop: moving ToyRobot's body remeshes 38 chunks in
 7.5 ms, and a full remesh on the same lattice gives the same 55,788 triangles. Undo/redo (whole-file snapshots), Save
 to the opened file or `<files dir>/<name>.sdf`; the files dir is the app's `Android/data/no.geode.mobile/files` (copy
-`.sdf` files in over USB), listed beside the examples. Not yet: half resolution while dragging, the two-finger-tap
-undo, a gizmo (the drag moves in the view plane only).
+`.sdf` files in over USB), listed beside the examples. On the Tab S7 FE: moving the antenna ball remeshes 6 chunks in
+32 ms, the body 23 chunks in 53 ms (about 19 updates a second; usable, not yet smooth). A ToyRobot saved on the tablet
+differs from the example only in the moved shapes' positions (24 numbers) and passes desktop `geode --validate`.
+Not yet: half resolution while dragging, the two-finger-tap undo, a gizmo (the drag moves in the view plane only).
 
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
