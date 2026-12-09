@@ -1081,15 +1081,24 @@ fn ivy_starts(rng: &mut Rng, shape: &ShapeGrid, count: usize, r: f64, spacing: f
     }
     }
     let Some(low) = found.iter().map(|f| f.2).min_by(f64::total_cmp) else { return Vec::new() };
-    let mut starts: Vec<(V3, V3)> = Vec::new();
-    for (q, n, key) in found {
-        if starts.len() < count && key < low + 0.1 * IVY_BOX && starts.iter().all(|(s, _)| len(sub(*s, q)) >= spacing) {
-            let up = sub([0.0, 1.0, 0.0], scale(n, n[1]));
-            let way = if len(up) > 1e-3 { norm(up) } else { norm(cross(n, [rng.signed(), 0.0, rng.signed()])) };
-            starts.push((q, way));
+    // Spread evenly: each next start the candidate furthest from those taken (the first a seeded one).
+    let foot: Vec<(V3, V3)> = found.into_iter().filter(|f| f.2 < low + 0.1 * IVY_BOX).map(|f| (f.0, f.1)).collect();
+    let mut taken: Vec<(V3, V3)> = foot.first().copied().into_iter().collect();
+    while taken.len() < count {
+        let gap = |q: V3| taken.iter().map(|t| len(sub(t.0, q))).fold(f64::MAX, f64::min);
+        let Some(&best) = foot.iter().max_by(|a, b| gap(a.0).total_cmp(&gap(b.0))) else { break };
+        if gap(best.0) < spacing {
+            break;
         }
+        taken.push(best);
     }
-    starts
+    taken
+        .into_iter()
+        .map(|(q, n)| {
+            let up = sub([0.0, 1.0, 0.0], scale(n, n[1]));
+            (q, if len(up) > 1e-3 { norm(up) } else { norm(cross(n, [rng.signed(), 0.0, rng.signed()])) })
+        })
+        .collect()
 }
 
 /// Ivy: stems from the starts, then their side shoots level by level (the first shoot of every stem before any second,
