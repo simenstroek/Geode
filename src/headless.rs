@@ -291,7 +291,7 @@ fn run_mesh_graph(args: &[String], log: &mut Log) -> Result<usize, String> {
     log.file = std::fs::OpenOptions::new().create(true).append(true).open(file.with_extension("log")).ok();
     let seed = args.iter().position(|a| a == "--seed").and_then(|i| args.get(i + 1)).map_or(Ok(0), |v| v.parse::<u32>().map_err(|_| format!("--seed {v}: not a whole number")))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let graph = Graph::from_json(&text)?;
+    let graph = Graph::from_json(&crate::portable::load_text(&text, &file))?;
     crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, file.parent());
     let (device, queue) = crate::meshgraph::headless_gpu()?;
     let mut cache = crate::meshgraph::MeshCache::default();
@@ -364,6 +364,7 @@ fn run(args: &[String], log: &mut Log) -> Result<usize, String> {
     }
     let o = parse(args)?;
     let text = std::fs::read_to_string(&o.graph).map_err(|e| format!("{}: {e}", o.graph.display()))?;
+    let text = crate::portable::load_text(&text, &o.graph);
     let mut sets = o.sets.clone();
     sets.extend(resolve_params(&text, &o.params)?);
     let graph = Graph::from_json(&apply_sets(&text, &sets)?)?;

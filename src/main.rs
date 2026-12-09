@@ -33,6 +33,7 @@ mod landscape;
 mod landscape_field;
 mod landscape_gpu;
 mod mesh_gpu;
+mod portable;
 mod polymesh;
 mod sdf_quads;
 mod symmetry;
@@ -503,7 +504,7 @@ impl App {
         }
         let template = template_arg.as_deref().and_then(|n| Graph::TEMPLATES.iter().find(|t| t.eq_ignore_ascii_case(n)));
         let (graph, path, status) = match graph_arg {
-            Some(p) => match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+            Some(p) => match portable::read_graph(&p) {
                 Ok(g) => (g, Some(p.clone()), format!("Opened {}", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()))),
                 Err(e) => (Graph::default_graph(), None, format!("Could not open {}: {e}", p.display())),
             },
@@ -654,7 +655,7 @@ impl App {
             app.landscape.show_map(landscape_map);
         }
         if let Some(p) = mesh_graph_arg {
-            match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+            match portable::read_graph(&p) {
                 Ok(g) => app.mesh_ws.open_graph(g, p),
                 Err(e) => app.status = format!("Could not open {}: {e}", p.display()),
             }
@@ -986,7 +987,7 @@ impl App {
     }
 
     fn open_path(&mut self, path: std::path::PathBuf) {
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+        match portable::read_graph(&path) {
             Ok(g) => {
                 self.saved = g.clone();
                 self.graph = g;
@@ -1009,7 +1010,7 @@ impl App {
                 None => return,
             },
         };
-        let text = self.graph.to_json();
+        let text = portable::save_text(&self.graph.to_json(), &path);
         keep_previous_version(&path, &text);
         match std::fs::write(&path, text) {
             Ok(()) => {

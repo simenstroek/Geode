@@ -43,6 +43,8 @@ impl Default for LoadMeshParams {
 /// Points in the grid a Surface Measure node is baked into (48 MB): about 160 a side, where the baked values come within
 /// the live measure's distance of the Noise graph tab's masks (`mesh_convert` tests).
 const MEASURE_POINTS: f32 = 4.0e6;
+/// Points in a Spline Tree's baked Shape input.
+const SHAPE_POINTS: f64 = 1.5e6;
 
 /// A noise graph used as a node: the position it reads is scaled by `frequency`, its density output by `amplitude`.
 /// `file` is the source of truth; `embedded` is a copy of its JSON kept for when the file is missing.
@@ -293,6 +295,8 @@ pub struct MeshCache {
     /// `cone_key`), so an edit downstream of them does not bake them again; and the ones the current build used.
     grids: BTreeMap<u64, std::sync::Arc<GridBake>>,
     grids_used: std::collections::BTreeSet<u64>,
+    /// Spline Tree Shape inputs baked round their trees, by the shape's cone and the box (kept and dropped as `grids`).
+    shapes: BTreeMap<u64, crate::spline_tree::Shape>,
     /// While the field view builds: the box its surface really takes up (`surface_box`).
     view_box: Option<([f32; 3], [f32; 3])>,
     /// The compiled field shaders of the last builds: an edit that changes only a value builds the same source again.
@@ -606,6 +610,41 @@ impl Runner<'_> {
         g.edges.retain(|e| nodes.contains(&e.from) && nodes.contains(&e.to));
         let out = g.add(NodeKind::OutDensity, [0.0; 2]);
         g.connect_from(source.0, source.1, out, 0);
+        // Spline Tree: its Shape input baked on a grid round the tree, so the generator (on the CPU) can wrap the roots
+        // round it. Before compiling: the tree's segments go into the parameters.
+        // Only the trees this field reads (the shape's own field does not read its tree).
+        let mut cone = std::collections::BTreeSet::new();
+        let mut stack = vec![source.0];
+        while let Some(n) = stack.pop() {
+            if cone.insert(n) {
+                stack.extend(g.edges.iter().filter(|e| e.to == n).map(|e| e.from));
+            }
+        }
+        let trees: Vec<(NodeId, (NodeId, usize))> = g.nodes.iter().filter(|(id, n)| cone.contains(*id) && matches!(n.kind, NodeKind::SplineTree(_))).filter_map(|(id, _)| g.input_from(*id, 1).map(|s| (*id, s))).collect();
+        for (id, src) in trees {
+            let NodeKind::SplineTree(p) = g.nodes[&id].kind.clone() else { continue };
+            let (lo, cell, dims, pts) = p.shape_points(SHAPE_POINTS);
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (self.cone_key(lowered, src.0, 2u8.wrapping_add(src.1 as u8)), lo.map(f64::to_bits), cell.to_bits(), dims).hash(&mut h);
+                (pts[0].map(f32::to_bits), pts[pts.len() - 1].map(f32::to_bits)).hash(&mut h);
+                h.finish()
+            };
+            if !self.cache.shapes.contains_key(&key) {
+                let started = std::time::Instant::now();
+                let shape = self.field(original, lowered, src, false, false, false)?;
+                let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+                let s = p.scale().max(1e-12);
+                let values = shape.ev.distances(d, &pts).into_iter().map(|v| v / s).collect();
+                (self.log)(&format!("Spline Tree: shape baked on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+                self.cache.shapes.insert(key, crate::spline_tree::Shape::new(lo, cell, dims, values));
+            }
+            self.cache.grids_used.insert(key);
+            if let NodeKind::SplineTree(p) = &mut g.nodes.get_mut(&id).expect("tree").kind {
+                p.shape = Some(self.cache.shapes[&key].clone());
+            }
+        }
         let compiled = crate::codegen::compile(&g)?;
         let mut loaded = Vec::new();
         let mut graph_meshes = Vec::new();
@@ -844,6 +883,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     fn end_grids(&mut self) {
         let used = std::mem::take(&mut self.cache.grids_used);
         self.cache.grids.retain(|k, _| used.contains(k));
+        self.cache.shapes.retain(|k, _| used.contains(k));
     }
 
     fn output_path(&self, o: &OutParams, suffix: &str, ext: &str) -> PathBuf {

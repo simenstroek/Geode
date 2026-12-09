@@ -581,6 +581,11 @@ impl Gen<'_> {
             if let Some(src) = self.g.input(id, 0) {
                 self.cone(src)?;
             }
+        } else if matches!(kind, NodeKind::SplineTree(_)) {
+            // The shape (input 1) is baked for the generator on the CPU; the shader reads only the position.
+            if let Some(src) = self.g.input(id, 0) {
+                self.topo(src, visiting, seen, order)?;
+            }
         } else if matches!(kind, NodeKind::ScatterSurface(_)) {
             // The surface and the mask are read at the copies' points: they get cone functions. The roughening is read at p.
             for port in [0, 2] {
