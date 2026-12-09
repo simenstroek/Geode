@@ -1,0 +1,95 @@
+# Geode Mobile: plan
+
+A simplified Geode for Android tablets and phones: the SDF Composer only. Primary use: make SDF shapes on the move, finish
+them on desktop later. Personal tool first; iOS is a maybe. Nothing here is built yet.
+
+Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
+
+## Scope
+
+In: shapes, groups, modes and blends, mirror, splines, repeats, layers, reference images, reference meshes, undo.
+Optional: paint editing (paint data is always kept and written back unchanged).
+Out: noise, landscape, mesh graphs, quad meshing, baking.
+
+Files are `.sdf`, read and written losslessly so desktop Geode opens them exactly. SDF Modeler compatibility is nice to
+have, not required.
+
+## Rendering: chunked meshing, not ray marching
+
+The desktop Composer ray-marches every pixel every frame, evaluating the whole shape tree (`composer_view.wgsl`,
+`composer_sdf_lib.wgsl`, up to 4096 ops). On a phone that costs pixels x steps x shapes even when only the camera moves.
+Mobile meshes on edit and draws triangles otherwise: orbiting is cheap, and an idle view costs nothing.
+
+1. Space is split into chunks (about 32^3 cells); each chunk keeps its own mesh.
+2. An edit marks dirty chunks: the shape's old and new bounds, grown by its blend radius (a group: the group's bounds).
+3. Each chunk gets its own list of shapes whose bounds touch it, so it evaluates only those. On mobile GPUs this is the
+   biggest win: interpreter loops over every op are slow there.
+4. Surface nets (as `src/sdf_mesh.rs`), ported to a compute shader.
+5. While dragging: dirty chunks at half resolution; refine when the pen lifts.
+6. Per vertex: normal from the SDF gradient, paint colour, owner shape id (selection highlight and picking).
+7. Later if needed: dual contouring for sharp edges, finer chunks near the camera.
+
+Built and measured on desktop first; it may also become a fast viewport option there.
+
+## Tech stack
+
+- Rust + egui + wgpu, as desktop (keeps iOS open). Vulkan first, GLES 3.1 fallback.
+- A shared core crate used by desktop and mobile: `sdf_model`, `sdf_file`, `sdf_spec`, surface nets, the WGSL SDF library,
+  the library model.
+- Android build: cargo-ndk + Gradle.
+- Mobile GPU limits to respect: storage buffers per stage, workgroup sizes, driver quality on cheaper devices.
+
+**Main risk:** whether winit/egui on Android passes pen hover, pressure, side button and pen-vs-finger. Checked in the
+first Android spike. Fallback: a thin Kotlin layer that forwards raw `MotionEvent`s to Rust; everything else stays Rust.
+
+## Input
+
+The pen edits, fingers move the camera. No mode switching, palm rejection for free.
+
+| Input | Action |
+|---|---|
+| Pen hover | Highlight what is under the pen; show snap targets |
+| Pen tap | Select |
+| Pen drag on gizmo | Move / rotate / scale, with snapping |
+| Pen tap on surface (add tool) | Place shape aligned to the surface normal; drag sets size |
+| Pen stroke (spline tool) | Draw a spline: the stroke is fitted to Bezier control points; radius from the panel |
+| Pen button + drag | Orbit, or a quick alternate mode (decide later) |
+| Pen long-press | Radial menu: mode, mirror, duplicate, delete |
+| 1-2 fingers | Orbit, pan, zoom |
+| 2-finger tap / 3-finger tap | Undo / redo |
+| Thumb bar (tablet, left edge) | Hold modifiers: snap off, symmetry, fine adjust |
+
+## Layout
+
+Same widgets, arranged per device.
+
+- **Tablet:** viewport, thumb bar, tree drawer that can stay open, parameter sheet docked to the side.
+- **Phone:** viewport, context toolbar at the bottom, bottom sheet with peek and full states, tree in a drawer.
+- Context toolbar follows the selection: a shape gives mode, blend, mirror, duplicate, delete; nothing selected gives
+  add shape.
+- Sliders support relative drag and tap-to-type for exact numbers. Undo and redo are always visible.
+
+## Library and sync
+
+The shared library lives on Google Drive (`GeodeLibrary`). Drive on Android is not a folder, and its document provider
+does not give access to whole folders, so:
+
+- **Now:** a sync app (Autosync for Google Drive, FolderSync) mirrors `GeodeLibrary` to a local folder, both ways. The
+  app reads and writes that folder only. No Google login code; works offline.
+- **Later, if the app is ever shared:** the Drive API in-app (OAuth, a Google Cloud project).
+
+The app has a library view (same layout as desktop: SDFs, references beside them, thumbnails), opens the last file on
+launch and autosaves. A sync app does not merge, so the app warns when a file changed on disk since it was opened.
+
+## Phases
+
+0. **Core crate split** (desktop only, no behaviour change): model, lossless file round-trip tests, spec, WGSL library,
+   library model (folder layout, thumbnails, change check).
+1. **Chunked GPU meshing viewport on desktop,** measured against the ray marcher.
+2. **Android spike:** build pipeline, stylus input test (hover, pressure, button), open a `.sdf` and orbit it on both
+   devices.
+3. **Core editing:** selection, gizmo, parameters, undo, layers.
+4. **Stylus tools:** surface placement, spline drawing from strokes, radial menu.
+5. **References:** images (textured planes) and meshes (ghost material).
+6. **Polish:** phone and tablet layouts, library view and sync conflict warning, thermal and battery.
+7. **Optional:** paint editing, iOS.
