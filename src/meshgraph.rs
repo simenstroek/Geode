@@ -1863,39 +1863,36 @@ mod wire_range_tests {
     /// The Quad Mesh's own quads come out of Displace, Subdivide and Auto UVs exactly, each as four (`RawMesh::quad_id`):
     /// none is guessed from the triangles.
     #[test]
-    #[ignore = "WIP: box.sdf at edge 0.1 gives another Quad Mesh each run in one process (864, 752, 735 quads): compare within one run"]
     fn quad_mesh_quads_survive_displace_subdivide_and_auto_uvs_exactly() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
         let dir = std::env::temp_dir().join("geode-exact-quads");
         let _ = std::fs::remove_dir_all(&dir);
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
-        // (quads, triangles) in the OBJ written after `chain`.
-        let run = |chain: bool| {
-            let mut g = Graph::default();
-            let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file: file.clone(), edge: 0.1, method: crate::sdf_quads::QuadMethod::ShapePatches, ..Default::default() }), [0.0; 2]);
-            let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: format!("q{}", chain as u8), quads: true, ..Default::default() }), [0.0; 2]);
-            let mut last = quads;
-            if chain {
-                let field = g.add(NodeKind::position(), [0.0; 2]);
-                let disp = g.add(NodeKind::Displace(crate::displace_mesh::DisplaceParams { amount: 0.05, midlevel: 0.0 }), [0.0; 2]);
-                let sub = g.add(NodeKind::Subdivide(Default::default()), [0.0; 2]);
-                let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { patches: true, resolution: 512, ..Default::default() }), [0.0; 2]);
-                g.connect(quads, disp, 0);
-                g.connect(field, disp, 1);
-                g.connect(disp, sub, 0);
-                g.connect(sub, uv, 0);
-                last = uv;
-            }
-            g.connect(last, out, 0);
-            let mut cache = MeshCache::default();
-            let mut quiet = |_: &str| {};
-            let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
-            let text = std::fs::read_to_string(&written[0]).unwrap();
+        // One run, two outputs: the Quad Mesh's own faces, and the same mesh after Displace, Subdivide and Auto UVs.
+        let mut g = Graph::default();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, method: crate::sdf_quads::QuadMethod::ShapePatches, ..Default::default() }), [0.0; 2]);
+        let field = g.add(NodeKind::position(), [0.0; 2]);
+        let disp = g.add(NodeKind::Displace(crate::displace_mesh::DisplaceParams { amount: 0.05, midlevel: 0.0 }), [0.0; 2]);
+        let sub = g.add(NodeKind::Subdivide(Default::default()), [0.0; 2]);
+        let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { patches: true, resolution: 512, ..Default::default() }), [0.0; 2]);
+        let direct = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "direct".into(), quads: true, ..Default::default() }), [0.0; 2]);
+        let chained = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: "chained".into(), quads: true, ..Default::default() }), [0.0; 2]);
+        g.connect(quads, disp, 0);
+        g.connect(field, disp, 1);
+        g.connect(disp, sub, 0);
+        g.connect(sub, uv, 0);
+        g.connect(quads, direct, 0);
+        g.connect(uv, chained, 0);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        // (quads, triangles) in a written OBJ.
+        let count = |name: &str| {
+            let text = std::fs::read_to_string(dir.join(format!("{name}.obj"))).unwrap();
             let sizes: Vec<usize> = text.lines().filter_map(|l| l.strip_prefix("f ")).map(|l| l.split_whitespace().count()).collect();
             (sizes.iter().filter(|&&n| n == 4).count(), sizes.iter().filter(|&&n| n == 3).count())
         };
-        let (quads, triangles) = run(false);
-        let (after, lone) = run(true);
+        let ((quads, triangles), (after, lone)) = (count("direct"), count("chained"));
         assert!(quads > 100);
         // Every quad is four; a filler triangle is four triangles, which the guess may pair among themselves.
         assert!(after >= 4 * quads && 2 * (after - 4 * quads) + lone == 4 * triangles, "{quads} quads and {triangles} triangles became {after} and {lone}");
