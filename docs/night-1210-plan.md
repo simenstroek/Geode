@@ -1,0 +1,118 @@
+# Unattended run plan: Spline Tree (written 2026-12-09, branch `night-1210` from `main` at f5e291b)
+
+The Spline Tree node landed in night-1209 (`src/spline_tree.rs`, design and as-built notes in `docs/spline-tree-plan.md`,
+pictures in `target/scratch/tree/`). This run takes it further.
+
+## The user's goals (2026-12-09)
+1. **Closer to real trees:** find references of real trees and get a closer visual match with the presets.
+2. **A shape input that the roots wrap around:** an SDF input, for example a rock or a ledge, that the roots follow.
+3. **Ivy from the same input:** ivy that climbs that shape.
+
+## The user's answers
+- **References:** agents may download freely licensed photos (Wikimedia Commons) into `docs/tree-refs/` (gitignored), with
+  the source link, author and licence of each.
+- **Ivy:** a preset of Spline Tree, not a separate node. It grows over the shape input.
+- **Ivy leaves:** none in this run. Vines only: stems that cling to the surface and branch.
+
+## Known from night-1209 (fix in passing)
+- Many twig tips end in small pin-like stubs.
+- The trunk's round base sits a little below y = 0.
+- Pine and Aspen look sparse without leaves (the 4000-segment cap may be what limits them).
+- Quad Mesh cannot take the tree, because it reads `.sdf` files only. Not a goal of this run.
+- The preset dropdown and per-level sliders compile, but were never opened in the app.
+
+## Phases
+| | Work | Model | Depends on |
+|---|---|---|---|
+| 0 | Reference photos and proportion notes | Sonnet | - |
+| 1 | Shape input; roots wrap around it | Opus | - (runs beside 0) |
+| 2 | Presets matched to the references; the known rough spots | Opus | 0, 1 |
+| 3 | Ivy preset | Opus | 1 (after 2, same file) |
+| 4 | App check, speed, demo graphs | Sonnet | 2, 3 |
+| G | Final check and write-up | Sonnet | all |
+
+### 0. References (Sonnet; owns `docs/tree-refs/`, `docs/tree-refs.md`)
+- Download from Wikimedia Commons only, freely licensed (CC0, CC BY, CC BY-SA, public domain). **Bare winter trees, whole
+  tree in frame, side view, standing alone** show the branching best. 4-6 photos per preset: Ash (Fraxinus excelsior),
+  Aspen (Populus tremula / tremuloides), Oak (Quercus robur, open-grown), Pine (Pinus sylvestris, and a young excurrent
+  one), Willow (Salix babylonica, weeping), Bush (Corylus avellana or similar multi-stem shrub), Cactus (Carnegiea
+  gigantea, saguaro). Also 3-4 photos of roots over rocks (e.g. trees on boulders, mangrove or fig roots) and 3-4 of ivy on
+  walls, rocks and trunks (Hedera helix, bare stems where visible).
+- Add `docs/tree-refs/` to `.gitignore`. Keep `docs/tree-refs.md` (committed): per photo the file name, page link,
+  author, licence.
+- **Proportion notes** per species in `docs/tree-refs.md`, measured on the photos (pixel ratios): trunk height to first
+  big limb / total height, crown width / height, trunk diameter / height, number of first-order limbs, their angle from
+  the trunk at the base and how it changes up the tree, droop, how far the trunk goes (excurrent: to the top; decurrent:
+  splits), twig density. For roots: how they hug and drape the rock. For ivy: stem spacing, how it branches and fans,
+  how straight it climbs.
+
+### 1. Shape input (Opus; owns `src/spline_tree.rs` and its new submodules, the node's plumbing in `graph.rs`, `codegen.rs`, `meshgraph.rs`, `editor.rs`, `agent_cli.rs`)
+- **A second input port, "Shape"**: any field (Load SDF, primitives, Landscape, a noise graph). With nothing connected,
+  the tree behaves as now.
+- **First find out how the CPU generator can read that field.** The tree is generated on the CPU, and graph fields are
+  evaluated on the GPU. Likely way: bake the input field into a 3D grid on the GPU around the tree's box (the way Remesh
+  or Surface Measure sample a field), read it back once, and let the generator sample the grid (distance and gradient).
+  Cache the bake by the input's hash. Write the decision and its cost into the plan log before building it.
+- **Roots wrap the shape:** each root grows step by step. Near the shape it follows the surface: it moves along the
+  tangent, pulled down by gravity, and stays one root radius off the surface (project back to d = radius each step), so
+  it drapes over edges and into cracks. Off the shape it goes down into the ground as now. Where the trunk stands on
+  the shape, the base sits on the surface below it (and fixes the "base below y = 0" item).
+- The tree's field and the shape stay separate outputs: the user unions them in the graph if wanted.
+- Tests: a root on a sphere or box stays within a set distance of the surface along its length; no root point inside the
+  shape; same seed same tree; no shape = the old tree. Pictures: a tree on a boulder (sphere + noise), a tree on a ledge
+  (box), with the shape shown.
+
+### 2. Presets matched to the references (Opus, after 0 and 1; owns `src/spline_tree.rs`)
+- **A comparison sheet tool:** each preset rendered from the side as a silhouette, next to 2-3 reference photos of its
+  species at the same height, plus the measured proportions of both. Look at it after every change.
+- Add generator controls only where a preset cannot match without them, for example: crown envelope (where the branches
+  stop), excurrent vs decurrent trunk (the trunk continues to the top or splits into limbs), branch angle changing up the
+  tree, trunk lean, more twigs per segment budget. Keep old graphs working (serde defaults equal the old behaviour).
+- Fix the known rough spots: twig tip stubs, the base, sparse Pine and Aspen (raise the segment cap if the speed allows:
+  measure the field view and Remesh time before and after).
+- Willow is also checked next to the user's `H:/My Drive/GeodeLibrary/SDFs/Trees/Willow01.sdf` (read-only).
+- Done when each preset's measured proportions are within about 20% of its references' and the sheet reads as the
+  species at a glance. Write which ones still do not, and why.
+
+### 3. Ivy preset (Opus, after 2; owns `src/spline_tree.rs`)
+- A preset "Ivy" with a grow mode that climbs the shape input: stems start at seeded points at the foot of the shape (or
+  on it), grow along the surface with an upward bias, stay one stem radius off it, branch sideways and fan out, and stop
+  at a length or where the surface ends (an overhang, the top). Stems avoid running on top of each other.
+- Controls: number of starts, climb bias, wander, branching, stem radius, length. Flow output works as for trees (0 at a
+  start, rising along the stems).
+- With no shape connected, ivy creeps over the ground plane.
+- Tests: stems stay within a set distance of the surface; none inside it; same seed same ivy. Pictures: ivy on a wall
+  (box), on a rock, on a column, and on a Spline Tree trunk (the tree's own field fed into the Shape input).
+
+### 4. App check, speed, demo graphs (Sonnet, after 2 and 3)
+- Open the node in the app (screenshots with `tools/screenshot.ps1`, never clicking): the preset dropdown, the
+  per-level sliders and the Shape port. Fix what is broken or unclear.
+- Speed: field view frame time and Remesh time for each preset and for ivy on a rock; write them down.
+- Demo graphs in `target/scratch/tree-demo/` (not the library): a tree on a boulder, ivy on a wall, an oak with flow
+  noise bark.
+
+### G. Final (Sonnet)
+- One exe from HEAD; all spline_tree, sdf_model, agent_cli tests; the comparison sheet and every picture regenerated;
+  "State at the end" in this file and the as-built notes in `docs/spline-tree-plan.md`.
+
+## Manager rules (survive compaction; follow them all run)
+- The manager runs agents, checks each report against this plan and the pictures (look at them), sends unfinished work
+  back (SendMessage), starts the next phase. **Never ask the user anything, never stop early, never set a timer that waits
+  for a clock time** (usage pauses excepted). The run ends when every phase is done or recorded as failed after two honest
+  attempts. No wrap-up until the run is done.
+- At most two Opus agents at once.
+- Usage: check `get_usage` about every 30 minutes while agents run. At about 85% of the 5-hour window, tell every agent
+  to commit what passed and pause, then sleep (background) until `resetsAt` and resume them. Same at the weekly limit.
+- Every background run: an estimate and a timed check at most 2x it. Kill **by PID** only processes you started; never
+  kill geode.exe by name.
+- One build folder (`E:\_Noiser\target`), no `CARGO_TARGET_DIR`, no worktrees, no copies of the repo built into target.
+  File ownership as listed per phase; each agent commits only its own files (`git add <paths>`).
+- Tests: only the area's (`cargo test --release spline_tree`, `sdf_model`, `agent_cli`, ...), never the full suite.
+- Commits on `night-1210`, messages end `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **No push, no merge, no
+  release.** Never commit `E:\_NoiserML\opentopo.key` or the downloaded photos. The SDF library
+  (`H:/My Drive/GeodeLibrary`, renamed from NoiserLibrary) is read-only. Tile Garden is off limits.
+- Downloads: only freely licensed images from commons.wikimedia.org / upload.wikimedia.org, into `docs/tree-refs/`.
+- `%APPDATA%\Geode\data\app.ron`: back it up right before each app or headless launch and restore it right after that
+  run ends (never from an older copy: last night an hour-old copy was put back).
+
+## Log

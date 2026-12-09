@@ -4,3 +4,6 @@ __pycache__/
 /sdf_reference/
 /zbrush_reference/
 /build/
+
+# Tree reference photos (downloaded, licences in docs/tree-refs.md)
+docs/tree-refs/
