@@ -612,7 +612,15 @@ impl Runner<'_> {
         g.connect_from(source.0, source.1, out, 0);
         // Spline Tree: its Shape input baked on a grid round the tree, so the generator (on the CPU) can wrap the roots
         // round it. Before compiling: the tree's segments go into the parameters.
-        let trees: Vec<(NodeId, (NodeId, usize))> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::SplineTree(_))).filter_map(|(id, _)| g.input_from(*id, 1).map(|s| (*id, s))).collect();
+        // Only the trees this field reads (the shape's own field does not read its tree).
+        let mut cone = std::collections::BTreeSet::new();
+        let mut stack = vec![source.0];
+        while let Some(n) = stack.pop() {
+            if cone.insert(n) {
+                stack.extend(g.edges.iter().filter(|e| e.to == n).map(|e| e.from));
+            }
+        }
+        let trees: Vec<(NodeId, (NodeId, usize))> = g.nodes.iter().filter(|(id, n)| cone.contains(*id) && matches!(n.kind, NodeKind::SplineTree(_))).filter_map(|(id, _)| g.input_from(*id, 1).map(|s| (*id, s))).collect();
         for (id, src) in trees {
             let NodeKind::SplineTree(p) = g.nodes[&id].kind.clone() else { continue };
             let (lo, cell, dims, pts) = p.shape_points(SHAPE_POINTS);
