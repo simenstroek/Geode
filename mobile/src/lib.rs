@@ -26,11 +26,12 @@ pub struct Spike {
     view: Option<viewport::Viewport>,
     error: Option<String>,
     resolution: usize,
+    example: usize,
 }
 
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160 };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160, example: 0 };
         if let Some(rs) = &cc.wgpu_render_state {
             app.open(rs, 0);
         }
@@ -39,9 +40,14 @@ impl Spike {
 
     fn open(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
         let (name, json) = viewport::EXAMPLES[example];
+        self.example = example;
         match viewport::Viewport::new(rs, name, json, self.resolution) {
-            Ok(v) => self.view = Some(v),
-            Err(e) => self.error = Some(e),
+            Ok(v) => (self.view, self.error) = (Some(v), None),
+            Err(e) => {
+                #[cfg(target_os = "android")]
+                log::error!("{e}");
+                (self.view, self.error) = (None, Some(e));
+            }
         }
     }
 
@@ -81,6 +87,11 @@ impl eframe::App for Spike {
             self.log_events(&ctx);
         }
         let rs = frame.wgpu_render_state().cloned();
+        // Not opened yet (no renderer at start) or the renderer was made again since.
+        let reopen = if self.view.is_some() { rs.as_ref().is_some_and(|rs| !viewport::Viewport::alive(rs)) } else { self.error.is_none() };
+        if let Some(rs) = &rs && reopen {
+            self.open(rs, self.example);
+        }
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::View, "View");
@@ -167,7 +178,9 @@ pub fn options() -> eframe::NativeOptions {
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("geode"));
+    // Android drops stderr: send panics to logcat (`adb logcat -s geode`).
+    std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
     let options = eframe::NativeOptions { android_app: Some(app), ..options() };
     eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))).unwrap();
 }

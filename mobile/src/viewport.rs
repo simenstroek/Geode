@@ -49,6 +49,8 @@ impl Viewport {
         let file = crate::sdf_file::SdfFile::from_json(json)?;
         let model = Model::of(&file);
         let (lo, hi) = model.bounds().ok_or("nothing visible")?;
+        // A shader or limit a mobile GPU rejects is shown as text instead of wgpu's panic.
+        let scope = rs.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let sampler = Sampler::with_device(rs.device.clone(), rs.queue.clone(), &model);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) as f32;
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
@@ -61,7 +63,16 @@ impl Viewport {
             rs.renderer.write().callback_resources.insert(gpu);
         }
         v.remesh(rs);
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            rs.renderer.write().callback_resources.remove::<Gpu>();
+            return Err(format!("GPU error: {e}"));
+        }
         Ok(v)
+    }
+
+    /// False after the renderer was made again (Android recreates it when the app comes back): open the file again.
+    pub fn alive(rs: &egui_wgpu::RenderState) -> bool {
+        rs.renderer.read().callback_resources.get::<Gpu>().is_some()
     }
 
     /// Meshes every chunk again (after a resolution change).

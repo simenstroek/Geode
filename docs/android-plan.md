@@ -1,7 +1,35 @@
 # Geode Mobile: plan
 
 A simplified Geode for Android tablets and phones: the SDF Composer only. Primary use: make SDF shapes on the move, finish
-them on desktop later. Personal tool first; iOS is a maybe. Nothing here is built yet.
+them on desktop later. Personal tool first; iOS is a maybe.
+
+## Current state (2026-12-09)
+
+`mobile/` (its own Cargo workspace; the desktop crate is untouched) is the phase 1 + 2 spike. It shares the desktop's
+`sdf_file.rs`, `sdf_model.rs` and `composer_sdf_lib.wgsl` through `#[path]`/`include_str!` until phase 0 splits a core
+crate out.
+
+- `chunks.rs`: surface nets in 32^3 chunks on one lattice; a chunk owns the edges starting in it, so chunks share no quad
+  and meet with identical vertices (unit test: a chunked sphere is closed).
+- `gpu_sampler.rs` + `chunk_sampler.wgsl`: the Composer's interpreter sampled per lattice point (with
+  `file_scene_marked_culled`), read back, nets on the CPU in parallel.
+- `viewport.rs`: chunk meshes drawn in egui's pass (depth 32), orbit by drag, zoom by pinch/wheel, six bundled examples.
+- App tabs: View, and Input (every pointer/touch event, for the stylus question).
+- `mesh_bench FILE.sdf [OUT.obj] [--res N]` times it. Desktop, 256 cells: GPU samples 18-33 ms vs CPU 0.4-2 s, nets
+  8-10 ms, remeshing 8 chunks 1-2 ms (CPU: 30-170 ms). GPU and CPU samples agree to 7e-7, no sign flips. The bounds tests
+  made no difference on the desktop GPU; per-chunk shape lists only if the device says so.
+
+Toolchain (user folder, no admin): `%USERPROFILE%\Android` holds jdk17 and the SDK (platform 34, build-tools 34, NDK
+27.2.12479018); `cargo-apk`, target `aarch64-linux-android`. `mobile/build-apk.ps1 [-Install]` builds (and installs and
+starts over USB). Release APKs are signed with the debug key. `GEODE_MOBILE_SHOT=out.png` makes the desktop build save a
+screenshot and quit.
+
+First device run: enable USB debugging, `build-apk.ps1 -Install`, `adb logcat -s geode` for panics and GPU errors (also
+shown on screen). Check: the robot appears and orbits; timings in the header at 160 and 256; pause/resume the app; on the
+Input tab, pen hover, pressure (`force`), side button and pen vs finger.
+
+Not done: the ray marcher's frame time beside these numbers (its bench, `bench_composer_view`, is in the desktop crate),
+remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
 
