@@ -79,7 +79,8 @@ Done: `mobile/patches/winit` (winit 0.30.13 with a "Geode patch", wired in by `[
 `CursorEntered`/`CursorMoved`/`CursorLeft`, so egui sees pen hover as pointer movement, and adds
 `winit::platform::android::pen` (`state()`: tool, hovering, side buttons, pressure, distance, tilt, orientation;
 `tool_of(touch_id)`: finger or pen per touch). Verified on the Tab S7 FE: hover moves, hover state, tilt, side button
-while hovering and while touching, stylus touches labelled Stylus. Finger touches labelled Finger: not yet confirmed.
+while hovering and while touching, stylus touches labelled Stylus, finger touches labelled Finger (a finger reports pressure 1.0 and tilt 0: read pressure
+only from the pen). The main risk of the plan is resolved without Kotlin.
 
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
