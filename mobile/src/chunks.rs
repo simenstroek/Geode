@@ -1,0 +1,209 @@
+//! Chunked surface nets: space is cut into cubes of `N` cells on one lattice, each meshed on its own from `(N + 2)^3`
+//! samples (one sample of padding below, two above), so a chunk can be remeshed alone after an edit and neighbours meet
+//! with identical vertices. Phase 1 of docs/android-plan.md.
+
+use crate::sdf_file::SdfFile;
+use crate::sdf_model::{LayerField, layer_fields};
+use rayon::prelude::*;
+
+/// Cells along a chunk's side.
+pub const N: usize = 32;
+/// Samples along a chunk's side: cells -1..N need samples -1..=N.
+pub const SIDE: usize = N + 2;
+
+pub struct Model {
+    pub fields: Vec<LayerField>,
+}
+
+impl Model {
+    pub fn load(path: &std::path::Path) -> Result<Model, String> {
+        let file = SdfFile::load(path)?;
+        Ok(Model { fields: layer_fields(&file).into_iter().filter(|f| !f.hidden).collect() })
+    }
+
+    pub fn distance(&self, p: [f64; 3]) -> f64 {
+        self.fields.iter().filter_map(|f| f.distance(p)).fold(f64::INFINITY, f64::min)
+    }
+
+    pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        self.fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k]))))
+    }
+}
+
+/// The lattice: sample (i, j, k) is at `lo + (i, j, k) * step`; chunk c owns the cells and edges starting at `c * N ..`.
+#[derive(Clone, Copy, Debug)]
+pub struct Lattice {
+    pub lo: [f64; 3],
+    pub step: f64,
+    pub chunks: [usize; 3],
+}
+
+impl Lattice {
+    /// `resolution` cells along the longest side of the bounds (padded by 3%, as sdf_mesh.rs does).
+    pub fn around(lo: [f64; 3], hi: [f64; 3], resolution: usize) -> Lattice {
+        let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6);
+        let pad = longest * 0.03;
+        let step = (longest + 2.0 * pad) / resolution.max(8) as f64;
+        let lo = lo.map(|x| x - pad);
+        let chunks = std::array::from_fn(|a| (((hi[a] + pad - lo[a]) / step).ceil() as usize).div_ceil(N).max(1));
+        Lattice { lo, step, chunks }
+    }
+
+    pub fn chunk_list(&self) -> Vec<[usize; 3]> {
+        let [x, y, z] = self.chunks;
+        (0..x * y * z).map(|n| [n % x, n / x % y, n / (x * y)]).collect()
+    }
+
+    /// Where sample `s` (chunk-local, 0..SIDE, sample 0 is lattice index c*N - 1) lies.
+    pub fn sample_pos(&self, c: [usize; 3], s: [usize; 3]) -> [f64; 3] {
+        std::array::from_fn(|a| self.lo[a] + ((c[a] * N + s[a]) as f64 - 1.0) * self.step)
+    }
+
+    pub fn center(&self, c: [usize; 3]) -> [f64; 3] {
+        std::array::from_fn(|a| self.lo[a] + (c[a] * N) as f64 * self.step + 0.5 * N as f64 * self.step)
+    }
+
+    /// A chunk whose centre value is further than this from the surface holds none of it (for a field up to 2x steeper
+    /// than a distance, as sdf_mesh.rs's band allows), padding included.
+    pub fn empty_beyond(&self) -> f64 {
+        2.0 * 3f64.sqrt() * 0.5 * (N + 3) as f64 * self.step
+    }
+}
+
+/// One chunk's mesh, in world units.
+#[derive(Default, Clone)]
+pub struct ChunkMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+pub fn cpu_samples(model: &Model, lattice: &Lattice, c: [usize; 3]) -> Vec<f32> {
+    (0..SIDE * SIDE * SIDE).map(|n| model.distance(lattice.sample_pos(c, [n % SIDE, n / SIDE % SIDE, n / (SIDE * SIDE)])) as f32).collect()
+}
+
+/// The chunks that may hold surface, by the value at their centres.
+pub fn cpu_live_chunks(model: &Model, lattice: &Lattice) -> Vec<[usize; 3]> {
+    let far = lattice.empty_beyond();
+    lattice.chunk_list().into_par_iter().filter(|c| model.distance(lattice.center(*c)).abs() <= far).collect()
+}
+
+/// Surface nets over one chunk's samples. A cell vertex sits at the mean of its edge crossings; a quad is emitted for each
+/// lattice edge with a sign change whose start sample the chunk owns (local 1..=N on every axis), so chunks share no quad.
+pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMesh {
+    const C: usize = SIDE - 1;
+    let at = |i: usize, j: usize, k: usize| samples[i + j * SIDE + k * SIDE * SIDE];
+    let mut mesh = ChunkMesh::default();
+    let mut vertex = vec![u32::MAX; C * C * C];
+    const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
+    let corner = |b: usize| [(b & 1) as f32, (b >> 1 & 1) as f32, (b >> 2 & 1) as f32];
+    let origin = lattice.sample_pos(c, [0, 0, 0]);
+    for k in 0..C {
+        for j in 0..C {
+            for i in 0..C {
+                let v: [f32; 8] = std::array::from_fn(|b| at(i + (b & 1), j + (b >> 1 & 1), k + (b >> 2 & 1)));
+                let inside = v.iter().filter(|x| **x < 0.0).count();
+                if inside == 0 || inside == 8 {
+                    continue;
+                }
+                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                for (a, b) in EDGES {
+                    if (v[a] < 0.0) != (v[b] < 0.0) {
+                        let t = v[a] / (v[a] - v[b]);
+                        let (pa, pb) = (corner(a), corner(b));
+                        for d in 0..3 {
+                            sum[d] += pa[d] + (pb[d] - pa[d]) * t;
+                        }
+                        n += 1.0;
+                    }
+                }
+                let local = [i as f32 + sum[0] / n, j as f32 + sum[1] / n, k as f32 + sum[2] / n];
+                vertex[i + j * C + k * C * C] = mesh.positions.len() as u32;
+                mesh.positions.push(std::array::from_fn(|d| (origin[d] + local[d] as f64 * lattice.step) as f32));
+            }
+        }
+    }
+    // Owned edges start at local samples 1..=N; the four cells around an edge along `axis` are the cell below/behind it on
+    // the other two axes, all within 0..C.
+    let cell = |i: usize, j: usize, k: usize| vertex[i + j * C + k * C * C];
+    for k in 1..=N {
+        for j in 1..=N {
+            for i in 1..=N {
+                let s = at(i, j, k);
+                for axis in 0..3 {
+                    let e = match axis { 0 => at(i + 1, j, k), 1 => at(i, j + 1, k), _ => at(i, j, k + 1) };
+                    if (s < 0.0) == (e < 0.0) {
+                        continue;
+                    }
+                    // The cells sharing the edge, in order around it.
+                    let q = match axis {
+                        0 => [cell(i, j - 1, k - 1), cell(i, j, k - 1), cell(i, j, k), cell(i, j - 1, k)],
+                        1 => [cell(i - 1, j, k - 1), cell(i - 1, j, k), cell(i, j, k), cell(i, j, k - 1)],
+                        _ => [cell(i - 1, j - 1, k), cell(i, j - 1, k), cell(i, j, k), cell(i - 1, j, k)],
+                    };
+                    if q.contains(&u32::MAX) {
+                        continue;
+                    }
+                    // Outward faces: wind one way when the start is inside.
+                    let q = if s < 0.0 { q } else { [q[3], q[2], q[1], q[0]] };
+                    mesh.triangles.push([q[0], q[1], q[2]]);
+                    mesh.triangles.push([q[0], q[2], q[3]]);
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// Every chunk's mesh as one OBJ (Y up, the file's axes).
+pub fn write_obj(path: &std::path::Path, meshes: &[ChunkMesh]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut base = 1;
+    for m in meshes {
+        for p in &m.positions {
+            writeln!(out, "v {} {} {}", p[0], p[1], p[2])?;
+        }
+        for t in &m.triangles {
+            writeln!(out, "f {} {} {}", t[0] + base, t[1] + base, t[2] + base)?;
+        }
+        base += m.positions.len() as u32;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sphere's field meshed as many chunks has the same triangles as one chunk over the whole lattice would; here: the
+    /// chunked mesh is closed (every edge shared by exactly two triangles, after merging equal positions).
+    #[test]
+    fn chunked_sphere_is_closed() {
+        let lattice = Lattice::around([-1.0; 3], [1.0; 3], 70);
+        assert!(lattice.chunks.iter().all(|&c| c >= 2));
+        let mut index = std::collections::HashMap::new();
+        let mut edges = std::collections::HashMap::<(u32, u32), u32>::new();
+        let mut triangles = 0;
+        for c in lattice.chunk_list() {
+            let samples: Vec<f32> = (0..SIDE * SIDE * SIDE).map(|n| {
+                let p = lattice.sample_pos(c, [n % SIDE, n / SIDE % SIDE, n / (SIDE * SIDE)]);
+                ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - 0.8) as f32
+            }).collect();
+            let m = chunk_mesh(&samples, &lattice, c);
+            let ids: Vec<u32> = m.positions.iter().map(|p| {
+                let key = p.map(|x| (x * 1e5).round() as i64);
+                let next = index.len() as u32;
+                *index.entry(key).or_insert(next)
+            }).collect();
+            for t in &m.triangles {
+                triangles += 1;
+                for e in 0..3 {
+                    let (a, b) = (ids[t[e] as usize], ids[t[(e + 1) % 3] as usize]);
+                    *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                }
+            }
+        }
+        assert!(triangles > 1000);
+        assert!(edges.values().all(|&n| n == 2), "open or non-manifold edges");
+    }
+}

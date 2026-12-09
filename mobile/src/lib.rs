@@ -3,6 +3,14 @@
 
 use eframe::egui;
 
+// The desktop's model and file code, shared as is until the core crate split (phase 0).
+#[path = "../../src/sdf_file.rs"]
+pub mod sdf_file;
+#[path = "../../src/sdf_model.rs"]
+pub mod sdf_model;
+pub mod chunks;
+pub mod gpu_sampler;
+
 #[derive(Default)]
 pub struct Spike {
     log: Vec<String>,
