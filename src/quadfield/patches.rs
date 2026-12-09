@@ -2648,6 +2648,9 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let (fill_arcs, fill_shapes) = if stage_off("junctions") { (arcs.clone(), shapes.clone()) } else { merge_close_junctions(&v, &arcs, &shapes, 2.0 * size, note) };
     lap("to check and join the arcs");
     let tile_normal = |p: V3| unit(gradient(&distance, p, target * 1e-3));
+    // The borders are placed with no patch (`patch_now`): the smoothing of an earlier run leaves this thread's patch set,
+    // and the next run then snapped its border points into that patch (box.sdf at 0.1: 864, 752, 735 quads in one process).
+    super::set_patch(usize::MAX);
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &(dyn Fn(V3) -> V3 + Sync)), &whole, &|p| super::set_patch(p), note);
     cancelled()?;
     if let Ok(dir) = std::env::var("GEODE_BANK") {
@@ -3448,5 +3451,23 @@ mod split_tests {
         let parts: Vec<u32> = patch.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
         assert_eq!(parts.len(), 2);
         assert!(used(parts[0]).is_disjoint(&used(parts[1])), "{triangles:?}");
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    /// Two runs on one thread make the same quads: nothing of the first (the thread's patch, `patch_now`) leaks into the
+    /// second. Before the fix box.sdf at 0.1 gave 864, then 752 quads.
+    #[test]
+    fn a_second_run_on_the_same_thread_makes_the_same_quads() {
+        let file = SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf"))).unwrap();
+        let p = crate::sdf_quads::QuadMeshParams::default();
+        let options = Options { edge: Some(0.1), strips: p.cut_strips, thin: p.fold_narrow as f64, relax_rounds: p.relax_rounds as usize, tile_fill: p.tile_fill, ..Default::default() };
+        let once = || run(&file, &p.layer, &options, &mut |_, _, _, _| false, &|_| {}, &|_| {}).unwrap().unwrap();
+        let (first, second) = (once(), once());
+        assert_eq!(first.faces, second.faces);
+        assert_eq!(first.positions, second.positions);
     }
 }

@@ -114,12 +114,67 @@ fn midpoint_level(mesh: &RawMesh) -> (RawMesh, HashMap<(u32, u32), u32>) {
             out.positions.len() as u32 - 1
         })
     };
-    for &[a, b, c] in &mesh.triangles {
+    let mut quads = QuadSplit::new(mesh);
+    for (t, &[a, b, c]) in mesh.triangles.iter().enumerate() {
         let (ab, bc, ca) = (mid(&mut out, a, b), mid(&mut out, b, c), mid(&mut out, c, a));
         out.triangles.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        quads.split(t, &mut out.quad_id);
     }
     out.patch_edges = halve_edges(&mesh.patch_edges, &mids);
     (out, mids)
+}
+
+/// Maps `RawMesh::quad_id` through a split. A quad (two triangles on its diagonal) whose triangles are each cut in four,
+/// corner children and a centre, is four quads, one at each of its corners: the two children at a corner of the
+/// diagonal, and the child at the far corner of each triangle with that triangle's centre. Fresh ids are numbered from 0.
+struct QuadSplit<'a> {
+    mesh: &'a RawMesh,
+    partner: Vec<Option<u32>>,
+    fresh: HashMap<(u32, u32), u32>,
+}
+
+impl<'a> QuadSplit<'a> {
+    fn new(mesh: &'a RawMesh) -> Self {
+        QuadSplit { mesh, partner: crate::polymesh::quad_partners(mesh), fresh: HashMap::new() }
+    }
+
+    /// The id of the quad of old quad `q` at its corner `v` (`u32::MAX` keeps the old quad whole).
+    fn id(&mut self, q: u32, v: u32) -> u32 {
+        let next = self.fresh.len() as u32;
+        *self.fresh.entry((q, v)).or_insert(next)
+    }
+
+    /// The ids of the four children of triangle `t` (corner a, b, c, centre, as `midpoint_level` makes them).
+    fn split(&mut self, t: usize, ids: &mut Vec<u32>) {
+        if self.mesh.quad_id.len() != self.mesh.triangles.len() {
+            return;
+        }
+        let [a, b, c] = self.mesh.triangles[t];
+        let Some(p) = self.partner[t] else { return ids.extend([u32::MAX; 4]) };
+        let q = self.mesh.quad_id[t];
+        let other = self.mesh.triangles[p as usize];
+        let far = [a, b, c].into_iter().find(|v| !other.contains(v)).unwrap_or(a);
+        ids.extend([self.id(q, a), self.id(q, b), self.id(q, c), self.id(q, far)]);
+    }
+
+    /// Triangle `t` left whole: it stays half of its quad when its partner is whole too (`whole` says which are).
+    fn keep(&mut self, t: usize, whole: &dyn Fn(usize) -> bool, ids: &mut Vec<u32>) {
+        if self.mesh.quad_id.len() != self.mesh.triangles.len() {
+            return;
+        }
+        let id = match self.partner[t] {
+            Some(p) if whole(p as usize) => self.id(self.mesh.quad_id[t], u32::MAX),
+            _ => u32::MAX,
+        };
+        ids.push(id);
+    }
+
+    /// Triangle `t` cut some other way: its pieces are no quad's.
+    fn cut(&mut self, pieces: usize, ids: &mut Vec<u32>) {
+        if self.mesh.quad_id.len() == self.mesh.triangles.len() {
+            ids.extend(std::iter::repeat_n(u32::MAX, pieces));
+        }
+    }
 }
 
 /// The marked edges after some were split at a new vertex (`splits`): each split one becomes its two halves.
@@ -195,7 +250,18 @@ pub(crate) fn split_long_edges(mesh: &RawMesh, longest: f32) -> Option<RawMesh> 
         splits.insert(key, index);
         Some(index)
     };
-    for &[a, b, c] in &mesh.triangles {
+    let long = |t: usize| {
+        let [a, b, c] = mesh.triangles[t].map(|v| mesh.positions[v as usize]);
+        [(a, b), (b, c), (c, a)].iter().filter(|&&(x, y)| length(x, y) > longest).count()
+    };
+    let mut quads = QuadSplit::new(mesh);
+    for (t, &[a, b, c]) in mesh.triangles.iter().enumerate() {
+        match long(t) {
+            0 => quads.keep(t, &|p| long(p) == 0, &mut out.quad_id),
+            3 => quads.split(t, &mut out.quad_id),
+            1 => quads.cut(2, &mut out.quad_id),
+            _ => quads.cut(3, &mut out.quad_id),
+        }
         let (mut v, mut m) = ([a, b, c], [split(&mut out, a, b), split(&mut out, b, c), split(&mut out, c, a)]);
         let cut = m.iter().filter(|x| x.is_some()).count();
         // Turn the triangle until the cut edges come first: one cut edge is ab, two are ab and bc.
@@ -319,6 +385,85 @@ mod tests {
         let out = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 2.5, ..Default::default() }).unwrap();
         assert!(out.triangles.len() > 2 && out.triangles.len() < 12, "{} triangles", out.triangles.len());
         assert!((area(&out) - 4.0).abs() < 1e-6);
+    }
+
+    /// Quads on a flat grid with corners at `xs` by `ys`, two triangles each (cut either way), marked by `quad_id`.
+    fn quad_grid(xs: &[f32], ys: &[f32]) -> RawMesh {
+        let mut mesh = RawMesh::default();
+        for &y in ys {
+            for &x in xs {
+                mesh.positions.push([x, y, 0.0]);
+                mesh.normals.push([0.0, 0.0, 1.0]);
+            }
+        }
+        let n = xs.len() as u32;
+        for j in 0..ys.len() as u32 - 1 {
+            for i in 0..n - 1 {
+                let (p, q, r, s) = (j * n + i, j * n + i + 1, (j + 1) * n + i + 1, (j + 1) * n + i);
+                let id = mesh.quad_id.len() as u32 / 2;
+                mesh.triangles.extend(if (i + j) % 2 == 0 { [[p, q, r], [p, r, s]] } else { [[p, q, s], [q, r, s]] });
+                mesh.quad_id.extend([id, id]);
+            }
+        }
+        mesh
+    }
+
+    /// The quads of `mesh` by its ids, as (smallest x, smallest y, width, height) of their corners, sorted.
+    fn quad_boxes(mesh: &RawMesh) -> Vec<[i32; 4]> {
+        let poly = crate::polymesh::PolyMesh::from_triangles(&RawMesh { quad_id: mesh.quad_id.clone(), positions: mesh.positions.clone(), triangles: mesh.triangles.clone(), normals: mesh.normals.clone(), ..Default::default() });
+        let mut boxes: Vec<[i32; 4]> = poly.faces.iter().filter(|f| f.len() == 4).map(|f| {
+            let p: Vec<[f32; 3]> = f.iter().map(|&v| mesh.positions[v as usize]).collect();
+            let (x0, x1) = p.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[0]), b.max(q[0])));
+            let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+            [x0, y0, x1 - x0, y1 - y0].map(|v| (v * 1000.0).round() as i32)
+        }).collect();
+        boxes.sort_unstable();
+        boxes
+    }
+
+    #[test]
+    fn a_quad_split_at_its_midpoints_is_four_quads() {
+        let mesh = quad_grid(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]);
+        let out = subdivide(&mesh, &SubdivideParams::default()).unwrap();
+        assert_eq!(out.quad_id.len(), out.triangles.len());
+        let mut expected: Vec<[i32; 4]> = (0..4).flat_map(|j| (0..4).map(move |i| [500 * i, 500 * j, 500, 500])).collect();
+        expected.sort_unstable();
+        // Every triangle is half of one of the 16 half-size squares: no quad crosses an old quad's diagonal.
+        assert_eq!(quad_boxes(&out), expected);
+        assert!(crate::polymesh::quad_partners(&out).iter().all(Option::is_some));
+        // Loop subdivision splits the same way: the same ids.
+        let smooth = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::Smooth, ..Default::default() }).unwrap();
+        assert_eq!(smooth.quad_id, out.quad_id);
+        // Two levels: 64 quarter-size squares.
+        let two = subdivide(&mesh, &SubdivideParams { levels: 2, ..Default::default() }).unwrap();
+        assert_eq!(quad_boxes(&two).len(), 64);
+        assert!(quad_boxes(&two).iter().all(|b| b[2] == 250 && b[3] == 250));
+        // A triangle of no quad, and a mesh without ids, give none.
+        let mut lone = mesh.clone();
+        lone.quad_id[0] = u32::MAX;
+        let out = subdivide(&lone, &SubdivideParams::default()).unwrap();
+        assert_eq!(out.quad_id[..8], [u32::MAX; 8]);
+        assert_eq!(crate::polymesh::quad_partners(&out).iter().filter(|p| p.is_some()).count(), 24, "the three marked quads' 12");
+        assert!(subdivide(&ball(1), &SubdivideParams::default()).unwrap().quad_id.is_empty());
+    }
+
+    #[test]
+    fn edge_length_keeps_whole_quads_and_maps_or_drops_split_ones() {
+        // Nothing too long: the ids stay as they are (renumbered).
+        let mesh = quad_grid(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]);
+        let same = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 2.0, ..Default::default() }).unwrap();
+        assert_eq!(quad_boxes(&same), quad_boxes(&mesh));
+        // Everything too long (diagonals too): every quad split as at its midpoints, twice.
+        let all = subdivide(&mesh, &SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 0.4, ..Default::default() }).unwrap();
+        assert_eq!(quad_boxes(&all).len(), 64);
+        assert!(quad_boxes(&all).iter().all(|b| b[2] == 250 && b[3] == 250));
+        // A wide column: its quads are cut on two edges of each triangle and lose their ids; the unit quads keep theirs.
+        let wide = quad_grid(&[0.0, 1.0, 3.0], &[0.0, 1.0, 2.0]);
+        let out = subdivide(&wide, &SubdivideParams { method: SubdivideMethod::EdgeLength, edge_length: 1.5, ..Default::default() }).unwrap();
+        assert!(out.triangles.len() > wide.triangles.len());
+        assert_eq!(quad_boxes(&out).iter().filter(|b| b[0] == 0).cloned().collect::<Vec<_>>(), vec![[0, 0, 1000, 1000], [0, 1000, 1000, 1000]]);
+        let partners = crate::polymesh::quad_partners(&out).iter().filter(|p| p.is_some()).count();
+        assert_eq!(partners, 4, "only the two unit quads are marked");
     }
 
     #[test]
