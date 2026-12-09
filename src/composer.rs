@@ -1756,7 +1756,7 @@ fn field_row<R>(ui: &mut egui::Ui, label: &str, reset: Option<(bool, &str)>, add
 }
 
 fn drag_value<'a>(value: &'a mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> egui::DragValue<'a> {
-    let widget = egui::DragValue::new(value).speed(speed);
+    let widget = crate::numexpr::drag(value).speed(speed);
     match range {
         Some(range) => widget.range(range),
         None => widget,
@@ -1784,7 +1784,7 @@ fn vec3_reset(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64, 
         let each = (width - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         let mut changed = false;
         for component in value.iter_mut() {
-            changed |= ui.add_sized([each, height], egui::DragValue::new(component).speed(speed)).labelled_by(name).changed();
+            changed |= ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name).changed();
         }
         changed
     })
@@ -1805,7 +1805,7 @@ fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], s
                     if mixed[k] {
                         ui.visuals_mut().override_text_color = Some(crate::tone::WARNING);
                     }
-                    ui.add_sized([each, height], egui::DragValue::new(component).speed(speed)).labelled_by(name).changed()
+                    ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name).changed()
                 })
                 .inner;
         }
@@ -2560,20 +2560,20 @@ impl Composer {
             ui.checkbox(&mut reference.settings.visible, "Show");
             egui::Grid::new("reference placement").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 let label = ui.label("Opacity");
-                ui.add(egui::Slider::new(&mut reference.settings.opacity, 0.05..=1.0)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut reference.settings.opacity, 0.05..=1.0)).labelled_by(label.id);
                 ui.end_row();
                 let label = ui.label("Height");
-                ui.add(egui::DragValue::new(&mut reference.settings.height).range(0.05..=200.0).speed(0.01)).labelled_by(label.id);
+                ui.add(crate::numexpr::drag(&mut reference.settings.height).range(0.05..=200.0).speed(0.01)).labelled_by(label.id);
                 ui.end_row();
                 ui.label("Feet at");
                 ui.horizontal(|ui| {
                     for (axis, value) in reference.settings.offset.iter_mut().enumerate() {
-                        ui.add(egui::DragValue::new(value).speed(0.01)).on_hover_text(["x", "y", "z"][axis]);
+                        ui.add(crate::numexpr::drag(value).speed(0.01)).on_hover_text(["x", "y", "z"][axis]);
                     }
                 });
                 ui.end_row();
                 let label = ui.label("Turn");
-                ui.add(egui::DragValue::new(&mut reference.settings.yaw).range(-360.0..=360.0).speed(0.5).suffix("°")).labelled_by(label.id);
+                ui.add(crate::numexpr::drag(&mut reference.settings.yaw).range(-360.0..=360.0).speed(0.5).suffix("°")).labelled_by(label.id);
                 ui.end_row();
             });
             ui.horizontal(|ui| {
@@ -3052,7 +3052,7 @@ impl Composer {
             if crate::icons::button(ui, "export", "Export mesh…", None, self.export_job.is_none()).on_hover_text("Write the visible layers as an OBJ or PLY mesh").clicked() {
                 self.export_mesh();
             }
-            ui.add(egui::DragValue::new(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
+            ui.add(crate::numexpr::drag(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
             ui.separator();
             for (tool, name, icon, hint) in [(Tool::Move, "Move", "move", "W"), (Tool::Rotate, "Rotate", "rotate", "E"), (Tool::Scale, "Scale", "scale", "R")] {
                 if crate::icons::button(ui, icon, name, Some(self.tool == tool), true).on_hover_text(format!("{name} ({hint})")).clicked() {

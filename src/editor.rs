@@ -954,7 +954,7 @@ Remesh, Bake and Run always use the real field.".into(),
                     let field = Rect::from_min_max(Pos2::new(l.rect.left() + 58.0 * z, p.y - ROW_H * 0.4 * z), Pos2::new(l.rect.right() - 8.0 * z, p.y + ROW_H * 0.4 * z));
                     let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt(("math value", id, port)));
                     fui.style_mut().override_font_id = Some(small.clone());
-                    let r = fui.add_enabled(connected.is_none(), |ui: &mut egui::Ui| ui.add_sized(field.size(), egui::DragValue::new(&mut v).speed(0.01)));
+                    let r = fui.add_enabled(connected.is_none(), |ui: &mut egui::Ui| ui.add_sized(field.size(), crate::numexpr::drag(&mut v).speed(0.01)));
                     let label = input_label(&node.kind, port);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, connected.is_none(), label));
                     if r.changed() {

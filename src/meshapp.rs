@@ -165,8 +165,8 @@ impl App {
             ui.weak("Open surface (terrain, sheet): the side its normals face is outside. Raise the grid resolution for fine detail.");
         }
         let max_res = if self.mesh.as_ref().is_some_and(|m| m.sdf.open) { 768 } else { 384 };
-        crate::row(ui, &mut self.mesh_res, DEFAULT_RES, |ui, v| _ = ui.add(egui::Slider::new(v, 32..=max_res).text("grid resolution")));
-        crate::row(ui, &mut self.mesh_pad, DEFAULT_PAD, |ui, v| _ = ui.add(egui::Slider::new(v, 0.1..=2.0).text("grid padding")));
+        crate::row(ui, &mut self.mesh_res, DEFAULT_RES, |ui, v| _ = ui.add(crate::numexpr::slider(v, 32..=max_res).text("grid resolution")));
+        crate::row(ui, &mut self.mesh_pad, DEFAULT_PAD, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.1..=2.0).text("grid padding")));
         if parts > 1 {
             ui.weak(format!("{parts} separate parts. How they combine decides what counts as inside:"));
             crate::row(ui, &mut self.mesh_combine.mode, CombineMode::Union, |ui, v| {
@@ -177,7 +177,7 @@ impl App {
                 });
             });
             if self.mesh_combine.mode.is_smooth() {
-                crate::row(ui, &mut self.mesh_combine.smooth, Combine::default().smooth, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.5).text("blend width")));
+                crate::row(ui, &mut self.mesh_combine.smooth, Combine::default().smooth, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.5).text("blend width")));
             }
             ui.weak("Union fills every part; Intersect keeps only where all parts overlap (interior spaces); the smooth ones round the seams.");
         }
@@ -260,7 +260,7 @@ impl App {
             let d = meshexport::Settings::default();
             let s = &mut self.mesh_export;
             crate::row(ui, &mut s.res, d.res, |ui, v| {
-                ui.add(egui::DragValue::new(v).range(32..=1024).speed(4.0).suffix(" samples")).on_hover_text("Samples along the longest side of the exported region. The mesh gets as much detail as this allows.");
+                ui.add(crate::numexpr::drag(v).range(32..=1024).speed(4.0).suffix(" samples")).on_hover_text("Samples along the longest side of the exported region. The mesh gets as much detail as this allows.");
             });
             if s.uv.is_some() {
                 s.format = Format::Obj;
@@ -270,7 +270,7 @@ impl App {
                 ui.add_enabled_ui(s.uv.is_none(), |ui| ui.selectable_value(v, Format::Ply, "PLY (binary)").on_hover_text("Much smaller and faster to write than OBJ for big meshes. Not available with UVs."));
             });
             crate::row(ui, &mut s.cull, d.cull, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=0.25).fixed_decimals(3).text("remove small parts"))
+                ui.add(crate::numexpr::slider(v, 0.0..=0.25).fixed_decimals(3).text("remove small parts"))
                     .on_hover_text("Drops separate pieces whose surface area is below this fraction of the largest piece's.\nSeveral big pieces are all kept; 0 keeps everything.");
             });
             crate::row(ui, &mut s.remesh, d.remesh, |ui, v| {
@@ -279,7 +279,7 @@ impl App {
                     *v = on.then_some(20_000);
                 }
                 if let Some(n) = v {
-                    ui.add(egui::DragValue::new(n).range(200..=2_000_000).speed(100.0).suffix(" triangles"));
+                    ui.add(crate::numexpr::drag(n).range(200..=2_000_000).speed(100.0).suffix(" triangles"));
                 }
             });
             crate::row(ui, &mut s.uv, d.uv, |ui, v| {
@@ -293,8 +293,8 @@ impl App {
             });
             if let Some(uv) = &mut s.uv {
                 ui.indent("uv settings", |ui| {
-                    ui.add(egui::DragValue::new(&mut uv.resolution).range(256..=8192).speed(32.0).suffix(" px atlas")).on_hover_text("The texture size the atlas is packed for; it sets how much padding between islands is worth in texels.");
-                    ui.add(egui::DragValue::new(&mut uv.smoothing).range(0..=60).speed(0.5).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing applied to the surface the islands are cut from. A bumpy surface otherwise breaks into hundreds of tiny islands; the UVs still map the true surface.");
+                    ui.add(crate::numexpr::drag(&mut uv.resolution).range(256..=8192).speed(32.0).suffix(" px atlas")).on_hover_text("The texture size the atlas is packed for; it sets how much padding between islands is worth in texels.");
+                    ui.add(crate::numexpr::drag(&mut uv.smoothing).range(0..=60).speed(0.5).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing applied to the surface the islands are cut from. A bumpy surface otherwise breaks into hundreds of tiny islands; the UVs still map the true surface.");
                     ui.checkbox(&mut uv.absorb_tiny, "fold tiny islands into neighbours");
                     ui.checkbox(&mut uv.brute_force, "best packing (slower)").on_hover_text("Fills the square better, but takes several times longer on meshes with many islands.");
                 });
@@ -315,8 +315,8 @@ impl App {
                             ui.selectable_value(&mut b.size, n, format!("{n} × {n}"));
                         }
                     });
-                    ui.add(egui::DragValue::new(&mut b.padding).range(0..=64).prefix("padding ").suffix(" px"));
-                    ui.add(egui::DragValue::new(&mut b.samples).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all).");
+                    ui.add(crate::numexpr::drag(&mut b.padding).range(0..=64).prefix("padding ").suffix(" px"));
+                    ui.add(crate::numexpr::drag(&mut b.samples).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all).");
                     for c in crate::bake::Channel::ALL {
                         let mut on = b.channels.contains(&c);
                         if ui.checkbox(&mut on, c.name()).changed() {
@@ -501,7 +501,7 @@ impl App {
                 ui.selectable_value(v, SeedMode::Increment, "Seed + 1 each");
                 ui.selectable_value(v, SeedMode::Random, "Random each");
             });
-            crate::row(ui, &mut self.batch_amount_var, 0.0, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.5).custom_formatter(|x, _| format!("±{:.0}%", x * 100.0)).text("vary displacement")));
+            crate::row(ui, &mut self.batch_amount_var, 0.0, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.5).custom_formatter(|x, _| format!("±{:.0}%", x * 100.0)).text("vary displacement")));
             let base = self.pv.seed;
             ui.weak(match self.batch_seeds {
                 SeedMode::Same => format!("Every mesh uses the global seed ({base})."),
@@ -613,7 +613,7 @@ fn mask_terms_ui(ui: &mut egui::Ui, mask: &mut crate::meshmask::MaskSettings, sh
                         remove = Some(i);
                     }
                 });
-                crate::row(ui, &mut t.weight, 1.0, |ui, v| _ = ui.add(egui::Slider::new(v, -2.0..=2.0).text("weight")));
+                crate::row(ui, &mut t.weight, 1.0, |ui, v| _ = ui.add(crate::numexpr::slider(v, -2.0..=2.0).text("weight")));
                 if matches!(t.kind, MaskKind::Position | MaskKind::Normal) {
                     let word = if t.kind == MaskKind::Position { "along" } else { "facing" };
                     crate::row(ui, &mut t.axis, 1, |ui, v| {
@@ -641,13 +641,13 @@ fn mask_terms_ui(ui: &mut egui::Ui, mask: &mut crate::meshmask::MaskSettings, sh
                     // The pair is copied out and back: `row` edits a value it owns, and a temporary tuple would drop the edit.
                     let mut range = (t.lo, t.hi);
                     crate::row(ui, &mut range, (dlo, dhi), |ui, v| {
-                        ui.add(egui::DragValue::new(&mut v.0).speed(speed).prefix("0 at "));
-                        ui.add(egui::DragValue::new(&mut v.1).speed(speed).prefix("1 at "));
+                        ui.add(crate::numexpr::drag(&mut v.0).speed(speed).prefix("0 at "));
+                        ui.add(crate::numexpr::drag(&mut v.1).speed(speed).prefix("1 at "));
                     });
                     (t.lo, t.hi) = range;
                     crate::row(ui, &mut t.invert, false, |ui, v| _ = ui.checkbox(v, "invert"));
                     crate::row(ui, &mut t.power, 1.0, |ui, v| {
-                        ui.add(egui::Slider::new(v, 0.1..=8.0).logarithmic(true).text("power")).on_hover_text(
+                        ui.add(crate::numexpr::slider(v, 0.1..=8.0).logarithmic(true).text("power")).on_hover_text(
                             "Shapes the ramp after the range and invert: 1 is linear, above 1 pulls the middle down (only the strongest parts stay high), below 1 lifts it (a softer, wider mask).",
                         );
                     });

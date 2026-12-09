@@ -1415,41 +1415,40 @@ fn level_ui(ui: &mut eframe::egui::Ui, name: &str, l: &mut Level, kind: u8) {
     // kind: 0 roots, 1 trunk, 2 branches.
     egui::CollapsingHeader::new(name).id_salt(("spline tree level", name)).default_open(false).show(ui, |ui| {
         if kind != 1 {
-            ui.add(egui::Slider::new(&mut l.count, 0..=if kind == 0 { 16 } else { 30 }).text(if kind == 0 { "count" } else { "per parent" }));
-            ui.add(egui::Slider::new(&mut l.start, 0.0..=1.0).text(if kind == 0 { "height on trunk" } else { "start along parent" }));
+            ui.add(crate::numexpr::slider(&mut l.count, 0..=if kind == 0 { 16 } else { 30 }).text(if kind == 0 { "count" } else { "per parent" }));
+            ui.add(crate::numexpr::slider(&mut l.start, 0.0..=1.0).text(if kind == 0 { "height on trunk" } else { "start along parent" }));
         }
         let length_text = match kind {
             1 => "length",
             0 => "length x trunk",
             _ => "length x parent",
         };
-        ui.add(egui::DragValue::new(&mut l.length).range(0.001f32..=1e6f32).speed(0.01).prefix(format!("{length_text} ")));
-        ui.add(egui::Slider::new(&mut l.length_rand, 0.0..=1.0).text("length random"));
-        ui.add(egui::DragValue::new(&mut l.radius).range(0.0001f32..=1e5f32).speed(0.005).prefix(if kind == 1 { "radius " } else { "radius x parent " }));
-        ui.add(egui::Slider::new(&mut l.taper, 0.0..=1.0).text("tip / base radius"));
-        ui.add(egui::Slider::new(&mut l.angle, -90.0..=150.0).text(if kind == 0 { "angle below level" } else if kind == 1 { "lean" } else { "angle" }));
-        ui.add(egui::Slider::new(&mut l.angle_rand, 0.0..=90.0).text("angle random"));
-        ui.add(egui::Slider::new(&mut l.gnarl, 0.0..=90.0).text("gnarl"));
-        ui.add(egui::Slider::new(&mut l.points, 2..=12).text("points"));
-        ui.add(egui::Slider::new(&mut l.pull, -1.0..=1.0).text("pull up"));
+        ui.add(crate::numexpr::drag(&mut l.length).range(0.001f32..=1e6f32).speed(0.01).prefix(format!("{length_text} ")));
+        ui.add(crate::numexpr::slider(&mut l.length_rand, 0.0..=1.0).text("length random"));
+        ui.add(crate::numexpr::drag(&mut l.radius).range(0.0001f32..=1e5f32).speed(0.005).prefix(if kind == 1 { "radius " } else { "radius x parent " }));
+        ui.add(crate::numexpr::slider(&mut l.taper, 0.0..=1.0).text("tip / base radius"));
+        ui.add(crate::numexpr::slider(&mut l.angle, -90.0..=150.0).text(if kind == 0 { "angle below level" } else if kind == 1 { "lean" } else { "angle" }));
+        ui.add(crate::numexpr::slider(&mut l.angle_rand, 0.0..=90.0).text("angle random"));
+        ui.add(crate::numexpr::slider(&mut l.gnarl, 0.0..=90.0).text("gnarl"));
+        ui.add(crate::numexpr::slider(&mut l.points, 2..=12).text("points"));
+        ui.add(crate::numexpr::slider(&mut l.pull, -1.0..=1.0).text("pull up"));
         if kind == 2 {
-            ui.add(egui::Slider::new(&mut l.top_short, 0.0..=1.0).text("shorter to the tip"));
-            ui.add(egui::Slider::new(&mut l.angle_tip, -90.0..=90.0).text("angle change to the tip")).on_hover_text("Degrees added to the angle for children at the parent's tip: flat low limbs and steep high ones, or the other way.");
-            ui.add(egui::Slider::new(&mut l.whorl, 1..=8).text("per node")).on_hover_text("Children leaving at the same point, evenly round the parent: 2 opposite, 3 or more a whorl.");
+            ui.add(crate::numexpr::slider(&mut l.top_short, 0.0..=1.0).text("shorter to the tip"));
+            ui.add(crate::numexpr::slider(&mut l.angle_tip, -90.0..=90.0).text("angle change to the tip")).on_hover_text("Degrees added to the angle for children at the parent's tip: flat low limbs and steep high ones, or the other way.");
+            ui.add(crate::numexpr::slider(&mut l.whorl, 1..=8).text("per node")).on_hover_text("Children leaving at the same point, evenly round the parent: 2 opposite, 3 or more a whorl.");
         }
     });
 }
 
 fn ivy_ui(ui: &mut eframe::egui::Ui, v: &mut Ivy) {
-    use eframe::egui;
     let d = Ivy { on: true, ..Ivy::default() };
     ui.label("Ivy").on_hover_text("Vines that climb the Shape input from its foot, one stem radius off its surface, and stop where it ends (an overhang, the top). With no shape they creep over the ground. They grow in a box the size below wide and tall, its base on the ground.");
-    crate::setting(ui, "ivy_starts", &mut v.starts, d.starts, |ui, x| _ = ui.add(egui::Slider::new(x, 1..=64).text("starts")).on_hover_text("Stems that start at the foot of the shape, spread along it."));
-    crate::setting(ui, "ivy_climb", &mut v.climb, d.climb, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=4.0).text("climb")).on_hover_text("How strongly stems turn up the surface (0: any way)."));
-    crate::setting(ui, "ivy_wander", &mut v.wander, d.wander, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=90.0).text("wander")).on_hover_text("Random turning, degrees per eighth of the length."));
-    crate::setting(ui, "ivy_branching", &mut v.branching, d.branching, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=12.0).text("branching")).on_hover_text("Side shoots per stem of full length; shoots branch again and fan out. Stems keep clear of each other."));
-    crate::setting(ui, "ivy_radius", &mut v.radius, d.radius, |ui, x| _ = ui.add(egui::Slider::new(x, 0.001..=0.03).text("stem radius x size")).on_hover_text("At a start; shoots are thinner, down to the thinnest twig."));
-    crate::setting(ui, "ivy_length", &mut v.length, d.length, |ui, x| _ = ui.add(egui::Slider::new(x, 0.05..=3.0).text("length x size")).on_hover_text("Length of a stem from a start; shoots get part of what is left."));
+    crate::setting(ui, "ivy_starts", &mut v.starts, d.starts, |ui, x| _ = ui.add(crate::numexpr::slider(x, 1..=64).text("starts")).on_hover_text("Stems that start at the foot of the shape, spread along it."));
+    crate::setting(ui, "ivy_climb", &mut v.climb, d.climb, |ui, x| _ = ui.add(crate::numexpr::slider(x, 0.0..=4.0).text("climb")).on_hover_text("How strongly stems turn up the surface (0: any way)."));
+    crate::setting(ui, "ivy_wander", &mut v.wander, d.wander, |ui, x| _ = ui.add(crate::numexpr::slider(x, 0.0..=90.0).text("wander")).on_hover_text("Random turning, degrees per eighth of the length."));
+    crate::setting(ui, "ivy_branching", &mut v.branching, d.branching, |ui, x| _ = ui.add(crate::numexpr::slider(x, 0.0..=12.0).text("branching")).on_hover_text("Side shoots per stem of full length; shoots branch again and fan out. Stems keep clear of each other."));
+    crate::setting(ui, "ivy_radius", &mut v.radius, d.radius, |ui, x| _ = ui.add(crate::numexpr::slider(x, 0.001..=0.03).text("stem radius x size")).on_hover_text("At a start; shoots are thinner, down to the thinnest twig."));
+    crate::setting(ui, "ivy_length", &mut v.length, d.length, |ui, x| _ = ui.add(crate::numexpr::slider(x, 0.05..=3.0).text("length x size")).on_hover_text("Length of a stem from a start; shoots get part of what is left."));
 }
 
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
@@ -1472,11 +1471,11 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     .response
     .on_hover_text("Sets every setting below but the seed and placement.");
     let d = SplineTreeParams::default();
-    crate::setting(ui, "seed", &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")));
-    crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
-    crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.3).text("bark x radius")));
-    crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
-    crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh, or vanish (a willow loses its curtain): 0.005 holds at Remesh 150k triangles; 0.0025 still vanishes at 600k."));
+    crate::setting(ui, "seed", &mut p.seed, d.seed, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).prefix("seed ")));
+    crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
+    crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.3).text("bark x radius")));
+    crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(crate::numexpr::drag(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
+    crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh, or vanish (a willow loses its curtain): 0.005 holds at Remesh 150k triangles; 0.0025 still vanishes at 600k."));
     if p.ivy.on {
         ivy_ui(ui, &mut p.ivy);
     } else {
@@ -1501,9 +1500,9 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     ui.weak(format!("{} segments{}", tree.segs.len(), if tree.segs.len() + 12 > MAX_SEGMENTS { " (limit reached: no more branches grow)" } else { "" }));
     if !p.ivy.on {
     ui.label("Roots on the Shape input");
-    crate::setting(ui, "root_drape", &mut p.root_drape, d.root_drape, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=6.0).text("drape x length")).on_hover_text("How much further than their length roots keep going down the shape."));
-    crate::setting(ui, "root_splits", &mut p.root_splits, d.root_splits, |ui, v| _ = ui.add(egui::Slider::new(v, 0..=4).text("strands")).on_hover_text("Thinner strands each root splits into on the shape (each strand into one fewer)."));
-    crate::setting(ui, "root_grooves", &mut p.root_grooves, d.root_grooves, |ui, v| _ = ui.add(egui::Slider::new(v, -1.0..=1.0).text("into grooves")).on_hover_text("Steering by the shape's curvature: + roots settle into grooves and hollows, - they run along ridges."));
+    crate::setting(ui, "root_drape", &mut p.root_drape, d.root_drape, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=6.0).text("drape x length")).on_hover_text("How much further than their length roots keep going down the shape."));
+    crate::setting(ui, "root_splits", &mut p.root_splits, d.root_splits, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0..=4).text("strands")).on_hover_text("Thinner strands each root splits into on the shape (each strand into one fewer)."));
+    crate::setting(ui, "root_grooves", &mut p.root_grooves, d.root_grooves, |ui, v| _ = ui.add(crate::numexpr::slider(v, -1.0..=1.0).text("into grooves")).on_hover_text("Steering by the shape's curvature: + roots settle into grooves and hollows, - they run along ridges."));
     }
     crate::setting_ui(ui, "z_up", |ui| ui.checkbox(&mut p.z_up, "Z is up (terrain graphs)"));
     crate::setting_ui(ui, "fit", |ui| ui.checkbox(&mut p.fit, "Fit to the tile").on_hover_text("Scale the tree so its longest side is the size below, its centre at the offset. Off: tree units, base at the origin."));
@@ -1511,13 +1510,13 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
         crate::setting_ui(ui, "size", |ui| ui.horizontal(|ui| {
             ui.label("size");
             let step = (p.size * 0.01).max(0.005);
-            ui.add(egui::DragValue::new(&mut p.size).update_while_editing(false).range(1e-4f32..=1e8f32).speed(step));
+            ui.add(crate::numexpr::drag(&mut p.size).update_while_editing(false).range(1e-4f32..=1e8f32).speed(step));
         }));
         crate::setting_ui(ui, "offset", |ui| ui.horizontal(|ui| {
             ui.label("offset");
             let step = (p.size * 0.01).max(0.005);
             for v in &mut p.offset {
-                ui.add(egui::DragValue::new(v).update_while_editing(false).speed(step));
+                ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(step));
             }
         }));
     }

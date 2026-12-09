@@ -91,6 +91,8 @@ pub fn ops(g: &Graph, seed: u32) -> Result<Value, String> {
                         MathOp::SmoothMin => "smooth_min",
                         MathOp::SmoothMax => "smooth_max",
                         MathOp::Dot => "dot",
+                        MathOp::Distance => "distance",
+                        MathOp::Length => "length",
                         MathOp::Absolute => "absolute",
                         MathOp::Ridge => "ridge",
                         MathOp::Floor => "floor",
