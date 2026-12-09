@@ -4,7 +4,7 @@
 use crate::edit::NodeRef;
 use crate::icons;
 use crate::sdf_file::{Node, SdfFile};
-use crate::viewport::Viewport;
+use crate::viewport::{Side, Viewport};
 use eframe::egui;
 use eframe::egui_wgpu;
 
@@ -91,6 +91,34 @@ pub fn icon_button(ui: &mut egui::Ui, name: &str, label: &str, selected: bool, t
     let response = ui.add(egui::Button::image(icons::image(name, 22.0, tint)).min_size(egui::vec2(ROW, ROW)).selected(selected));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response
+}
+
+/// The camera buttons, down the left side of the view.
+pub fn camera_bar(ctx: &egui::Context, v: &mut Viewport) {
+    if !v.rect.is_finite() {
+        return;
+    }
+    let at = v.rect.left_center() + egui::vec2(8.0, 0.0);
+    egui::Area::new(egui::Id::unique("camera bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::LEFT_CENTER).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.vertical(|ui| {
+                let size = egui::vec2(1.5 * ROW, ROW);
+                let button = |ui: &mut egui::Ui, text: &str, enabled: bool, hint: &str| ui.add_enabled(enabled, egui::Button::new(text).min_size(size)).on_hover_text(hint).clicked();
+                if button(ui, "All", true, "Frame everything") {
+                    v.frame_all();
+                }
+                if button(ui, "Selected", v.selected.is_some(), "Frame the selected shape") {
+                    v.frame_selected();
+                }
+                ui.separator();
+                for (side, name) in [(Side::Front, "Front"), (Side::Right, "Right"), (Side::Top, "Top")] {
+                    if button(ui, name, true, &format!("Look from the {}", name.to_lowercase())) {
+                        v.look(side);
+                    }
+                }
+            });
+        });
+    });
 }
 
 #[derive(Default)]

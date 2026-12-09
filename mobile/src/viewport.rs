@@ -3,8 +3,10 @@
 //!
 //! Input: a tap (pen, finger or mouse) selects; the pen (or the left mouse button) drags shapes, and orbits where it
 //! misses; fingers (or the right mouse button) drag to orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
-//! has a gizmo (pen, finger or mouse), in one of three modes (header buttons). Move: an arrow tip moves along its world
-//! axis, the centre in the view plane. Rotate: a ring turns the shape about that world axis. Scale: a square tip sizes
+//! Two fingers dragged pan; buttons over the view frame everything or the selection and look from the front, right or top.
+//!
+//! The selected shape has a gizmo (pen, finger or mouse), in one of three modes (header buttons). Move: an arrow tip
+//! moves along its world axis, a coloured square in the plane across that axis, the centre in the view plane. Rotate: a ring turns the shape about that world axis. Scale: a square tip sizes
 //! the shape along its own axis (a group as a whole), the centre sizes all three. An edit remeshes only the chunks the
 //! shape reaches.
 
@@ -37,6 +39,14 @@ pub enum Tool {
     Mouse,
 }
 
+/// A fixed view direction.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    Front,
+    Right,
+    Top,
+}
+
 /// What the gizmo does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -52,6 +62,8 @@ enum Handle {
     Free,
     /// A move arrow.
     Axis(usize),
+    /// A move square: in the plane across this axis.
+    Plane(usize),
     /// A rotate ring.
     Ring(usize),
     /// A scale tip, or the centre (`CENTRE`): all three axes.
@@ -95,6 +107,9 @@ const CENTRE: usize = 3;
 /// The rotate rings' radius (as a part of an arrow's length, as the desktop's) and how near a press must be to one.
 const RING: f64 = 0.85;
 const RING_GRAB: f32 = 24.0;
+/// Where the move squares sit along their two axes, as parts of an arrow's length (the desktop's, a little larger for a
+/// fingertip).
+const PLANE: [f64; 2] = [0.3, 0.65];
 
 /// Taps with two or three fingers: every finger down and up again within `TAP_S`, none moving more than `TAP_SLOP` points.
 #[derive(Default)]
@@ -419,8 +434,49 @@ impl Viewport {
         (partial, self.triangles)
     }
 
-    /// The middle (bounds centre) of the selected node's surface in the fine meshes: the vertices the tint marks.
+    /// Everything in view, from the current direction.
+    pub fn frame_all(&mut self) {
+        if let Some((lo, hi)) = self.model.bounds() {
+            self.frame(lo, hi, 2.0);
+        }
+    }
+
+    /// The selected node's visible surface in view (a node with none, such as a buried shape: looked at, same distance).
+    pub fn frame_selected(&mut self) {
+        match self.surface_bounds() {
+            // Further than for everything: the shape with a little of what is around it.
+            Some((lo, hi)) => self.frame(lo, hi, 3.0),
+            None => {
+                if let Some((at, _)) = self.selected.as_ref().and_then(|(_, r)| self.doc.node_axes(r)) {
+                    self.target = at.map(|x| x as f32);
+                }
+            }
+        }
+    }
+
+    /// Looks at the middle of a box from `away` times its longest side (a file is first shown from 2).
+    fn frame(&mut self, lo: [f64; 3], hi: [f64; 3], away: f64) {
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(self.lattice.step * 10.0);
+        self.target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
+        self.distance = (size * away) as f32;
+    }
+
+    pub fn look(&mut self, side: Side) {
+        (self.yaw, self.pitch) = match side {
+            Side::Front => (0.0, 0.0),
+            Side::Right => (std::f32::consts::FRAC_PI_2, 0.0),
+            // Not quite straight down: there the camera's up would be undefined.
+            Side::Top => (0.0, std::f32::consts::FRAC_PI_2 - 0.001),
+        };
+    }
+
+    /// The middle (bounds centre) of the selected node's surface.
     fn surface_middle(&self) -> Option<[f64; 3]> {
+        self.surface_bounds().map(|(lo, hi)| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0))
+    }
+
+    /// The bounds of the selected node's surface in the fine meshes: the vertices the tint marks.
+    fn surface_bounds(&self) -> Option<([f64; 3], [f64; 3])> {
         let (f, r) = self.selected.as_ref()?;
         let (near, reach) = (0.75 * self.lattice.step, self.lattice.empty_beyond());
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -437,7 +493,7 @@ impl Viewport {
                 }
             }
         }
-        (lo[0] <= hi[0]).then(|| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0))
+        (lo[0] <= hi[0]).then_some((lo, hi))
     }
 
     /// Where a point is on screen (None behind the eye).
@@ -482,9 +538,30 @@ impl Viewport {
         }).collect()
     }
 
-    /// The gizmo handle nearest a screen point, within reach.
+    /// The move square across `axis` on screen; None when it is seen nearly edge on.
+    fn square(&self, rect: egui::Rect, g: &GizmoView, axis: usize) -> Option<[egui::Pos2; 4]> {
+        let eye = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).eye;
+        let view = [0, 1, 2].map(|k| g.at[k] - eye[k] as f64);
+        if view[axis].abs() < 0.12 * view.iter().map(|v| v * v).sum::<f64>().sqrt() {
+            return None;
+        }
+        let (u, v) = (g.axes[(axis + 1) % 3], g.axes[(axis + 2) % 3]);
+        let [near, far] = PLANE.map(|p| p * g.length);
+        let mut corners = [egui::Pos2::ZERO; 4];
+        for (corner, (a, b)) in corners.iter_mut().zip([(near, near), (far, near), (far, far), (near, far)]) {
+            *corner = self.project(rect, [0, 1, 2].map(|k| g.at[k] + u[k] * a + v[k] * b))?;
+        }
+        Some(corners)
+    }
+
+    /// The gizmo handle under a screen point: a move square it is in, else the nearest other handle within reach.
     fn grab(&self, rect: egui::Rect, at: egui::Pos2) -> Option<Handle> {
         let g = self.gizmo(rect)?;
+        if self.gizmo_mode == Mode::Move
+            && let Some(k) = (0..3).find(|&k| self.square(rect, &g, k).is_some_and(|c| inside_quad(&c, at)))
+        {
+            return Some(Handle::Plane(k));
+        }
         let handles: Vec<(Handle, f32)> = if self.gizmo_mode == Mode::Rotate {
             (0..3).map(|k| (Handle::Ring(k), self.ring(rect, &g, k).windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f32::MAX, f32::min))).collect()
         } else {
@@ -511,6 +588,15 @@ impl Viewport {
             return;
         }
         let scale = self.gizmo_mode == Mode::Scale;
+        if !scale {
+            for k in 0..3 {
+                let Some(corners) = self.square(rect, &g, k) else { continue };
+                let lit = active == Some(Handle::Plane(k));
+                let base = AXES[k];
+                let fill = egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), if lit { 200 } else { 110 });
+                painter.add(egui::Shape::convex_polygon(corners.to_vec(), fill, egui::Stroke::new(1.5, if lit { egui::Color32::WHITE } else { base })));
+            }
+        }
         for (k, tip) in g.tips.iter().enumerate() {
             let Some((tip, _)) = *tip else { continue };
             let lit = active == Some(if scale { Handle::Size(k) } else { Handle::Axis(k) });
@@ -560,7 +646,25 @@ impl Viewport {
         let Some(drag) = &mut self.drag else { return };
         // The pointer's movement along an axis on screen, in file units along it.
         let along = |k: usize| gizmo.as_ref().and_then(|g| g.tips[k]).map_or(0.0, |(_, per)| (d.dot(per) / per.length_sq().max(1e-9)) as f64);
+        if let Handle::Plane(k) = drag.handle {
+            // The direction of the ray through a screen point.
+            let ray = |p: egui::Pos2| {
+                let x = (p.x - rect.center().x) / (rect.width() / 2.0) * c.tan * rect.width() / rect.height().max(1.0);
+                let y = -(p.y - rect.center().y) / (rect.height() / 2.0) * c.tan;
+                [0, 1, 2].map(|i| (c.forward[i] + c.right[i] * x + c.up[i] * y) as f64)
+            };
+            // The plane goes through the gizmo, which moves with the shape but stays in it.
+            if let Some(g) = &gizmo
+                && let Some(delta) = crate::edit::plane_delta(c.eye.map(f64::from), ray(from), ray(to), g.at, k)
+            {
+                for i in 0..3 {
+                    drag.pending[i] += delta[i];
+                }
+            }
+            return;
+        }
         match drag.handle {
+            Handle::Plane(_) => {}
             Handle::Free => {
                 let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
                 for k in 0..3 {
@@ -595,7 +699,7 @@ impl Viewport {
         let (handle, start, total) = (drag.handle, drag.start, drag.total);
         let Some((field, r)) = self.selected.clone() else { return };
         match handle {
-            Handle::Free | Handle::Axis(_) => self.apply_move(rs, pending),
+            Handle::Free | Handle::Axis(_) | Handle::Plane(_) => self.apply_move(rs, pending),
             Handle::Ring(k) => {
                 let mut axis = [0.0; 3];
                 axis[k] = 1.0;
@@ -794,6 +898,12 @@ impl Viewport {
         Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
     }
 
+    /// Pans and zooms away, so a framing button has something to do (scripted checks).
+    pub fn demo_wander(&mut self) {
+        self.target = panned(self.yaw, self.pitch, self.distance, self.target, self.rect.height(), egui::vec2(220.0, 130.0));
+        self.distance *= 0.55;
+    }
+
     /// GEODE_MOBILE_DEMO=gizmo:MODE: the Head (else the shape in the middle of the view) with that gizmo, one of its
     /// handles dragged through the same code as a pen's drag, and the partial remesh compared with a full one.
     pub fn demo_gizmo(&mut self, rs: &egui_wgpu::RenderState, mode: &str) {
@@ -802,6 +912,7 @@ impl Viewport {
             Some(head) => self.select_ref(rs, Some(head)),
             None => self.select_at(rs, rect.center()),
         }
+        // "plane" is the move gizmo with its XY square dragged.
         self.gizmo_mode = match mode {
             "rotate" => Mode::Rotate,
             "scale" => Mode::Scale,
@@ -812,6 +923,11 @@ impl Viewport {
         let Some(before) = self.doc.node(&r).cloned() else { return };
         // The pointer's path along one handle.
         let (handle, path): (Handle, Vec<egui::Pos2>) = match self.gizmo_mode {
+            Mode::Move if mode == "plane" => {
+                let Some(q) = self.square(rect, &g, 2) else { return };
+                let middle = q[0] + (q[2] - q[0]) / 2.0;
+                (Handle::Plane(2), (0..=6).map(|i| middle + egui::vec2(12.0, -7.0) * i as f32).collect())
+            }
             Mode::Rotate => (Handle::Ring(1), self.ring(rect, &g, 1)[4..=10].to_vec()),
             Mode::Scale => (Handle::Size(CENTRE), (0..=6).map(|i| g.centre + egui::vec2(i as f32 * 4.0, 0.0)).collect()),
             Mode::Move => {
@@ -877,7 +993,7 @@ impl Viewport {
             }
         }
         let (events, multi, zoom, wheel, hover_pos, any_down) = ui.input(|i| {
-            (i.raw.events.clone(), i.multi_touch().is_some(), i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos(), i.pointer.any_down())
+            (i.raw.events.clone(), i.multi_touch(), i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos(), i.pointer.any_down())
         });
         // Two touches at once, now or earlier in this gesture: a pinch. egui still reports the first finger as a drag.
         let touches_down = {
@@ -896,7 +1012,13 @@ impl Viewport {
         };
         // Still a pinch on the frame its fingers lift, so that lift is not taken as a one-finger tap or drag end.
         let was_pinching = self.pinching;
-        if multi || touches_down > 1 {
+        // Two fingers dragged over the view pan it by their middle's movement (their distance zooms, below; neither orbits).
+        if let Some(t) = multi
+            && rect.contains(t.start_pos)
+        {
+            self.target = panned(self.yaw, self.pitch, self.distance, self.target, rect.height(), t.translation_delta);
+        }
+        if multi.is_some() || touches_down > 1 {
             self.pinching = true;
             self.drag = None;
         } else if !any_down {
@@ -1042,6 +1164,20 @@ mod tests {
 
     fn run(taps: &mut Taps, events: &[(u64, egui::TouchPhase, f32, f64)]) -> Vec<usize> {
         events.iter().filter_map(|&(id, phase, x, t)| taps.touch(id, phase, egui::pos2(x, 100.0), t)).collect()
+    }
+
+    /// A two-finger drag moves the picture with the fingers: the old target ends up `d` points from the middle, and the
+    /// view direction does not change.
+    #[test]
+    fn pan_follows_the_fingers() {
+        let (yaw, pitch, distance, height, d) = (0.6, 0.3, 5.0, 800.0, egui::vec2(120.0, -45.0));
+        let old = [0.5, 1.0, -0.2];
+        let c = Camera::orbit(yaw, pitch, distance, panned(yaw, pitch, distance, old, height, d), 1.0);
+        let v = [0, 1, 2].map(|k| old[k] - c.eye[k]);
+        let dot = |a: [f32; 3]| v[0] * a[0] + v[1] * a[1] + v[2] * a[2];
+        let per_point = height / 2.0 / (dot(c.forward) * c.tan);
+        let (x, y) = (dot(c.right) * per_point, -dot(c.up) * per_point);
+        assert!((x - d.x).abs() < 0.01 && (y - d.y).abs() < 0.01, "{x} {y}");
     }
 
     /// Two or three fingers down and up quickly is a tap of that many; one finger, a slow press, a moved finger or a
@@ -1193,6 +1329,21 @@ fn upload(device: &wgpu::Device, vertices: &[[f32; 7]], triangles: &[[u32; 3]]) 
     let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
     let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(triangles), usage: wgpu::BufferUsages::INDEX });
     (v, i, triangles.len() as u32 * 3)
+}
+
+/// The camera target after dragging the view by `d` points: what was at the target's depth follows the fingers.
+fn panned(yaw: f32, pitch: f32, distance: f32, target: [f32; 3], height: f32, d: egui::Vec2) -> [f32; 3] {
+    let c = Camera::orbit(yaw, pitch, distance, target, 1.0);
+    let s = 2.0 * distance * c.tan / height.max(1.0);
+    [0, 1, 2].map(|k| target[k] + (c.up[k] * d.y - c.right[k] * d.x) * s)
+}
+
+fn inside_quad(corners: &[egui::Pos2; 4], p: egui::Pos2) -> bool {
+    let sides = [0, 1, 2, 3].map(|k| {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    });
+    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
 }
 
 /// The distance from `p` to the segment `a`-`b`.

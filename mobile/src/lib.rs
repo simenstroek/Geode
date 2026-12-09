@@ -283,6 +283,7 @@ impl eframe::App for Spike {
         }
         if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             self.panels.context_bar(&ctx, v, rs);
+            panels::camera_bar(&ctx, v);
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
@@ -384,9 +385,27 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     if demo == "context" {
         demo_context(v, rs);
     }
-    // gizmo:move|rotate|scale: that gizmo on the Head, one handle dragged by script.
+    // gizmo:move|plane|rotate|scale: that gizmo on the Head, one handle dragged by script.
     if let Some(mode) = demo.strip_prefix("gizmo:") {
         v.demo_gizmo(rs, mode);
+    }
+    // view:front|right|top|all|selected taps that camera button (all and selected from a panned, zoomed-in view).
+    if let Some(view) = demo.strip_prefix("view:") {
+        match view {
+            "front" => v.look(viewport::Side::Front),
+            "right" => v.look(viewport::Side::Right),
+            "top" => v.look(viewport::Side::Top),
+            _ => {
+                v.demo_wander();
+                if view == "all" {
+                    v.frame_all();
+                } else if view == "selected" {
+                    let head = panels::rows(&v.doc.file).into_iter().find(|r| r.label == "Head").and_then(|r| r.node);
+                    v.select_ref(rs, head);
+                    v.frame_selected();
+                }
+            }
+        }
     }
     if demo == "tree" {
         demo_tree(v, rs);

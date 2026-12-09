@@ -466,6 +466,19 @@ impl Doc {
     }
 }
 
+/// How far a drag in the plane across world axis `normal` (through `at`) moves: from where the ray from `eye` along
+/// `from` meets the plane to where the one along `to` does. None when a ray runs along the plane or away from it.
+pub fn plane_delta(eye: V3, from: V3, to: V3, at: V3, normal: usize) -> Option<V3> {
+    let hit = |d: V3| {
+        let t = (at[normal] - eye[normal]) / d[normal];
+        (d[normal].abs() > 1e-6 && t > 0.0).then(|| [0, 1, 2].map(|k| eye[k] + d[k] * t))
+    };
+    let (a, b) = (hit(from)?, hit(to)?);
+    let mut delta = [0, 1, 2].map(|k| b[k] - a[k]);
+    delta[normal] = 0.0;
+    Some(delta)
+}
+
 /// The rotation by `angle` about the direction `axis` (Rodrigues).
 fn axis_angle(axis: V3, angle: f64) -> M3 {
     let l = axis.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
@@ -727,6 +740,25 @@ mod tests {
         assert_eq!(scaled([0.5, 1.0, -2.0], Some(0), -3.0), [0.001, 1.0, -2.0]);
         let double = scaled([0.5, 1.0, -2.0], None, 2f64.ln());
         assert!((double[0] - 1.0).abs() < 1e-12 && (double[2] + 4.0).abs() < 1e-12, "{double:?}");
+    }
+
+    /// A drag on a plane square moves the node in that plane: through the layer and group frames, the coordinate across
+    /// the plane stays.
+    #[test]
+    fn plane_drag_keeps_the_third_coordinate() {
+        for normal in 0..3 {
+            let (mut doc, r) = cube_in_group();
+            let (at, _) = doc.node_axes(&r).unwrap();
+            let eye = [at[0] + 4.0, at[1] + 3.0, at[2] + 5.0];
+            let ray = |off: V3| [0, 1, 2].map(|k| at[k] + off[k] - eye[k]);
+            let delta = plane_delta(eye, ray([0.0; 3]), ray([0.3, -0.2, 0.25]), at, normal).unwrap();
+            assert!(delta.iter().map(|d| d.abs()).sum::<f64>() > 0.1, "{delta:?}");
+            assert!(doc.move_node(&r, delta));
+            let (now, _) = doc.node_axes(&r).unwrap();
+            assert!((now[normal] - at[normal]).abs() < 1e-9, "{normal}: {at:?} -> {now:?}");
+            assert!((0..3).all(|k| (now[k] - at[k] - delta[k]).abs() < 1e-9), "{normal}: moved by {delta:?}: {at:?} -> {now:?}");
+        }
+        assert!(plane_delta([0.0, 0.0, 5.0], [1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [0.0; 3], 2).is_none(), "ray along the plane");
     }
 
     /// Moving a shape inside a rotated, scaled group by a world delta moves its surface by that delta.
