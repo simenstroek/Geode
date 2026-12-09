@@ -2,7 +2,9 @@
 //! only the triangles and an idle view nothing.
 //!
 //! Input: the pen (or the left mouse button) picks and moves shapes, and orbits where it misses; fingers (or the right
-//! mouse button) orbit; pinch or the wheel zooms. An edit remeshes only the chunks the moved shape reaches.
+//! mouse button) orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
+//! has a gizmo: dragging one of its three arrow tips (pen, finger or mouse) moves the shape along that axis. An edit
+//! remeshes only the chunks the moved shape reaches.
 
 use crate::chunks::{self, ChunkMesh, Lattice, Model};
 use crate::edit::{Doc, NodeRef};
@@ -33,10 +35,58 @@ pub enum Tool {
     Mouse,
 }
 
-/// A shape being dragged: the depth of the plane it moves in, and the move not yet applied.
+/// A shape being dragged: the depth of the plane it moves in (or the gizmo axis it moves along), and the move not yet
+/// applied.
 struct Drag {
     depth: f32,
+    axis: Option<usize>,
     pending: [f64; 3],
+}
+
+/// The gizmo's arrows: x, y and z in file space (Y up), their colours, and their length on screen in points.
+const AXES: [egui::Color32; 3] = [egui::Color32::from_rgb(235, 85, 80), egui::Color32::from_rgb(120, 205, 90), egui::Color32::from_rgb(80, 145, 245)];
+const ARROW: f32 = 90.0;
+/// How near a press must be to an arrow tip to take it (points; a fingertip is about 40).
+const GRAB: f32 = 32.0;
+
+/// Taps with two or three fingers: every finger down and up again within `TAP_S`, none moving more than `TAP_SLOP` points.
+#[derive(Default)]
+pub struct Taps {
+    down: HashMap<u64, egui::Pos2>,
+    start: f64,
+    most: usize,
+    spoiled: bool,
+}
+
+const TAP_S: f64 = 0.35;
+const TAP_SLOP: f32 = 20.0;
+
+impl Taps {
+    /// One finger's touch event; returns the number of fingers when the last of them lifts and it was a tap.
+    pub fn touch(&mut self, id: u64, phase: egui::TouchPhase, pos: egui::Pos2, time: f64) -> Option<usize> {
+        match phase {
+            egui::TouchPhase::Start => {
+                if self.down.is_empty() {
+                    (self.start, self.most, self.spoiled) = (time, 0, false);
+                }
+                self.down.insert(id, pos);
+                self.most = self.most.max(self.down.len());
+                None
+            }
+            egui::TouchPhase::Move => {
+                if self.down.get(&id).is_some_and(|p| p.distance(pos) > TAP_SLOP) {
+                    self.spoiled = true;
+                }
+                None
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                self.down.remove(&id)?;
+                self.spoiled |= phase == egui::TouchPhase::Cancel;
+                let tap = self.down.is_empty() && !self.spoiled && time - self.start <= TAP_S && self.most >= 2;
+                tap.then_some(self.most)
+            }
+        }
+    }
 }
 
 pub struct Viewport {
@@ -56,6 +106,11 @@ pub struct Viewport {
     target: [f32; 3],
     /// The selected node and the field (index into `model.fields`) it is drawn by.
     pub selected: Option<(usize, NodeRef)>,
+    /// Where the gizmo sits: the middle of the selected node's visible surface.
+    anchor: Option<[f64; 3]>,
+    taps: Taps,
+    /// A short note drawn over the view (what a tap did) and until when.
+    flash: Option<(&'static str, f64)>,
     /// The name of the node under the hovering pen.
     pub hover: Option<String>,
     tool: Tool,
@@ -100,7 +155,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, anchor: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -224,8 +279,79 @@ impl Viewport {
             return;
         }
         self.selected = next;
+        self.anchor = self.surface_middle();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
+    }
+
+    /// The middle (bounds centre) of the selected node's surface in the fine meshes: the vertices the tint marks.
+    fn surface_middle(&self) -> Option<[f64; 3]> {
+        let (f, r) = self.selected.as_ref()?;
+        let (near, reach) = (0.75 * self.lattice.step, self.lattice.empty_beyond());
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for (c, m) in &self.meshes {
+            if !self.model.node_distance(*f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach) {
+                continue;
+            }
+            for p in &m.positions {
+                let p = p.map(f64::from);
+                if self.model.node_distance(*f, &r.path, p).is_some_and(|d| d.abs() < near) {
+                    for a in 0..3 {
+                        (lo[a], hi[a]) = (lo[a].min(p[a]), hi[a].max(p[a]));
+                    }
+                }
+            }
+        }
+        (lo[0] <= hi[0]).then(|| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0))
+    }
+
+    /// Where a point is on screen (None behind the eye).
+    fn project(&self, rect: egui::Rect, p: [f64; 3]) -> Option<egui::Pos2> {
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0));
+        let v = [0, 1, 2].map(|k| p[k] as f32 - c.eye[k]);
+        let dot = |a: [f32; 3]| v[0] * a[0] + v[1] * a[1] + v[2] * a[2];
+        let z = dot(c.forward);
+        (z > 1e-4).then(|| {
+            let x = dot(c.right) / (z * c.tan * c.aspect);
+            let y = dot(c.up) / (z * c.tan);
+            egui::pos2(rect.center().x + x * rect.width() / 2.0, rect.center().y - y * rect.height() / 2.0)
+        })
+    }
+
+    /// The gizmo on screen: its centre, and for each axis the tip and the screen points per file unit along it (None where
+    /// the axis points at the eye and has no length to grab).
+    fn gizmo(&self, rect: egui::Rect) -> Option<(egui::Pos2, [Option<(egui::Pos2, egui::Vec2)>; 3])> {
+        let a = self.anchor?;
+        let o = self.project(rect, a)?;
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+        let depth: f32 = (0..3).map(|k| (a[k] as f32 - c.eye[k]) * c.forward[k]).sum();
+        // The file length that is ARROW points on screen at the anchor's depth.
+        let length = (ARROW * 2.0 * depth * c.tan / rect.height().max(1.0)) as f64;
+        let axes = [0, 1, 2].map(|axis| {
+            let mut tip = a;
+            tip[axis] += length;
+            let t = self.project(rect, tip)?;
+            ((t - o).length() > ARROW * 0.2).then(|| (t, (t - o) / length as f32))
+        });
+        Some((o, axes))
+    }
+
+    /// The gizmo axis whose tip is within reach of a screen point.
+    fn grab(&self, rect: egui::Rect, at: egui::Pos2) -> Option<usize> {
+        let (_, axes) = self.gizmo(rect)?;
+        (0..3).filter_map(|k| axes[k].map(|(t, _)| (k, t.distance(at)))).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+    }
+
+    fn draw_gizmo(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let Some((o, axes)) = self.gizmo(rect) else { return };
+        let active = self.drag.as_ref().and_then(|d| d.axis);
+        for (k, axis) in axes.iter().enumerate() {
+            let Some((tip, _)) = axis else { continue };
+            let (width, radius) = if active == Some(k) { (5.0, 13.0) } else { (3.0, 10.0) };
+            painter.line_segment([o, *tip], egui::Stroke::new(width, AXES[k]));
+            painter.circle(*tip, radius, AXES[k], egui::Stroke::new(1.5, egui::Color32::from_gray(20)));
+        }
+        painter.circle_filled(o, 4.0, egui::Color32::from_gray(230));
     }
 
     pub fn selected_name(&self) -> Option<String> {
@@ -239,6 +365,7 @@ impl Viewport {
         self.sampler.set_scene(&self.model);
         let keep = self.selected.clone();
         self.selected = None;
+        self.anchor = None;
         self.remesh(rs);
         if let Some((f, r)) = keep {
             if self.doc.node(&r).is_some() {
@@ -255,6 +382,7 @@ impl Viewport {
         if !self.doc.move_node(&r, delta) {
             return;
         }
+        self.anchor = self.anchor.map(|a| [0, 1, 2].map(|k| a[k] + delta[k]));
         self.model = Model::of(&self.doc.file);
         self.sampler.set_scene(&self.model);
         self.profile[0] += ms(t);
@@ -358,7 +486,7 @@ impl Viewport {
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = self.distance * c.tan * 0.2;
         if dragging {
-            self.drag = Some(Drag { depth: self.distance, pending: [0.0; 3] });
+            self.drag = Some(Drag { depth: self.distance, axis: None, pending: [0.0; 3] });
         }
         self.apply_move(rs, c.right.map(|x| (x * step) as f64));
         self.selected_name()
@@ -372,7 +500,7 @@ impl Viewport {
         self.doc.checkpoint();
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = (self.distance * c.tan * 0.02) as f64;
-        self.drag = Some(Drag { depth: self.distance, pending: [0.0; 3] });
+        self.drag = Some(Drag { depth: self.distance, axis: None, pending: [0.0; 3] });
         self.profile = [0.0; 6];
         let t = std::time::Instant::now();
         let mut chunks = 0;
@@ -438,6 +566,33 @@ impl Viewport {
             self.pinching = false;
         }
         let multi = self.pinching;
+        // Two- and three-finger taps: undo and redo.
+        let now = ui.input(|i| i.time);
+        let mut tapped = None;
+        for e in &events {
+            if let egui::Event::Touch { id, phase, pos, .. } = e
+                && touch_tool(id.0) == Tool::Finger
+            {
+                tapped = tapped.or(self.taps.touch(id.0, *phase, *pos, now));
+            }
+        }
+        match tapped {
+            Some(2) => {
+                let undone = self.doc.undo();
+                if undone {
+                    self.reload(rs);
+                }
+                self.flash = Some((if undone { "Undo" } else { "Nothing to undo" }, now + 0.8));
+            }
+            Some(3) => {
+                let redone = self.doc.redo();
+                if redone {
+                    self.reload(rs);
+                }
+                self.flash = Some((if redone { "Redo" } else { "Nothing to redo" }, now + 0.8));
+            }
+            _ => {}
+        }
         for e in &events {
             if let egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. } = e {
                 self.tool = touch_tool(id.0);
@@ -454,8 +609,15 @@ impl Viewport {
             Tool::Mouse => ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()),
         };
 
+        // Press on a gizmo arrow tip (any tool): move along that axis.
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let grabbed = origin.and_then(|o| self.grab(rect, o));
+        if response.drag_started() && !multi && let Some(axis) = grabbed {
+            self.doc.checkpoint();
+            self.drag = Some(Drag { depth: 0.0, axis: Some(axis), pending: [0.0; 3] });
+        }
         // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
-        if response.drag_started() && editing_press && !multi {
+        if response.drag_started() && editing_press && !multi && grabbed.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             match self.pick(rect, origin) {
                 Some((node, p)) => {
@@ -463,18 +625,27 @@ impl Viewport {
                     self.doc.checkpoint();
                     let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
                     let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
-                    self.drag = Some(Drag { depth, pending: [0.0; 3] });
+                    self.drag = Some(Drag { depth, axis: None, pending: [0.0; 3] });
                 }
                 None => self.drag = None,
             }
         }
-        if response.clicked() && editing_press {
+        if response.clicked() && editing_press && grabbed.is_none() {
             let at = response.interact_pointer_pos().unwrap_or(rect.center());
             let pick = self.pick(rect, at).map(|(n, _)| n);
             self.select(rs, pick);
         }
         let d = response.drag_delta();
+        let gizmo = self.gizmo(rect);
         match &mut self.drag {
+            Some(Drag { axis: Some(axis), pending, .. }) if response.dragged() && !multi => {
+                // The pen's movement along the arrow on screen, in file units along the axis.
+                if let Some((_, axes)) = gizmo
+                    && let Some((_, per)) = axes[*axis]
+                {
+                    pending[*axis] += (d.dot(per) / per.length_sq().max(1e-9)) as f64;
+                }
+            }
             Some(drag) if response.dragged() && !multi => {
                 let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
                 let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
@@ -514,6 +685,20 @@ impl Viewport {
         };
         let uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
+        let painter = ui.painter_at(rect);
+        self.draw_gizmo(&painter, rect);
+        if let Some((text, until)) = self.flash {
+            if now < until {
+                let at = rect.center_top() + egui::vec2(0.0, 40.0);
+                let galley = painter.layout_no_wrap(text.into(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
+                let r = egui::Rect::from_center_size(at, galley.size() + egui::vec2(28.0, 14.0));
+                painter.rect_filled(r, 8.0, egui::Color32::from_black_alpha(190));
+                painter.galley(r.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            } else {
+                self.flash = None;
+            }
+        }
     }
 }
 
@@ -530,6 +715,29 @@ fn touch_tool(id: u64) -> Tool {
 #[cfg(not(target_os = "android"))]
 fn touch_tool(_: u64) -> Tool {
     Tool::Finger
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::TouchPhase::{End, Move, Start};
+
+    fn run(taps: &mut Taps, events: &[(u64, egui::TouchPhase, f32, f64)]) -> Vec<usize> {
+        events.iter().filter_map(|&(id, phase, x, t)| taps.touch(id, phase, egui::pos2(x, 100.0), t)).collect()
+    }
+
+    /// Two or three fingers down and up quickly is a tap of that many; one finger, a slow press, a moved finger or a
+    /// pinch is not; a tap after a spoiled gesture still counts.
+    #[test]
+    fn taps_count_fingers() {
+        let mut taps = Taps::default();
+        assert_eq!(run(&mut taps, &[(1, Start, 0.0, 0.0), (2, Start, 50.0, 0.02), (1, End, 0.0, 0.1), (2, End, 50.0, 0.12)]), [2]);
+        assert_eq!(run(&mut taps, &[(3, Start, 0.0, 1.0), (4, Start, 50.0, 1.0), (5, Start, 90.0, 1.03), (3, End, 0.0, 1.1), (4, End, 0.0, 1.1), (5, End, 0.0, 1.15)]), [3]);
+        assert!(run(&mut taps, &[(6, Start, 0.0, 2.0), (6, End, 0.0, 2.1)]).is_empty(), "one finger");
+        assert!(run(&mut taps, &[(7, Start, 0.0, 3.0), (8, Start, 50.0, 3.0), (7, End, 0.0, 3.6), (8, End, 50.0, 3.6)]).is_empty(), "too slow");
+        assert!(run(&mut taps, &[(9, Start, 0.0, 4.0), (10, Start, 50.0, 4.0), (10, Move, 120.0, 4.1), (9, End, 0.0, 4.2), (10, End, 120.0, 4.2)]).is_empty(), "pinch");
+        assert_eq!(run(&mut taps, &[(11, Start, 0.0, 5.0), (12, Start, 50.0, 5.0), (11, End, 0.0, 5.1), (12, End, 50.0, 5.1)]), [2]);
+    }
 }
 
 struct Draw {

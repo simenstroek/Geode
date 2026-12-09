@@ -10,6 +10,8 @@ use eframe::egui_wgpu;
 pub mod sdf_file;
 #[path = "../../src/sdf_model.rs"]
 pub mod sdf_model;
+#[path = "../../src/icons.rs"]
+pub mod icons;
 pub mod chunks;
 pub mod edit;
 pub mod gpu_sampler;
@@ -141,8 +143,12 @@ impl eframe::App for Spike {
         }
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::View, "View");
-                ui.selectable_value(&mut self.tab, Tab::Input, "Input");
+                if icons::text_tab(ui, "view_3d", "View", self.tab == Tab::View).clicked() {
+                    self.tab = Tab::View;
+                }
+                if icons::text_tab(ui, "keyboard", "Input", self.tab == Tab::Input).clicked() {
+                    self.tab = Tab::Input;
+                }
                 ui.separator();
                 if self.tab == Tab::View && let Some(rs) = &rs {
                     let open = self.view.as_ref().map(|v| v.doc.path.clone());
@@ -163,19 +169,21 @@ impl eframe::App for Spike {
             });
             if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(v.doc.can_undo(), egui::Button::new("Undo")).clicked() && v.doc.undo() {
+                    if icons::button(ui, "undo", "Undo", None, v.doc.can_undo()).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
                         v.reload(rs);
                     }
-                    if ui.add_enabled(v.doc.can_redo(), egui::Button::new("Redo")).clicked() && v.doc.redo() {
+                    if icons::button(ui, "redo", "Redo", None, v.doc.can_redo()).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
                         v.reload(rs);
                     }
-                    if ui.button(if v.doc.dirty { "Save *" } else { "Save" }).clicked() {
+                    // Unsaved changes: the icon in the accent colour.
+                    let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
+                    if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
                         self.status = Some(match v.doc.save() {
                             Ok(()) => format!("saved {}", v.doc.path.display()),
                             Err(e) => e,
                         });
                     }
-                    if ui.button("Bench").clicked() {
+                    if ui.add(egui::Button::image_and_text(icons::image("play", 16.0, ui.visuals().text_color()), "Bench")).clicked() {
                         let rect = v.rect;
                         self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
                         #[cfg(target_os = "android")]
