@@ -235,6 +235,11 @@ impl eframe::App for Spike {
             if self.tree_open {
                 egui::Panel::left("tree").exact_size(300.0).show(ui, |ui| self.panels.tree(ui, v, rs));
             }
+            if v.selected.is_some() {
+                egui::Panel::right("inspector").exact_size(380.0).show(ui, |ui| self.panels.inspector(ui, v, rs));
+            } else {
+                v.holding = false;
+            }
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
@@ -333,6 +338,48 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         eprintln!("demo hide: {} triangles", v.triangles);
     }
     eprintln!("demo {demo}: selected {:?} {:?}", v.selected, v.selected_name());
+    // panel: the shape in the middle; each kind of inspector edit remeshed partially against a full remesh (equal
+    // triangles: the partial remesh missed nothing), each undone; then blend 0.06 and size x1.25 kept and saved as
+    // NightTestPanel.sdf.
+    if demo == "panel" {
+        let at = v.rect.center();
+        v.select_at(rs, at);
+        let edits: [(&str, fn(&mut sdf_file::Node)); 6] = [
+            ("mode sub", |n| n.set("mode", "sub")),
+            ("mirror x", |n| n.set("mirror_x", true)),
+            ("repeat 2 in x", |n| n.set("linear_repeats", serde_json::json!([2.0, 1.0, 1.0]))),
+            ("brush sphere", |n| n.set("brush", "sphere")),
+            ("round 0.4", |n| n.set("round", 0.4)),
+            ("rotate y 30", |n| n.rotation[1] += 30f64.to_radians()),
+        ];
+        // The first node's operation is not used (nothing comes before it): the edits again on the third row's node.
+        let body = v.selected.as_ref().map(|(_, r)| r.clone());
+        let third = panels::rows(&v.doc.file).into_iter().nth(3).and_then(|r| r.node);
+        for target in [third, body] {
+            v.select_ref(rs, target);
+            for (name, edit) in edits {
+                demo_edit(v, rs, edit);
+                let (partial, full) = v.partial_and_full(rs);
+                eprintln!("demo panel: {:?} {name}: partial {partial}, full {full} {}", v.selected_name(), if partial == full { "same" } else { "DIFFERENT" });
+                if v.doc.undo() {
+                    v.reload(rs);
+                }
+            }
+        }
+        demo_edit(v, rs, |n| n.set("blend", 0.06));
+        demo_edit(v, rs, |n| n.scale = n.scale.map(|s| s * 1.25));
+        let (partial, full) = v.partial_and_full(rs);
+        v.doc.path = files_dir().join("NightTestPanel.sdf");
+        eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?} to {}", v.doc.save(), v.doc.path.display());
+    }
+}
+
+/// One inspector change, as a gesture makes it: an undo step, then the node replaced.
+fn demo_edit(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState, edit: fn(&mut sdf_file::Node)) {
+    let Some(mut node) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
+    edit(&mut node);
+    v.doc.checkpoint();
+    panels::set_node(v, rs, node);
 }
 
 /// GEODE_MOBILE_SHOT=file.png (desktop): save the window a few frames in, then quit; for checking the viewport unattended.

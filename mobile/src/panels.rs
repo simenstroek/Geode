@@ -97,6 +97,102 @@ pub fn icon_button(ui: &mut egui::Ui, name: &str, label: &str, selected: bool, t
 pub struct Panels {
     /// The selection the tree last scrolled to.
     shown: Option<NodeRef>,
+    /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
+    gesture: bool,
+}
+
+/// What the inspector's widgets did this frame: whether one is being dragged or typed into.
+#[derive(Default)]
+struct Track {
+    dragging: bool,
+    focus: bool,
+}
+
+impl Track {
+    fn add(&mut self, r: egui::Response) -> bool {
+        self.dragging |= r.dragged();
+        self.focus |= r.has_focus();
+        r.changed()
+    }
+}
+
+/// Width of the inspector's label column.
+const LABEL: f32 = 96.0;
+
+/// One inspector row: the label, the field area (`add` gets its width) and, with `reset` Some(enabled), a reset button
+/// at the end. Returns `add`'s result and whether reset was tapped.
+fn row<R>(ui: &mut egui::Ui, label: &str, reset: Option<bool>, add: impl FnOnce(&mut egui::Ui, f32) -> R) -> (R, bool) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(LABEL, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(LABEL);
+            ui.add(egui::Label::new(label).truncate());
+        });
+        let width = (ui.available_width() - ROW - ui.spacing().item_spacing.x).max(60.0);
+        let r = ui.allocate_ui_with_layout(egui::vec2(width, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui, width)).inner;
+        let reset = reset.is_some_and(|on| {
+            egui_extras::install_image_loaders(ui.ctx());
+            let tint = if on { ui.visuals().widgets.inactive.fg_stroke.color } else { ui.visuals().weak_text_color() };
+            ui.add_enabled(on, egui::Button::image(icons::image("reset", 20.0, tint)).min_size(egui::vec2(ROW, ROW))).clicked()
+        });
+        (r, reset)
+    })
+    .inner
+}
+
+/// A relative-drag number field; a tap types a value (applied on Enter or tapping away, not per key).
+fn drag(value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> egui::DragValue<'_> {
+    let d = egui::DragValue::new(value).speed(speed).update_while_editing(false);
+    match range {
+        Some(r) => d.range(r),
+        None => d,
+    }
+}
+
+fn number(ui: &mut egui::Ui, t: &mut Track, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> bool {
+    row(ui, label, None, |ui, w| t.add(ui.add_sized([w, ROW], drag(value, speed, range)))).0
+}
+
+/// Three fields; returns which changed and whether reset was tapped.
+fn vec3(ui: &mut egui::Ui, t: &mut Track, label: &str, value: &mut [f64; 3], speed: f64, reset: Option<bool>) -> ([bool; 3], bool) {
+    row(ui, label, reset, |ui, w| {
+        let each = (w - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+        value.each_mut().map(|v| t.add(ui.add_sized([each, ROW], drag(v, speed, None))))
+    })
+}
+
+/// A number setting of the node; written only when changed, so untouched settings stay as the file has them.
+fn param_number(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, key: &str, label: &str, default: f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> bool {
+    let mut value = node.number(key).unwrap_or(default);
+    let changed = number(ui, t, label, &mut value, speed, range);
+    if changed {
+        node.set(key, value);
+    }
+    changed
+}
+
+/// A toggle button `ROW` tall.
+fn toggle(ui: &mut egui::Ui, on: bool, text: &str, width: f32) -> bool {
+    ui.add(egui::Button::selectable(on, text).frame_when_inactive(true).min_size(egui::vec2(width, ROW))).clicked()
+}
+
+/// Replaces the selected node with `node`: one undo step is the caller's. Name and colour change no surface and are
+/// set without meshing; anything else goes through `apply_edit`.
+pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
+    let Some((_, r)) = v.selected.clone() else { return };
+    let Some(old) = v.doc.node(&r) else { return };
+    let mut same = node.clone();
+    (same.name, same.color) = (old.name.clone(), old.color);
+    if same == *old {
+        if let Some(n) = v.doc.node_mut(&r) {
+            *n = node;
+        }
+        v.doc.dirty = true;
+    } else {
+        v.edit_selected(rs, |n| {
+            *n = node;
+            true
+        });
+    }
 }
 
 impl Panels {
@@ -148,6 +244,113 @@ impl Panels {
         if let Some((layer, node)) = toggle {
             toggle_hidden(v, rs, layer, node.as_ref());
         }
+    }
+}
+
+impl Panels {
+    /// The selected node's settings, as the desktop Composer's inspector lists them. The widgets edit a copy; a change
+    /// replaces the node (`set_node`), with one undo step per gesture: the first change of a drag or of typing makes
+    /// it, and while a slider is dragged the viewport meshes at half resolution (`holding`).
+    pub fn inspector(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
+        let mut node = original.clone();
+        let mut t = Track::default();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = ROW;
+            node_fields(ui, &mut t, &mut node);
+        });
+        let changed = node != original;
+        if changed && !self.gesture {
+            v.doc.checkpoint();
+        }
+        self.gesture = (self.gesture || changed) && (t.dragging || t.focus);
+        v.holding = self.gesture && t.dragging;
+        if changed {
+            set_node(v, rs, node);
+        }
+    }
+}
+
+fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node) {
+    let kind = node.kind.clone();
+    let (is_shape, is_group) = (kind == "shape", kind == "group");
+    ui.heading(match kind.as_str() {
+        "shape" => "Shape",
+        "group" => "Group",
+        "spline" => "Spline",
+        _ => "Unsupported node",
+    });
+    if !is_shape && !is_group && kind != "spline" {
+        ui.weak(format!("A {kind} is kept in the file but not edited here."));
+        return;
+    }
+    row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, ROW], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
+    ui.separator();
+    // Position, rotation (shown in degrees, stored in radians) and scale; only the edited components are written.
+    vec3(ui, t, "Position", &mut node.position, 0.01, None);
+    let mut degrees = node.rotation.map(f64::to_degrees);
+    let (changed, _) = vec3(ui, t, "Rotation", &mut degrees, 0.5, None);
+    for k in (0..3).filter(|k| changed[*k]) {
+        node.rotation[k] = degrees[k].to_radians();
+    }
+    // The scale's magnitude: its signs are a flip, which editing keeps.
+    let signs = node.scale.map(|s| if s < 0.0 { -1.0 } else { 1.0 });
+    let mut size = node.scale.map(f64::abs);
+    let changed = if is_group {
+        let changed = number(ui, t, "Scale", &mut size[0], 0.01, Some(0.001..=1000.0));
+        size = [size[0]; 3];
+        [changed; 3]
+    } else {
+        vec3(ui, t, "Scale", &mut size, 0.01, None).0
+    };
+    for k in (0..3).filter(|k| changed[*k]) {
+        node.scale[k] = size[k].abs().max(0.001) * signs[k];
+    }
+    ui.separator();
+    let mode = node.text("mode").unwrap_or("add").to_string();
+    let picked = row(ui, "Operation", None, |ui, _| {
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            for (id, label) in MODES {
+                if icon_button(ui, icons::mode_icon(id), label, mode == id, Some(icons::mode_color(id))).on_hover_text(label).clicked() {
+                    picked = Some(id);
+                }
+            }
+        });
+        picked
+    });
+    if let (Some(id), _) = picked {
+        node.set("mode", id);
+    }
+    param_number(ui, t, node, "blend", "Blend", 0.02, 0.002, Some(0.0..=10.0));
+    if is_shape {
+        let brush = node.text("brush").unwrap_or("sphere").to_string();
+        ui.separator();
+        ui.label("Modifiers");
+        param_number(ui, t, node, "round", "Round", 0.0, 0.005, Some(0.0..=1.0));
+        if brush != "sphere" {
+            param_number(ui, t, node, "bevel", "Bevel", 0.0, 0.005, Some(0.0..=1.0));
+        }
+        if brush == "cube" {
+            param_number(ui, t, node, "thickness", "Thickness", 1.0, 0.005, Some(0.0..=1.0));
+            param_number(ui, t, node, "cone", "Cone", 0.0, 0.005, Some(0.0..=1.0));
+        }
+        if brush == "polygon" {
+            param_number(ui, t, node, "points", "Points", 6.0, 0.1, Some(3.0..=32.0));
+            param_number(ui, t, node, "star", "Star", 0.0, 0.005, Some(0.0..=1.0));
+        }
+    }
+    // Shapes and splines have mirrors; a group does not.
+    if node.params.contains_key("mirror_x") {
+        ui.separator();
+        row(ui, "Symmetry", None, |ui, w| {
+            for key in ["mirror_x", "mirror_y", "mirror_z"] {
+                let on = node.flag(key).unwrap_or(false);
+                if toggle(ui, on, &key[7..].to_uppercase(), (w - 2.0 * ui.spacing().item_spacing.x) / 3.0) {
+                    node.set(key, !on);
+                }
+            }
+        });
     }
 }
 
