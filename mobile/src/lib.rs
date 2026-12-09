@@ -452,6 +452,26 @@ fn demo_tree(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
     while v.doc.redo() {}
     eprintln!("demo tree: redone: {}", v.doc.file == edited);
     v.reload(rs);
+    // A layer hidden before the selection's: the selection stays on its node.
+    pick(v, "Feet");
+    panels::toggle_hidden(v, rs, 0, None);
+    show(v, "first layer hidden");
+    panels::toggle_hidden(v, rs, 0, None);
+    show(v, "first layer shown");
+    // Everything deleted, then a shape added to the empty file.
+    pick(v, "Head");
+    for _ in 0..40 {
+        if v.selected.is_none() {
+            let next = panels::rows(&v.doc.file).into_iter().find_map(|r| r.node);
+            v.select_ref(rs, next);
+        }
+        if !v.delete_selected(rs) {
+            break;
+        }
+    }
+    show(v, "everything deleted");
+    v.add_shape(rs, "sphere");
+    show(v, "sphere in the empty file");
 }
 
 /// `context`: add a sphere and a cube (nothing selected, then the sphere), duplicate the cube, switch the copy to

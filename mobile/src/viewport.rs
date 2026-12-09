@@ -459,9 +459,10 @@ impl Viewport {
         self.selected = None;
         self.anchor = None;
         self.remesh(rs);
-        if let Some((f, r)) = keep {
+        // By its place in the file: the field index can change (a layer hidden or shown before it).
+        if let Some((_, r)) = keep {
             if self.doc.node(&r).is_some() {
-                self.select(rs, Some((f, r.path)));
+                self.select_ref(rs, Some(r));
             }
         }
     }
