@@ -705,7 +705,7 @@ impl Graph {
             NodeKind::LoadSdf(p) => p.color,
             NodeKind::Reroute | NodeKind::NamedReroute { .. } => self.input_is_vector(id, 0),
             NodeKind::NamedRerouteUse { name } => self.named_declaration(name).is_some_and(|d| self.input_is_vector(d, 0)),
-            NodeKind::Math { op, .. } => *op != MathOp::Dot && (0..2).any(|p| self.input_is_vector(id, p)),
+            NodeKind::Math { op, .. } => !op.takes_vectors() && (0..2).any(|p| self.input_is_vector(id, p)),
             _ => false,
         }
     }
@@ -1107,7 +1107,7 @@ impl Graph {
             NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => PortType::Image,
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
             NodeKind::Math { op, .. } if port < 2 => {
-                let vector = *op == MathOp::Dot || (0..2).any(|p| self.input_is_vector(id, p));
+                let vector = op.takes_vectors() || (0..2).any(|p| self.input_is_vector(id, p));
                 if vector { PortType::Vector } else { PortType::Float }
             }
             _ => PortType::Float,
@@ -1301,6 +1301,12 @@ fn math_range(op: MathOp, (a0, a1): Range, (b0, b1): Range, (k0, k1): Range) -> 
             // Every component lies in the range, so |dot| <= 3 * max|a| * max|b|.
             let m = 3.0 * a0.abs().max(a1.abs()) * b0.abs().max(b1.abs());
             if m.is_finite() { (-m, m) } else { UNBOUNDED }
+        }
+        // Every component of a - b (or of a) lies in the range, so the length is at most sqrt(3) times its largest magnitude.
+        MathOp::Distance | MathOp::Length => {
+            let (lo, hi) = if op == MathOp::Distance { (a0 - b1, a1 - b0) } else { (a0, a1) };
+            let m = 3f32.sqrt() * lo.abs().max(hi.abs());
+            if m.is_finite() { (0.0, m) } else { (0.0, f32::INFINITY) }
         }
         MathOp::Floor => (a0.floor(), a1.floor()),
         MathOp::Fract | MathOp::Greater => (0.0, 1.0),

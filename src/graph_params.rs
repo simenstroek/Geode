@@ -101,6 +101,10 @@ pub enum MathOp {
     SmoothMax,
     /// Dot product of two vectors, as a float.
     Dot,
+    /// Distance between two points, as a float.
+    Distance,
+    /// Length of a vector (unary), as a float.
+    Length,
     /// |a| (unary): billow when applied to noise.
     Absolute,
     /// 1 - |a| (unary): ridged noise when applied to noise.
@@ -126,7 +130,7 @@ pub enum MathOp {
 }
 
 impl MathOp {
-    pub const ALL: [MathOp; 21] = [
+    pub const ALL: [MathOp; 23] = [
         MathOp::Add,
         MathOp::Subtract,
         MathOp::Multiply,
@@ -137,6 +141,8 @@ impl MathOp {
         MathOp::SmoothMin,
         MathOp::SmoothMax,
         MathOp::Dot,
+        MathOp::Distance,
+        MathOp::Length,
         MathOp::Absolute,
         MathOp::Ridge,
         MathOp::Floor,
@@ -163,6 +169,8 @@ impl MathOp {
             MathOp::SmoothMin => "Smooth minimum",
             MathOp::SmoothMax => "Smooth maximum",
             MathOp::Dot => "Dot product",
+            MathOp::Distance => "Distance",
+            MathOp::Length => "Length",
             MathOp::Absolute => "Absolute",
             MathOp::Ridge => "Ridge (1 − |a|)",
             MathOp::Floor => "Floor",
@@ -191,6 +199,8 @@ impl MathOp {
             MathOp::SmoothMin => "Math | Smooth minimum",
             MathOp::SmoothMax => "Math | Smooth maximum",
             MathOp::Dot => "Math | Dot product",
+            MathOp::Distance => "Math | Distance",
+            MathOp::Length => "Math | Length",
             MathOp::Absolute => "Math | Absolute",
             MathOp::Ridge => "Math | Ridge",
             MathOp::Floor => "Math | Floor",
@@ -213,7 +223,12 @@ impl MathOp {
 
     /// Absolute and Ridge use only the first input.
     pub fn is_unary(self) -> bool {
-        matches!(self, MathOp::Absolute | MathOp::Ridge | MathOp::Floor | MathOp::Fract | MathOp::Sine | MathOp::Sqrt)
+        matches!(self, MathOp::Absolute | MathOp::Ridge | MathOp::Floor | MathOp::Fract | MathOp::Sine | MathOp::Sqrt | MathOp::Length)
+    }
+
+    /// Dot, Distance and Length take vectors and give a float.
+    pub fn takes_vectors(self) -> bool {
+        matches!(self, MathOp::Dot | MathOp::Distance | MathOp::Length)
     }
 }
 
