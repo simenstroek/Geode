@@ -146,6 +146,43 @@ surface it was placed on.
 No redraw while static, measured (frames drawn over 10 idle seconds = 0); the frame cap preference (30/60/90) from
 `## Power`; snapping for the gizmo (grid steps, held from a header toggle until the thumb bar exists).
 
+## Phases (one agent at a time: same crate, same tablet)
+
+| | Tasks | Model |
+|---|---|---|
+| A | 2 shape tree, 3 parameter panel, 8 inspector parity | Opus |
+| B | 4 context actions, 9 tree and layer parity | Opus |
+| C | 5 gizmo rotate/scale, 10 plane handles and camera | Opus |
+| D | 7 shape colours, 6 losslessness | Opus |
+| E | 11 per-chunk shape lists | Opus |
+| F | 12 files, 13 add on surface | Opus |
+| G | 14 if time is left, then the morning report | Sonnet |
+
+Task 1 was done by the manager (c64d30f).
+
+## Manager rules (survive compaction; follow them all run)
+
+- The manager runs one agent per phase, in order. The agent gets this file's path, its phase, the rules above ("Rules for
+  the night") and the relevant files; it reports what it did, the commits, how each task was checked, and the full paths
+  of its desktop and tablet screenshots.
+- The manager checks each report against the tasks' **Check** lines and looks at the screenshots itself; it sends
+  unfinished work back to the same agent (SendMessage), then starts the next phase. A phase that fails twice honestly is
+  recorded as failed with the reason, and the run goes on.
+- **Never ask the user anything, never stop early, never wrap up before the plan is done, never set a timer that waits
+  for a clock time** (usage pauses excepted). The run ends when every phase is done or recorded as failed.
+- The user monitors remotely: send the meaningful screenshots into the session (SendUserFile) with a one-line caption as
+  they come in, and a one-line status note between phases.
+- Usage: check `get_usage` about every 30 minutes. At about 85% of the 5-hour window, tell the agent to commit what passes
+  and pause, sleep in the background until `resetsAt`, then resume it.
+- Every background process: an estimate and a timed check at most 2x it; kill only processes the run started, by PID.
+- Log each phase start, result and commit below with the local time.
+
+## Log
+
+- 20:25 Run started (5-hour 21%, resets 00:39 local; weekly 3%). Task 1 done (c64d30f): `apply_edit`; ToyRobot body
+  move and a x1.25 size change both give the same triangles as a full remesh (55,788 / 63,596); tablet pen drag 22 ms
+  per update, pen lift 41 chunks in 122 ms. Phase A next.
+
 ## Morning report
 
 Append a dated section to the top of `docs/android-plan.md` ("Current state"): what was done, task by task, with the
