@@ -42,6 +42,22 @@ once, then drawing is at the timer's floor (0.1 ms is mostly submit and wait). A
 less than one ray-marched frame. On a phone GPU (several times slower, and worse at the interpreter's loop) the ray
 marcher would be well under 30 fps for the outfit; the mesh view should not care.
 
+First device run (Galaxy Tab S7 FE, SM-T733, Android 14, Snapdragon 778G, Adreno 642L, Vulkan): installs and runs, the
+Composer's interpreter compiles and runs as a compute shader, meshes draw with depth, no errors in logcat. The status bar
+covered the top row and took its taps, so the app is full screen now (manifest theme). Whole-model meshing:
+
+| Model, resolution | Chunks | Triangles | GPU samples | Nets (CPU) |
+|---|---|---|---|---|
+| ToyRobot, 160 | 23 | 58k | 150-165 ms (desktop 9) | 18-29 ms |
+| Rook, 160 | 35 | 62k | 121 ms | 10 ms |
+| Lamp | 25 | 48k | 214 ms | 14 ms |
+| Snowman, 384 | 191 | 397k | 893 ms | 65 ms |
+
+Sampling is about 15x slower than the desktop GPU: a whole-model remesh is fine on load or on a resolution change but
+not per frame. While dragging, remesh only the dirty chunks at half resolution (8 chunks at 160 is about 50 ms by these
+numbers), and per-chunk shape lists are now worth measuring here. Surface nets rounds sharp creases (Rook's rings
+show stair-stepping at 160); dual contouring stays on the list.
+
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.

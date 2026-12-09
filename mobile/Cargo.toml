@@ -38,3 +38,5 @@ target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "Geode Mobile"
+# Full screen: the status bar otherwise covers (and takes the taps of) the top of the window.
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
