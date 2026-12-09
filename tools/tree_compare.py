@@ -35,12 +35,15 @@ def font(n):
         return ImageFont.load_default()
 
 
-def run_tree(exe, preset, seed, d, reuse=False):
+def run_tree(exe, preset, seed, d, reuse=False, triangles=150000, twig=None):
     os.makedirs(d, exist_ok=True)
     if reuse and os.path.exists(os.path.join(d, "tree.obj")):
         return os.path.join(d, "tree.obj")
-    spec = {"nodes": {"tree": {"SplineTree": {"preset": preset, "seed": seed, "fit": False}},
-                      "remesh": {"Remesh": {"triangles": 150000}},
+    tree = {"preset": preset, "seed": seed, "fit": False}
+    if twig is not None:
+        tree["twig_radius"] = twig
+    spec = {"nodes": {"tree": {"SplineTree": tree},
+                      "remesh": {"Remesh": {"triangles": triangles}},
                       "out": {"OutMesh": {"folder": ".", "name": "tree", "centre": False}}},
             "edges": [["tree", "remesh", 0], ["remesh", "out", 0]]}
     json.dump(spec, open(os.path.join(d, "spec.json"), "w"))
@@ -156,7 +159,7 @@ def sheet(preset, mask, ground, vals, out):
 
 
 def one(args, preset):
-    obj = run_tree(args.exe, preset, args.seed, os.path.join(args.out, "work", preset), args.reuse)
+    obj = run_tree(args.exe, preset, args.seed, os.path.join(args.out, "work", preset), args.reuse, args.triangles, args.twig)
     mask, s, ground, top = silhouette(obj)
     vals = measure(mask, ground)
     sheet(preset, mask, ground, vals, os.path.join(args.out, f"sheet_{preset}.png"))
@@ -190,6 +193,8 @@ def main():
     ap.add_argument("--presets", default=",".join(ALL))
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "scratch", "cmp"))
+    ap.add_argument("--triangles", type=int, default=150000, help="Remesh triangle count (finer meshes keep thinner twigs)")
+    ap.add_argument("--twig", type=float, help="SplineTree twig_radius (default: the node's)")
     ap.add_argument("--reuse", action="store_true", help="reuse OBJs from an earlier run in out/work")
     a = ap.parse_args()
     a.exe = os.path.abspath(a.exe)
