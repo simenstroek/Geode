@@ -69,11 +69,15 @@ pub struct Level {
     pub pull: f32,
     /// Branches: children near the parent's tip are this much shorter (0 none, 1 none at the tip): a pine's cone.
     pub top_short: f32,
+    /// Branches: degrees added to `angle` for children at the parent's tip (0 at `start`): flat low limbs, steep high ones.
+    pub angle_tip: f32,
+    /// Branches: children leaving at the same point, evenly round the parent (2 opposite, 3+ a pine's whorl).
+    pub whorl: u32,
 }
 
 impl Default for Level {
     fn default() -> Self {
-        Level { count: 4, start: 0.3, length: 0.5, length_rand: 0.2, radius: 0.5, taper: 0.3, angle: 45.0, angle_rand: 10.0, gnarl: 10.0, points: 4, pull: 0.0, top_short: 0.3 }
+        Level { count: 4, start: 0.3, length: 0.5, length_rand: 0.2, radius: 0.5, taper: 0.3, angle: 45.0, angle_rand: 10.0, gnarl: 10.0, points: 4, pull: 0.0, top_short: 0.3, angle_tip: 0.0, whorl: 1 }
     }
 }
 
@@ -104,6 +108,9 @@ pub struct SplineTreeParams {
     pub root_splits: u32,
     /// Roots on the Shape input: + they settle into grooves and hollows, - they run along ridges.
     pub root_grooves: f32,
+    /// Branches keep at least this radius (x the tree's longest side) to their tips: thinner twigs only break into dots and pins
+    /// in a mesh (0.005 holds at Remesh 150k triangles).
+    pub twig_radius: f32,
     /// The Shape input baked around the tree (set by the mesh graph before it compiles; not saved).
     #[serde(skip)]
     pub shape: Option<Shape>,
@@ -111,7 +118,7 @@ pub struct SplineTreeParams {
 
 impl Default for SplineTreeParams {
     fn default() -> Self {
-        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), root_drape: 2.0, root_splits: 3, root_grooves: 0.5, shape: None };
+        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), root_drape: 2.0, root_splits: 3, root_grooves: 0.5, twig_radius: TWIG_RADIUS, shape: None };
         p.apply(TreePreset::Ash);
         p
     }
@@ -119,13 +126,29 @@ impl Default for SplineTreeParams {
 
 /// The most segments a tree may have; past it no more branches are grown.
 pub const MAX_SEGMENTS: usize = 4000;
+/// Most branch levels.
+pub const MAX_LEVELS: usize = 5;
+/// The default thinnest twig (x the tree's longest side).
+const TWIG_RADIUS: f32 = 0.005;
 /// Floats in the node's own parameter slot (see `header`).
 pub const HEADER: usize = 24;
 /// Floats per segment in the parameter buffer: four rows (x, y, z, radius), flow at both ends, the blend, one spare.
 const SEG_FLOATS: usize = 20;
 
 fn lv(count: u32, start: f32, length: f32, radius: f32, taper: f32, angle: f32, gnarl: f32, points: u32, pull: f32, top_short: f32) -> Level {
-    Level { count, start, length, length_rand: 0.2, radius, taper, angle, angle_rand: 0.2 * angle.abs().min(40.0), gnarl, points, pull, top_short }
+    Level { count, start, length, length_rand: 0.2, radius, taper, angle, angle_rand: 0.2 * angle.abs().min(40.0), gnarl, points, pull, top_short, angle_tip: 0.0, whorl: 1 }
+}
+
+impl Level {
+    fn tip(self, angle_tip: f32) -> Level {
+        Level { angle_tip, ..self }
+    }
+    fn whorl(self, whorl: u32) -> Level {
+        Level { whorl, ..self }
+    }
+    fn spread(self, angle_rand: f32) -> Level {
+        Level { angle_rand, ..self }
+    }
 }
 
 impl SplineTreeParams {
@@ -134,51 +157,51 @@ impl SplineTreeParams {
         let (roots, trunk, branches, blend, bark): (Level, Level, Vec<Level>, f32, f32) = match preset {
             TreePreset::Custom => return,
             TreePreset::Ash => (
-                lv(5, 0.08, 0.35, 0.55, 0.1, 25.0, 15.0, 4, -0.05, 0.0),
-                lv(1, 0.0, 3.0, 0.15, 0.35, 3.0, 6.0, 6, 0.05, 0.0),
-                vec![lv(7, 0.35, 0.55, 0.55, 0.3, 45.0, 12.0, 5, 0.08, 0.4), lv(5, 0.25, 0.5, 0.6, 0.3, 40.0, 15.0, 4, 0.05, 0.3), lv(3, 0.3, 0.45, 0.6, 0.35, 40.0, 15.0, 3, 0.03, 0.2)],
+                lv(5, 0.05, 0.3, 0.55, 0.1, 25.0, 15.0, 4, -0.05, 0.0),
+                lv(1, 0.0, 3.0, 0.13, 0.3, 3.0, 6.0, 6, 0.05, 0.0),
+                vec![lv(8, 0.33, 0.85, 0.6, 0.3, 75.0, 12.0, 5, 0.1, 0.6).tip(-40.0).whorl(2), lv(6, 0.2, 0.5, 0.6, 0.3, 40.0, 15.0, 4, 0.05, 0.2), lv(5, 0.3, 0.45, 0.6, 0.35, 40.0, 15.0, 3, 0.03, 0.2), lv(4, 0.3, 0.4, 0.6, 0.4, 35.0, 15.0, 2, 0.0, 0.2)],
                 0.5,
                 0.06,
             ),
             TreePreset::Aspen => (
                 lv(4, 0.05, 0.2, 0.5, 0.1, 25.0, 10.0, 3, -0.05, 0.0),
-                lv(1, 0.0, 4.0, 0.1, 0.3, 2.0, 3.0, 7, 0.03, 0.0),
-                vec![lv(14, 0.55, 0.3, 0.5, 0.3, 45.0, 15.0, 4, 0.08, 0.5), lv(5, 0.25, 0.5, 0.6, 0.35, 40.0, 15.0, 3, 0.05, 0.2)],
+                lv(1, 0.0, 4.5, 0.085, 0.25, 2.0, 3.0, 7, 0.03, 0.0),
+                vec![lv(16, 0.45, 0.5, 0.5, 0.3, 55.0, 12.0, 4, 0.1, 0.6).tip(-20.0), lv(7, 0.2, 0.45, 0.6, 0.35, 40.0, 15.0, 3, 0.05, 0.2), lv(6, 0.3, 0.4, 0.6, 0.4, 40.0, 15.0, 2, 0.03, 0.2)],
                 0.5,
                 0.04,
             ),
             TreePreset::Oak => (
-                lv(6, 0.1, 0.4, 0.6, 0.1, 25.0, 20.0, 4, -0.05, 0.0),
-                lv(1, 0.0, 2.2, 0.25, 0.5, 4.0, 10.0, 5, 0.0, 0.0),
-                vec![lv(5, 0.45, 0.9, 0.6, 0.3, 65.0, 25.0, 6, 0.0, 0.2), lv(4, 0.25, 0.55, 0.6, 0.3, 50.0, 25.0, 4, 0.02, 0.2), lv(3, 0.3, 0.5, 0.6, 0.35, 45.0, 25.0, 3, 0.03, 0.2)],
+                lv(6, 0.08, 0.5, 0.6, 0.1, 25.0, 20.0, 4, -0.05, 0.0),
+                lv(1, 0.0, 1.6, 0.24, 0.45, 4.0, 10.0, 4, 0.0, 0.0),
+                vec![lv(5, 0.6, 1.8, 0.7, 0.3, 65.0, 25.0, 6, 0.04, 0.2).tip(-20.0), lv(6, 0.2, 0.55, 0.6, 0.3, 50.0, 25.0, 4, 0.02, 0.2), lv(5, 0.25, 0.5, 0.6, 0.35, 45.0, 25.0, 3, 0.03, 0.2), lv(5, 0.3, 0.45, 0.6, 0.4, 40.0, 20.0, 2, 0.0, 0.2)],
                 0.5,
                 0.08,
             ),
             TreePreset::Pine => (
                 lv(5, 0.05, 0.25, 0.5, 0.1, 25.0, 10.0, 3, -0.05, 0.0),
-                lv(1, 0.0, 5.0, 0.15, 0.15, 1.0, 2.0, 8, 0.0, 0.0),
-                vec![lv(40, 0.25, 0.32, 0.4, 0.3, 100.0, 8.0, 4, -0.02, 0.85), lv(4, 0.3, 0.45, 0.6, 0.35, 40.0, 10.0, 3, 0.0, 0.2)],
+                lv(1, 0.0, 5.0, 0.15, 0.15, 4.0, 4.0, 8, 0.0, 0.0),
+                vec![lv(20, 0.5, 0.75, 0.45, 0.3, 88.0, 20.0, 5, 0.06, 0.45).tip(-35.0).whorl(4), lv(4, 0.5, 0.3, 0.6, 0.35, 70.0, 10.0, 3, 0.1, 0.2).whorl(2), lv(3, 0.6, 0.35, 0.6, 0.4, 50.0, 10.0, 2, 0.1, 0.2)],
                 0.4,
                 0.07,
             ),
             TreePreset::Willow => (
-                lv(6, 0.25, 0.6, 0.8, 0.09, 30.0, 12.0, 5, -0.08, 0.0),
-                lv(1, 0.0, 2.5, 0.15, 0.6, 3.0, 8.0, 5, 0.0, 0.0),
-                vec![lv(6, 0.75, 0.6, 0.45, 0.4, 50.0, 15.0, 5, 0.12, 0.0), lv(8, 0.25, 1.6, 0.5, 0.3, 60.0, 8.0, 7, -0.6, 0.0)],
+                lv(6, 0.08, 0.8, 0.7, 0.09, 30.0, 12.0, 5, -0.08, 0.0),
+                lv(1, 0.0, 1.3, 0.18, 0.5, 3.0, 8.0, 4, 0.0, 0.0),
+                vec![lv(5, 0.7, 2.0, 0.75, 0.4, 35.0, 15.0, 5, 0.05, 0.0), lv(6, 0.3, 0.5, 0.6, 0.4, 45.0, 12.0, 4, 0.0, 0.2), lv(8, 0.2, 0.9, 0.5, 0.4, 70.0, 6.0, 7, -0.5, 0.0)],
                 0.6,
                 0.05,
             ),
             TreePreset::Bush => (
                 lv(0, 0.0, 0.2, 0.5, 0.1, 25.0, 10.0, 3, 0.0, 0.0),
-                lv(1, 0.0, 0.3, 0.1, 0.8, 0.0, 5.0, 3, 0.0, 0.0),
-                vec![lv(9, 0.0, 4.0, 0.45, 0.3, 30.0, 20.0, 5, 0.06, 0.0), lv(4, 0.3, 0.45, 0.6, 0.35, 40.0, 20.0, 3, 0.04, 0.2)],
+                lv(1, 0.0, 0.1, 0.08, 0.8, 0.0, 5.0, 3, 0.0, 0.0),
+                vec![lv(28, 0.0, 15.0, 0.4, 0.3, 40.0, 15.0, 5, -0.05, 0.0).spread(25.0), lv(6, 0.3, 0.4, 0.6, 0.4, 40.0, 20.0, 3, 0.04, 0.2), lv(5, 0.3, 0.4, 0.6, 0.4, 40.0, 20.0, 2, 0.02, 0.2)],
                 0.6,
                 0.05,
             ),
             TreePreset::Cactus => (
                 lv(0, 0.0, 0.2, 0.5, 0.1, 25.0, 10.0, 3, 0.0, 0.0),
-                lv(1, 0.0, 3.0, 0.3, 0.85, 1.0, 3.0, 5, 0.0, 0.0),
-                vec![lv(3, 0.3, 0.4, 0.65, 0.85, 90.0, 2.0, 6, 0.3, 0.3)],
+                lv(1, 0.0, 4.0, 0.15, 0.85, 1.0, 3.0, 5, 0.0, 0.0),
+                vec![lv(3, 0.15, 0.55, 0.7, 0.85, 90.0, 2.0, 6, 0.5, 0.3)],
                 0.8,
                 0.03,
             ),
@@ -721,6 +744,14 @@ pub struct Tree {
 
 /// The tree of `p`: roots, trunk and branch levels as segments in that order (each level after its parents), and its grid.
 pub fn grow(p: &SplineTreeParams) -> Tree {
+    // The thinnest twig is a fraction of the tree's size (its longest side; a mesh's cells follow it), known once it is
+    // grown without that floor.
+    let rough = grow_with(&SplineTreeParams { shape: None, ..p.clone() }, 0.0);
+    let size = (0..3).map(|a| rough.hi[a] - rough.lo[a]).fold(0.0, f64::max);
+    grow_with(p, p.twig_radius.max(0.0) as f64 * size)
+}
+
+fn grow_with(p: &SplineTreeParams, floor: f64) -> Tree {
     let trunk_len = (p.trunk.length as f64).max(1e-3);
     let rate = 1.0 / trunk_len;
     let mut branches: Vec<(Branch, f64)> = Vec::new();
@@ -756,30 +787,40 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     branches.push((trunk, 0.0));
     branches.extend(roots);
     // Branch levels, each grown from the one before (the trunk first).
+    let floor = floor.max(1e-4);
     let mut parents: Vec<usize> = vec![0];
     let mut segments = branches.iter().map(|(b, _)| b.rows.len() - 1).sum::<usize>();
-    for (li, level) in p.branches.iter().enumerate().take(4) {
+    for (li, level) in p.branches.iter().enumerate().take(MAX_LEVELS) {
         let mut next = Vec::new();
-        'parents: for (pi, &parent) in parents.iter().enumerate() {
-            let count = level.count.min(64);
-            for j in 0..count {
-                if segments + level.points.clamp(2, 12) as usize - 1 > MAX_SEGMENTS {
-                    break 'parents;
-                }
+        let count = level.count.min(64) as usize;
+        let per_child = level.points.clamp(2, 12) as usize - 1;
+        let whorl = level.whorl.clamp(1, 12) as usize;
+        let nodes = count.div_ceil(whorl).max(1);
+        for (pi, &parent) in parents.iter().enumerate() {
+            // Near the cap every parent left gets an even share (not the first ones all, the last none).
+            let share = (MAX_SEGMENTS.saturating_sub(segments) / per_child) / (parents.len() - pi);
+            for j in 0..count.min(share) {
                 let mut rng = Rng::new(&[p.seed as u64, li as u64 + 2, pi as u64, j as u64]);
                 let start = level.start.clamp(0.0, 1.0) as f64;
-                let f = start + (1.0 - start) * ((j as f64 + 0.5 + 0.3 * rng.signed()) / count as f64);
+                let (node, round) = (j / whorl, j % whorl);
+                let along = (node as f64 + 0.5 + 0.3 * rng.signed()) / nodes as f64;
+                let f = start + (1.0 - start) * along;
                 let (pb, _) = &branches[parent];
                 let (at, tangent, r_at, flow_at) = pb.at(f);
                 let parent_len = pb.length;
                 let (u, v) = basis(tangent);
-                let az = j as f64 * 137.5f64.to_radians() + 0.3 * rng.signed() + pi as f64 * 1.3;
+                let az = node as f64 * 137.5f64.to_radians() + round as f64 * std::f64::consts::TAU / whorl as f64 + 0.3 * rng.signed() + pi as f64 * 1.3;
                 let out = add(scale(u, az.cos()), scale(v, az.sin()));
-                let a = (level.angle as f64 + level.angle_rand as f64 * rng.signed()).to_radians();
+                let a = (level.angle as f64 + level.angle_tip as f64 * along + level.angle_rand as f64 * rng.signed()).to_radians();
                 let dir = add(scale(tangent, a.cos()), scale(out, a.sin()));
                 let length = level.length as f64 * parent_len * (1.0 + level.length_rand as f64 * rng.signed()) * (1.0 - level.top_short as f64 * f).max(0.05);
-                let r0 = (level.radius as f64 * r_at).min(0.9 * r_at);
-                let b = grow_spline(&mut rng, level, at, dir, length.max(1e-3), r0.max(1e-4), flow_at, rate, None);
+                let r0 = (level.radius as f64 * r_at).min(0.9 * r_at).max(floor.min(r_at));
+                // A thin twig shorter than a few of its radii is only a pin.
+                if length < 6.0 * r0 && r0 < 3.0 * floor {
+                    continue;
+                }
+                let mut b = grow_spline(&mut rng, level, at, dir, length.max(1e-3), r0.max(1e-4), flow_at, rate, None);
+                b.rows.iter_mut().for_each(|r| r[3] = r[3].max(floor.min(r0)));
                 segments += b.rows.len() - 1;
                 branches.push((b, r0));
                 next.push(branches.len() - 1);
@@ -914,6 +955,12 @@ fn build_grid(tree: &Tree, longest_cells: usize) -> Grid {
     let probes: Vec<[[f64; 4]; 3]> = tree.segs.iter().map(|s| [s.rows[0], bezier_row(&s.rows, 0.5), s.rows[3]]).collect();
     let half_diagonal = 0.5 * cell * 3f64.sqrt();
     let (kmax, bark) = (tree.kmax, tree.bark_max);
+    // The widest blend from each segment on: only a blend at or after a segment can carry its effect into the union (the
+    // levels come in order, so a twig's margin is a twig's blend, not the trunk's).
+    let mut kafter: Vec<f64> = tree.segs.iter().map(|s| s.k).collect();
+    for i in (0..kafter.len().saturating_sub(1)).rev() {
+        kafter[i] = kafter[i].max(kafter[i + 1]);
+    }
     let lists: Vec<Result<Vec<u32>, f64>> = (0..dims[0] * dims[1] * dims[2])
         .into_par_iter()
         .map(|i| {
@@ -931,7 +978,7 @@ fn build_grid(tree: &Tree, longest_cells: usize) -> Grid {
             if bound > cell {
                 return Err(bound);
             }
-            Ok(lower.iter().enumerate().filter(|(_, l)| **l < upper + 3.0 * kmax).map(|(k, _)| k as u32).collect())
+            Ok(lower.iter().enumerate().filter(|(k, l)| **l < upper + 3.0 * kafter[*k]).map(|(k, _)| k as u32).collect())
         })
         .collect();
     let mut cells = Vec::with_capacity(lists.len());
@@ -1069,6 +1116,8 @@ fn level_ui(ui: &mut eframe::egui::Ui, name: &str, l: &mut Level, kind: u8) {
         ui.add(egui::Slider::new(&mut l.pull, -1.0..=1.0).text("pull up"));
         if kind == 2 {
             ui.add(egui::Slider::new(&mut l.top_short, 0.0..=1.0).text("shorter to the tip"));
+            ui.add(egui::Slider::new(&mut l.angle_tip, -90.0..=90.0).text("angle change to the tip")).on_hover_text("Degrees added to the angle for children at the parent's tip: flat low limbs and steep high ones, or the other way.");
+            ui.add(egui::Slider::new(&mut l.whorl, 1..=8).text("per node")).on_hover_text("Children leaving at the same point, evenly round the parent: 2 opposite, 3 or more a whorl.");
         }
     });
 }
@@ -1097,6 +1146,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
     crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.3).text("bark x radius")));
     crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
+    crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh: 0.005 holds at Remesh 150k triangles, lower it for finer meshes."));
     crate::setting_ui(ui, "levels", |ui| {
         level_ui(ui, "Roots", &mut p.roots, 0);
         level_ui(ui, "Trunk", &mut p.trunk, 1);
@@ -1104,7 +1154,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
             level_ui(ui, &format!("Branches {}", i + 1), l, 2);
         }
         ui.horizontal(|ui| {
-            if p.branches.len() < 4 && ui.button("Add level").clicked() {
+            if p.branches.len() < MAX_LEVELS && ui.button("Add level").clicked() {
                 let last = p.branches.last().cloned().unwrap_or_default();
                 p.branches.push(last);
             }
@@ -1275,6 +1325,42 @@ mod tests {
         let r = [(f[0] - ox) / s, (f[1] - oy) / s, (f[2] - oz) / s];
         let back = [cx + r[0], cy + r[2], cz - r[1]];
         assert!((0..3).all(|k| (back[k] as f64 - q[k]).abs() < 1e-5), "{back:?}");
+    }
+
+    /// Tuning aid: grows every `*.json` (SplineTreeParams) in $TREE_DUMP and writes `<name>.txt`, one tube sample per line
+    /// (x y z radius), for a quick silhouette; and `<preset>.json` of every preset when the folder has none.
+    #[test]
+    #[ignore]
+    fn dump_trees() {
+        let Ok(dir) = std::env::var("TREE_DUMP") else { return };
+        let dir = std::path::Path::new(&dir);
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        if files.is_empty() {
+            for t in TreePreset::ALL {
+                let f = dir.join(format!("{}.json", t.name()));
+                std::fs::write(&f, serde_json::to_string_pretty(&preset(t)).unwrap()).unwrap();
+                files.push(f);
+            }
+        }
+        for f in files {
+            let p: SplineTreeParams = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+            let t = std::time::Instant::now();
+            let tree = grow(&p);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let mut out = String::new();
+            for s in &tree.segs {
+                for i in 0..=12 {
+                    let r = bezier_row(&s.rows, i as f64 / 12.0);
+                    out += &format!("{} {} {} {}
+", r[0], r[1], r[2], r[3].max(0.01));
+                }
+            }
+            std::fs::write(f.with_extension("txt"), out).unwrap();
+            let cells = tree.grid.cells.iter().filter(|c| c[1] > 0.0).count();
+            let most = tree.grid.cells.iter().map(|c| c[1] as usize).max().unwrap_or(0);
+            let floats = tree.segs.len() * SEG_FLOATS + tree.grid.cells.len() * 2 + tree.grid.list.len();
+            eprintln!("{}: {} segments, {:.0} ms, {} list entries, {:.1} per listed cell (most {most}), {floats} floats", f.display(), tree.segs.len(), ms, tree.grid.list.len(), tree.grid.list.len() as f64 / cells.max(1) as f64);
+        }
     }
 
     #[test]
