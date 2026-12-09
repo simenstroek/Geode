@@ -694,6 +694,7 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
         }
         NodeKind::OutDensity | NodeKind::OutNormal => {}
         NodeKind::LoadSdf(p) => crate::sdf_node::props(ui, p),
+        NodeKind::SplineTree(p) => crate::spline_tree::props(ui, p),
         NodeKind::Scatter(p) => crate::scatter::props(ui, p),
         NodeKind::ScatterSurface(p) => crate::scatter_surface::props(ui, p),
         NodeKind::SurfaceMeasure { unit, radius } => {

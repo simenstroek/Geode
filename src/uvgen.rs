@@ -17,6 +17,8 @@ pub struct UvMesh {
     pub source: Vec<u32>,
     /// The edges between patches the input marked (`RawMesh::patch_edges`), as input vertices.
     pub patch_edges: Vec<(u32, u32)>,
+    /// Per triangle, the quad it is half of (`RawMesh::quad_id`); empty when the input marked none.
+    pub quad_id: Vec<u32>,
 }
 
 impl UvMesh {
@@ -50,10 +52,10 @@ impl UvMesh {
         self.write_polygons(path, material, self.triangles.iter().map(|t| t.to_vec()).collect())
     }
 
-    /// `write_obj_as` with the triangles paired into quads where two make a good one (never across an island border).
-    /// Returns how many quads and triangles it wrote.
+    /// `write_obj_as` with the triangles paired into quads: the input's own quads (`quad_id`), else where two make a good
+    /// one; never across an island border. Returns how many quads and triangles it wrote.
     pub fn write_obj_quads(&self, path: &std::path::Path, material: &str) -> std::io::Result<(usize, usize)> {
-        let paired = crate::polymesh::PolyMesh::from_triangles(&RawMesh { positions: self.positions.clone(), normals: self.normals.clone(), triangles: self.triangles.clone(), ..Default::default() });
+        let paired = crate::polymesh::PolyMesh::from_triangles(&RawMesh { positions: self.positions.clone(), normals: self.normals.clone(), triangles: self.triangles.clone(), quad_id: self.quad_id.clone(), ..Default::default() });
         let quads = paired.quad_count();
         let all = paired.faces.len();
         self.write_polygons(path, material, paired.faces)?;
@@ -647,7 +649,7 @@ fn absorb_tiny_islands(mesh: &mut UvMesh, min_faces: usize, res: usize, grow: f3
 /// rest of `UvMesh`); vertices past the square, which a chunk's jagged border has, are held on its edge.
 pub fn planar(mesh: &RawMesh, x0: f32, y0: f32, size: f32) -> UvMesh {
     let uvs = mesh.positions.iter().map(|p| [((p[0] - x0) / size).clamp(0.0, 1.0), 1.0 - ((p[1] - y0) / size).clamp(0.0, 1.0)]).collect();
-    UvMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), uvs, triangles: mesh.triangles.clone(), source: (0..mesh.positions.len() as u32).collect(), patch_edges: mesh.patch_edges.clone() }
+    UvMesh { positions: mesh.positions.clone(), normals: mesh.normals.clone(), uvs, triangles: mesh.triangles.clone(), source: (0..mesh.positions.len() as u32).collect(), patch_edges: mesh.patch_edges.clone(), quad_id: mesh.quad_id.clone() }
 }
 
 /// UVs for `mesh`; every triangle of the input is a triangle of the output, with the same winding.

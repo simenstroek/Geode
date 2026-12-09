@@ -64,13 +64,24 @@ def turn_classes(flat, loop):
     return out
 
 
-def force_corners(cls, loop):
-    """Fewer than 3 corners (a round level): add corners at the middle of the longest runs until there are 4. Returns the
-    forced flags by loop position."""
+def force_corners(cls, loop, flat=None):
+    """Fewer than 3 corners (a round level): add corners until there are 4. With no corner at all (and `flat`, the flat border
+    points by vertex id) they go where the players put them, on the diagonals of the principal-axis box (night-1209 phase 5:
+    starting at loop point 0 gave grids turned 45 degrees to the shape, gap +29 on capsule, 0 with the diagonals); otherwise
+    at the middle of the longest runs. Returns the forced flags by loop position."""
     n = len(loop)
     corners = [k for k, i in enumerate(loop) if cls[i] != 0]
     forced = [0] * n
     if len(corners) >= 3:
+        return forced
+    if not corners and flat is not None:
+        q = np.array([flat[i] for i in loop])
+        q = q - q.mean(0)
+        r = q @ np.linalg.eigh(q.T @ q)[1][:, ::-1]
+        t = np.arctan2(np.abs(r[:, 1]).max(), np.abs(r[:, 0]).max())
+        angle = np.arctan2(r[:, 1], r[:, 0])
+        for goal in (t, np.pi - t, np.pi + t, -t):
+            forced[int(np.argmin(np.abs(np.angle(np.exp(1j * (angle - goal))))))] = 1
         return forced
     if not corners:
         corners = [0]
@@ -105,7 +116,7 @@ def export(out):
         loop = puzzle["loops"][0]
         basis = view(puzzle)
         cls = turn_classes(pins @ basis.T, loop)
-        forced = force_corners(cls, loop)
+        forced = force_corners(cls, loop, flat)
         sv = np.linalg.svd(v - v.mean(0), compute_uv=False)
         curved = int(sv[-1] / sv[0] > 0.03)
         lines = [puzzle["id"], str(puzzle["par"]), str(curved), str(len(loop))]
@@ -169,6 +180,8 @@ def analyse(points, quads, n_pins, cls):
 
 
 def game_score(par, points, quads):
+    if not quads:  # a fill with no quads (the filler gave up) scores 0 instead of crashing the whole run
+        return 0.0, 0.0
     mean = np.mean([squareness(np.array(points)[q]) for q in quads])
     return 100 * mean * min(1, par / len(quads)) ** 0.3, mean
 

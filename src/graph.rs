@@ -136,6 +136,8 @@ pub enum NodeKind {
     /// onto, and an optional displacement for the copies.
     Scatter(crate::scatter::ScatterParams),
     ScatterSurface(crate::scatter_surface::ScatterSurfaceParams),
+    /// Mesh graph: a tree of spline tubes grown from a seed (see spline_tree.rs). Input: position. Outputs: distance, flow.
+    SplineTree(crate::spline_tree::SplineTreeParams),
     /// The surface of the input field, measured at the nearest surface point (so the values do not change along the
     /// normal): output 0 mean curvature (1 / unit, positive where convex), 1 occlusion (1 open, towards 0 in creases),
     /// 2 thickness (depth of solid behind the surface, in units). The unit is `unit` field units; 0 means the size of the
@@ -210,6 +212,8 @@ impl NodeKind {
             NodeKind::Separate | NodeKind::SurfaceMeasure { .. } => 3,
             // Distance, and the shapes' colour.
             NodeKind::LoadSdf(_) => 2,
+            // Distance and flow.
+            NodeKind::SplineTree(_) => 2,
             // A loaded mesh: field, mesh, position in its bounds, vertex colour.
             NodeKind::ImageSplit | NodeKind::LoadMesh(_) => 4,
             NodeKind::Erosion(e) => e.output_count(),
@@ -254,7 +258,7 @@ impl NodeKind {
             NodeKind::Scatter(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
             NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
-            NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
+            NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
             NodeKind::QuadMesh(_) => 0,
             NodeKind::Bake(s) => 2 + s.custom.len(),
             NodeKind::ImageCombine => 4,
@@ -847,6 +851,7 @@ impl Graph {
             NodeKind::Float(_) | NodeKind::Vec3(_) => Const,
             NodeKind::LoadMesh(_) | NodeKind::MeshAttr { .. } => Broken("a loaded mesh does not tile".into()),
             NodeKind::LoadSdf(_) => Broken("a loaded SDF does not tile".into()),
+            NodeKind::SplineTree(_) => Broken("a tree does not tile".into()),
             NodeKind::ColorSelect { .. } => match input(0, memo, stack).unwrap_or(Const) {
                 Coord => Broken("a colour picked from a position does not tile".into()),
                 t => t,
@@ -1157,7 +1162,7 @@ impl Graph {
         let r = match &self.nodes[&id].kind {
             NodeKind::Float(v) => (*v, *v),
             NodeKind::Vec3(v) => (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max)),
-            NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => UNBOUNDED,
+            NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => UNBOUNDED,
             NodeKind::ColorSelect { .. } => (0.0, 1.0),
             NodeKind::Separate => match self.input(id, 0) {
                 Some(src) => self.range_of(src, stack),

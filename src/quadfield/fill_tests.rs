@@ -237,7 +237,27 @@ fn fill_bank() {
                 let length = |s: &Vec<V3>| s.windows(2).map(|w| norm3(sub3(w[1], w[0]))).sum::<f64>() / target;
                 println!("BORDER {} whole={} counts={:?} lengths={:.1?} corner_angles={:.0?} at={:.2?}", e.id, e.whole, e.sides.iter().map(|s| s.len() - 1).collect::<Vec<_>>(), e.sides.iter().map(length).collect::<Vec<_>>(), (0..k).map(angle).collect::<Vec<_>>(), e.sides[0][0]);
             }
-            let alone = fill_alone(&e.sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
+            // GEODE_BANK_RECOUNT=c1,c2,..: the chosen patches' sides respaced evenly to these counts (what other counts would give).
+            let recount: Vec<usize> = std::env::var("GEODE_BANK_RECOUNT").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
+            let sides: Vec<Vec<V3>> = if recount.len() == e.sides.len() && !ids.is_empty() {
+                e.sides.iter().zip(&recount).map(|(s, &c)| {
+                    let at: Vec<f64> = std::iter::once(0.0).chain(s.windows(2).scan(0.0, |t, w| { *t += norm3(sub3(w[1], w[0])); Some(*t) })).collect();
+                    let total = at[at.len() - 1];
+                    (0..=c).map(|k| {
+                        let want = total * k as f64 / c as f64;
+                        let j = at.partition_point(|&x| x < want).clamp(1, s.len() - 1);
+                        let f = ((want - at[j - 1]) / (at[j] - at[j - 1]).max(1e-300)).clamp(0.0, 1.0);
+                        let p = add3(s[j - 1], [(s[j][0] - s[j - 1][0]) * f, (s[j][1] - s[j - 1][1]) * f, (s[j][2] - s[j - 1][2]) * f]);
+                        if k == 0 || k == c { p } else { project(p) }
+                    }).collect()
+                }).collect()
+            } else {
+                e.sides.clone()
+            };
+            let alone = fill_alone(&sides, e.whole, bank.tris, &project, &normal, &off, d.rounds, d.relax_rounds);
+            if !ids.is_empty() {
+                println!("WAY {} {:?}", e.id, alone.way);
+            }
             // Border points: the patch's own corners are convex or reflex by the turn there, all the others straight.
             let mut turn = vec![0.0; alone.border];
             let measured = turns(&alone.points[..alone.border], &normal);
@@ -529,6 +549,10 @@ fn fill_game_levels() {
         for q in &alone.quads {
             fill += &format!("f {} {} {} {}\n", q[0], q[1], q[2], q[3]);
         }
+        // Triangles (an odd border) on lines of their own: the scorer reads quads only.
+        for t in &alone.triangles {
+            fill += &format!("t {} {} {}\n", t[0], t[1], t[2]);
+        }
         std::fs::write(path.with_extension("fill"), fill).unwrap();
         format!("{id} {} {} {} {:?} {} {} {:.3} ({},{},{}|{}) {} {:.2} {} {:.0}", turn.iter().filter(|&&t| t != 0.0).count(), sides.len(), s.quads, alone.way, s.flipped, s.bad, s.squareness, s.interior[0], s.interior[1], s.interior[2], s.border_irregular, s.knot, s.ratio_p90, if s.euler_ok { "ok" } else if alone.way.is_none() { "unfilled" } else { "EULER" }, 1000.0 * alone.seconds)
     }).collect();
@@ -649,4 +673,134 @@ fn fill_equivariance() {
     }
     println!("run to run (e): {} of {} patches differ", rows.iter().filter(|r| r.4[3] > 0.0).count(), rows.len());
     println!("HASH {hash:016x} threads={}", rayon::current_num_threads());
+}
+
+/// A fill with one triangle (an odd border) goes through what follows the Quad Mesh node: the triangle mesh it hands on,
+/// Subdivide (midpoint), Auto UVs by patches, and OBJ export with quads paired back, read in again.
+#[test]
+fn a_fill_with_a_triangle_survives_the_mesh_nodes() {
+    let corners = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let counts = [5usize, 1, 5, 2];
+    let sides: Vec<Vec<V3>> = (0..4).map(|k| (0..=counts[k]).map(|i| {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let t = i as f64 / counts[k] as f64;
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0.0]
+    }).collect()).collect();
+    let d = super::patches::Options::default();
+    let alone = fill_alone(&sides, true, 0.0, &|p| p, &|_| [0.0, 0.0, 1.0], &|_| 0.0, d.rounds, d.relax_rounds);
+    assert_eq!(alone.triangles.len(), 1);
+    let n = alone.border;
+    let mut triangles: Vec<[u32; 3]> = alone.quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+    triangles.extend(&alone.triangles);
+    let positions: Vec<[f32; 3]> = alone.points.iter().map(|p| p.map(|x| x as f32)).collect();
+    let border: Vec<(u32, u32)> = (0..n as u32).map(|i| (i.min((i + 1) % n as u32), i.max((i + 1) % n as u32))).collect();
+    let mesh = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: border.clone(), ..Default::default() };
+    // Paired back for export: every quad again, the triangle alone.
+    let poly = PolyMesh::from_triangles(&mesh);
+    assert_eq!((poly.quad_count(), poly.faces.len() - poly.quad_count()), (alone.quads.len(), 1));
+    let path = std::env::temp_dir().join(format!("geode_triangle_{}.obj", std::process::id()));
+    poly.write_obj(&path).unwrap();
+    let back = crate::mesh::Mesh::load_obj(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(back.triangles.len(), mesh.triangles.len());
+    // Subdivide: four for each, the patch border carried (halved).
+    let params = crate::subdivide::SubdivideParams { method: crate::subdivide::SubdivideMethod::Midpoint, levels: 1, ..Default::default() };
+    let fine = crate::subdivide::subdivide(&mesh, &params).unwrap();
+    assert_eq!((fine.triangles.len(), fine.patch_edges.len()), (4 * mesh.triangles.len(), 2 * border.len()));
+    // Auto UVs by patches: one island, every triangle kept.
+    let uv = crate::uvgen::generate(&fine, &crate::uvgen::UvParams { patches: true, ..Default::default() }).unwrap();
+    assert_eq!(uv.triangles.len(), fine.triangles.len());
+}
+
+/// `GEODE_PANEL_SDF=file.sdf` (`GEODE_QUAD_EDGE`, default 0.1): the Quad Mesh node alone, written as quads (its own faces)
+/// and as triangles paired back (`PolyMesh::from_triangles`, what the OutMesh node does after any other node); prints the
+/// triangles and the pairs of triangles that share an edge and would make a fair quad (squareness over 0.3).
+#[test]
+#[ignore = "reads a file named by GEODE_PANEL_SDF, needs a GPU"]
+fn quad_mesh_triangle_pairs() {
+    use crate::graph::{Graph, NodeKind};
+    use crate::meshgraph::{MeshCache, OutParams, Runner};
+    let Ok(file) = std::env::var("GEODE_PANEL_SDF") else { return };
+    let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+    let dir = std::env::temp_dir().join(format!("geode-tripairs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let edge = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    let mut g = Graph::default();
+    let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge, ..Default::default() }), [0.0; 2]);
+    for (name, as_quads) in [("quads", true), ("tris", false)] {
+        let out = g.add(NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: name.into(), quads: as_quads, ..Default::default() }), [0.0; 2]);
+        g.connect(quads, out, 0);
+    }
+    let mut cache = MeshCache::default();
+    let mut lines = Vec::new();
+    let mut note = |s: &str| lines.push(s.to_string());
+    Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+    lines.iter().filter(|l| l.contains("triangles")).for_each(|l| eprintln!("LOG {l}"));
+    let pairs = |faces: &[Vec<u32>], at: &dyn Fn(u32) -> V3| {
+        let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (i, f) in faces.iter().enumerate() {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                on.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        on.iter().filter(|&(&(a, b), list)| {
+            let [x, y] = list[..] else { return false };
+            let (f, h) = (&faces[x], &faces[y]);
+            if f.len() != 3 || h.len() != 3 {
+                return false;
+            }
+            let c = *f.iter().find(|&&v| v != a && v != b).unwrap();
+            let d = *h.iter().find(|&&v| v != a && v != b).unwrap();
+            squareness([at(c), at(a), at(d), at(b)]) > 0.3
+        }).count()
+    };
+    for name in ["quads", "tris"] {
+        let path = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().starts_with(name)) && p.extension().is_some_and(|x| x == "obj")).unwrap();
+        let mesh = crate::mesh::Mesh::load_obj(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let faces: Vec<Vec<u32>> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().skip(1).map(|w| w.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
+        let positions: Vec<V3> = text.lines().filter(|l| l.starts_with("v ")).map(|l| { let w: Vec<f64> = l.split_whitespace().skip(1).take(3).map(|x| x.parse().unwrap()).collect(); [w[0], w[1], w[2]] }).collect();
+        let at = |i: u32| positions[i as usize];
+        let tris = faces.iter().filter(|f| f.len() == 3).count();
+        let bent = faces.iter().filter(|f| f.len() == 4 && crate::polymesh::quad_quality([0, 1, 2, 3].map(|k| at(f[k]).map(|x| x as f32))) <= 0.0).count();
+        eprintln!("TRIPAIRS {name}.obj faces={} quads={} triangles={tris} good_pairs={} quads_too_bent_to_pair={bent}", faces.len(), faces.len() - tris, pairs(&faces, &at));
+        if name == "tris" {
+            let raw = crate::surface::RawMesh { positions: mesh.positions.clone(), normals: vec![[0.0, 0.0, 1.0]; mesh.positions.len()], triangles: mesh.triangles.clone(), patch_edges: Vec::new(), ..Default::default() };
+            let poly = PolyMesh::from_triangles(&raw);
+            let at = |i: u32| { let p = poly.positions[i as usize]; [p[0] as f64, p[1] as f64, p[2] as f64] };
+            eprintln!("TRIPAIRS paired faces={} quads={} triangles={} good_pairs={}", poly.faces.len(), poly.quad_count(), poly.faces.len() - poly.quad_count(), pairs(&poly.faces, &at));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `GEODE_PAIR_OBJ=file.obj`: its faces cut into triangles (quads along the 0-2 diagonal) and paired back into quads by
+/// `PolyMesh::from_triangles`, as the OutMesh node and the view do: quads and triangles before and after.
+#[test]
+#[ignore = "reads an OBJ named by GEODE_PAIR_OBJ"]
+fn obj_triangles_paired_back() {
+    let Ok(path) = std::env::var("GEODE_PAIR_OBJ") else { return };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let positions: Vec<[f32; 3]> = text.lines().filter(|l| l.starts_with("v ")).map(|l| { let w: Vec<f32> = l.split_whitespace().skip(1).take(3).map(|x| x.parse().unwrap()).collect(); [w[0], w[1], w[2]] }).collect();
+    let faces: Vec<Vec<u32>> = text.lines().filter(|l| l.starts_with("f ")).map(|l| l.split_whitespace().skip(1).map(|w| w.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect()).collect();
+    let triangles: Vec<[u32; 3]> = faces.iter().flat_map(|f| (1..f.len() - 1).map(move |k| [f[0], f[k], f[k + 1]])).collect();
+    let raw = crate::surface::RawMesh { normals: vec![[0.0, 0.0, 1.0]; positions.len()], positions, triangles, patch_edges: Vec::new(), ..Default::default() };
+    let poly = PolyMesh::from_triangles(&raw);
+    let quads = faces.iter().filter(|f| f.len() == 4).count();
+    eprintln!("PAIRBACK file quads={quads} triangles={} -> paired quads={} triangles={}", faces.len() - quads, poly.quad_count(), poly.faces.len() - poly.quad_count());
+}
+
+/// The same layout run three times on one thread gives the same quads: no patch left set on the thread from the run before
+/// (`patch_now`) may steer where the next run's arc points land.
+#[test]
+#[ignore = "slow: three layouts of box.sdf"]
+fn a_layout_repeats_on_one_thread() {
+    let file = crate::sdf_file::SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf"))).unwrap();
+    let counts: Vec<usize> = (0..3).map(|_| {
+        let (_, faces) = crate::quadfield::patches::shape_layout_file(&file, 0.1, "", true, 0.0, 0, true, &mut |_| {}, &|_| {}).unwrap();
+        eprintln!("REPEAT faces={} patch_after={}", faces.len(), patch_now());
+        faces.len()
+    }).collect();
+    assert!(counts.iter().all(|&c| c == counts[0]), "{counts:?}");
 }

@@ -46,6 +46,7 @@ mod landscape_detail;
 mod terrain_maps;
 mod scatter;
 mod scatter_surface;
+mod spline_tree;
 mod mesh_convert;
 mod tone;
 mod wire_values;
@@ -1314,7 +1315,7 @@ impl App {
             Some(true) => {
                 let icon = egui::Image::new(egui::include_image!("../assets/icons/install-desktop.svg")).tint(egui::Color32::from_rgb(245, 145, 40)).fit_to_exact_size(egui::vec2(18.0, 18.0));
                 if ui.add(egui::Button::image(icon).frame(false)).on_hover_text("A newer Geode is out: click to open its release page").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(update::PAGE));
+                    update::open_page();
                 }
             }
             Some(false) => {

@@ -748,7 +748,7 @@ pub fn spline_segments(spline: &Node) -> Vec<Segment> {
     bezier_segments(&rows, spline.text("spline_behavior") == Some("smooth"), curvature)
 }
 
-fn bezier_segments(p: &[[f64; 4]], smooth: bool, c: f64) -> Vec<Segment> {
+pub(crate) fn bezier_segments(p: &[[f64; 4]], smooth: bool, c: f64) -> Vec<Segment> {
     let n = p.len();
     if n < 2 {
         return Vec::new();
@@ -794,7 +794,7 @@ fn bezier_segments(p: &[[f64; 4]], smooth: bool, c: f64) -> Vec<Segment> {
         .collect()
 }
 
-fn bezier_row(s: &Segment, t: f64) -> [f64; 4] {
+pub(crate) fn bezier_row(s: &Segment, t: f64) -> [f64; 4] {
     let u = 1.0 - t;
     let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
     std::array::from_fn(|k| w[0] * s[0][k] + w[1] * s[1][k] + w[2] * s[2][k] + w[3] * s[3][k])
@@ -817,6 +817,12 @@ pub fn segment_distance(s: &Segment, p: V3) -> f64 {
     if to_bound > reach {
         return to_bound;
     }
+    segment_closest(s, p).0
+}
+
+/// The distance to the spheres swept along a segment and the curve parameter of the closest one, without the far-away
+/// shortcut of `segment_distance` (same sampling).
+pub(crate) fn segment_closest(s: &Segment, p: V3) -> (f64, f64) {
     let sphere = |t: f64| {
         let c = bezier_row(s, t);
         ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt() - c[3].max(SPLINE_MIN_RADIUS)
@@ -839,7 +845,9 @@ pub fn segment_distance(s: &Segment, p: V3) -> f64 {
             lo = a;
         }
     }
-    best.min(sphere(0.5 * (lo + hi)))
+    let t = 0.5 * (lo + hi);
+    let d = sphere(t);
+    if d < best { (d, t) } else { (best, best_t) }
 }
 
 #[derive(Clone, Debug)]

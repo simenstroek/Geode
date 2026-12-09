@@ -23,7 +23,7 @@ pub struct Alone {
 #[allow(clippy::too_many_arguments)]
 pub fn fill_alone(sides: &[Vec<V3>], whole: bool, tris: f64, project: &(dyn Fn(V3) -> V3 + Sync), normal: &(dyn Fn(V3) -> V3 + Sync), off: &(dyn Fn(V3) -> f64 + Sync), rounds: usize, relax_rounds: usize) -> Alone {
     let started = std::time::Instant::now();
-    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal: Some(normal), whole, tiled: Vec::new() };
+    let mut out = Quads { positions: Vec::new(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project, normal: Some(normal), whole, tiled: Vec::new(), triangle_patch: Vec::new() };
     let mut ids: Vec<Vec<u32>> = Vec::new();
     for side in sides {
         let first = out.positions.len() as u32;
