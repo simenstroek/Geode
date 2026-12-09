@@ -4105,6 +4105,31 @@ mod ui_tests {
     }
 
     #[test]
+    fn shift_click_in_the_outliner_adds_to_the_selection() {
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, composer: &mut Composer| {
+                crate::fieldclip::install(ui.ctx());
+                let mut pv = crate::Preview::default();
+                composer.toolbar(ui, &mut pv);
+                composer.show(ui, wgpu::TextureFormat::Rgba8Unorm, &mut pv);
+            },
+            Composer::default(),
+        );
+        h.run();
+        click(&mut h, "Add cube");
+        click(&mut h, "Add sphere");
+        click(&mut h, "Cube");
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.run();
+        h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
+        h.run();
+        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]]);
+        h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
+        h.run();
+        assert_eq!(h.state().selected_paths(), vec![vec![0]]);
+    }
+
+    #[test]
     fn moving_the_first_of_two_selected_shapes_moves_both() {
         let mut h = harness();
         h.run();

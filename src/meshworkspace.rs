@@ -1382,7 +1382,8 @@ impl crate::App {
                     self.mesh_ws.preview = match shown {
                         Some(shown) => {
                             let preview = Preview::from_shown(&shown, &name);
-                            if let (Some(faces), crate::meshgraph::Shown::Mesh(_)) = (faces, &shown) {
+                            // In the shown mesh's own vertices (a UV mesh's are cut at island borders).
+                            if let Some(faces) = faces {
                                 preview.gpu.set_faces(&faces);
                             }
                             Some(preview)
@@ -1906,6 +1907,7 @@ mod tests {
             triangles: vec![[0, 1, 2], [3, 4, 5]],
             source: vec![0, 1, 2, 0, 2, 3],
             patch_edges: vec![(0, 2)],
+            quad_id: Vec::new(),
         }
     }
 

@@ -609,6 +609,14 @@ fn patch_layout_of_a_file() {
         }
         eprintln!("DIAG open edges belong to patches {owners:?}");
     }
+    {
+        // Shortest edges against the wanted length (night-1209 phase 1: short sides given two segments).
+        let edges: BTreeSet<(u32, u32)> = faces.iter().flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()])))).collect();
+        let mut ratio: Vec<f64> = edges.iter().map(|&(a, b)| len(sub(positions_of_quads[a as usize], positions_of_quads[b as usize])) / target).collect();
+        ratio.sort_by(f64::total_cmp);
+        let at = |q: f64| ratio.get(((ratio.len().max(1) - 1) as f64 * q) as usize).copied().unwrap_or(0.0);
+        eprintln!("EDGES min={:.3} p1={:.3} p5={:.3} under_half={}", at(0.0), at(0.01), at(0.05), ratio.iter().filter(|&&r| r < 0.5).count());
+    }
     let (crossing, folded, crossing_faces) = overlaps(&positions_of_quads, &faces, target);
     eprintln!("OVERLAP crossing_pairs={crossing} folded_edges={folded} faces_in_crossings={}", crossing_faces.len());
     if std::env::var_os("GEODE_CROSS_DETAIL").is_some() {
@@ -1098,6 +1106,15 @@ fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, 
             let b = f.iter().filter(|&&p| border(p)).count();
             bump(format!("flipped: {} border pts {}, {}", if b > 0 { "touches" } else { "interior" }, b.min(2), if strip(owner[i]) { "strip" } else { "wide" }));
             eprintln!("ATTR flipped {}", describe(i));
+            if std::env::var_os("GEODE_FLIP_DETAIL").is_some() {
+                // Distance at the centre (in quads) and the cosine of the quad normal with the gradient at the centre and at each corner.
+                let at = |k: usize| positions[f[k % f.len()] as usize];
+                let normal = unit((0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1)))));
+                let c = centre(f);
+                let cos = |p: V3| dot(normal, unit(gradient(&distance, p, target * 1e-3)));
+                let corners: Vec<String> = f.iter().map(|&v| format!("{:.2}", cos(positions[v as usize]))).collect();
+                eprintln!("ATTR   d_centre={:.3} cos_centre={:.2} cos_corners=[{}] sides={:.2?}", distance(c).unwrap_or(f64::NAN) / target, cos(c), corners.join(" "), (0..4).map(|k| len(sub(at(k), at(k + 1))) / target).collect::<Vec<_>>());
+            }
         }
     }
     let (pairs, folds, _) = overlap_lists(positions, faces, target);
@@ -1116,5 +1133,30 @@ fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, 
     }
     for (k, n) in table {
         eprintln!("ATTRTABLE {k}: {n}");
+    }
+}
+
+/// `GEODE_SDF` (`GEODE_QUAD_EDGE`, default 0.1), `GEODE_PAIR_PNG=prefix`: the Quad Mesh node's output drawn three ways:
+/// `_exact` its own quads (what the node's view and an OutMesh after any node draw now, by `RawMesh::quad_id`), `_guess`
+/// its triangles paired by `PolyMesh::from_triangles` without the ids (best first and chains, the view after another node
+/// until the ids), `_first` best first only (before e2c7115). Triangles are orange. `GEODE_FOCUS` etc. as `painted`.
+#[test]
+#[ignore = "reads a file named by GEODE_SDF"]
+fn exact_and_guessed_pairing_pictures() {
+    let (Ok(path), Ok(prefix)) = (std::env::var("GEODE_SDF"), std::env::var("GEODE_PAIR_PNG")) else { return };
+    let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+    let edge: f64 = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    let p = crate::sdf_quads::QuadMeshParams::default();
+    let (raw, faces, _) = shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &[], &mut |_| {}, &|_| {}).unwrap();
+    let exact = PolyMesh::from_triangles(&raw);
+    let guess = PolyMesh::from_triangles(&crate::surface::RawMesh { quad_id: Vec::new(), ..raw.clone() });
+    let first = crate::polymesh::best_first_only(&raw);
+    let key = |f: &Vec<u32>| { let mut k = f.clone(); k.sort_unstable(); k };
+    let own: HashSet<Vec<u32>> = faces.iter().map(key).collect();
+    for (name, mesh) in [("exact", &exact), ("guess", &guess), ("first", &first)] {
+        let differ = mesh.faces.iter().filter(|f| !own.contains(&key(f))).count();
+        eprintln!("PAIRPNG {name}: quads {} triangles {} faces not the filler's {differ}", mesh.quad_count(), mesh.faces.len() - mesh.quad_count());
+        let yaw = std::env::var("GEODE_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.45);
+        painted(mesh, &format!("{prefix}_{name}.png"), yaw, None, &HashSet::default());
     }
 }

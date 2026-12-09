@@ -188,6 +188,7 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::LoadSdf(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Load SDF".into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::Scatter(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Scatter on Terrain".into(), |s| format!("Scatter {}", s.to_string_lossy())),
         NodeKind::SurfaceMeasure { .. } => "Surface Measure".into(),
+        NodeKind::SplineTree(p) => format!("Spline Tree: {}", p.preset.name()),
         NodeKind::MeshAttr { .. } => "Mesh attribute".into(),
         NodeKind::ColorSelect { .. } => "Colour Select".into(),
         NodeKind::ScatterSurface(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Scatter on Surface".into(), |s| format!("Scatter {} on surface", s.to_string_lossy())),
@@ -252,7 +253,7 @@ fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::Layer(_), _) => "Weight",
         (NodeKind::OutDensity, _) => "Density",
         (NodeKind::OutNormal, _) => "Normal",
-        (NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_), _) => "Position",
+        (NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_), _) => "Position",
         (NodeKind::Scatter(_), 0) => "Field",
         (NodeKind::Scatter(_), _) => "Roughen",
         (NodeKind::SurfaceMeasure { .. }, _) => "Field",
@@ -299,7 +300,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         NodeKind::Heightmap(_) => Color32::from_rgb(130, 82, 52),
         NodeKind::Layer(l) => Color32::from_rgb((l.color[0] * 160.0) as u8 + 40, (l.color[1] * 160.0) as u8 + 40, (l.color[2] * 160.0) as u8 + 40),
         NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) => Color32::from_rgb(80, 60, 95),
-        NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) => Color32::from_rgb(50, 95, 70),
+        NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_) => Color32::from_rgb(50, 95, 70),
         NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Color32::from_rgb(70, 110, 60),
         NodeKind::SurfaceMeasure { .. } => Color32::from_rgb(50, 95, 70),
         NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => Color32::from_rgb(50, 100, 110),
@@ -389,6 +390,7 @@ fn mesh_palette() -> Vec<(&'static str, NodeKind)> {
         ("Load Landscape", NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { landscape: true, unit_cm: 1.0, ..Default::default() })),
         ("Scatter on Terrain", NodeKind::Scatter(Default::default())),
         ("Scatter on Surface", NodeKind::ScatterSurface(Default::default())),
+        ("Spline Tree", NodeKind::SplineTree(Default::default())),
         ("Surface Measure", NodeKind::SurfaceMeasure { unit: 0.0, radius: 0.02 }),
         ("Terrain layer", NodeKind::TerrainLayer { name: String::new() }),
         ("Noise Graph", NodeKind::NoiseGraph(Default::default())),
@@ -974,7 +976,7 @@ Remesh, Bake and Run always use the real field.".into(),
             let split = node.kind.output_count() > 1;
             for (k, p) in l.outputs.iter().copied().enumerate() {
                 // Each output of a Separate node is a float, of a Bake node an image; every other node has one output of its own type.
-                let color = if matches!(node.kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. }) && tiling.get(&id) != Some(&Tiling::Const) { type_color(PortType::Float) } else { output_color(graph, tiling, id, k) };
+                let color = if matches!(node.kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. } | NodeKind::SplineTree(_)) && tiling.get(&id) != Some(&Tiling::Const) { type_color(PortType::Float) } else { output_color(graph, tiling, id, k) };
                 painter.circle(p, PORT_R * z, color, Stroke::new(1.0, Color32::from_gray(220)));
                 if split {
                     let name = match &node.kind {
@@ -983,6 +985,7 @@ Remesh, Bake and Run always use the real field.".into(),
                         NodeKind::Erosion(e) => e.kind.outputs().get(k).map_or("", |slot| slot.label()),
                         NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)],
                         NodeKind::LoadSdf(_) => ["Distance", "Colour"][k.min(1)],
+                        NodeKind::SplineTree(_) => ["Distance", "Flow"][k.min(1)],
                         NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)],
                         NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => ["Value", "Displacement"][k.min(1)],
                         _ => ["X", "Y", "Z"][k.min(2)],
@@ -1735,6 +1738,41 @@ mod tests {
         assert!((g.frames[0].pos[0] - 180.0).abs() < 2.0 && (g.frames[0].pos[1] - 100.0).abs() < 2.0, "frame at {:?}", g.frames[0].pos);
         assert!((g.nodes[&inside].pos[0] - 220.0).abs() < 2.0, "the node inside moved with it: {:?}", g.nodes[&inside].pos);
         assert_eq!(g.nodes[&outside].pos, [600.0, 400.0]);
+    }
+
+    /// Shift+click adds a node to the selection and takes it out again (with the Shift/Ctrl+click plugin installed).
+    #[test]
+    fn shift_click_multi_selects_nodes() {
+        let g = Graph::default_graph();
+        let (a, b) = (*g.nodes.keys().next().unwrap(), *g.nodes.keys().nth(1).unwrap());
+        let (pos_a, pos_b) = (g.nodes[&a].pos, g.nodes[&b].pos);
+        let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(900.0, 600.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, (ed, g): &mut (Editor, Graph)| {
+                egui_extras::install_image_loaders(ui.ctx());
+                crate::fieldclip::install(ui.ctx());
+                ed.debug_origin = ui.available_rect_before_wrap().min;
+                ed.show(ui, g, &BTreeMap::new());
+            },
+            (Editor::default(), g),
+        );
+        h.run();
+        let at = |h: &egui_kittest::Harness<'static, (Editor, Graph)>, pos: [f32; 2]| { let ed = &h.state().0; ed.to_screen(ed.debug_origin, [pos[0] + 12.0, pos[1] + 8.0]) };
+        let shift_click = |h: &mut egui_kittest::Harness<'static, (Editor, Graph)>, p: Pos2| {
+            h.hover_at(p);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+                h.run();
+            }
+        };
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.run();
+        let (pa, pb) = (at(&h, pos_a), at(&h, pos_b));
+        shift_click(&mut h, pa);
+        shift_click(&mut h, pb);
+        assert_eq!(h.state().0.selected, BTreeSet::from([a, b]));
+        shift_click(&mut h, pa);
+        assert_eq!(h.state().0.selected, BTreeSet::from([b]));
     }
 
     #[test]

@@ -152,6 +152,55 @@ mod ui_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
+    fn shift_click(h: &mut Harness<'_, impl Sized>, p: Pos2, button: PointerButton) {
+        h.event(Event::PointerMoved(p));
+        h.run();
+        h.event(Event::PointerButton { pos: p, button, pressed: true, modifiers: Modifiers::SHIFT });
+        h.event(Event::PointerButton { pos: p, button, pressed: false, modifiers: Modifiers::SHIFT });
+        h.run();
+    }
+
+    #[test]
+    fn shift_clicks_move_text_between_text_fields() {
+        let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::Vec2::new(300.0, 200.0)).build_ui_state(
+            |ui, v: &mut (String, String)| {
+                install(ui.ctx());
+                ui.text_edit_singleline(&mut v.0);
+                ui.text_edit_singleline(&mut v.1);
+            },
+            ("alpha".to_string(), "beta".to_string()),
+        );
+        h.run();
+        let edits: Vec<_> = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect().center()).collect();
+        assert_eq!(edits.len(), 2);
+        h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+        h.run();
+        shift_click(&mut h, edits[0], PointerButton::Secondary);
+        shift_click(&mut h, edits[1], PointerButton::Primary);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run();
+        assert_eq!(h.state(), &("alpha".to_string(), "alpha".to_string()));
+    }
+
+    /// The plugin acts only over a value field: Shift+click on a plain clickable (a node, an outliner row) reaches it.
+    #[test]
+    fn shift_click_off_a_field_is_left_alone() {
+        let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::Vec2::new(300.0, 200.0)).build_ui_state(
+            |ui, v: &mut (u32, f32)| {
+                install(ui.ctx());
+                if ui.button("row").clicked() { v.0 += 1; }
+                ui.add(egui::DragValue::new(&mut v.1));
+            },
+            (0, 0.0),
+        );
+        h.run();
+        let row = h.get_by_label("row").rect().center();
+        h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+        h.run();
+        shift_click(&mut h, row, PointerButton::Primary);
+        assert_eq!(h.state().0, 1);
+    }
+
     #[test]
     fn shift_right_click_copies_and_shift_left_click_pastes() {
         let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::Vec2::new(300.0, 200.0)).build_ui_state(

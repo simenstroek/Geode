@@ -152,4 +152,50 @@ TopoTests tables (bad per run) differ from `final` by 0.00-0.5 only (TopoTest09 
 - TopoTest04 0.05 flipped 169 (thin groove strips), TopoTest09 bad 0.85 / 3.7 / 3.9.
 
 ### Debug switches that remain
-Patch builder: `GEODE_PROV`, `GEODE_MIRROR`, `GEODE_BANK` (+`GEODE_BANK_STOP`), `GEODE_OFF=<stage,..>`, `GEODE_FOLD_NARROW=1`, `GEODE_LAYOUT_DIAG`. Filler: `GEODE_PHASES`, `GEODE_CLEAN`, `GEODE_CLEAN_TILE`, `GEODE_CLEAN_STATS`, `GEODE_FILL_SERIAL`, `GEODE_TILE_DEBUG`, `GEODE_CANON`, `GEODE_TILE_THREE`, `GEODE_TILE_FOUR`, `GEODE_OBJ`, `GEODE_PRERANK=0`, `GEODE_DBG_PATCH`, `GEODE_LOOSE_CUTS`, `GEODE_GLOBAL_SMOOTH`, `GEODE_QUAD_STRETCH`. Harness: `GEODE_SDF`, `GEODE_LAYOUT_*` (EDGE, TRIS, SMOOTH, RELAX_ROUNDS, CHUNK, PRIMITIVES, NO_SPLIT, PATCHES_ONLY, ...), `GEODE_QUAD_PNG`, `GEODE_QUAD_DEFECTS`, `GEODE_BENCH_*`, `GEODE_GAME`. Removed tonight: `GEODE_LAYOUT_FIX` and the list in `docs/quad-filler-plan.md`.
+Checked 2026-12-08 against `src/` (names read with `env::var`, `var_os`, `var::<T>` or the test helpers `var`/`number`/`env`; `GEODE_OFF` stage names are values, not variables).
+
+Patch builder (`quadfield/patches*.rs`, `patches/prov.rs`, `quadfield.rs`, `cuts.rs`):
+`GEODE_PROV` (`turns`, `cuts` in the value), `GEODE_MIRROR` (`list`, `all` in the value), `GEODE_BANK` (dir), `GEODE_BANK_STOP`,
+`GEODE_OFF=<stage,..>` (stages: `absorb`, `aimed`, `crumbs`, `despeckle`, `dissolve`, `even`, `fold`, `junctions`, `rings`,
+`split`, `strips`, `twisted`), `GEODE_FOLD_NARROW=1`, `GEODE_DBG_PATCH`, `GEODE_CUTS_OUT`, `GEODE_QUAD_STRETCH=<ratio>`.
+
+Filler (`quadfield/fill*.rs`, `fill/tile.rs`): `GEODE_PHASES`, `GEODE_TILE_DEBUG`, `GEODE_DBG_PATCH`. Bank and game
+scorers (`fill_tests.rs`): `GEODE_BANK`, `GEODE_BANK_ONLY`, `GEODE_BANK_PATCH`, `GEODE_BANK_TURNS`, `GEODE_BANK_DUMP`,
+`GEODE_EQ_STRIDE`, `GEODE_GAME`, `GEODE_GAME_EXPORT`, `GEODE_GAME_ONLY`.
+
+Quad pipeline (`sdf_quads.rs`, the `auto()` path): flags `GEODE_QUAD_AUTO`, `GEODE_QUAD_CLIP`, `GEODE_QUAD_BRIDGE`,
+`GEODE_QUAD_DEBUG`, `GEODE_QUAD_LOOPS`, `GEODE_QUAD_TIMES`, `GEODE_QUAD_BAND`, `GEODE_QUAD_RING`, `GEODE_BOTH`,
+`GEODE_SNAP_DROP`, `GEODE_NOZIP`, `GEODE_ORIENT_EACH`, `GEODE_PAVE_ONLY`, `GEODE_STOP_AFTER_SEAMS`, `GEODE_STOP_AFTER_SMALL`;
+values `GEODE_QUAD_FILL` (mode string), `GEODE_QUAD_EDGE`, `GEODE_QUAD_TOL`, `GEODE_QUAD_BLEND_SHARE`, `GEODE_EDGE_STRETCH`,
+`GEODE_ZIP_OFF`, `GEODE_LEFTOVER_OFF`, `GEODE_SEAM_REACH`, `GEODE_SEAM_SNAP`, `GEODE_SNAP_FLOOR`, `GEODE_SMALL_LOOP`,
+`GEODE_NARROW`, `GEODE_SLIT`, `GEODE_WELD_ROUNDS`, `GEODE_STRIP_OFF`, `GEODE_FILL_INWARD`, `GEODE_FILL_RING`,
+`GEODE_FILL_WORST`, `GEODE_ASSEMBLY`, `GEODE_PROBE`, `GEODE_QUAD_REF`, `GEODE_QUAD_PATCHES`, `GEODE_QUAD_OUT`.
+
+Harness (`quadfield/tests.rs`, `sdf_quads.rs` and `composer_gpu.rs` tests): `GEODE_SDF` (file; `GEODE_SDF_DIR` for a folder),
+`GEODE_RES`, `GEODE_QUAD_PNG`, `GEODE_PNG_SIZE`, `GEODE_QUAD_DEFECTS`, `GEODE_FOCUS`, `GEODE_FOCUS_YAW`, `GEODE_PITCH`,
+`GEODE_YAW`, `GEODE_CROP`, `GEODE_ATTR`, `GEODE_ATTR_PATCH`, `GEODE_NEAR`, `GEODE_SHARP`, `GEODE_OBJ`, `GEODE_CROSS_DETAIL`,
+`GEODE_QUAD_PATCHDIR`, `GEODE_QUAD_PURE`, `GEODE_QUAD_GUIDED`, `GEODE_SYNTH`, `GEODE_TILE_FILL` (0 turns it off),
+`GEODE_LAYOUT_DIAG`, `GEODE_LAYOUT_EXPORT`, `GEODE_LAYOUT_EDGE`, `GEODE_LAYOUT_QUADS`, `GEODE_LAYOUT_DECIMATE`,
+`GEODE_LAYOUT_RELAX`, `GEODE_LAYOUT_RELAX_ROUNDS`, `GEODE_LAYOUT_THIN`, `GEODE_LAYOUT_TRIS`, `GEODE_LAYOUT_SMOOTH`,
+`GEODE_LAYOUT_STRIPS`, `GEODE_LAYOUT_CHUNK`, `GEODE_LAYOUT_PRIMITIVES`, `GEODE_LAYOUT_NO_SPLIT`, `GEODE_LAYOUT_PATCHES_ONLY`,
+`GEODE_LAYOUT_ONLY`, `GEODE_LAYOUT_SHOW_BAD`, `GEODE_LAYOUT_JOIN`, `GEODE_LAYOUT_FILL` (ring, span, cut, rules),
+`GEODE_LAYOUT_ALL_BORDERS`, `GEODE_REMESH_DEBUG` (remesh, uvgen, meshexport, surface).
+
+Other areas (outside the quad work, names only): `GEODE_DECIMATE_OBJ/OUT/TO`, `GEODE_DEMO_DIR/LIB/MAP/OUT/TRIS`,
+`GEODE_DETAIL_WEIGHTS`, `GEODE_FUZZ_ROUNDS/SEED`, `GEODE_MESH_GRAPH`, `GEODE_TIME_GRAPH`, `GEODE_OP`, `GEODE_OUT_DIR`,
+`GEODE_PANEL_SDF`, `GEODE_PICTURES`, `GEODE_PRINT_GOLDEN`, `GEODE_SCALE_MAP/QUADS`, `GEODE_TEST_*` (AMOUNT, GRAPH, MESH, OUT,
+RES, SEED, TRIS), `GEODE_BENCH_BUST/GRAPH/STEP`, `GEODE_UV_AUTO/BORDER/RUN/SMOOTH`, `GEODE_WRITE_SDF_GRAPH`.
+
+Removed (no longer read anywhere in `src/`): `GEODE_CLEAN`, `GEODE_CLEAN_TILE`, `GEODE_CLEAN_STATS`, `GEODE_FILL_SERIAL`,
+`GEODE_CANON`, `GEODE_TILE_THREE`, `GEODE_TILE_FOUR`, `GEODE_PRERANK`, `GEODE_LOOSE_CUTS`, `GEODE_GLOBAL_SMOOTH`, `GEODE_LAYOUT_FIX`.
+
+#### Added by night-1209 (checked 2026-12-09 against `git diff main..HEAD`)
+`GEODE_OFF=points` (patch builder: do not part pinched points before `dissolve_twisted`), `GEODE_OFF=wrapped` (filler count
+solver: no length-following counts for wrapped 3-sided patches). Flags/values: `GEODE_SHORT_ODD=1` (filler: short sides may
+take 1 segment, triangle in an odd patch; off), `GEODE_SHORT_DUMP` (trial-fill dump for pictures, with the above),
+`GEODE_RING_CUT=1` (builder: cut ring patches into disks; off), `GEODE_FLIP_DETAIL=1` (quad test with `GEODE_ATTR`: distance at
+the centre and normal/gradient cosines of each flipped quad), `GEODE_PAIR_PNG` / `GEODE_PAIR_OBJ` (ignored test
+`exact_and_guessed_pairing_pictures`: output folder / model file), `GEODE_BANK_RECOUNT` (bank harness: respace counts of a
+re-cornered crescent; experiment). `GEODE_PANEL_SDF`, `GEODE_SDF`, `GEODE_LAYOUT_EDGE`, `GEODE_QUAD_EDGE`, `GEODE_YAW`, `GEODE_FOCUS`
+were already listed (new uses only). `GEODE_OFF` stage names now: `absorb`, `aimed`, `crumbs`, `despeckle`, `dissolve`,
+`even`, `fold`, `junctions`, `points`, `rings`, `split`, `strips`, `twisted`, `wrapped`.

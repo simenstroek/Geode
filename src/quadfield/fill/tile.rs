@@ -680,6 +680,7 @@ fn fill_searched(positions: &[V3], sides: &[Vec<u32>], project: &(dyn Fn(V3) -> 
         normal: None,
         whole: false,
         tiled: Vec::new(),
+        triangle_patch: Vec::new(),
     };
     let mut search = Search { build, up, plane: (middle, across, side), spacing, chords: HashMap::new(), leaves: HashMap::new(), solved: HashMap::new(), looked: 0, root: n, more: if legacy { 2 } else { 1 }, legacy };
     let ids: Vec<u32> = (0..n as u32).collect();

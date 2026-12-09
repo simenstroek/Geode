@@ -1328,7 +1328,7 @@ fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
             edges.insert((a.min(b), a.max(b)));
         }
     }
-    for f in &mesh.faces {
+    for (index, f) in mesh.faces.iter().enumerate() {
         let mut f = f.clone();
         if f.len() == 4 {
             let d = |a: usize, b: usize| len(sub(mesh.positions[f[a] as usize], mesh.positions[f[b] as usize]));
@@ -1340,6 +1340,8 @@ fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
                 let m = mesh.positions.len() as u32;
                 mesh.positions.push(middle);
                 out.triangles.extend((0..4).map(|k| [f[k], f[(k + 1) % 4], m]));
+                // shortcut: a fanned quad is four triangles with no quad id, so a writer after another node leaves them.
+                out.quad_id.extend([u32::MAX; 4]);
                 continue;
             }
             if second && (!first || d(1, 3) < d(0, 2)) {
@@ -1349,6 +1351,8 @@ fn triangulate(mesh: &mut Polygons, out: &mut RawMesh) {
         }
         for k in 1..f.len() - 1 {
             out.triangles.push([f[0], f[k], f[k + 1]]);
+            // The two halves of a quad carry its face index (`RawMesh::quad_id`).
+            out.quad_id.push(if f.len() == 4 { index as u32 } else { u32::MAX });
         }
     }
 }

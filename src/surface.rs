@@ -13,6 +13,10 @@ pub struct RawMesh {
     /// The edges between patches, as vertex pairs (smaller index first): set by a Quad Mesh with Shape patches, carried by
     /// the nodes that keep or split edges (Subdivide, Displace) and read by Auto UVs. Empty when nothing marks any.
     pub patch_edges: Vec<(u32, u32)>,
+    /// Per triangle, the quad it is half of: the two triangles with the same id make that quad. Set by a Quad Mesh, kept by
+    /// Displace, mapped by Subdivide where its split is regular; `u32::MAX` for a triangle of no quad. Empty when nothing
+    /// marks any (meshers, loaded files): the quad writers then guess the pairs (`PolyMesh::from_triangles`).
+    pub quad_id: Vec<u32>,
 }
 
 fn unit(a: V3) -> V3 {
@@ -561,9 +565,13 @@ impl RawMesh {
         let mut remap = vec![u32::MAX; n];
         let (mut positions, mut normals) = (Vec::new(), Vec::new());
         let mut triangles = Vec::new();
-        for (t, keep) in self.triangles.iter().zip(keep_triangle) {
+        let mut quad_id = Vec::new();
+        for (k, (t, keep)) in self.triangles.iter().zip(keep_triangle).enumerate() {
             if !keep {
                 continue;
+            }
+            if let Some(&q) = self.quad_id.get(k) {
+                quad_id.push(q);
             }
             triangles.push(t.map(|v| {
                 if remap[v as usize] == u32::MAX {
@@ -575,7 +583,7 @@ impl RawMesh {
             }));
         }
         let patch_edges = self.patch_edges.iter().filter(|e| remap[e.0 as usize] != u32::MAX && remap[e.1 as usize] != u32::MAX).map(|e| (remap[e.0 as usize].min(remap[e.1 as usize]), remap[e.0 as usize].max(remap[e.1 as usize]))).collect();
-        *self = RawMesh { positions, normals, triangles, patch_edges };
+        *self = RawMesh { positions, normals, triangles, patch_edges, quad_id };
         removed
     }
 

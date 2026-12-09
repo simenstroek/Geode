@@ -1,0 +1,157 @@
+{
+ "picks": [
+  "L",
+  "R",
+  "L",
+  "R",
+  "R",
+  "L",
+  "R",
+  "R",
+  "R",
+  "L",
+  "L",
+  "L",
+  "L",
+  "L",
+  "R",
+  "R"
+ ],
+ "agree": {
+  "geode": 8,
+  "score": 10,
+  "mis": 6,
+  "irr": 12,
+  "fewer_quads": 10
+ },
+ "rows": [
+  {
+   "row": 1,
+   "level": "ch_lantern_g23af53ce",
+   "user": "geode",
+   "score": "geode",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 2,
+   "level": "bad_arch_353332",
+   "user": "geode",
+   "score": "human",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 3,
+   "level": "drawn_01",
+   "user": "human",
+   "score": "human",
+   "mis": "human",
+   "irr": "human"
+  },
+  {
+   "row": 4,
+   "level": "bad_stonelantern_509421",
+   "user": "geode",
+   "score": "geode",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 5,
+   "level": "drawn_12",
+   "user": "human",
+   "score": "human",
+   "mis": "human",
+   "irr": "human"
+  },
+  {
+   "row": 6,
+   "level": "ch_bridge_g5d840608",
+   "user": "human",
+   "score": "geode",
+   "mis": "geode",
+   "irr": "tie"
+  },
+  {
+   "row": 7,
+   "level": "drawn_02",
+   "user": "human",
+   "score": "human",
+   "mis": "geode",
+   "irr": "human"
+  },
+  {
+   "row": 8,
+   "level": "bad_rook_470152",
+   "user": "geode",
+   "score": "human",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 9,
+   "level": "bad_eiffeltower_212119",
+   "user": "human",
+   "score": "geode",
+   "mis": "geode",
+   "irr": "geode"
+  },
+  {
+   "row": 10,
+   "level": "gen_block_04",
+   "user": "human",
+   "score": "geode",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 11,
+   "level": "bad_crag_16566",
+   "user": "geode",
+   "score": "human",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 12,
+   "level": "bad_sphinx_323722",
+   "user": "geode",
+   "score": "geode",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 13,
+   "level": "bad_sphinx_384206",
+   "user": "human",
+   "score": "human",
+   "mis": "human",
+   "irr": "human"
+  },
+  {
+   "row": 14,
+   "level": "bad_sphinx_384329",
+   "user": "human",
+   "score": "human",
+   "mis": "human",
+   "irr": "tie"
+  },
+  {
+   "row": 15,
+   "level": "ch_lantern_gacb5eaf3",
+   "user": "geode",
+   "score": "geode",
+   "mis": "human",
+   "irr": "geode"
+  },
+  {
+   "row": 16,
+   "level": "bad_stonelantern_509273",
+   "user": "geode",
+   "score": "geode",
+   "mis": "geode",
+   "irr": "geode"
+  }
+ ]
+}

@@ -30,6 +30,12 @@ pub fn newer(ctx: &eframe::egui::Context) -> Option<bool> {
     LATEST.get().map(|latest| is_newer(latest, env!("CARGO_PKG_VERSION")))
 }
 
+/// Opens the release page in the default browser. egui's own `open_url` does nothing here: eframe is built without its
+/// "links" feature (and the webbrowser crate), so Windows is asked directly.
+pub fn open_page() {
+    let _ = std::process::Command::new("explorer").arg(PAGE).spawn();
+}
+
 /// Whether version `a` (like "0.27.1") is later than `b`, comparing the numbers in order.
 fn is_newer(a: &str, b: &str) -> bool {
     let nums = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();

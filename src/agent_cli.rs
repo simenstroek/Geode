@@ -49,6 +49,7 @@ fn catalogue() -> Vec<(&'static str, NodeKind, &'static str)> {
         ("OutNormal", K::OutNormal, "Optional normal output of a .noisegraph."),
         ("LoadMesh", K::LoadMesh(Default::default()), "Mesh graph: a mesh file, a Landscape heightmap PNG, or a `.landscape` project (exported to a heightmap when the graph runs; the app's Load Landscape node sets `landscape`) as a field. Output 0: the field, 1: the mesh, 2: the position in its bounds (0 to 1 on each axis), 3: its vertex colour ((0, 0, 1) without colours); 2 and 3 are read at the nearest surface point. `unit_cm` = centimetres per field unit."),
         ("LoadSdf", K::LoadSdf(Default::default()), "A .sdf composition (from the SDF Composer) as a field, placed with `offset`/`size`/`snap`/`z_up`/`stamp`; `layer` (a layer name, empty for all) keeps only that layer, where it sits. Input 0: position. Output 0: distance, output 1: the shapes' colour (vector, RGB 0..1, as the Composer shows it)."),
+        ("SplineTree", K::SplineTree(Default::default()), "A tree grown from `seed` (no leaves): roots, trunk and up to 4 `branches` levels as spline tubes (the SDF Composer's splines) joined by smooth blends (`blend` x branch radius), with 3D bark noise (`bark` x local radius, `bark_scale`). `preset` (Ash, Aspen, Oak, Pine, Willow, Bush, Cactus): a spec that names one gets that preset's settings for every setting it leaves out. Per level (`roots`, `trunk`, `branches[i]`): `count`, `start`, `length`, `length_rand`, `radius`, `taper`, `angle`, `angle_rand`, `gnarl`, `points`, `pull`, `top_short`. Placed like LoadSdf (`fit`, `size`, `offset`, `z_up`; Y up). Input 0: position. Output 0: distance, output 1: flow (length along the tree from the base over the trunk length; roots negative): add flow x a small number to a Position for a noise that stretches along the branches. Mesh it with Remesh."),
         ("ColorSelect", K::ColorSelect { color: [1.0, 0.0, 0.0], threshold: 0.1, softness: 0.05 }, "A mask from a colour: input 0 a colour vector (LoadSdf output 1, or LoadMesh output 3). Output 1 within `threshold` (RGB distance) of `color`, fading to 0 over `softness`."),
         ("Scatter", K::Scatter(Default::default()), "Scatter on Terrain: copies of a .sdf shape planted across a terrain by density/size/slope/elevation, or in a ring. Inputs: 0 the terrain field, 1 optional displacement for the copies."),
         ("ScatterSurface", K::ScatterSurface(Default::default()), "Scatter on Surface: copies of a .sdf shape on the surface of any field (barnacles on a rock), in cubic cells of `cell`, standing along the surface normal (`align`) or upright. Inputs: 0 the surface field, 1 optional displacement for the copies, 2 optional mask 0..1 read where each copy would stand (e.g. Normal of the surface -> Math Dot with a Vec3 -> Select for tops only; a LoadSdf -> Select for inside a shape; Position for a gradient; Math Multiply to combine)."),
@@ -137,7 +138,13 @@ fn complete(node: &Value) -> Result<NodeKind, String> {
         _ => return Err("a node is a kind name (\"Separate\") or {\"Kind\": settings}".into()),
     };
     let known: Vec<String> = catalogue().iter().map(|c| c.0.to_string()).collect();
-    let sample = catalogue().into_iter().find(|c| c.0 == name).map(|c| c.1).ok_or(format!("unknown node kind {name} (known: {})", known.join(", ")))?;
+    let mut sample = catalogue().into_iter().find(|c| c.0 == name).map(|c| c.1).ok_or(format!("unknown node kind {name} (known: {})", known.join(", ")))?;
+    // A Spline Tree's preset fills in the settings the spec leaves out.
+    if let (NodeKind::SplineTree(p), Some(preset)) = (&mut sample, given.as_ref().and_then(|g| g.get("preset")))
+        && let Ok(preset) = serde_json::from_value(preset.clone())
+    {
+        p.apply(preset);
+    }
     let base = serde_json::to_value(&sample).map_err(|e| e.to_string())?;
     let merged = match (base, given) {
         (Value::Object(mut b), Some(Value::Object(g))) => {
@@ -811,9 +818,9 @@ mod tests {
             // Made only by lowering, never written by hand: not in the catalogue.
             NodeKind::MeshAttr { .. } => {}
             NodeKind::SurfaceMeasure { .. } | NodeKind::ColorSelect { .. } |
-            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
+            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
         };
-        assert_eq!(seen.len(), 49);
+        assert_eq!(seen.len(), 50);
     }
 
     #[test]
