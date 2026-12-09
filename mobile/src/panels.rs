@@ -260,6 +260,8 @@ impl Panels {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = ROW;
             node_fields(ui, &mut t, &mut node, &mut self.color_open);
+            // Room to scroll the last rows above the tablet's taskbar, which draws over the window.
+            ui.add_space(2.0 * ROW);
         });
         let changed = node != original;
         if changed && !self.gesture {

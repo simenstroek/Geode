@@ -37,6 +37,8 @@ pub struct Spike {
     /// The shape tree drawer is open.
     tree_open: bool,
     panels: panels::Panels,
+    /// The soft keyboard was asked to show.
+    keyboard: bool,
 }
 
 /// The folder the app opens and saves `.sdf` files in: on Android the app's own folder on shared storage
@@ -57,7 +59,7 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default() };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false };
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
@@ -135,6 +137,7 @@ impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         screenshot_check(&ctx);
+        soft_keyboard(&ctx, &mut self.keyboard);
         if self.tab == Tab::Input {
             self.log_events(&ctx);
         }
@@ -454,6 +457,22 @@ pub fn options() -> eframe::NativeOptions {
 }
 
 #[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+/// Shows Android's soft keyboard while a text field (a name, a typed number) has the focus; NativeActivity does not do it.
+#[cfg(target_os = "android")]
+fn soft_keyboard(ctx: &egui::Context, shown: &mut bool) {
+    let wants = ctx.egui_wants_keyboard_input();
+    if wants != *shown && let Some(app) = ANDROID_APP.get() {
+        if wants { app.show_soft_input(true) } else { app.hide_soft_input(false) }
+        *shown = wants;
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn soft_keyboard(_: &egui::Context, _: &mut bool) {}
+
+#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("geode"));
@@ -462,6 +481,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Some(dir) = app.external_data_path() {
         let _ = FILES_DIR.set(dir);
     }
+    let _ = ANDROID_APP.set(app.clone());
     let options = eframe::NativeOptions { android_app: Some(app), ..options() };
     eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))).unwrap();
 }
