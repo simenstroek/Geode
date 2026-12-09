@@ -116,7 +116,10 @@ samples; the fine meshes under it hidden), and every chunk the drag changed is r
 lifts. Sampling cost is per sample (about 4 ms per 35^3 chunk on the Tab S7 FE, no fixed latency to speak of), so the first
 try, coarse chunks covering 2x2x2 fine ones, sampled more than it saved. Tab S7 FE, ToyRobot body at 160 (Bench button,
 ten scripted moves): a move 50 -> 21 ms (samples 15, nets 2, emptiness test 2, tint and upload 2); pen lift 110 ms once.
-Not yet: the two-finger-tap undo, a gizmo (the drag moves in the view plane only).
+Then: a two-finger tap undoes and a three-finger tap redoes (`Taps`: all fingers up within 0.35 s, none moved over 20
+points; unit test), with a short note over the view; the selected shape has a move gizmo (x/y/z arrows from the middle
+of its visible surface, tips grabbed within 32 points by pen, finger or mouse, moving along that axis); the header uses
+the desktop's icons through `src/icons.rs` (`egui_extras` svg). All three used on the Tab S7 FE.
 
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
