@@ -24,10 +24,15 @@ pub enum TreePreset {
     Willow,
     Bush,
     Cactus,
+    /// Not a tree: vines that climb the Shape input (see `Ivy`).
+    Ivy,
 }
 
 impl TreePreset {
+    /// The trees.
     pub const ALL: [TreePreset; 7] = [TreePreset::Ash, TreePreset::Aspen, TreePreset::Oak, TreePreset::Pine, TreePreset::Willow, TreePreset::Bush, TreePreset::Cactus];
+    /// The dropdown: the trees and Ivy.
+    pub const MENU: [TreePreset; 8] = [TreePreset::Ash, TreePreset::Aspen, TreePreset::Oak, TreePreset::Pine, TreePreset::Willow, TreePreset::Bush, TreePreset::Cactus, TreePreset::Ivy];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -39,6 +44,7 @@ impl TreePreset {
             TreePreset::Willow => "Willow",
             TreePreset::Bush => "Bush",
             TreePreset::Cactus => "Cactus",
+            TreePreset::Ivy => "Ivy",
         }
     }
 }
@@ -81,6 +87,35 @@ impl Default for Level {
     }
 }
 
+/// Ivy: vines instead of a tree. They grow in a box `size` wide and tall (in tree units x, z -1..1, y 0..2, base at y 0):
+/// from starts at the foot of the Shape input they climb its surface one stem radius off it, branch sideways and fan out,
+/// keep clear of each other, and stop at their length or where the surface ends (an overhang, the top, the box). With no
+/// shape they creep over the ground (y 0).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ivy {
+    /// Grow ivy instead of the tree.
+    pub on: bool,
+    /// Stems that start at the foot of the shape.
+    pub starts: u32,
+    /// Pull up along the surface, per stretch of an eighth of the length (0: no preferred way).
+    pub climb: f32,
+    /// Random turn in degrees per eighth of the length.
+    pub wander: f32,
+    /// Side shoots per stem of full length (shorter stems fewer); shoots branch again, up to 5 levels.
+    pub branching: f32,
+    /// Stem radius at a start (x size); shoots are thinner, down to `twig_radius`.
+    pub radius: f32,
+    /// Length of a stem from a start (x size).
+    pub length: f32,
+}
+
+impl Default for Ivy {
+    fn default() -> Self {
+        Ivy { on: false, starts: 5, climb: 0.6, wander: 45.0, branching: 14.0, radius: 0.012, length: 0.8 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SplineTreeParams {
@@ -111,6 +146,8 @@ pub struct SplineTreeParams {
     /// Branches keep at least this radius (x the tree's longest side) to their tips: thinner twigs only break into dots and pins
     /// in a mesh, or vanish (0.005 holds at Remesh 150k triangles; 0.0025 vanishes even at 600k).
     pub twig_radius: f32,
+    /// Grow ivy instead of the tree (the levels above are then unused).
+    pub ivy: Ivy,
     /// The Shape input baked around the tree (set by the mesh graph before it compiles; not saved).
     #[serde(skip)]
     pub shape: Option<Shape>,
@@ -118,7 +155,7 @@ pub struct SplineTreeParams {
 
 impl Default for SplineTreeParams {
     fn default() -> Self {
-        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), root_drape: 2.0, root_splits: 3, root_grooves: 0.5, twig_radius: TWIG_RADIUS, shape: None };
+        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), root_drape: 2.0, root_splits: 3, root_grooves: 0.5, twig_radius: TWIG_RADIUS, ivy: Ivy::default(), shape: None };
         p.apply(TreePreset::Ash);
         p
     }
@@ -130,6 +167,8 @@ pub const MAX_SEGMENTS: usize = 4000;
 pub const MAX_LEVELS: usize = 5;
 /// The default thinnest twig (x the tree's longest side).
 const TWIG_RADIUS: f32 = 0.005;
+/// Ivy's box in tree units (x, z -IVY_BOX/2..IVY_BOX/2, y 0..IVY_BOX): what `size` fits.
+const IVY_BOX: f64 = 2.0;
 /// A branch's tip radius over its last row's radius.
 const TWIG_POINT: f64 = 0.4;
 /// Floats in the node's own parameter slot (see `header`).
@@ -156,8 +195,14 @@ impl Level {
 impl SplineTreeParams {
     /// Overwrites every setting but the seed and the placement with the preset's.
     pub fn apply(&mut self, preset: TreePreset) {
+        if preset == TreePreset::Ivy {
+            self.preset = preset;
+            self.ivy = Ivy { on: true, ..Ivy::default() };
+            (self.blend, self.bark, self.bark_scale) = (0.6, 0.05, 30.0);
+            return;
+        }
         let (roots, trunk, branches, blend, bark): (Level, Level, Vec<Level>, f32, f32) = match preset {
-            TreePreset::Custom => return,
+            TreePreset::Custom | TreePreset::Ivy => return,
             TreePreset::Ash => (
                 lv(5, 0.05, 0.3, 0.55, 0.1, 25.0, 15.0, 4, -0.05, 0.0),
                 lv(1, 0.0, 3.0, 0.13, 0.3, 3.0, 6.0, 6, 0.05, 0.0),
@@ -213,6 +258,7 @@ impl SplineTreeParams {
             l
         };
         self.preset = preset;
+        self.ivy.on = false;
         self.roots = fixed(roots);
         self.trunk = fixed(trunk);
         self.branches = branches.into_iter().map(fixed).collect();
@@ -245,7 +291,9 @@ impl SplineTreeParams {
     /// Offset (3), field units per tree unit, the tree point that lands on the offset (3): as `LoadSdfParams::shader_params`.
     /// Fitted to the tree without its shape, so wrapping the roots does not move or rescale the tree.
     fn placement(&self) -> [f32; 7] {
-        if self.fit {
+        if self.fit && self.ivy.on {
+            [self.offset[0], self.offset[1], self.offset[2], self.size / IVY_BOX as f32, 0.0, 0.5 * IVY_BOX as f32, 0.0]
+        } else if self.fit {
             let tree = if self.shape.is_some() { SplineTreeParams { shape: None, ..self.clone() }.tree() } else { self.tree() };
             let (lo, hi) = (tree.lo, tree.hi);
             let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-9);
@@ -322,13 +370,18 @@ impl SplineTreeParams {
     /// Where the Shape input is baked (tree units, about `points` points, x fastest): round the trunk as far as the roots
     /// reach, and from a tree's height below the base to half one above, so the base can find the surface under it.
     /// Returns the grid's corner, cell and points per side, and the points in field units.
+    /// Ivy: its box, a little larger.
     pub fn shape_points(&self, points: f64) -> (V3, f64, [usize; 3], Vec<[f32; 3]>) {
-        let tree = SplineTreeParams { shape: None, ..self.clone() }.tree();
-        let trunk_r = self.trunk.radius.max(1e-4) as f64;
-        let reach = (self.roots.length * self.trunk.length * (1.0 + self.roots.length_rand)) as f64 + 3.0 * trunk_r;
-        let height = (tree.hi[1] - tree.lo[1]).max(self.trunk.length as f64);
-        let lo = [-reach, -height - reach, -reach];
-        let hi = [reach, 0.5 * height, reach];
+        let (lo, hi) = if self.ivy.on {
+            let (h, m) = (0.5 * IVY_BOX, 0.025 * IVY_BOX);
+            ([-h - m, -m, -h - m], [h + m, IVY_BOX + m, h + m])
+        } else {
+            let tree = SplineTreeParams { shape: None, ..self.clone() }.tree();
+            let trunk_r = self.trunk.radius.max(1e-4) as f64;
+            let reach = (self.roots.length * self.trunk.length * (1.0 + self.roots.length_rand)) as f64 + 3.0 * trunk_r;
+            let height = (tree.hi[1] - tree.lo[1]).max(self.trunk.length as f64);
+            ([-reach, -height - reach, -reach], [reach, 0.5 * height, reach])
+        };
         let ext = [0, 1, 2].map(|a| hi[a] - lo[a]);
         let cell = (ext.iter().product::<f64>() / points.max(8.0)).cbrt();
         let dims = ext.map(|e| (e / cell).ceil() as usize + 1);
@@ -443,6 +496,52 @@ struct Wrap {
     grooves: f64,
     /// Roots and strands end where they get thinner than this (thinner ones only break up in a mesh).
     floor: f64,
+    /// Ivy: pulled up the surface this much per `piece` instead of downhill, and it clings: it ends where it would leave
+    /// the surface, under an overhang, and on a top (a face up after it has climbed a steep one). None: a root.
+    climb: Option<f64>,
+    /// The stretch gnarl and climb are per (0: `length` over the level's points less one).
+    piece: f64,
+}
+
+/// Ivy stems already grown, to keep new ones clear of them: (point, radius, stem) in cells.
+struct Avoid {
+    cell: f64,
+    map: HashMap<[i64; 3], Vec<(V3, f64, u32)>>,
+}
+
+impl Avoid {
+    fn key(&self, p: V3) -> [i64; 3] {
+        p.map(|v| (v / self.cell).floor() as i64)
+    }
+    fn add(&mut self, p: V3, r: f64, stem: u32) {
+        let k = self.key(p);
+        self.map.entry(k).or_default().push((p, r, stem));
+    }
+    /// Near `p` (a tube of radius `r`), stems but `skip`'s: the clearance to the nearest (between the tubes' surfaces), and
+    /// the way out from those within `clear` of it (unit, or zero), weighted the more the closer.
+    fn near(&self, p: V3, r: f64, clear: f64, skip: [u32; 2]) -> (f64, V3) {
+        let (mut nearest, mut push) = (f64::INFINITY, [0.0; 3]);
+        let k = self.key(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = self.map.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) else { continue };
+                    for &(q, rq, stem) in list {
+                        if skip.contains(&stem) {
+                            continue;
+                        }
+                        let away = sub(p, q);
+                        let gap = len(away) - r - rq;
+                        nearest = nearest.min(gap);
+                        if gap < clear {
+                            push = add(push, scale(norm(away), 1.0 - gap.max(0.0) / clear));
+                        }
+                    }
+                }
+            }
+        }
+        (nearest, if len(push) > 1e-9 { norm(push) } else { push })
+    }
 }
 
 /// One walk over the shape in small steps: near it the root moves along the surface (its heading made tangent, pulled
@@ -451,9 +550,11 @@ struct Wrap {
 /// the shape is the ground). Stops at `length` off the shape, at `length` x (1 + drape) on it.
 /// Returns the points with their heading and the radius used, and the length walked.
 #[allow(clippy::too_many_arguments)]
-fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, dir: V3, length: f64, radius: &dyn Fn(f64) -> f64) -> (Vec<(V3, V3, f64)>, f64) {
+/// Ivy (`avoid`: the stems grown, this stem's number and its parent's) steers clear of other stems and ends where it would
+/// touch one (its parent only past the fork).
+fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, dir: V3, length: f64, radius: &dyn Fn(f64) -> f64, avoid: Option<(&Avoid, u32, u32)>) -> (Vec<(V3, V3, f64)>, f64) {
     // The bends of `grow_spline` are per control point: spread over the small steps so the root wanders as much.
-    let piece = length / (level.points.clamp(2, 12) - 1) as f64;
+    let piece = if w.piece > 0.0 { w.piece } else { length / (level.points.clamp(2, 12) - 1) as f64 };
     let (mut p, mut d) = (start, norm(dir));
     let mut path = vec![(p, d, radius(0.0))];
     let mut walked = 0.0;
@@ -461,6 +562,8 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
     // How far the root has turned round the surface's normal lately (radians, fading over a quarter of its length).
     let mut winding = 0.0f64;
     let mut normal = [0.0, 1.0, 0.0];
+    // Ivy: whether it has been on a steep face (so a face up is a top, not the ground it started on).
+    let mut climbed = false;
     loop {
         if radius(walked) < w.floor {
             break;
@@ -482,12 +585,28 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         if s < capture {
             let n = shape.gradient(p);
             normal = n;
+            climbed |= n[1] < 0.5;
+            if w.climb.is_some() && (n[1] <= -0.5 || (climbed && n[1] > 0.9)) {
+                break;
+            }
             if n[1] > -0.5 {
                 on = true;
                 let tangent = |a: V3| sub(a, scale(n, a[0] * n[0] + a[1] * n[1] + a[2] * n[2]));
-                let (t, down) = (tangent(d), tangent([0.0, -1.0, 0.0]));
-                let t = if len(t) > 1e-6 { norm(t) } else { down };
-                d = norm(add(t, scale(down, 0.6)));
+                if let Some(climb) = w.climb {
+                    let (t, up) = (tangent(d), tangent([0.0, 1.0, 0.0]));
+                    let t = if len(t) > 1e-6 { norm(t) } else if len(up) > 1e-6 { norm(up) } else { basis(n).0 };
+                    d = norm(add(t, scale(up, climb * step / piece)));
+                    if let Some((a, own, _)) = avoid {
+                        // Clear of other stems by two of its widths (ivy stems run 3 to 5 widths apart); from its parent too,
+                        // so a shoot moves off it before the climb turns it up alongside.
+                        let (_, push) = a.near(p, r, 4.0 * r, [own, own]);
+                        d = norm(add(d, scale(tangent(push), 0.5)));
+                    }
+                } else {
+                    let (t, down) = (tangent(d), tangent([0.0, -1.0, 0.0]));
+                    let t = if len(t) > 1e-6 { norm(t) } else { down };
+                    d = norm(add(t, scale(down, 0.6)));
+                }
                 // Curvature: toward the side where the surface falls away from the root's height (a groove's edge, a
                 // hollow; inside a groove both walls are near, so it stays at the bottom), or away from it (- : ridges).
                 if w.grooves != 0.0 {
@@ -502,6 +621,9 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
                 // Under an overhang: hang.
                 d = norm(add(scale(d, 0.2), [0.0, -1.0, 0.0]));
             }
+        } else if w.climb.is_some() {
+            // Ivy does not cross open air.
+            break;
         } else {
             d = norm(add(d, [0.0, level.pull as f64 * step / piece, 0.0]));
         }
@@ -515,7 +637,8 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
             }
         }
         // A root that keeps turning one way (circling a hollow, curling into a spiral) ends after half a turn.
-        if winding.abs() > std::f64::consts::PI || walked >= if on { most } else { length } {
+        // (Ivy: after a third of a turn: its shoots do not curl into hooks.)
+        if winding.abs() > if w.climb.is_some() { std::f64::consts::FRAC_PI_3 } else { std::f64::consts::PI } || walked >= if on { most } else { length } {
             break;
         }
         let from = p;
@@ -540,6 +663,12 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         let c = cross(t0, t1);
         let sign = if c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2] >= 0.0 { 1.0 } else { -1.0 };
         winding = winding * (-step / (0.25 * length)).exp() + if on { sign * turn } else { 0.0 };
+        // Ivy ends where it would touch another stem.
+        if let Some((a, own, parent)) = avoid
+            && a.near(p, r, 0.0, [own, if walked < 12.0 * r { parent } else { own }]).0 < 0.0
+        {
+            break;
+        }
         walked += step;
         path.push((p, d, radius(walked)));
         // A root circling in a hollow (it got nowhere over its last 48 steps) ends there.
@@ -557,29 +686,11 @@ fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V
     let taper = level.taper as f64;
     let mut first = rng.clone();
     let most = length * (1.0 + w.drape.max(0.0));
-    let (_, walked) = walk(&mut first, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / most).clamp(0.0, 1.0)));
+    let (_, walked) = walk(&mut first, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / most).clamp(0.0, 1.0)), None);
     let total = walked.max(1e-9);
-    let (path, _) = walk(rng, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / total).clamp(0.0, 1.0)));
-    // Control rows: a point where the path has turned 15 degrees since the last one kept, or gone a tenth of the root.
-    let mut rows = vec![[start[0], start[1], start[2], r0]];
-    let mut flow = vec![flow0];
-    let mut arcs = vec![0.0];
-    let (mut arc, mut kept_arc, mut kept_dir) = (0.0, 0.0, norm(dir));
-    for i in 1..path.len() {
-        let (a, b) = (path[i - 1].0, path[i].0);
-        arc += len(sub(b, a));
-        arcs.push(arc);
-        let last = rows[rows.len() - 1];
-        let heading = norm(sub(b, [last[0], last[1], last[2]]));
-        let turned = (heading[0] * kept_dir[0] + heading[1] * kept_dir[1] + heading[2] * kept_dir[2]) < 15f64.to_radians().cos();
-        if i + 1 == path.len() || arc - kept_arc >= 0.1 * total || (turned && arc - kept_arc > 2.0 * shape.cell) {
-            rows.push([b[0], b[1], b[2], path[i].2]);
-            flow.push(flow0 + flow_rate * arc);
-            (kept_arc, kept_dir) = (arc, heading);
-        }
-    }
-    let blen = rows.windows(2).map(|w| len(sub([w[1][0], w[1][1], w[1][2]], [w[0][0], w[0][1], w[0][2]]))).sum::<f64>().max(1e-9);
-    out.push((Branch { rows, flow, length: blen }, r0));
+    let (path, _) = walk(rng, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / total).clamp(0.0, 1.0)), None);
+    let (branch, arcs) = path_rows(&path, start, dir, r0, 0.1 * total, shape.cell, None, flow0, flow_rate);
+    out.push((branch, r0));
     // Strands: they leave along the way, turned to either side round the surface's normal, and wrap as their parent.
     for j in 0..splits {
         let f = 0.15 + 0.7 * (j as f64 + 0.5 + 0.4 * rng.signed()) / splits as f64;
@@ -597,6 +708,39 @@ fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V
         let child_len = 0.8 * (total - arcs[k]).max(0.0) / (1.0 + w.drape.max(0.0)) + 0.5 * length;
         wrap_root(&mut child_rng, level, shape, w, at, child_dir, child_len, child_r, flow0 + flow_rate * arcs[k], flow_rate, splits - 1, out);
     }
+}
+
+/// A walked path as a spline's control rows: a point where it has turned 15 degrees since the last one kept, or gone
+/// `spacing`, or (`tol`) where the next point would take a path point between further than `tol` off the straight line
+/// (round a box's edge, a chord would cut into it). Also the length walked to each path point.
+#[allow(clippy::too_many_arguments)]
+fn path_rows(path: &[(V3, V3, f64)], start: V3, dir: V3, r0: f64, spacing: f64, cell: f64, tol: Option<f64>, flow0: f64, flow_rate: f64) -> (Branch, Vec<f64>) {
+    let mut rows = vec![[start[0], start[1], start[2], r0]];
+    let mut flow = vec![flow0];
+    let mut arcs = vec![0.0];
+    let (mut arc, mut kept_arc, mut kept_dir) = (0.0, 0.0, norm(dir));
+    let mut kept_i = 0;
+    let off = |a: V3, c: V3, q: V3| {
+        let (ac, aq) = (sub(c, a), sub(q, a));
+        let t = ((ac[0] * aq[0] + ac[1] * aq[1] + ac[2] * aq[2]) / (ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2]).max(1e-18)).clamp(0.0, 1.0);
+        len(sub(aq, scale(ac, t)))
+    };
+    for i in 1..path.len() {
+        let (a, b) = (path[i - 1].0, path[i].0);
+        arc += len(sub(b, a));
+        arcs.push(arc);
+        let last = rows[rows.len() - 1];
+        let heading = norm(sub(b, [last[0], last[1], last[2]]));
+        let turned = (heading[0] * kept_dir[0] + heading[1] * kept_dir[1] + heading[2] * kept_dir[2]) < 15f64.to_radians().cos();
+        let bent = tol.is_some_and(|tol| i + 1 < path.len() && (kept_i + 1..=i).any(|k| off([last[0], last[1], last[2]], path[i + 1].0, path[k].0) > tol));
+        if i + 1 == path.len() || arc - kept_arc >= spacing || (turned && tol.is_none() && arc - kept_arc > 2.0 * cell) || bent {
+            rows.push([b[0], b[1], b[2], path[i].2]);
+            flow.push(flow0 + flow_rate * arc);
+            (kept_arc, kept_dir, kept_i) = (arc, heading, i);
+        }
+    }
+    let blen = rows.windows(2).map(|w| len(sub([w[1][0], w[1][1], w[1][2]], [w[0][0], w[0][1], w[0][2]]))).sum::<f64>().max(1e-9);
+    (Branch { rows, flow, length: blen }, arcs)
 }
 
 // ---- growing -------------------------------------------------------------------------------------------------------
@@ -746,6 +890,9 @@ pub struct Tree {
 
 /// The tree of `p`: roots, trunk and branch levels as segments in that order (each level after its parents), and its grid.
 pub fn grow(p: &SplineTreeParams) -> Tree {
+    if p.ivy.on {
+        return finish(p, grow_ivy(p, p.twig_radius.max(0.0) as f64 * IVY_BOX), true);
+    }
     // The thinnest twig is a fraction of the tree's size (its longest side; a mesh's cells follow it), known once it is
     // grown without that floor.
     let rough = grow_with(&SplineTreeParams { shape: None, ..p.clone() }, 0.0);
@@ -769,7 +916,7 @@ fn grow_with(p: &SplineTreeParams, floor: f64) -> Tree {
     let trunk_r = trunk.rows[0][3];
     // Roots.
     let mut roots = Vec::new();
-    let wrap = Wrap { drape: p.root_drape as f64, grooves: p.root_grooves as f64, floor: 0.06 * trunk_r };
+    let wrap = Wrap { drape: p.root_drape as f64, grooves: p.root_grooves as f64, floor: 0.06 * trunk_r, climb: None, piece: 0.0 };
     for i in 0..p.roots.count.min(64) {
         let mut rng = Rng::new(&[p.seed as u64, 1, 0, i as u64 + 1]);
         let (at, _, r_at, _) = trunk.at(p.roots.start as f64);
@@ -830,6 +977,11 @@ fn grow_with(p: &SplineTreeParams, floor: f64) -> Tree {
         }
         parents = next;
     }
+    finish(p, branches, false)
+}
+
+/// The tree of these splines (each with its base radius; the first the trunk, unless `ivy`): segments, box and grid.
+fn finish(p: &SplineTreeParams, branches: Vec<(Branch, f64)>, ivy: bool) -> Tree {
     // Segments: a spline's first joins smoothly, its others by a plain union.
     let mut segs = Vec::new();
     for (i, (b, r0)) in branches.iter().enumerate() {
@@ -846,7 +998,7 @@ fn grow_with(p: &SplineTreeParams, floor: f64) -> Tree {
         if root {
             rows.push([tip[0], tip[1], tip[2], 0.0]);
             flow.push(flow[n - 1] + (flow[n - 1] - flow[n - 2]) * reach / piece);
-        } else if i > 0 && TWIG_POINT < 1.0 {
+        } else if (i > 0 || ivy) && TWIG_POINT < 1.0 {
             // A branch's last segment narrows to a blunt point (no extra segment: twigs are most of them).
             rows[n - 1][3] *= TWIG_POINT;
         }
@@ -869,12 +1021,162 @@ fn grow_with(p: &SplineTreeParams, floor: f64) -> Tree {
             hi[a] = hi[a].max(c[a] + reach + pad);
         }
     }
+    // Nothing grown (ivy with no foot on the shape): a field far off everywhere.
+    let pad = if segs.is_empty() { 1e3 } else { pad };
     if segs.is_empty() {
         (lo, hi) = ([0.0; 3], [0.0; 3]);
     }
     let mut tree = Tree { segs, lo, hi, grid: Grid::default(), kmax, bark_max, margin: pad };
     tree.grid = build_grid(&tree, 32);
     tree
+}
+
+/// The ground for ivy with no shape: the plane y = 0 on a grid over the ivy's box (trilinear reads a plane exactly).
+fn ground() -> ShapeGrid {
+    let (h, cell) = (0.5 * IVY_BOX, 0.01 * IVY_BOX);
+    let lo = [-h, -0.05 * IVY_BOX, -h];
+    let dims = [(2.0 * h / cell) as usize + 1, 11, (2.0 * h / cell) as usize + 1];
+    let mut d = Vec::with_capacity(dims.iter().product());
+    for _ in 0..dims[2] {
+        for y in 0..dims[1] {
+            d.extend(std::iter::repeat_n((lo[1] + y as f64 * cell) as f32, dims[0]));
+        }
+    }
+    ShapeGrid { lo, cell, dims, d, key: 0 }
+}
+
+/// Where ivy starts: up to `count` points one radius `r` off the shape at its foot (the lowest band of it that is not a
+/// top nor an overhang), at least `spacing` apart, in a seeded order; and the way up the surface there.
+fn ivy_starts(rng: &mut Rng, shape: &ShapeGrid, count: usize, r: f64, spacing: f64, grounded: bool) -> Vec<(V3, V3)> {
+    let h = 0.5 * IVY_BOX;
+    let mut found: Vec<(V3, V3, f64)> = Vec::new();
+    // Twice: over the whole box to find the foot, then within the foot's band (a wall's foot is a small part of it).
+    let mut band = (0.0, IVY_BOX);
+    for pass in 0..2 {
+    if pass == 1 {
+        let Some(low) = found.iter().map(|f| f.2).min_by(f64::total_cmp) else { return Vec::new() };
+        band = ((low - 0.02 * IVY_BOX).max(0.0), low + 0.05 * IVY_BOX);
+        found.clear();
+    }
+    for _ in 0..(64 * count).max(512) {
+        let mut q = [h * rng.signed(), band.0 + (band.1 - band.0) * (0.5 + 0.5 * rng.signed()), h * rng.signed()];
+        if grounded {
+            q[1] = r;
+        }
+        for _ in 0..12 {
+            let s = shape.distance(q);
+            if !s.is_finite() {
+                break;
+            }
+            q = sub(q, scale(shape.gradient(q), s - r));
+        }
+        let s = shape.distance(q);
+        let n = shape.gradient(q);
+        if !((s - r).abs() < 0.1 * r + 0.25 * shape.cell) || n[1] <= -0.5 || q[0].abs() > h || q[2].abs() > h {
+            continue;
+        }
+        // Steep faces first: the foot of a wall, not the ground in front of it.
+        found.push((q, n, q[1] + if n[1] > 0.9 && !grounded { IVY_BOX } else { 0.0 }));
+    }
+    }
+    let Some(low) = found.iter().map(|f| f.2).min_by(f64::total_cmp) else { return Vec::new() };
+    let mut starts: Vec<(V3, V3)> = Vec::new();
+    for (q, n, key) in found {
+        if starts.len() < count && key < low + 0.1 * IVY_BOX && starts.iter().all(|(s, _)| len(sub(*s, q)) >= spacing) {
+            let up = sub([0.0, 1.0, 0.0], scale(n, n[1]));
+            let way = if len(up) > 1e-3 { norm(up) } else { norm(cross(n, [rng.signed(), 0.0, rng.signed()])) };
+            starts.push((q, way));
+        }
+    }
+    starts
+}
+
+/// Ivy: stems from the starts, then their side shoots level by level (the first shoot of every stem before any second,
+/// so the segment cap thins all of them alike), each walked over the shape clear of the stems before it.
+fn grow_ivy(p: &SplineTreeParams, floor: f64) -> Vec<(Branch, f64)> {
+    let iv = &p.ivy;
+    let plane;
+    let shape: &ShapeGrid = match &p.shape {
+        Some(s) => &s.0,
+        None => {
+            plane = ground();
+            &plane
+        }
+    };
+    let r0 = (iv.radius as f64 * IVY_BOX).max(floor).max(1e-4);
+    let length = (iv.length as f64 * IVY_BOX).max(1e-3);
+    let rate = 1.0 / length;
+    // Wander per eighth of the length.
+    let level = Level { gnarl: iv.wander, points: 9, ..Level::default() };
+    // Shoots climb half as hard as the stems from the starts, so they fan out sideways into the gaps; all wander alike
+    // per length.
+    let wrap = |climb: f64| Wrap { drape: 0.0, grooves: 0.0, floor: 0.0, climb: Some(climb), piece: length / 8.0 };
+    let mut rng = Rng::new(&[p.seed as u64, 9]);
+    let count = iv.starts.min(256) as usize;
+    let starts = ivy_starts(&mut rng, shape, count, r0, (IVY_BOX / count.max(1) as f64).max(8.0 * r0), p.shape.is_none());
+    // (start, way, length, radius, flow, parent, child index, rng)
+    type Shoot = (V3, V3, f64, f64, f64, u32, usize, Rng);
+    let mut level_now: Vec<Shoot> = starts.iter().enumerate().map(|(i, &(q, way))| {
+        let mut r = Rng::new(&[p.seed as u64, 10, i as u64]);
+        let turn = 0.5 * rng.signed();
+        let n = shape.gradient(q);
+        let side = norm(cross(n, way));
+        let way = add(scale(way, turn.cos()), scale(side, turn.sin()));
+        let l = length * (1.0 + 0.25 * r.signed());
+        (q, norm(way), l, r0, 0.0, u32::MAX, 0, r)
+    }).collect();
+    // On the ground: starts head out every way.
+    if p.shape.is_none() {
+        for s in &mut level_now {
+            let a = std::f64::consts::PI * s.7.signed();
+            s.1 = [a.cos(), 0.0, a.sin()];
+        }
+    }
+    let mut avoid = Avoid { cell: 8.0 * r0, map: HashMap::new() };
+    let mut out: Vec<(Branch, f64)> = Vec::new();
+    let mut segments = 0usize;
+    for _ in 0..=MAX_LEVELS {
+        let mut next: Vec<Shoot> = Vec::new();
+        for (start, way, l, r_start, flow0, parent, _, mut srng) in std::mem::take(&mut level_now) {
+            if segments + 4 > MAX_SEGMENTS {
+                break;
+            }
+            let own = out.len() as u32;
+            // Thick at the bases, thinner by the same amount per length everywhere: the thinnest twig a full length out.
+            let radius = |x: f64| (r_start - (r0 - floor) * x / length).max(floor);
+            let (path, walked) = walk(&mut srng, &level, shape, &wrap(iv.climb as f64 * if parent == u32::MAX { 1.0 } else { 0.8 }), start, way, l, &radius, Some((&avoid, own, parent)));
+            if walked < 10.0 * r_start {
+                continue;
+            }
+            for &(q, _, rq) in &path {
+                avoid.add(q, rq.max(0.5 * shape.cell), own);
+            }
+            let (branch, arcs) = path_rows(&path, start, way, r_start, (0.1 * l).min(6.0 * shape.cell), shape.cell, Some(0.3 * r_start), flow0, rate);
+            segments += branch.rows.len() - 1;
+            // Side shoots: along the stem, to alternate sides at 30 to 60 degrees; the climb turns them up.
+            let shoots = (iv.branching.max(0.0) as f64 * l / length + 0.5 * (1.0 + srng.signed())).floor() as usize;
+            for j in 0..shoots.min(16) {
+                let f = 0.1 + 0.8 * (j as f64 + 0.5 + 0.4 * srng.signed()) / shoots as f64;
+                let k = ((f * (path.len() - 1) as f64) as usize).min(path.len() - 1);
+                let (at, heading, r_at) = path[k];
+                let n = shape.gradient(at);
+                let turn = (if (j + own as usize) % 2 == 0 { 1.0 } else { -1.0 }) * (45.0 + 15.0 * srng.signed()).to_radians();
+                let side = norm(cross(n, heading));
+                let dir = add(scale(heading, turn.cos()), scale(side, turn.sin()));
+                let child_len = (0.6 + 0.2 * srng.signed()) * (l - arcs[k]).max(0.4 * l);
+                let child = Rng::new(&[srng.next(), j as u64]);
+                next.push((at, norm(dir), child_len, (0.75 * r_at).max(floor), flow0 + rate * arcs[k], own, j, child));
+            }
+            out.push((branch, r_start));
+        }
+        // Every stem's first shoot before any second one.
+        next.sort_by_key(|s| s.6);
+        level_now = next;
+        if level_now.is_empty() {
+            break;
+        }
+    }
+    out
 }
 
 /// Whether any point of `b` comes within a few radii of the shape.
@@ -1127,6 +1429,18 @@ fn level_ui(ui: &mut eframe::egui::Ui, name: &str, l: &mut Level, kind: u8) {
     });
 }
 
+fn ivy_ui(ui: &mut eframe::egui::Ui, v: &mut Ivy) {
+    use eframe::egui;
+    let d = Ivy { on: true, ..Ivy::default() };
+    ui.label("Ivy").on_hover_text("Vines that climb the Shape input from its foot, one stem radius off its surface, and stop where it ends (an overhang, the top). With no shape they creep over the ground. They grow in a box the size below wide and tall, its base on the ground.");
+    crate::setting(ui, "ivy_starts", &mut v.starts, d.starts, |ui, x| _ = ui.add(egui::Slider::new(x, 1..=64).text("starts")).on_hover_text("Stems that start at the foot of the shape, spread along it."));
+    crate::setting(ui, "ivy_climb", &mut v.climb, d.climb, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=4.0).text("climb")).on_hover_text("How strongly stems turn up the surface (0: any way)."));
+    crate::setting(ui, "ivy_wander", &mut v.wander, d.wander, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=90.0).text("wander")).on_hover_text("Random turning, degrees per eighth of the length."));
+    crate::setting(ui, "ivy_branching", &mut v.branching, d.branching, |ui, x| _ = ui.add(egui::Slider::new(x, 0.0..=12.0).text("branching")).on_hover_text("Side shoots per stem of full length; shoots branch again and fan out. Stems keep clear of each other."));
+    crate::setting(ui, "ivy_radius", &mut v.radius, d.radius, |ui, x| _ = ui.add(egui::Slider::new(x, 0.001..=0.03).text("stem radius x size")).on_hover_text("At a start; shoots are thinner, down to the thinnest twig."));
+    crate::setting(ui, "ivy_length", &mut v.length, d.length, |ui, x| _ = ui.add(egui::Slider::new(x, 0.05..=3.0).text("length x size")).on_hover_text("Length of a stem from a start; shoots get part of what is left."));
+}
+
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     use eframe::egui;
     ui.weak("A tree grown from a seed: roots, trunk and branch levels as spline tubes joined by smooth blends, with bark noise. Output 1 is the flow: the length along the tree from its base over the trunk's length (roots negative). Add flow times a small number to a Position node to stretch a noise along the branches.");
@@ -1134,7 +1448,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
         ui.label("preset");
         let mut chosen = None;
         egui::ComboBox::from_id_salt("spline tree preset").selected_text(p.preset.name()).show_ui(ui, |ui| {
-            for preset in TreePreset::ALL {
+            for preset in TreePreset::MENU {
                 if ui.selectable_label(p.preset == preset, preset.name()).clicked() {
                     chosen = Some(preset);
                 }
@@ -1152,6 +1466,9 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.3).text("bark x radius")));
     crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
     crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh, or vanish (a willow loses its curtain): 0.005 holds at Remesh 150k triangles; 0.0025 still vanishes at 600k."));
+    if p.ivy.on {
+        ivy_ui(ui, &mut p.ivy);
+    } else {
     crate::setting_ui(ui, "levels", |ui| {
         level_ui(ui, "Roots", &mut p.roots, 0);
         level_ui(ui, "Trunk", &mut p.trunk, 1);
@@ -1168,12 +1485,15 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
             }
         })
     });
+    }
     let tree = p.tree();
     ui.weak(format!("{} segments{}", tree.segs.len(), if tree.segs.len() + 12 > MAX_SEGMENTS { " (limit reached: no more branches grow)" } else { "" }));
+    if !p.ivy.on {
     ui.label("Roots on the Shape input");
     crate::setting(ui, "root_drape", &mut p.root_drape, d.root_drape, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=6.0).text("drape x length")).on_hover_text("How much further than their length roots keep going down the shape."));
     crate::setting(ui, "root_splits", &mut p.root_splits, d.root_splits, |ui, v| _ = ui.add(egui::Slider::new(v, 0..=4).text("strands")).on_hover_text("Thinner strands each root splits into on the shape (each strand into one fewer)."));
     crate::setting(ui, "root_grooves", &mut p.root_grooves, d.root_grooves, |ui, v| _ = ui.add(egui::Slider::new(v, -1.0..=1.0).text("into grooves")).on_hover_text("Steering by the shape's curvature: + roots settle into grooves and hollows, - they run along ridges."));
+    }
     crate::setting_ui(ui, "z_up", |ui| ui.checkbox(&mut p.z_up, "Z is up (terrain graphs)"));
     crate::setting_ui(ui, "fit", |ui| ui.checkbox(&mut p.fit, "Fit to the tile").on_hover_text("Scale the tree so its longest side is the size below, its centre at the offset. Off: tree units, base at the origin."));
     if p.fit {
@@ -1368,6 +1688,122 @@ mod tests {
         }
     }
 
+    /// Ivy on `f` (or the ground): along every stem at 24 points per segment, the largest |distance - radius| and the smallest
+    /// distance; the highest point; and the smallest clearance between different stems away from their forks.
+    fn ivy_on(f: Option<&dyn Fn(V3) -> f64>, seed: u32) -> (Tree, f64, f64, f64, f64) {
+        let mut p = SplineTreeParams { seed, ..preset(TreePreset::Ivy) };
+        if let Some(f) = f {
+            p.shape = Some(baked(&p, f));
+        }
+        let floor = p.twig_radius as f64 * IVY_BOX;
+        let stems = grow_ivy(&p, floor);
+        let ground = |q: V3| q[1];
+        let f: &dyn Fn(V3) -> f64 = f.unwrap_or(&ground);
+        let (mut worst, mut nearest, mut top) = (0.0f64, f64::MAX, f64::MIN);
+        // (point, radius, stem, near its start)
+        let mut pts: Vec<(V3, f64, usize, bool)> = Vec::new();
+        for (i, (b, _)) in stems.iter().enumerate() {
+            let mut arc = 0.0;
+            for s in bezier_segments(&b.rows, false, 1.0) {
+                for k in 0..=24 {
+                    let row = bezier_row(&s, k as f64 / 24.0);
+                    let q = [row[0], row[1], row[2]];
+                    let d = f(q);
+                    nearest = nearest.min(d);
+                    top = top.max(q[1]);
+                    if let Some(last) = pts.last().filter(|l| l.2 == i) {
+                        arc += len(sub(q, last.0));
+                    }
+                    let fork = arc < 12.0 * b.rows[0][3];
+                    // A shoot's start is on its parent, one parent radius off.
+                    if !fork {
+                        worst = worst.max((d - row[3]).abs());
+                    }
+                    pts.push((q, row[3], i, fork));
+                }
+            }
+        }
+        // Clearance between stems, through a coarse grid (forks excluded: a shoot starts on its parent).
+        let cell = 0.05;
+        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (k, pt) in pts.iter().enumerate() {
+            grid.entry(pt.0.map(|v| (v / cell).floor() as i64)).or_default().push(k);
+        }
+        let mut clear = f64::MAX;
+        for a in pts.iter().filter(|a| !a.3) {
+            let c = a.0.map(|v| (v / cell).floor() as i64);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for &k in grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).into_iter().flatten() {
+                            let b = &pts[k];
+                            if b.2 != a.2 && !b.3 {
+                                let g = len(sub(a.0, b.0)) - a.1 - b.1;
+                                clear = clear.min(g);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (finish(&p, stems, true), worst, nearest, top, clear)
+    }
+
+    #[test]
+    fn ivy_climbs_a_wall_a_column_and_a_rock_and_stays_on_them() {
+        let r = (Ivy::default().radius as f64 * IVY_BOX).max(TWIG_RADIUS as f64 * IVY_BOX);
+        let wall = cuboid([-0.7, 0.0, -0.06], [0.7, 1.4, 0.06]);
+        let column = |q: V3| (q[0] * q[0] + q[2] * q[2]).sqrt().max(q[1] - 1.5).max(-q[1]) - 0.25;
+        let rock = |q: V3| (len(sub(q, [0.0, 0.3, 0.0])) - 0.7).min(q[1]);
+        let shapes: [(&str, &dyn Fn(V3) -> f64, f64); 3] = [("wall", &wall, 1.4), ("column", &column, 1.75), ("rock", &rock, 1.0)];
+        for (name, f, top) in shapes {
+            let (tree, worst, nearest, high, clear) = ivy_on(Some(f), 1);
+            eprintln!("ivy on {name}: {} segments, largest gap {worst:.4}, nearest centre {nearest:.4}, top {high:.3}, clearance {clear:.4}, r {r:.4}", tree.segs.len());
+            assert!(tree.segs.len() > 100, "{name}");
+            assert!(nearest > 0.0, "{name}: a stem's centre is inside the shape");
+            assert!(worst < 0.5 * r + 0.02, "{name}: a stem leaves the surface by {worst}");
+            assert!(high > 0.5 * top && high < top + 3.0 * r, "{name}: highest point {high}");
+            assert!(clear > -r, "{name}: stems run into each other ({clear})");
+            assert_eq!(grow(&SplineTreeParams { shape: Some(baked(&preset(TreePreset::Ivy), f)), ..preset(TreePreset::Ivy) }).segs, tree.segs, "{name}: same seed, same ivy");
+        }
+    }
+
+    /// Tuning aid: ivy on a wall (with a ground) as tube samples (x y z radius) in $IVY_DUMP/wall.txt, for a quick plot.
+    #[test]
+    #[ignore]
+    fn dump_ivy() {
+        let Ok(dir) = std::env::var("IVY_DUMP") else { return };
+        let wall = cuboid([-0.7, 0.0, -0.07], [0.7, 1.4, 0.07]);
+        let mut p = preset(TreePreset::Ivy);
+        if let Ok(j) = std::fs::read_to_string(std::path::Path::new(&dir).join("ivy.json")) {
+            p.ivy = serde_json::from_str(&j).unwrap();
+        }
+        p.shape = Some(baked(&p, |q| wall(q).min(q[1])));
+        let tree = grow(&p);
+        let mut out = String::new();
+        for s in &tree.segs {
+            for i in 0..=8 {
+                let r = bezier_row(&s.rows, i as f64 / 8.0);
+                out += &format!("{} {} {} {}
+", r[0], r[1], r[2], r[3]);
+            }
+        }
+        std::fs::write(std::path::Path::new(&dir).join("wall.txt"), out).unwrap();
+        eprintln!("wall: {} segments", tree.segs.len());
+    }
+
+    #[test]
+    fn ivy_with_no_shape_creeps_over_the_ground() {
+        let (tree, worst, nearest, high, clear) = ivy_on(None, 1);
+        eprintln!("ivy on the ground: {} segments, largest gap {worst:.4}, nearest {nearest:.4}, top {high:.4}, clearance {clear:.4}", tree.segs.len());
+        assert!(tree.segs.len() > 100 && worst < 1e-3 && nearest > 0.0 && clear > -0.01);
+        assert_ne!(ivy_on(None, 2).0.segs, tree.segs);
+        // The flow: 0 at a start, rising along the stems.
+        assert_eq!(tree.segs[0].flow[0], 0.0);
+        assert!(tree.segs.iter().all(|s| s.flow[1] >= s.flow[0]));
+        assert!(tree.segs.iter().map(|s| s.flow[1]).fold(0.0, f64::max) > 0.5);
+    }
+
     #[test]
     fn the_same_seed_grows_the_same_tree_and_another_seed_another() {
         let a = grow(&preset(TreePreset::Oak));
@@ -1500,3 +1936,4 @@ mod tests {
         }
     }
 }
+
