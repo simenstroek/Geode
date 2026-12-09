@@ -15,6 +15,7 @@ pub mod icons;
 pub mod chunks;
 pub mod edit;
 pub mod gpu_sampler;
+pub mod panels;
 pub mod viewport;
 
 #[derive(PartialEq)]
@@ -33,6 +34,9 @@ pub struct Spike {
     resolution: usize,
     /// Kinds of input seen at least once on the Input tab.
     seen: Vec<String>,
+    /// The shape tree drawer is open.
+    tree_open: bool,
+    panels: panels::Panels,
 }
 
 /// The folder the app opens and saves `.sdf` files in: on Android the app's own folder on shared storage
@@ -53,9 +57,13 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new() };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default() };
         if let Some(rs) = &cc.wgpu_render_state {
-            app.open_example(rs, 0);
+            // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
+            match std::env::var_os("GEODE_MOBILE_OPEN") {
+                Some(path) => app.open_file(rs, std::path::Path::new(&path)),
+                None => app.open_example(rs, 0),
+            }
         }
         app
     }
@@ -169,6 +177,9 @@ impl eframe::App for Spike {
             });
             if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
                 ui.horizontal_wrapped(|ui| {
+                    if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
+                        self.tree_open = !self.tree_open;
+                    }
                     if icons::button(ui, "undo", "Undo", None, v.doc.can_undo()).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
                         v.reload(rs);
                     }
@@ -219,6 +230,12 @@ impl eframe::App for Spike {
                 ui.label(line);
             }
         });
+        if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
+            demo_panels(&ctx, v, rs);
+            if self.tree_open {
+                egui::Panel::left("tree").exact_size(300.0).show(ui, |ui| self.panels.tree(ui, v, rs));
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
                 (Some(v), Some(rs)) => v.ui(ui, rs),
@@ -290,6 +307,32 @@ fn tool_of(id: u64) -> String {
 #[cfg(not(target_os = "android"))]
 fn tool_of(_: u64) -> String {
     String::new()
+}
+
+/// Scripted checks of the tree and inspector (GEODE_MOBILE_DEMO on desktop), on the second frame: `select` selects the
+/// shape in the middle of the view.
+fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
+    let Ok(demo) = std::env::var("GEODE_MOBILE_DEMO") else { return };
+    if ctx.cumulative_frame_nr() != 2 {
+        return;
+    }
+    if demo == "select" {
+        let at = v.rect.center();
+        v.select_at(rs, at);
+    }
+    // row:N selects the tree's row N, as a tap on it does.
+    if let Some(n) = demo.strip_prefix("row:").and_then(|n| n.parse::<usize>().ok()) {
+        let pick = panels::rows(&v.doc.file).into_iter().nth(n).and_then(|r| r.node);
+        v.select_ref(rs, pick);
+    }
+    // hide:N taps row N's eye.
+    if let Some(n) = demo.strip_prefix("hide:").and_then(|n| n.parse::<usize>().ok())
+        && let Some(row) = panels::rows(&v.doc.file).into_iter().nth(n)
+    {
+        panels::toggle_hidden(v, rs, row.layer, row.node.as_ref());
+        eprintln!("demo hide: {} triangles", v.triangles);
+    }
+    eprintln!("demo {demo}: selected {:?} {:?}", v.selected, v.selected_name());
 }
 
 /// GEODE_MOBILE_SHOT=file.png (desktop): save the window a few frames in, then quit; for checking the viewport unattended.

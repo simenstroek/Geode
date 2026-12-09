@@ -183,7 +183,14 @@ impl Viewport {
     /// Meshes every chunk again (on open and after a resolution change). The lattice covers the model's bounds with
     /// half its size to spare on each side, so a shape can be moved a little way out and still be meshed.
     pub fn remesh(&mut self, rs: &egui_wgpu::RenderState) {
-        let Some((lo, hi)) = self.model.bounds() else { return };
+        let Some((lo, hi)) = self.model.bounds() else {
+            // Everything hidden: nothing to draw.
+            let all: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
+            self.drop_gpu(rs, &all, false);
+            self.meshes.clear();
+            self.count();
+            return;
+        };
         let spare = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5;
         self.lattice = Lattice::around(lo.map(|x| x - spare), hi.map(|x| x + spare), self.resolution * 2);
         let cell = (3f64.sqrt() * self.lattice.step) as f32;
@@ -287,6 +294,38 @@ impl Viewport {
         self.anchor = self.surface_middle();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
+    }
+
+    /// Selects a node of the file (from the tree), or nothing.
+    pub fn select_ref(&mut self, rs: &egui_wgpu::RenderState, r: Option<NodeRef>) {
+        let pick = r.and_then(|r| Some((self.model.layer_of.iter().position(|l| *l == r.layer)?, r.path)));
+        self.select(rs, pick);
+    }
+
+    /// Selects what is under a viewport point (for scripted checks).
+    pub fn select_at(&mut self, rs: &egui_wgpu::RenderState, at: egui::Pos2) {
+        let pick = self.pick(self.rect, at).map(|(n, _)| n);
+        self.select(rs, pick);
+    }
+
+    /// Changes the selected node through `apply_edit`; the gizmo moves to its new surface unless a slider is still held
+    /// (then on release, in `finish_drag`).
+    pub fn edit_selected(&mut self, rs: &egui_wgpu::RenderState, edit: impl FnOnce(&mut crate::sdf_file::Node) -> bool) -> bool {
+        let Some((field, r)) = self.selected.clone() else { return false };
+        let changed = self.apply_edit(rs, field, &r, |doc| doc.node_mut(&r).is_some_and(edit));
+        if changed && !self.holding {
+            self.anchor = self.surface_middle();
+        }
+        changed
+    }
+
+    /// Triangles after a partial remesh and after meshing every chunk again on the same lattice: equal when the partial
+    /// remesh missed nothing (scripted checks).
+    pub fn partial_and_full(&mut self, rs: &egui_wgpu::RenderState) -> (usize, usize) {
+        let partial = self.triangles;
+        let all = self.lattice.chunk_list();
+        self.remesh_chunks(rs, &all, false);
+        (partial, self.triangles)
     }
 
     /// The middle (bounds centre) of the selected node's surface in the fine meshes: the vertices the tint marks.
@@ -463,6 +502,9 @@ impl Viewport {
         self.drop_gpu(rs, &dirty, true);
         self.coarse.clear();
         self.last_refine = Some((n, ms(t)));
+        if self.selected.is_some() {
+            self.anchor = self.surface_middle();
+        }
     }
 
     /// The ray from the eye through a point of the viewport.
