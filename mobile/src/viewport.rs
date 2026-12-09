@@ -10,7 +10,7 @@ use crate::gpu_sampler::Sampler;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -45,6 +45,11 @@ pub struct Viewport {
     sampler: Sampler,
     lattice: Lattice,
     meshes: HashMap<[usize; 3], ChunkMesh>,
+    /// While dragging: half-resolution meshes of the area the move reaches (drawn instead of the fine chunks under them),
+    /// the coarse chunks used so far, and the fine chunks the drag has changed.
+    coarse: HashMap<[usize; 3], ChunkMesh>,
+    coarse_touched: HashSet<[usize; 3]>,
+    drag_dirty: HashSet<[usize; 3]>,
     pub resolution: usize,
     yaw: f32,
     pitch: f32,
@@ -62,8 +67,10 @@ pub struct Viewport {
     pub chunks: usize,
     /// Whole-model meshing: sampling, nets, upload in ms.
     pub timing: [f64; 3],
-    /// The last edit: chunks remeshed and ms.
+    /// The last edit: chunks remeshed and ms (half resolution while dragging).
     pub last_edit: Option<(usize, f64)>,
+    /// The last full-resolution pass after a drag: chunks and ms.
+    pub last_refine: Option<(usize, f64)>,
 }
 
 /// What the paint callback draws: one vertex and index buffer per chunk.
@@ -71,7 +78,8 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    meshes: HashMap<[usize; 3], (wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Keyed by chunk and whether it is a coarse (half-resolution) chunk.
+    meshes: HashMap<([usize; 3], bool), (wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
 impl Viewport {
@@ -85,6 +93,7 @@ impl Viewport {
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
+            coarse: HashMap::new(), coarse_touched: HashSet::new(), drag_dirty: HashSet::new(), last_refine: None,
             yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
@@ -127,6 +136,9 @@ impl Viewport {
         if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
             gpu.meshes.clear();
         }
+        self.coarse.clear();
+        self.coarse_touched.clear();
+        self.drag_dirty.clear();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
         self.timing[2] = ms(t);
@@ -138,37 +150,48 @@ impl Viewport {
         self.chunks = self.meshes.len();
     }
 
-    /// Meshes these chunks again from the current model.
-    fn remesh_chunks(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]]) {
-        let cell = (3f64.sqrt() * self.lattice.step) as f32;
-        let samples = self.sampler.sample(&self.lattice, list, cell);
-        let lattice = self.lattice;
+    /// Meshes these chunks again from the current model, on the fine lattice (`coarse` false) or the half-resolution one.
+    fn remesh_chunks(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) {
+        let lattice = if coarse { self.lattice.coarse() } else { self.lattice };
+        let cell = (3f64.sqrt() * lattice.step) as f32;
+        let samples = self.sampler.sample(&lattice, list, cell);
         let meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).collect();
-        if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
-            for c in list {
-                gpu.meshes.remove(c);
-            }
-        }
+        self.drop_gpu(rs, list, coarse);
+        let store = if coarse { &mut self.coarse } else { &mut self.meshes };
         for (c, m) in meshes {
             if m.triangles.is_empty() {
-                self.meshes.remove(&c);
+                store.remove(&c);
             } else {
-                self.meshes.insert(c, m);
+                store.insert(c, m);
             }
         }
-        self.upload(rs, list);
+        self.upload_level(rs, list, coarse);
         self.count();
     }
 
-    /// Sends these chunks' meshes to the GPU, the selected node's surface tinted.
+    /// Stops drawing these chunks (their CPU meshes stay).
+    fn drop_gpu(&self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) {
+        if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
+            for c in list {
+                gpu.meshes.remove(&(*c, coarse));
+            }
+        }
+    }
+
     fn upload(&self, rs: &egui_wgpu::RenderState, keys: &[[usize; 3]]) {
-        let near = 0.75 * self.lattice.step;
-        let reach = self.lattice.empty_beyond();
+        self.upload_level(rs, keys, false);
+    }
+
+    /// Sends these chunks' meshes to the GPU, the selected node's surface tinted.
+    fn upload_level(&self, rs: &egui_wgpu::RenderState, keys: &[[usize; 3]], coarse: bool) {
+        let (lattice, store) = if coarse { (self.lattice.coarse(), &self.coarse) } else { (self.lattice, &self.meshes) };
+        let near = 0.75 * lattice.step;
+        let reach = lattice.empty_beyond();
         let selected = self.selected.as_ref();
         let built: Vec<([usize; 3], Vec<[f32; 7]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
-            let m = self.meshes.get(c)?;
+            let m = store.get(c)?;
             // Only chunks the selected node can reach need the per-vertex test.
-            let tinted = selected.filter(|(f, r)| self.model.node_distance(*f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach));
+            let tinted = selected.filter(|(f, r)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach));
             let vertices = m.positions.iter().zip(&m.normals).map(|(p, n)| {
                 let tint = tinted.and_then(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from))).map_or(0.0, |d| if d.abs() < near { 1.0 } else { 0.0 });
                 [p[0], p[1], p[2], n[0], n[1], n[2], tint]
@@ -178,8 +201,13 @@ impl Viewport {
         let mut renderer = rs.renderer.write();
         let Some(gpu) = renderer.callback_resources.get_mut::<Gpu>() else { return };
         for (c, vertices, m) in built {
-            gpu.meshes.insert(c, upload(&rs.device, &vertices, &m.triangles));
+            gpu.meshes.insert((c, coarse), upload(&rs.device, &vertices, &m.triangles));
         }
+    }
+
+    /// The fine chunks a coarse chunk covers.
+    fn children(&self, c: [usize; 3]) -> impl Iterator<Item = [usize; 3]> + '_ {
+        (0..8).map(move |b| [0, 1, 2].map(|a| 2 * c[a] + (b >> a & 1))).filter(|f| (0..3).all(|a| f[a] < self.lattice.chunks[a]))
     }
 
     /// Selects a node (or nothing) and redraws the tint.
@@ -231,19 +259,59 @@ impl Viewport {
             let centre = self.lattice.center(*c);
             near(&before, centre) || near(&self.model, centre)
         }).collect();
-        // Of those, the ones the whole field leaves empty now lose their mesh without being sampled.
-        let centres = self.sampler.centres(&self.lattice, &dirty, 0.0);
-        let far = self.lattice.empty_beyond() as f32;
-        let (live, empty): (Vec<_>, Vec<_>) = dirty.iter().zip(&centres).partition(|(_, d)| d.abs() <= far);
-        let live: Vec<[usize; 3]> = live.into_iter().map(|(c, _)| *c).collect();
-        for (c, _) in empty {
-            self.meshes.remove(c);
-            if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
-                gpu.meshes.remove(c);
+        if self.drag.is_some() {
+            // While the pen is down: the area at half resolution, over the fine chunks it covers; the fine chunks are
+            // remeshed when the pen lifts (`finish_drag`).
+            self.drag_dirty.extend(dirty.iter().copied());
+            let mut list: Vec<[usize; 3]> = dirty.iter().map(|c| c.map(|x| x / 2)).collect();
+            list.sort();
+            list.dedup();
+            let n = self.remesh_live(rs, &list, true);
+            for c in &list {
+                let under: Vec<[usize; 3]> = self.children(*c).collect();
+                self.drop_gpu(rs, &under, false);
             }
+            self.coarse_touched.extend(list);
+            self.last_edit = Some((n, ms(t)));
+        } else {
+            let n = self.remesh_live(rs, &dirty, false);
+            self.last_edit = Some((n, ms(t)));
         }
-        self.remesh_chunks(rs, &live);
-        self.last_edit = Some((live.len(), ms(t)));
+    }
+
+    /// Remeshes the chunks of `list` the whole field may reach; the others lose their mesh without being sampled. Returns
+    /// how many were remeshed.
+    fn remesh_live(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) -> usize {
+        let lattice = if coarse { self.lattice.coarse() } else { self.lattice };
+        let centres = self.sampler.centres(&lattice, list, 0.0);
+        let far = lattice.empty_beyond() as f32;
+        let (live, empty): (Vec<_>, Vec<_>) = list.iter().zip(&centres).partition(|(_, d)| d.abs() <= far);
+        let live: Vec<[usize; 3]> = live.into_iter().map(|(c, _)| *c).collect();
+        let empty: Vec<[usize; 3]> = empty.into_iter().map(|(c, _)| *c).collect();
+        for c in &empty {
+            if coarse { self.coarse.remove(c) } else { self.meshes.remove(c) };
+        }
+        self.drop_gpu(rs, &empty, coarse);
+        self.remesh_chunks(rs, &live, coarse);
+        live.len()
+    }
+
+    /// The pen lifted: every fine chunk the drag changed is remeshed, the others under the coarse meshes drawn again,
+    /// and the coarse meshes dropped.
+    fn finish_drag(&mut self, rs: &egui_wgpu::RenderState) {
+        if self.coarse_touched.is_empty() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let mut dirty: Vec<[usize; 3]> = self.drag_dirty.drain().collect();
+        dirty.sort();
+        let n = self.remesh_live(rs, &dirty, false);
+        let touched: Vec<[usize; 3]> = self.coarse_touched.drain().collect();
+        let unchanged: Vec<[usize; 3]> = touched.iter().flat_map(|c| self.children(*c).collect::<Vec<_>>()).filter(|f| !dirty.contains(f)).collect();
+        self.upload(rs, &unchanged);
+        self.drop_gpu(rs, &touched, true);
+        self.coarse.clear();
+        self.last_refine = Some((n, ms(t)));
     }
 
     /// The ray from the eye through a point of the viewport.
@@ -280,25 +348,39 @@ impl Viewport {
 
     /// For checking without a person (GEODE_MOBILE_DEMO on desktop): pick the shape at the middle of the view and move it
     /// right by a tenth of the view's width.
-    pub fn demo_move(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect) -> Option<String> {
+    /// With `dragging`, as a pen drag: at half resolution, the fine pass left for `finish_drag`.
+    pub fn demo_move(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect, dragging: bool) -> Option<String> {
         let (node, _) = self.pick(rect, rect.center())?;
         self.select(rs, Some(node));
         self.doc.checkpoint();
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = self.distance * c.tan * 0.2;
+        if dragging {
+            self.drag = Some(Drag { depth: self.distance, pending: [0.0; 3] });
+        }
         self.apply_move(rs, c.right.map(|x| (x * step) as f64));
         self.selected_name()
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        if std::env::var_os("GEODE_MOBILE_DEMO").is_some() && ui.ctx().cumulative_frame_nr() == 2 {
-            let name = self.demo_move(rs, rect);
+        // GEODE_MOBILE_DEMO=drag: leave the half-resolution state on screen (no pen lift).
+        let demo = std::env::var("GEODE_MOBILE_DEMO").ok();
+        if demo.as_deref() == Some("drag") && ui.ctx().cumulative_frame_nr() == 2 {
+            let name = self.demo_move(rs, rect, true);
+            eprintln!("demo drag: moved {name:?}, half resolution: {:?} coarse chunks remeshed in ms", self.last_edit);
+        }
+        if demo.as_deref() == Some("1") && ui.ctx().cumulative_frame_nr() == 2 {
+            let name = self.demo_move(rs, rect, true);
+            let coarse = self.last_edit;
+            self.drag = None;
+            self.finish_drag(rs);
+            eprintln!("demo: half resolution {coarse:?}, pen lift {:?}", self.last_refine);
             let partial = self.triangles;
             // Every chunk again on the same lattice (`remesh` would fit a new one to the moved model). Equal counts: the
             // partial remesh missed no chunk the move changed.
             let all = self.lattice.chunk_list();
-            self.remesh_chunks(rs, &all);
+            self.remesh_chunks(rs, &all, false);
             eprintln!("demo: moved {name:?}, edit {:?}, triangles after partial remesh {partial}, after full remesh {}", self.last_edit, self.triangles);
         }
         let (events, multi, zoom, wheel, hover_pos, any_down) = ui.input(|i| {
@@ -386,6 +468,10 @@ impl Viewport {
         if response.drag_stopped() {
             self.drag = None;
         }
+        // The drag ended (pen lifted, or a pinch took over): back to full resolution.
+        if self.drag.is_none() {
+            self.finish_drag(rs);
+        }
         if response.hovered() {
             self.distance /= zoom * (wheel * 0.002).exp();
         }
@@ -442,7 +528,7 @@ pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh],
     let mut gpu = Gpu::with(device, format);
     for (i, m) in meshes.iter().enumerate().filter(|(_, m)| !m.triangles.is_empty()) {
         let vertices: Vec<[f32; 7]> = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2], 0.0]).collect();
-        gpu.meshes.insert([i, 0, 0], upload(device, &vertices, &m.triangles));
+        gpu.meshes.insert(([i, 0, 0], false), upload(device, &vertices, &m.triangles));
     }
     let texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
         label: None, size: wgpu::Extent3d { width: 1000, height: 1000, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,

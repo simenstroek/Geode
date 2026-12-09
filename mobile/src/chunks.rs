@@ -73,6 +73,12 @@ impl Lattice {
         Lattice { lo, step, chunks }
     }
 
+    /// The same space at half the resolution: cells twice as large, same origin, so coarse chunk `c` covers exactly the
+    /// fine chunks `2c + {0,1}^3` (for dragging, see viewport.rs).
+    pub fn coarse(&self) -> Lattice {
+        Lattice { lo: self.lo, step: self.step * 2.0, chunks: self.chunks.map(|n| n.div_ceil(2)) }
+    }
+
     pub fn chunk_list(&self) -> Vec<[usize; 3]> {
         let [x, y, z] = self.chunks;
         (0..x * y * z).map(|n| [n % x, n / x % y, n / (x * y)]).collect()

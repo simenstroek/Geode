@@ -190,6 +190,9 @@ impl eframe::App for Spike {
                 if let Some((n, t)) = v.last_edit {
                     line += &format!("; last move: {n} chunks in {t:.0} ms");
                 }
+                if let Some((n, t)) = v.last_refine {
+                    line += &format!(" (pen lift: {n} chunks in {t:.0} ms)");
+                }
                 if let Some(s) = v.selected_name() {
                     line += &format!("; selected {s}");
                 }
