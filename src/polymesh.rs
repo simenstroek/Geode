@@ -66,6 +66,20 @@ pub(crate) fn quad_partners(mesh: &RawMesh) -> Vec<Option<u32>> {
     partner
 }
 
+/// The pairing before chains (e2c7115) and quad ids: best quads first only. For pictures that compare the pairings.
+#[cfg(test)]
+pub(crate) fn best_first_only(mesh: &RawMesh) -> PolyMesh {
+    let chain = CHAIN_ON.replace(false);
+    let poly = PolyMesh::from_triangles(&RawMesh { quad_id: Vec::new(), ..mesh.clone() });
+    CHAIN_ON.set(chain);
+    poly
+}
+
+#[cfg(test)]
+thread_local! {
+    static CHAIN_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// The longest alternating chain (in pairs changed) a lone triangle is paired again along.
 const CHAIN: usize = 12;
 
@@ -125,6 +139,8 @@ impl PolyMesh {
         // triangle is paired again along a short alternating chain (alone, paired, ..., alone), which gives every
         // triangle on it a partner.
         let other = |i: usize, t: usize| if pairs[i].1 as usize == t { pairs[i].2 as usize } else { pairs[i].1 as usize };
+        #[cfg(test)]
+        let count = if CHAIN_ON.get() { count } else { 0 };
         for start in 0..count {
             if mate[start].is_some() {
                 continue;

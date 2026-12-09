@@ -1126,3 +1126,28 @@ fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, 
         eprintln!("ATTRTABLE {k}: {n}");
     }
 }
+
+/// `GEODE_SDF` (`GEODE_QUAD_EDGE`, default 0.1), `GEODE_PAIR_PNG=prefix`: the Quad Mesh node's output drawn three ways:
+/// `_exact` its own quads (what the node's view and an OutMesh after any node draw now, by `RawMesh::quad_id`), `_guess`
+/// its triangles paired by `PolyMesh::from_triangles` without the ids (best first and chains, the view after another node
+/// until the ids), `_first` best first only (before e2c7115). Triangles are orange. `GEODE_FOCUS` etc. as `painted`.
+#[test]
+#[ignore = "reads a file named by GEODE_SDF"]
+fn exact_and_guessed_pairing_pictures() {
+    let (Ok(path), Ok(prefix)) = (std::env::var("GEODE_SDF"), std::env::var("GEODE_PAIR_PNG")) else { return };
+    let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+    let edge: f64 = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    let p = crate::sdf_quads::QuadMeshParams::default();
+    let (raw, faces, _) = shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &[], &mut |_| {}, &|_| {}).unwrap();
+    let exact = PolyMesh::from_triangles(&raw);
+    let guess = PolyMesh::from_triangles(&crate::surface::RawMesh { quad_id: Vec::new(), ..raw.clone() });
+    let first = crate::polymesh::best_first_only(&raw);
+    let key = |f: &Vec<u32>| { let mut k = f.clone(); k.sort_unstable(); k };
+    let own: HashSet<Vec<u32>> = faces.iter().map(key).collect();
+    for (name, mesh) in [("exact", &exact), ("guess", &guess), ("first", &first)] {
+        let differ = mesh.faces.iter().filter(|f| !own.contains(&key(f))).count();
+        eprintln!("PAIRPNG {name}: quads {} triangles {} faces not the filler's {differ}", mesh.quad_count(), mesh.faces.len() - mesh.quad_count());
+        let yaw = std::env::var("GEODE_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.45);
+        painted(mesh, &format!("{prefix}_{name}.png"), yaw, None, &HashSet::default());
+    }
+}
