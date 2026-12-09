@@ -99,6 +99,8 @@ pub struct Panels {
     shown: Option<NodeRef>,
     /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
     gesture: bool,
+    /// The colour picker is open.
+    color_open: bool,
 }
 
 /// What the inspector's widgets did this frame: whether one is being dragged or typed into.
@@ -257,13 +259,15 @@ impl Panels {
         let mut t = Track::default();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = ROW;
-            node_fields(ui, &mut t, &mut node);
+            node_fields(ui, &mut t, &mut node, &mut self.color_open);
         });
         let changed = node != original;
         if changed && !self.gesture {
             v.doc.checkpoint();
         }
-        self.gesture = (self.gesture || changed) && (t.dragging || t.focus);
+        // A gesture lasts while the pen or finger stays down (it may rest without changing anything) or a field is typed in.
+        let down = ui.input(|i| i.pointer.any_down());
+        self.gesture = (self.gesture || changed) && (t.dragging || t.focus || down);
         v.holding = self.gesture && t.dragging;
         if changed {
             set_node(v, rs, node);
@@ -271,7 +275,7 @@ impl Panels {
     }
 }
 
-fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node) {
+fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &mut bool) {
     let kind = node.kind.clone();
     let (is_shape, is_group) = (kind == "shape", kind == "group");
     ui.heading(match kind.as_str() {
@@ -285,44 +289,83 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node) {
         return;
     }
     row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, ROW], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
+    if is_shape {
+        let brush = node.text("brush").unwrap_or("sphere").to_string();
+        if let (Some(id), _) = row(ui, "Form", None, |ui, _| icon_choice(ui, &brush, &BRUSHES, icons::brush_icon, None)) {
+            node.set("brush", id);
+        }
+    }
     ui.separator();
-    // Position, rotation (shown in degrees, stored in radians) and scale; only the edited components are written.
-    vec3(ui, t, "Position", &mut node.position, 0.01, None);
+    // Position, rotation (shown in degrees, stored in radians) and scale, each with a reset; only the edited
+    // components are written.
+    let moved = node.position != [0.0; 3];
+    let (_, reset) = vec3(ui, t, "Position", &mut node.position, 0.01, Some(moved));
+    if reset {
+        node.position = [0.0; 3];
+    }
     let mut degrees = node.rotation.map(f64::to_degrees);
-    let (changed, _) = vec3(ui, t, "Rotation", &mut degrees, 0.5, None);
+    let (changed, reset) = vec3(ui, t, "Rotation", &mut degrees, 0.5, Some(node.rotation != [0.0; 3]));
     for k in (0..3).filter(|k| changed[*k]) {
         node.rotation[k] = degrees[k].to_radians();
     }
-    // The scale's magnitude: its signs are a flip, which editing keeps.
+    if reset {
+        node.rotation = [0.0; 3];
+    }
+    // The scale's magnitude: its signs are a flip, which editing and resetting keep.
     let signs = node.scale.map(|s| if s < 0.0 { -1.0 } else { 1.0 });
     let mut size = node.scale.map(f64::abs);
-    let changed = if is_group {
-        let changed = number(ui, t, "Scale", &mut size[0], 0.01, Some(0.001..=1000.0));
+    let unit = size != [1.0; 3];
+    let (changed, reset) = if is_group {
+        let (changed, reset) = row(ui, "Scale", Some(unit), |ui, w| t.add(ui.add_sized([w, ROW], drag(&mut size[0], 0.01, Some(0.001..=1000.0)))));
         size = [size[0]; 3];
-        [changed; 3]
+        ([changed; 3], reset)
     } else {
-        vec3(ui, t, "Scale", &mut size, 0.01, None).0
+        vec3(ui, t, "Scale", &mut size, 0.01, Some(unit))
     };
     for k in (0..3).filter(|k| changed[*k]) {
         node.scale[k] = size[k].abs().max(0.001) * signs[k];
     }
+    if reset {
+        node.scale = signs;
+    }
+    let mirrored = node.scale.iter().filter(|s| **s < 0.0).count() % 2 == 1;
+    let (flip, _) = row(ui, "Flip", None, |ui, w| {
+        egui_extras::install_image_loaders(ui.ctx());
+        let tint = ui.visuals().widgets.inactive.fg_stroke.color;
+        let each = (w - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+        let mut flip = None;
+        for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+            let b = egui::Button::image_and_text(icons::image("flip", 20.0, tint), *name).min_size(egui::vec2(each, ROW));
+            if ui.add(b).on_hover_text(format!("Flip along {name}: mirrors the shape about its position")).clicked() {
+                flip = Some(axis);
+            }
+        }
+        flip
+    });
+    if let Some(axis) = flip {
+        crate::edit::flip_node(node, axis);
+    }
+    if mirrored {
+        ui.weak("Mirrored: its Z scale is stored as negative. Flip again to undo it.");
+    }
+    if is_shape || kind == "spline" {
+        color_rows(ui, node, color_open);
+    }
     ui.separator();
     let mode = node.text("mode").unwrap_or("add").to_string();
-    let picked = row(ui, "Operation", None, |ui, _| {
-        let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
-            for (id, label) in MODES {
-                if icon_button(ui, icons::mode_icon(id), label, mode == id, Some(icons::mode_color(id))).on_hover_text(label).clicked() {
-                    picked = Some(id);
-                }
-            }
-        });
-        picked
-    });
-    if let (Some(id), _) = picked {
+    if let (Some(id), _) = row(ui, "Operation", None, |ui, _| icon_choice(ui, &mode, &MODES, icons::mode_icon, Some(icons::mode_color))) {
         node.set("mode", id);
     }
     param_number(ui, t, node, "blend", "Blend", 0.02, 0.002, Some(0.0..=10.0));
+    if matches!(mode.as_str(), "push" | "avoid" | "emboss" | "deboss" | "shell") {
+        param_number(ui, t, node, "blend_strength", "Radius", 0.0, 0.002, Some(0.0..=10.0));
+    }
+    if node.params.contains_key("chamfer") || is_shape {
+        let on = node.flag("chamfer").unwrap_or(false);
+        if row(ui, "Blend edge", None, |ui, w| toggle(ui, on, "Chamfer", w)).0 {
+            node.set("chamfer", !on);
+        }
+    }
     if is_shape {
         let brush = node.text("brush").unwrap_or("sphere").to_string();
         ui.separator();
@@ -339,6 +382,40 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node) {
             param_number(ui, t, node, "points", "Points", 6.0, 0.1, Some(3.0..=32.0));
             param_number(ui, t, node, "star", "Star", 0.0, 0.005, Some(0.0..=1.0));
         }
+        ui.separator();
+        ui.label("Repetition");
+        let radial = node.text("repeat_mode") == Some("radial");
+        let (pick, _) = row(ui, "Mode", None, |ui, w| {
+            let each = (w - ui.spacing().item_spacing.x) / 2.0;
+            let linear = toggle(ui, !radial, "Linear", each);
+            (linear, toggle(ui, radial, "Radial", each))
+        });
+        match pick {
+            (true, _) if radial => node.set("repeat_mode", "linear"),
+            (_, true) if !radial => node.set("repeat_mode", "radial"),
+            _ => {}
+        }
+        if node.text("repeat_mode") == Some("radial") {
+            param_number(ui, t, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
+            param_number(ui, t, node, "radius", "Radius", 1.5, 0.01, None);
+            let axis = node.text("repeat_axis").unwrap_or("x").to_string();
+            let (picked, _) = row(ui, "Axis", None, |ui, w| {
+                let each = (w - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+                ["x", "y", "z"].into_iter().filter(|a| toggle(ui, axis == *a, &a.to_uppercase(), each)).last()
+            });
+            if let Some(a) = picked {
+                node.set("repeat_axis", a);
+            }
+        } else {
+            let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
+            if vec3(ui, t, "Count", &mut counts, 0.1, None).0.contains(&true) {
+                node.set("linear_repeats", counts.map(|c| c.round().max(1.0)).to_vec());
+            }
+            let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
+            if vec3(ui, t, "Steps", &mut steps, 0.01, None).0.contains(&true) {
+                node.set("steps", steps.to_vec());
+            }
+        }
     }
     // Shapes and splines have mirrors; a group does not.
     if node.params.contains_key("mirror_x") {
@@ -351,6 +428,42 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node) {
                 }
             }
         });
+        if ["mirror_x", "mirror_y", "mirror_z"].iter().any(|k| node.flag(k).unwrap_or(false)) {
+            param_number(ui, t, node, "mirror_blend", "Mirror blend", 0.0, 0.005, Some(0.0..=10.0));
+        }
+    }
+}
+
+/// A row of icon toggles for a choice (the desktop's `icon_choice`); returns the id picked.
+fn icon_choice(ui: &mut egui::Ui, current: &str, options: &[(&'static str, &str)], icon_of: fn(&str) -> &'static str, color_of: Option<fn(&str) -> egui::Color32>) -> Option<&'static str> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        for (id, label) in options {
+            if icon_button(ui, icon_of(id), label, current == *id, color_of.map(|f| f(id))).on_hover_text(*label).clicked() {
+                picked = Some(*id);
+            }
+        }
+    });
+    picked
+}
+
+/// The colour: a swatch that opens a picker in the panel (big enough for a finger), as the desktop's colour button.
+fn color_rows(ui: &mut egui::Ui, node: &mut Node, open: &mut bool) {
+    let c = node.color.map(|x| x as f32);
+    let rgba = egui::Rgba::from_rgb(c[0], c[1], c[2]);
+    if row(ui, "Color", None, |ui, w| ui.add(egui::Button::new("").fill(egui::Color32::from(rgba)).min_size(egui::vec2(w, ROW))).clicked()).0 {
+        *open = !*open;
+    }
+    if *open {
+        let mut hsva = egui::ecolor::Hsva::from(rgba);
+        let changed = ui.scope(|ui| {
+            ui.spacing_mut().slider_width = ui.available_width() - 40.0;
+            egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::Opaque)
+        }).inner;
+        if changed {
+            let rgba = egui::Rgba::from(hsva);
+            node.color = [rgba[0], rgba[1], rgba[2]].map(f64::from);
+        }
     }
 }
 

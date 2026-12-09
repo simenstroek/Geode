@@ -341,6 +341,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     // panel: the shape in the middle; each kind of inspector edit remeshed partially against a full remesh (equal
     // triangles: the partial remesh missed nothing), each undone; then blend 0.06 and size x1.25 kept and saved as
     // NightTestPanel.sdf.
+    if demo == "inspector" {
+        demo_inspector(v, rs);
+    }
     if demo == "panel" {
         let at = v.rect.center();
         v.select_at(rs, at);
@@ -372,6 +375,44 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         v.doc.path = files_dir().join("NightTestPanel.sdf");
         eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?} to {}", v.doc.save(), v.doc.path.display());
     }
+}
+
+/// `inspector`: each inspector control of task 8 used once (one undo step each) on the Body and the Head, saved as
+/// NightTestInspector.sdf for `--describe`.
+fn demo_inspector(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
+    let rows = panels::rows(&v.doc.file);
+    let body: [(&str, fn(&mut sdf_file::Node)); 7] = [
+        ("form cylinder", |n| n.set("brush", "cylinder")),
+        ("flip x", |n| edit::flip_node(n, 0)),
+        ("color", |n| n.color = [0.9, 0.2, 0.1]),
+        ("chamfer", |n| n.set("chamfer", true)),
+        ("bevel 0.1", |n| n.set("bevel", 0.1)),
+        ("count 2 steps 2", |n| {
+            n.set("linear_repeats", serde_json::json!([2.0, 1.0, 1.0]));
+            n.set("steps", serde_json::json!([2.0, 1.0, 1.0]));
+        }),
+        ("symmetry y, mirror blend", |n| {
+            n.set("mirror_y", true);
+            n.set("mirror_blend", 0.05);
+        }),
+    ];
+    let head: [(&str, fn(&mut sdf_file::Node)); 4] = [
+        ("operation emboss", |n| n.set("mode", "emboss")),
+        ("radius 0.05", |n| n.set("blend_strength", 0.05)),
+        ("repeat radial", |n| n.set("repeat_mode", "radial")),
+        ("reset position", |n| n.position = [0.0; 3]),
+    ];
+    for (row, edits) in [(1, &body[..]), (2, &head[..])] {
+        v.select_ref(rs, rows.get(row).and_then(|r| r.node.clone()));
+        for (name, edit) in edits {
+            demo_edit(v, rs, *edit);
+            let (partial, full) = v.partial_and_full(rs);
+            eprintln!("demo inspector: {:?} {name}: partial {partial}, full {full}", v.selected_name());
+        }
+    }
+    v.doc.path = files_dir().join("NightTestInspector.sdf");
+    eprintln!("demo inspector: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    v.select_ref(rs, rows.get(1).and_then(|r| r.node.clone()));
 }
 
 /// One inspector change, as a gesture makes it: an undo step, then the node replaced.

@@ -108,10 +108,43 @@ impl Doc {
     }
 }
 
+/// Flips a node along `axis` of its parent's frame about its own position, as the desktop Composer's Flip buttons do
+/// (copied from composer.rs `flip_node`): the rotation becomes `M_axis · R · M_z` and the Z scale changes sign.
+pub fn flip_node(node: &mut Node, axis: usize) {
+    let mut m = euler_matrix(node.rotation);
+    m[axis] = m[axis].map(|v| -v);
+    for row in m.iter_mut() {
+        row[2] = -row[2];
+    }
+    node.rotation = euler_from_matrix(&m).map(|a| if a.abs() < 1e-12 { 0.0 } else { a });
+    node.scale[2] = -node.scale[2];
+}
+
+/// Euler angles `(x, y, z)` whose `Rz · Ry · Rx` is `m` (composer.rs).
+fn euler_from_matrix(m: &[[f64; 3]; 3]) -> [f64; 3] {
+    let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
+    if y.cos().abs() > 1e-6 { [m[2][1].atan2(m[2][2]), y, m[1][0].atan2(m[0][0])] } else { [(-m[1][2]).atan2(m[1][1]), y, 0.0] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chunks::Model;
+
+    /// Flipping twice along the same axis gives the node back.
+    #[test]
+    fn flip_twice_is_identity() {
+        let json = r#"{"name":"s","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0.3,0.7,-0.2],"scale":[1,2,3],"color":[1,1,1]}"#;
+        let node: Node = serde_json::from_str(json).unwrap();
+        for axis in 0..3 {
+            let mut n = node.clone();
+            flip_node(&mut n, axis);
+            assert_eq!(n.scale[2], -3.0);
+            flip_node(&mut n, axis);
+            assert_eq!(n.scale, node.scale);
+            assert!((0..3).all(|k| (n.rotation[k] - node.rotation[k]).abs() < 1e-9), "{axis}: {:?}", n.rotation);
+        }
+    }
 
     /// Moving a shape inside a rotated, scaled group by a world delta moves its surface by that delta.
     #[test]
