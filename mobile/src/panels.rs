@@ -101,6 +101,8 @@ pub struct Panels {
     gesture: bool,
     /// The colour picker is open.
     color_open: bool,
+    /// The active layer's name being edited: (layer, text, field has focus).
+    layer_name: (usize, String, bool),
 }
 
 /// What the inspector's widgets did this frame: whether one is being dragged or typed into.
@@ -200,6 +202,8 @@ pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
 impl Panels {
     /// The tree: tap a row to select (the same selection as the viewport's), the eye to hide or show.
     pub fn tree(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        self.toolbars(ui, v, rs);
+        ui.separator();
         let rows = rows(&v.doc.file);
         let selected = v.selected.as_ref().map(|(_, r)| r.clone());
         // Scroll to a selection made in the viewport.
@@ -217,9 +221,11 @@ impl Panels {
                     let text = egui::RichText::new(&row.label);
                     let text = if row.hidden { text.weak() } else { text };
                     let Some(node) = &row.node else {
-                        let r = ui.add(egui::Button::selectable(false, (text.strong(), egui::Atom::grow())).min_size(egui::vec2(ui.available_width(), ROW)));
+                        // A layer: tapping makes it the active one (where new shapes go) and deselects.
+                        let r = ui.add(egui::Button::selectable(selected.is_none() && v.active_layer == row.layer, (text.strong(), egui::Atom::grow())).min_size(egui::vec2(ui.available_width(), ROW)));
                         if r.clicked() {
                             select = Some(None);
+                            v.active_layer = row.layer;
                         }
                         return;
                     };
@@ -247,6 +253,79 @@ impl Panels {
             toggle_hidden(v, rs, layer, node.as_ref());
         }
     }
+
+    /// The layer name and add button, the shape buttons, and the organise buttons for the selected node.
+    fn toolbars(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        v.active_layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
+        let layer = v.active_layer;
+        // Active layer: its name (edited in place; applied when the field loses focus) and a button to add a layer.
+        let name = v.doc.file.layers.get(layer).map(|l| l.name.clone()).unwrap_or_default();
+        if self.layer_name.0 != layer || (!self.layer_name.2 && self.layer_name.1 != name) {
+            self.layer_name = (layer, name.clone(), false);
+        }
+        ui.horizontal(|ui| {
+            if icon_button(ui, "add_layer", "Add layer", false, None).on_hover_text("Add a layer").clicked() {
+                let new = v.doc.add_layer();
+                v.structural(rs, |_, _| Some(None));
+                v.active_layer = new;
+            }
+            let edit = ui.add_sized([ui.available_width(), ROW], egui::TextEdit::singleline(&mut self.layer_name.1).align(egui::Align2::LEFT_CENTER));
+            self.layer_name.2 = edit.has_focus();
+            if edit.lost_focus() && self.layer_name.1 != name {
+                v.doc.rename_layer(layer, &self.layer_name.1.clone());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (id, label) in BRUSHES {
+                if icon_button(ui, icons::brush_icon(id), &format!("Add {}", label.to_lowercase()), false, None).on_hover_text(format!("Add a {}", label.to_lowercase())).clicked() {
+                    v.add_shape(rs, id);
+                }
+            }
+            if icon_button(ui, "group_row", "Add group", false, None).on_hover_text("Add an empty group").clicked() {
+                v.add_shape(rs, "group");
+            }
+        });
+        let has = v.selected.is_some();
+        ui.add_enabled_ui(has, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
+                    v.duplicate_selected(rs);
+                }
+                if icon_button(ui, "delete", "Delete", false, None).on_hover_text("Delete").clicked() {
+                    v.delete_selected(rs);
+                }
+                if icon_button(ui, "up", "Earlier", false, None).on_hover_text("Earlier: applied before its neighbour").clicked() {
+                    v.restructure(rs, |d, r| d.reorder(r, false));
+                }
+                if icon_button(ui, "down", "Later", false, None).on_hover_text("Later: applied after its neighbour").clicked() {
+                    v.restructure(rs, |d, r| d.reorder(r, true));
+                }
+                if icon_button(ui, "group", "Wrap in group", false, None).on_hover_text("Wrap in a group").clicked() {
+                    v.restructure(rs, |d, r| d.group_node(r));
+                }
+                if icon_button(ui, "collapsed", "Into group", false, None).on_hover_text("Move into the group beside it").clicked() {
+                    v.restructure(rs, |d, r| d.indent(r));
+                }
+                if icon_button(ui, "expanded", "Out of group", false, None).on_hover_text("Move out of its group").clicked() {
+                    v.restructure(rs, |d, r| d.outdent(r));
+                }
+                let to = icon_button(ui, "arrange", "Move to layer", false, None).on_hover_text("Move to another layer");
+                egui::Popup::menu(&to).show(|ui| {
+                    let from = v.selected.as_ref().map(|(_, r)| r.layer);
+                    let layers: Vec<(String, bool)> = v.doc.file.layers.iter().enumerate().map(|(i, l)| (l.name.clone(), Some(i) != from && from.and_then(|f| v.doc.file.layers.get(f)).is_some_and(|f| f.assembly != l.assembly))).collect();
+                    for (i, (name, ok)) in layers.iter().enumerate() {
+                        if ui.add_enabled(*ok, egui::Button::new(name).min_size(egui::vec2(160.0, ROW))).clicked() {
+                            v.restructure(rs, |d, r| d.move_to_layer(r, i));
+                        }
+                    }
+                    if ui.add(egui::Button::new("New layer").min_size(egui::vec2(160.0, ROW))).clicked() {
+                        let n = layers.len();
+                        v.restructure(rs, |d, r| d.move_to_layer(r, n));
+                    }
+                });
+            });
+        });
+    }
 }
 
 impl Panels {
@@ -257,10 +336,15 @@ impl Panels {
             return;
         }
         let at = v.rect.center_top() + egui::vec2(0.0, 8.0);
+        // Wraps rather than spilling over the side panels.
+        let width = (v.rect.width() - 24.0).max(2.0 * ROW);
         let mode = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).map(|n| n.text("mode").unwrap_or("add").to_string());
         egui::Area::new(egui::Id::new("context bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
+                // One row when it fits: duplicate, delete, a separator and the nine operations.
+                let wanted = if mode.is_some() { 11.0 * (ROW + ui.spacing().item_spacing.x) + 12.0 } else { 3.0 * (ROW + ui.spacing().item_spacing.x) };
+                ui.set_max_width(wanted.min(width));
+                ui.horizontal_wrapped(|ui| {
                     let Some(mode) = mode else {
                         for (id, name) in &BRUSHES[..3] {
                             if icon_button(ui, icons::brush_icon(id), &format!("Add {}", name.to_lowercase()), false, None).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {

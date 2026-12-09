@@ -266,7 +266,7 @@ impl eframe::App for Spike {
         if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             demo_panels(&ctx, v, rs);
             if self.tree_open {
-                egui::Panel::left("tree").exact_size(300.0).show(ui, |ui| self.panels.tree(ui, v, rs));
+                egui::Panel::left("tree").exact_size(340.0).show(ui, |ui| self.panels.tree(ui, v, rs));
             }
             if v.selected.is_some() {
                 egui::Panel::right("inspector").exact_size(380.0).show(ui, |ui| self.panels.inspector(ui, v, rs));
@@ -377,6 +377,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     if demo == "context" {
         demo_context(v, rs);
     }
+    if demo == "tree" {
+        demo_tree(v, rs);
+    }
     // panel: the shape in the middle; each kind of inspector edit remeshed partially against a full remesh (equal
     // triangles: the partial remesh missed nothing), each undone; then blend 0.06 and size x1.25 kept and saved as
     // NightTestPanel.sdf.
@@ -414,6 +417,41 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         v.doc.path = files_dir().join("NightTestPanel.sdf");
         eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?} to {}", v.doc.save(), v.doc.path.display());
     }
+}
+
+/// `tree`: the Body moved down one place, the Eyes wrapped in a group, the Antenna moved into it, the Legs and Feet to a new
+/// layer, a layer renamed; undone to the original and redone; saved as NightTestTree.sdf.
+fn demo_tree(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
+    let original = v.doc.file.clone();
+    let pick = |v: &mut viewport::Viewport, label: &str| {
+        let row = panels::rows(&v.doc.file).into_iter().find(|r| r.node.is_some() && r.label == label).and_then(|r| r.node);
+        v.select_ref(rs, row);
+    };
+    let show = |v: &viewport::Viewport, what: &str| eprintln!("demo tree: {what}: selected {:?} {:?}, {} triangles", v.selected.as_ref().map(|(_, r)| (r.layer, &r.path)), v.selected_name(), v.triangles);
+    pick(v, "Body");
+    v.restructure(rs, |d, r| d.reorder(r, true));
+    show(v, "body down");
+    pick(v, "Eyes");
+    v.restructure(rs, |d, r| d.group_node(r));
+    show(v, "eyes grouped");
+    pick(v, "Antenna");
+    v.restructure(rs, |d, r| d.indent(r));
+    show(v, "antenna into the group");
+    pick(v, "Legs");
+    v.restructure(rs, |d, r| d.move_to_layer(r, 1));
+    show(v, "legs to a new layer");
+    pick(v, "Feet");
+    v.restructure(rs, |d, r| d.move_to_layer(r, 1));
+    show(v, "feet to that layer");
+    v.doc.rename_layer(1, "Lower body");
+    let edited = v.doc.file.clone();
+    v.doc.path = files_dir().join("NightTestTree.sdf");
+    eprintln!("demo tree: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    while v.doc.undo() {}
+    eprintln!("demo tree: undone to the original: {}", v.doc.file == original);
+    while v.doc.redo() {}
+    eprintln!("demo tree: redone: {}", v.doc.file == edited);
+    v.reload(rs);
 }
 
 /// `context`: add a sphere and a cube (nothing selected, then the sphere), duplicate the cube, switch the copy to
