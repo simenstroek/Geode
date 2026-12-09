@@ -1,6 +1,6 @@
 //! Chunk samples on the GPU: the desktop Composer's interpreter (composer_sdf_lib.wgsl) run once per lattice sample.
 
-use crate::chunks::{Lattice, Model, N, SIDE};
+use crate::chunks::{Lattice, Model};
 use crate::sdf_model::{GpuScene, file_scene_marked_culled};
 use eframe::wgpu;
 use wgpu::util::DeviceExt;
@@ -59,22 +59,23 @@ impl Sampler {
         (&self.device, &self.queue)
     }
 
-    /// The samples of each chunk (SIDE^3 each, chunks.rs's order), `cull` the bounds-test margin (0: none).
+    /// The samples of each chunk (side()^3 each, chunks.rs's order), `cull` the bounds-test margin (0: none).
     pub fn sample(&self, lattice: &Lattice, chunks: &[[usize; 3]], cull: f32) -> Vec<Vec<f32>> {
-        let per = SIDE * SIDE * SIDE;
-        self.run(lattice, chunks, SIDE as u32, [-1.0; 3], cull).chunks(per).map(|c| c.to_vec()).collect()
+        let side = lattice.side();
+        let per = side * side * side;
+        self.run(lattice, chunks, side as u32, [-1.0; 3], cull).chunks(per).map(|c| c.to_vec()).collect()
     }
 
     /// The field at each chunk's centre.
     pub fn centres(&self, lattice: &Lattice, chunks: &[[usize; 3]], cull: f32) -> Vec<f32> {
-        self.run(lattice, chunks, 1, [0.5 * N as f32; 3], cull)
+        self.run(lattice, chunks, 1, [0.5 * lattice.n as f32; 3], cull)
     }
 
     fn run(&self, lattice: &Lattice, chunks: &[[usize; 3]], side: u32, offset: [f32; 3], cull: f32) -> Vec<f32> {
         let per = (side * side * side) as usize;
         let mut result = Vec::with_capacity(per * chunks.len());
         for batch in chunks.chunks(BATCH) {
-            let origins: Vec<[i32; 4]> = batch.iter().map(|c| [(c[0] * N) as i32, (c[1] * N) as i32, (c[2] * N) as i32, 0]).collect();
+            let origins: Vec<[i32; 4]> = batch.iter().map(|c| [(c[0] * lattice.n) as i32, (c[1] * lattice.n) as i32, (c[2] * lattice.n) as i32, 0]).collect();
             let uniform: [u32; 12] = [
                 (lattice.lo[0] as f32).to_bits(), (lattice.lo[1] as f32).to_bits(), (lattice.lo[2] as f32).to_bits(), (lattice.step as f32).to_bits(),
                 self.op_count, batch.len() as u32, side, self.deep as u32,

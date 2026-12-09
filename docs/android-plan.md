@@ -111,7 +111,12 @@ to the opened file or `<files dir>/<name>.sdf`; the files dir is the app's `Andr
 `.sdf` files in over USB), listed beside the examples. On the Tab S7 FE: moving the antenna ball remeshes 6 chunks in
 32 ms, the body 23 chunks in 53 ms (about 19 updates a second; usable, not yet smooth). A ToyRobot saved on the tablet
 differs from the example only in the moved shapes' positions (24 numbers) and passes desktop `geode --validate`.
-Not yet: half resolution while dragging, the two-finger-tap undo, a gizmo (the drag moves in the view plane only).
+While the pen is down each move is meshed at half resolution (16 cells of twice the size per chunk, 1/8 of the
+samples; the fine meshes under it hidden), and every chunk the drag changed is remeshed at full resolution when the pen
+lifts. Sampling cost is per sample (about 4 ms per 35^3 chunk on the Tab S7 FE, no fixed latency to speak of), so the first
+try, coarse chunks covering 2x2x2 fine ones, sampled more than it saved. Tab S7 FE, ToyRobot body at 160 (Bench button,
+ten scripted moves): a move 50 -> 21 ms (samples 15, nets 2, emptiness test 2, tint and upload 2); pen lift 110 ms once.
+Not yet: the two-finger-tap undo, a gizmo (the drag moves in the view plane only).
 
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 

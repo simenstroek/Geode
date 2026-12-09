@@ -8,8 +8,6 @@ use rayon::prelude::*;
 
 /// Cells along a chunk's side.
 pub const N: usize = 32;
-/// Samples along a chunk's side: cells -1..N need samples -1..=N.
-pub const SIDE: usize = N + 2;
 
 pub struct Model {
     /// Every layer's field, hidden ones too (the GPU scene skips those itself).
@@ -60,6 +58,8 @@ pub struct Lattice {
     pub lo: [f64; 3],
     pub step: f64,
     pub chunks: [usize; 3],
+    /// Cells along a chunk's side (`N` on the lattice the view keeps; half that on the coarse one used while dragging).
+    pub n: usize,
 }
 
 impl Lattice {
@@ -70,13 +70,18 @@ impl Lattice {
         let step = (longest + 2.0 * pad) / resolution.max(8) as f64;
         let lo = lo.map(|x| x - pad);
         let chunks = std::array::from_fn(|a| (((hi[a] + pad - lo[a]) / step).ceil() as usize).div_ceil(N).max(1));
-        Lattice { lo, step, chunks }
+        Lattice { lo, step, chunks, n: N }
     }
 
-    /// The same space at half the resolution: cells twice as large, same origin, so coarse chunk `c` covers exactly the
-    /// fine chunks `2c + {0,1}^3` (for dragging, see viewport.rs).
+    /// The same space at half the resolution: cells twice as large and half as many per chunk, so coarse chunk `c` covers
+    /// exactly fine chunk `c` with 1/8 of the samples (for dragging, see viewport.rs).
     pub fn coarse(&self) -> Lattice {
-        Lattice { lo: self.lo, step: self.step * 2.0, chunks: self.chunks.map(|n| n.div_ceil(2)) }
+        Lattice { step: self.step * 2.0, n: self.n / 2, ..*self }
+    }
+
+    /// Samples along a chunk's side: cells -1..n need samples -1..=n.
+    pub fn side(&self) -> usize {
+        self.n + 2
     }
 
     pub fn chunk_list(&self) -> Vec<[usize; 3]> {
@@ -84,24 +89,24 @@ impl Lattice {
         (0..x * y * z).map(|n| [n % x, n / x % y, n / (x * y)]).collect()
     }
 
-    /// Where sample `s` (chunk-local, 0..SIDE, sample 0 is lattice index c*N - 1) lies.
+    /// Where sample `s` (chunk-local, 0..side(), sample 0 is lattice index c*n - 1) lies.
     pub fn sample_pos(&self, c: [usize; 3], s: [usize; 3]) -> [f64; 3] {
-        std::array::from_fn(|a| self.lo[a] + ((c[a] * N + s[a]) as f64 - 1.0) * self.step)
+        std::array::from_fn(|a| self.lo[a] + ((c[a] * self.n + s[a]) as f64 - 1.0) * self.step)
     }
 
     pub fn center(&self, c: [usize; 3]) -> [f64; 3] {
-        std::array::from_fn(|a| self.lo[a] + (c[a] * N) as f64 * self.step + 0.5 * N as f64 * self.step)
+        std::array::from_fn(|a| self.lo[a] + (c[a] * self.n) as f64 * self.step + 0.5 * self.n as f64 * self.step)
     }
 
     /// A chunk whose centre value is further than this from the surface holds none of it (for a field up to 2x steeper
     /// than a distance, as sdf_mesh.rs's band allows), padding included.
     /// The distance from a chunk's centre to the corner of its samples (padding included).
     pub fn radius(&self) -> f64 {
-        3f64.sqrt() * 0.5 * (N + 3) as f64 * self.step
+        3f64.sqrt() * 0.5 * (self.n + 3) as f64 * self.step
     }
 
     pub fn empty_beyond(&self) -> f64 {
-        2.0 * 3f64.sqrt() * 0.5 * (N + 3) as f64 * self.step
+        2.0 * 3f64.sqrt() * 0.5 * (self.n + 3) as f64 * self.step
     }
 }
 
@@ -114,7 +119,8 @@ pub struct ChunkMesh {
 }
 
 pub fn cpu_samples(model: &Model, lattice: &Lattice, c: [usize; 3]) -> Vec<f32> {
-    (0..SIDE * SIDE * SIDE).map(|n| model.distance(lattice.sample_pos(c, [n % SIDE, n / SIDE % SIDE, n / (SIDE * SIDE)])) as f32).collect()
+    let side = lattice.side();
+    (0..side * side * side).map(|n| model.distance(lattice.sample_pos(c, [n % side, n / side % side, n / (side * side)])) as f32).collect()
 }
 
 /// The chunks that may hold surface, by the value at their centres.
@@ -126,16 +132,18 @@ pub fn cpu_live_chunks(model: &Model, lattice: &Lattice) -> Vec<[usize; 3]> {
 /// Surface nets over one chunk's samples. A cell vertex sits at the mean of its edge crossings; a quad is emitted for each
 /// lattice edge with a sign change whose start sample the chunk owns (local 1..=N on every axis), so chunks share no quad.
 pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMesh {
-    const C: usize = SIDE - 1;
-    let at = |i: usize, j: usize, k: usize| samples[i + j * SIDE + k * SIDE * SIDE];
+    let side = lattice.side();
+    let n = lattice.n;
+    let cs = side - 1;
+    let at = |i: usize, j: usize, k: usize| samples[i + j * side + k * side * side];
     let mut mesh = ChunkMesh::default();
-    let mut vertex = vec![u32::MAX; C * C * C];
+    let mut vertex = vec![u32::MAX; cs * cs * cs];
     const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
     let corner = |b: usize| [(b & 1) as f32, (b >> 1 & 1) as f32, (b >> 2 & 1) as f32];
     let origin = lattice.sample_pos(c, [0, 0, 0]);
-    for k in 0..C {
-        for j in 0..C {
-            for i in 0..C {
+    for k in 0..cs {
+        for j in 0..cs {
+            for i in 0..cs {
                 let v: [f32; 8] = std::array::from_fn(|b| at(i + (b & 1), j + (b >> 1 & 1), k + (b >> 2 & 1)));
                 let inside = v.iter().filter(|x| **x < 0.0).count();
                 if inside == 0 || inside == 8 {
@@ -153,7 +161,7 @@ pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMes
                     }
                 }
                 let local = [i as f32 + sum[0] / n, j as f32 + sum[1] / n, k as f32 + sum[2] / n];
-                vertex[i + j * C + k * C * C] = mesh.positions.len() as u32;
+                vertex[i + j * cs + k * cs * cs] = mesh.positions.len() as u32;
                 mesh.positions.push(std::array::from_fn(|d| (origin[d] + local[d] as f64 * lattice.step) as f32));
                 // The cell's gradient: the mean difference across each axis.
                 let g: [f32; 3] = std::array::from_fn(|d| (0..8).map(|b| if b >> d & 1 == 1 { v[b] } else { -v[b] }).sum::<f32>());
@@ -162,12 +170,12 @@ pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMes
             }
         }
     }
-    // Owned edges start at local samples 1..=N; the four cells around an edge along `axis` are the cell below/behind it on
-    // the other two axes, all within 0..C.
-    let cell = |i: usize, j: usize, k: usize| vertex[i + j * C + k * C * C];
-    for k in 1..=N {
-        for j in 1..=N {
-            for i in 1..=N {
+    // Owned edges start at local samples 1..=n; the four cells around an edge along `axis` are the cell below/behind it on
+    // the other two axes, all within 0..cs.
+    let cell = |i: usize, j: usize, k: usize| vertex[i + j * cs + k * cs * cs];
+    for k in 1..=n {
+        for j in 1..=n {
+            for i in 1..=n {
                 let s = at(i, j, k);
                 for axis in 0..3 {
                     let e = match axis { 0 => at(i + 1, j, k), 1 => at(i, j + 1, k), _ => at(i, j, k + 1) };
@@ -225,8 +233,9 @@ mod tests {
         let mut edges = std::collections::HashMap::<(u32, u32), u32>::new();
         let mut triangles = 0;
         for c in lattice.chunk_list() {
-            let samples: Vec<f32> = (0..SIDE * SIDE * SIDE).map(|n| {
-                let p = lattice.sample_pos(c, [n % SIDE, n / SIDE % SIDE, n / (SIDE * SIDE)]);
+            let side = lattice.side();
+            let samples: Vec<f32> = (0..side * side * side).map(|n| {
+                let p = lattice.sample_pos(c, [n % side, n / side % side, n / (side * side)]);
                 ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - 0.8) as f32
             }).collect();
             let m = chunk_mesh(&samples, &lattice, c);

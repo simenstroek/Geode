@@ -175,6 +175,12 @@ impl eframe::App for Spike {
                             Err(e) => e,
                         });
                     }
+                    if ui.button("Bench").clicked() {
+                        let rect = v.rect;
+                        self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
+                        #[cfg(target_os = "android")]
+                        log::info!("{}", self.status.as_deref().unwrap_or(""));
+                    }
                     ui.separator();
                     for res in [64, 128, 160, 256, 384] {
                         if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() {

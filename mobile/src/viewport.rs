@@ -45,10 +45,9 @@ pub struct Viewport {
     sampler: Sampler,
     lattice: Lattice,
     meshes: HashMap<[usize; 3], ChunkMesh>,
-    /// While dragging: half-resolution meshes of the area the move reaches (drawn instead of the fine chunks under them),
-    /// the coarse chunks used so far, and the fine chunks the drag has changed.
+    /// While dragging: half-resolution meshes of the chunks the drag has changed (drawn instead of their fine meshes),
+    /// and those chunks.
     coarse: HashMap<[usize; 3], ChunkMesh>,
-    coarse_touched: HashSet<[usize; 3]>,
     drag_dirty: HashSet<[usize; 3]>,
     pub resolution: usize,
     yaw: f32,
@@ -71,7 +70,14 @@ pub struct Viewport {
     pub last_edit: Option<(usize, f64)>,
     /// The last full-resolution pass after a drag: chunks and ms.
     pub last_refine: Option<(usize, f64)>,
+    /// Where an edit's time goes, summed since the last reset (ms): model and scene, dirty chunk list, emptiness test,
+    /// GPU samples, surface nets, tint and upload.
+    pub profile: [f64; 6],
+    /// The viewport's rectangle last frame (for the Bench button, which is outside it).
+    pub rect: egui::Rect,
 }
+
+pub const PROFILE_STAGES: [&str; 6] = ["model", "dirty", "empty test", "samples", "nets", "tint+upload"];
 
 /// What the paint callback draws: one vertex and index buffer per chunk.
 struct Gpu {
@@ -93,7 +99,7 @@ impl Viewport {
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
-            coarse: HashMap::new(), coarse_touched: HashSet::new(), drag_dirty: HashSet::new(), last_refine: None,
+            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING,
             yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
@@ -137,7 +143,6 @@ impl Viewport {
             gpu.meshes.clear();
         }
         self.coarse.clear();
-        self.coarse_touched.clear();
         self.drag_dirty.clear();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
@@ -154,8 +159,13 @@ impl Viewport {
     fn remesh_chunks(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) {
         let lattice = if coarse { self.lattice.coarse() } else { self.lattice };
         let cell = (3f64.sqrt() * lattice.step) as f32;
+        let t = std::time::Instant::now();
         let samples = self.sampler.sample(&lattice, list, cell);
+        self.profile[3] += ms(t);
+        let t = std::time::Instant::now();
         let meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).collect();
+        self.profile[4] += ms(t);
+        let t = std::time::Instant::now();
         self.drop_gpu(rs, list, coarse);
         let store = if coarse { &mut self.coarse } else { &mut self.meshes };
         for (c, m) in meshes {
@@ -167,6 +177,7 @@ impl Viewport {
         }
         self.upload_level(rs, list, coarse);
         self.count();
+        self.profile[5] += ms(t);
     }
 
     /// Stops drawing these chunks (their CPU meshes stay).
@@ -205,10 +216,6 @@ impl Viewport {
         }
     }
 
-    /// The fine chunks a coarse chunk covers.
-    fn children(&self, c: [usize; 3]) -> impl Iterator<Item = [usize; 3]> + '_ {
-        (0..8).map(move |b| [0, 1, 2].map(|a| 2 * c[a] + (b >> a & 1))).filter(|f| (0..3).all(|a| f[a] < self.lattice.chunks[a]))
-    }
 
     /// Selects a node (or nothing) and redraws the tint.
     fn select(&mut self, rs: &egui_wgpu::RenderState, pick: Option<(usize, Vec<usize>)>) {
@@ -250,6 +257,8 @@ impl Viewport {
         }
         self.model = Model::of(&self.doc.file);
         self.sampler.set_scene(&self.model);
+        self.profile[0] += ms(t);
+        let t1 = std::time::Instant::now();
         // A chunk changes where the node's own surface, or its blend with its neighbours, reaches into it, at either
         // position. The node's own distance is a distance (no 2x allowance as for the whole field's emptiness test).
         let blend = self.doc.node(&r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
@@ -259,19 +268,13 @@ impl Viewport {
             let centre = self.lattice.center(*c);
             near(&before, centre) || near(&self.model, centre)
         }).collect();
+        self.profile[1] += ms(t1);
         if self.drag.is_some() {
-            // While the pen is down: the area at half resolution, over the fine chunks it covers; the fine chunks are
-            // remeshed when the pen lifts (`finish_drag`).
+            // While the pen is down: the area at half resolution, coarse chunk c over fine chunk c (hidden meanwhile); the
+            // fine chunks are remeshed when the pen lifts (`finish_drag`).
             self.drag_dirty.extend(dirty.iter().copied());
-            let mut list: Vec<[usize; 3]> = dirty.iter().map(|c| c.map(|x| x / 2)).collect();
-            list.sort();
-            list.dedup();
-            let n = self.remesh_live(rs, &list, true);
-            for c in &list {
-                let under: Vec<[usize; 3]> = self.children(*c).collect();
-                self.drop_gpu(rs, &under, false);
-            }
-            self.coarse_touched.extend(list);
+            let n = self.remesh_live(rs, &dirty, true);
+            self.drop_gpu(rs, &dirty, false);
             self.last_edit = Some((n, ms(t)));
         } else {
             let n = self.remesh_live(rs, &dirty, false);
@@ -283,7 +286,9 @@ impl Viewport {
     /// how many were remeshed.
     fn remesh_live(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) -> usize {
         let lattice = if coarse { self.lattice.coarse() } else { self.lattice };
+        let t = std::time::Instant::now();
         let centres = self.sampler.centres(&lattice, list, 0.0);
+        self.profile[2] += ms(t);
         let far = lattice.empty_beyond() as f32;
         let (live, empty): (Vec<_>, Vec<_>) = list.iter().zip(&centres).partition(|(_, d)| d.abs() <= far);
         let live: Vec<[usize; 3]> = live.into_iter().map(|(c, _)| *c).collect();
@@ -299,17 +304,14 @@ impl Viewport {
     /// The pen lifted: every fine chunk the drag changed is remeshed, the others under the coarse meshes drawn again,
     /// and the coarse meshes dropped.
     fn finish_drag(&mut self, rs: &egui_wgpu::RenderState) {
-        if self.coarse_touched.is_empty() {
+        if self.drag_dirty.is_empty() {
             return;
         }
         let t = std::time::Instant::now();
         let mut dirty: Vec<[usize; 3]> = self.drag_dirty.drain().collect();
         dirty.sort();
         let n = self.remesh_live(rs, &dirty, false);
-        let touched: Vec<[usize; 3]> = self.coarse_touched.drain().collect();
-        let unchanged: Vec<[usize; 3]> = touched.iter().flat_map(|c| self.children(*c).collect::<Vec<_>>()).filter(|f| !dirty.contains(f)).collect();
-        self.upload(rs, &unchanged);
-        self.drop_gpu(rs, &touched, true);
+        self.drop_gpu(rs, &dirty, true);
         self.coarse.clear();
         self.last_refine = Some((n, ms(t)));
     }
@@ -362,8 +364,36 @@ impl Viewport {
         self.selected_name()
     }
 
+    /// Ten half-resolution moves of the shape in the middle of the view (as a pen drag would make them), then the pen-lift
+    /// pass, then undone. Returns the average ms of a move and the per-stage profile of the moves.
+    pub fn bench_drag(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect) -> Option<String> {
+        let (node, _) = self.pick(rect, rect.center())?;
+        self.select(rs, Some(node));
+        self.doc.checkpoint();
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+        let step = (self.distance * c.tan * 0.02) as f64;
+        self.drag = Some(Drag { depth: self.distance, pending: [0.0; 3] });
+        self.profile = [0.0; 6];
+        let t = std::time::Instant::now();
+        let mut chunks = 0;
+        for i in 0..10 {
+            let sign = if i % 2 == 0 { 1.0 } else { -0.5 };
+            self.apply_move(rs, c.right.map(|x| x as f64 * step * sign));
+            chunks += self.last_edit.map_or(0, |e| e.0);
+        }
+        let total = ms(t) / 10.0;
+        let stages: Vec<String> = PROFILE_STAGES.iter().zip(self.profile).map(|(n, v)| format!("{n} {:.1}", v / 10.0)).collect();
+        self.drag = None;
+        self.finish_drag(rs);
+        if self.doc.undo() {
+            self.reload(rs);
+        }
+        Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        self.rect = rect;
         // GEODE_MOBILE_DEMO=drag: leave the half-resolution state on screen (no pen lift).
         let demo = std::env::var("GEODE_MOBILE_DEMO").ok();
         if demo.as_deref() == Some("drag") && ui.ctx().cumulative_frame_nr() == 2 {
