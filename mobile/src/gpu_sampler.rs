@@ -23,10 +23,15 @@ impl Sampler {
     /// A headless device (Vulkan preferred: DX12 compiles this shader for minutes) and the model's scene.
     pub fn new(model: &Model) -> Result<Sampler, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        desc.backends = crate::backends();
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
+        Ok(Sampler::with_device(device, queue, model))
+    }
+
+    /// On a device someone else made (the viewport's).
+    pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, model: &Model) -> Sampler {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chunk sampler"),
             source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", include_str!("chunk_sampler.wgsl"), SDF_LIBRARY).into()),
@@ -41,7 +46,7 @@ impl Sampler {
         });
         let scene = file_scene_marked_culled(&model.fields, usize::MAX, &[]);
         let (shapes, ops, op_count, deep) = scene_buffers(&device, &scene);
-        Ok(Sampler { device, queue, pipeline, shapes, ops, op_count, deep })
+        Sampler { device, queue, pipeline, shapes, ops, op_count, deep }
     }
 
     /// The samples of each chunk (SIDE^3 each, chunks.rs's order), `cull` the bounds-test margin (0: none).

@@ -1,0 +1,40 @@
+// The mobile viewport: chunk meshes, lit by one sun and a sky term.
+
+struct U {
+    eye: vec4f,
+    right: vec4f,
+    up: vec4f,
+    forward: vec4f,
+    // x, y scale (1 / tan(fov/2) per aspect), near, far
+    proj: vec4f,
+    // sun direction (world) and whether the target is sRGB (w = 1)
+    sun: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: U;
+
+struct Out {
+    @builtin(position) pos: vec4f,
+    @location(0) normal: vec3f,
+}
+
+@vertex
+fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> Out {
+    let v = p - u.eye.xyz;
+    let z = dot(v, u.forward.xyz);
+    var out: Out;
+    out.pos = vec4f(dot(v, u.right.xyz) * u.proj.x, dot(v, u.up.xyz) * u.proj.y, (z - u.proj.z) * u.proj.w / (u.proj.w - u.proj.z), z);
+    out.normal = n;
+    return out;
+}
+
+@fragment
+fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    var n = normalize(in.normal);
+    let sun = max(dot(n, u.sun.xyz), 0.0);
+    let sky = 0.5 + 0.5 * n.y;
+    var c = vec3f(0.78, 0.76, 0.72) * (0.85 * sun + 0.35 * sky) + vec3f(0.03);
+    // egui's target is not sRGB on most devices: write gamma-encoded colour there.
+    if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
+    return vec4f(c, 1.0);
+}

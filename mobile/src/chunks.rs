@@ -17,8 +17,11 @@ pub struct Model {
 
 impl Model {
     pub fn load(path: &std::path::Path) -> Result<Model, String> {
-        let file = SdfFile::load(path)?;
-        Ok(Model { fields: layer_fields(&file).into_iter().filter(|f| !f.hidden).collect() })
+        Ok(Model::of(&SdfFile::load(path)?))
+    }
+
+    pub fn of(file: &SdfFile) -> Model {
+        Model { fields: layer_fields(file).into_iter().filter(|f| !f.hidden).collect() }
     }
 
     pub fn distance(&self, p: [f64; 3]) -> f64 {
@@ -74,6 +77,7 @@ impl Lattice {
 #[derive(Default, Clone)]
 pub struct ChunkMesh {
     pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
 }
 
@@ -119,6 +123,10 @@ pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMes
                 let local = [i as f32 + sum[0] / n, j as f32 + sum[1] / n, k as f32 + sum[2] / n];
                 vertex[i + j * C + k * C * C] = mesh.positions.len() as u32;
                 mesh.positions.push(std::array::from_fn(|d| (origin[d] + local[d] as f64 * lattice.step) as f32));
+                // The cell's gradient: the mean difference across each axis.
+                let g: [f32; 3] = std::array::from_fn(|d| (0..8).map(|b| if b >> d & 1 == 1 { v[b] } else { -v[b] }).sum::<f32>());
+                let len = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().max(1e-12);
+                mesh.normals.push(g.map(|x| x / len));
             }
         }
     }

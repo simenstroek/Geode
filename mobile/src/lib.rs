@@ -1,7 +1,9 @@
-//! Phase 2 spike: does egui on Android see pen hover, pressure, the side button and pen-vs-finger?
-//! Shows every pointer/touch event it gets.
+//! Geode Mobile spike (docs/android-plan.md, phases 1 and 2): a chunk-meshed viewport of a bundled `.sdf`, and an input
+//! tab that lists every pointer/touch event, to see whether egui on Android gets pen hover, pressure, the side button
+//! and pen-vs-finger.
 
 use eframe::egui;
+use eframe::egui_wgpu;
 
 // The desktop's model and file code, shared as is until the core crate split (phase 0).
 #[path = "../../src/sdf_file.rs"]
@@ -10,15 +12,40 @@ pub mod sdf_file;
 pub mod sdf_model;
 pub mod chunks;
 pub mod gpu_sampler;
+pub mod viewport;
 
-#[derive(Default)]
-pub struct Spike {
-    log: Vec<String>,
+#[derive(PartialEq)]
+enum Tab {
+    View,
+    Input,
 }
 
-impl eframe::App for Spike {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+pub struct Spike {
+    tab: Tab,
+    log: Vec<String>,
+    view: Option<viewport::Viewport>,
+    error: Option<String>,
+    resolution: usize,
+}
+
+impl Spike {
+    pub fn new(cc: &eframe::CreationContext) -> Spike {
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160 };
+        if let Some(rs) = &cc.wgpu_render_state {
+            app.open(rs, 0);
+        }
+        app
+    }
+
+    fn open(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
+        let (name, json) = viewport::EXAMPLES[example];
+        match viewport::Viewport::new(rs, name, json, self.resolution) {
+            Ok(v) => self.view = Some(v),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn log_events(&mut self, ctx: &egui::Context) {
         ctx.input(|i| {
             for e in &i.raw.events {
                 let line = match e {
@@ -43,29 +70,104 @@ impl eframe::App for Spike {
         if self.log.len() > keep {
             self.log.drain(..self.log.len() - keep);
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Geode Mobile: input spike");
-            ui.label("Hover, press and drag with the pen, press its button, then try fingers.");
-            if ui.button("Clear").clicked() {
-                self.log.clear();
-            }
-            if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
-                ui.painter().circle_filled(p, 12.0, egui::Color32::from_rgb(255, 140, 0));
-            }
-            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                for l in &self.log {
-                    ui.monospace(l);
+    }
+}
+
+impl eframe::App for Spike {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        screenshot_check(&ctx);
+        if self.tab == Tab::Input {
+            self.log_events(&ctx);
+        }
+        let rs = frame.wgpu_render_state().cloned();
+        egui::Panel::top("tabs").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::View, "View");
+                ui.selectable_value(&mut self.tab, Tab::Input, "Input");
+                ui.separator();
+                if self.tab == Tab::View && let Some(rs) = &rs {
+                    for (i, (name, _)) in viewport::EXAMPLES.iter().enumerate() {
+                        if ui.selectable_label(self.view.as_ref().is_some_and(|v| v.name == *name), *name).clicked() {
+                            self.open(rs, i);
+                        }
+                    }
+                    ui.separator();
+                    for res in [64, 128, 160, 256, 384] {
+                        if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() && let Some(v) = &mut self.view {
+                            v.resolution = res;
+                            v.remesh(rs);
+                        }
+                    }
                 }
             });
+            if let Some(v) = &self.view && self.tab == Tab::View {
+                ui.label(format!(
+                    "{} chunks, {} triangles; samples {:.1} ms, nets {:.1} ms, upload {:.1} ms",
+                    v.chunks, v.triangles, v.timing[0], v.timing[1], v.timing[2]
+                ));
+            }
         });
-        ctx.request_repaint();
+        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::View => match (&mut self.view, &rs) {
+                (Some(v), Some(rs)) => v.ui(ui, rs.target_format.is_srgb()),
+                _ => {
+                    ui.label(self.error.as_deref().unwrap_or("no wgpu"));
+                }
+            },
+            Tab::Input => {
+                ui.label("Hover, press and drag with the pen, press its button, then try fingers.");
+                if ui.button("Clear").clicked() {
+                    self.log.clear();
+                }
+                if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+                    ui.painter().circle_filled(p, 12.0, egui::Color32::from_rgb(255, 140, 0));
+                }
+                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    for l in &self.log {
+                        ui.monospace(l);
+                    }
+                });
+                ctx.request_repaint();
+            }
+        });
     }
+}
+
+/// GEODE_MOBILE_SHOT=file.png (desktop): save the window a few frames in, then quit; for checking the viewport unattended.
+fn screenshot_check(ctx: &egui::Context) {
+    let Ok(path) = std::env::var("GEODE_MOBILE_SHOT") else { return };
+    if ctx.cumulative_frame_nr() == 5 {
+        let c = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            let [w, h] = image.size;
+            let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(&path).unwrap();
+            c.send_viewport_cmd(egui::ViewportCommand::Close);
+            c.request_repaint();
+        })));
+    }
+    ctx.request_repaint();
+}
+
+/// Vulkan (DX12 compiles the SDF shader for minutes); GLES as Android's fallback only, since probing GL crashes some
+/// desktop AMD drivers.
+pub fn backends() -> eframe::wgpu::Backends {
+    if cfg!(target_os = "android") { eframe::wgpu::Backends::VULKAN | eframe::wgpu::Backends::GL } else { eframe::wgpu::Backends::VULKAN }
+}
+
+pub fn options() -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions { depth_buffer: 32, ..Default::default() };
+    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
+        new.instance_descriptor.backends = backends();
+    }
+    options
 }
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
-    let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-    eframe::run_native("Geode Mobile", options, Box::new(|_| Ok(Box::new(Spike::default())))).unwrap();
+    let options = eframe::NativeOptions { android_app: Some(app), ..options() };
+    eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))).unwrap();
 }

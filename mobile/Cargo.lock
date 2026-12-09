@@ -746,6 +746,7 @@ dependencies = [
  "android_logger",
  "bytemuck",
  "eframe",
+ "image",
  "log",
  "pollster",
  "rayon",
