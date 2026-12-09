@@ -466,17 +466,28 @@ impl Doc {
     }
 }
 
-/// How far a drag in the plane across world axis `normal` (through `at`) moves: from where the ray from `eye` along
-/// `from` meets the plane to where the one along `to` does. None when a ray runs along the plane or away from it.
+/// Where the ray from `eye` along `d` meets the plane across world axis `normal` through `at`. None when it runs along
+/// the plane or away from it.
+fn on_plane(eye: V3, d: V3, at: V3, normal: usize) -> Option<V3> {
+    let t = (at[normal] - eye[normal]) / d[normal];
+    (d[normal].abs() > 1e-6 && t > 0.0).then(|| [0, 1, 2].map(|k| eye[k] + d[k] * t))
+}
+
+/// How far a drag in the plane across world axis `normal` (through `at`) moves, from the ray `from` to the ray `to`.
 pub fn plane_delta(eye: V3, from: V3, to: V3, at: V3, normal: usize) -> Option<V3> {
-    let hit = |d: V3| {
-        let t = (at[normal] - eye[normal]) / d[normal];
-        (d[normal].abs() > 1e-6 && t > 0.0).then(|| [0, 1, 2].map(|k| eye[k] + d[k] * t))
-    };
-    let (a, b) = (hit(from)?, hit(to)?);
+    let (a, b) = (on_plane(eye, from, at, normal)?, on_plane(eye, to, at, normal)?);
     let mut delta = [0, 1, 2].map(|k| b[k] - a[k]);
     delta[normal] = 0.0;
     Some(delta)
+}
+
+/// The angle (right-handed about world axis `axis` through `at`) a drag on that axis's ring turns by: between the points
+/// of the ring's plane under the pointer before and after, so the shape follows the pen.
+pub fn plane_turn(eye: V3, from: V3, to: V3, at: V3, axis: usize) -> Option<f64> {
+    let (a, b) = (on_plane(eye, from, at, axis)?, on_plane(eye, to, at, axis)?);
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let (a, b) = ([a[u] - at[u], a[v] - at[v]], [b[u] - at[u], b[v] - at[v]]);
+    Some((a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]))
 }
 
 /// The rotation by `angle` about the direction `axis` (Rodrigues).
@@ -759,6 +770,25 @@ mod tests {
             assert!((0..3).all(|k| (now[k] - at[k] - delta[k]).abs() < 1e-9), "{normal}: moved by {delta:?}: {at:?} -> {now:?}");
         }
         assert!(plane_delta([0.0, 0.0, 5.0], [1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [0.0; 3], 2).is_none(), "ray along the plane");
+    }
+
+    /// A ring drag turns by the angle between the two points of the ring's plane under the pointer, whatever side it is
+    /// seen from.
+    #[test]
+    fn ring_drag_turns_with_the_pointer() {
+        let at = [0.3, 1.0, -0.5];
+        for axis in 0..3 {
+            for eye in [[4.0, 3.0, 5.0], [-4.0, -3.0, -5.0]] {
+                let ray = |angle: f64| {
+                    let mut x = [0.0; 3];
+                    x[(axis + 1) % 3] = 1.0;
+                    let p = rot(&axis_angle([0, 1, 2].map(|k| if k == axis { 1.0 } else { 0.0 }), angle), x);
+                    [0, 1, 2].map(|k| at[k] + p[k] - eye[k])
+                };
+                let turn = plane_turn(eye, ray(0.2), ray(0.9), at, axis).unwrap();
+                assert!((turn - 0.7).abs() < 1e-9, "{axis} {eye:?}: {turn}");
+            }
+        }
     }
 
     /// Moving a shape inside a rotated, scaled group by a world delta moves its surface by that delta.

@@ -390,6 +390,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         v.demo_gizmo(rs, mode);
     }
     // view:front|right|top|all|selected taps that camera button (all and selected from a panned, zoomed-in view).
+    if demo == "front-rotate" {
+        v.demo_front_rotate(rs);
+    }
     if let Some(view) = demo.strip_prefix("view:") {
         match view {
             "front" => v.look(viewport::Side::Front),

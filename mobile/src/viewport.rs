@@ -120,6 +120,9 @@ pub struct Taps {
     spoiled: bool,
 }
 
+/// The steepest the camera looks down or up: not quite straight, where its up direction would be undefined.
+const STEEPEST: f32 = 1.57;
+
 const TAP_S: f64 = 0.35;
 const TAP_SLOP: f32 = 20.0;
 
@@ -465,8 +468,7 @@ impl Viewport {
         (self.yaw, self.pitch) = match side {
             Side::Front => (0.0, 0.0),
             Side::Right => (std::f32::consts::FRAC_PI_2, 0.0),
-            // Not quite straight down: there the camera's up would be undefined.
-            Side::Top => (0.0, std::f32::consts::FRAC_PI_2 - 0.001),
+            Side::Top => (0.0, STEEPEST),
         };
     }
 
@@ -538,11 +540,16 @@ impl Viewport {
         }).collect()
     }
 
-    /// The move square across `axis` on screen; None when it is seen nearly edge on.
-    fn square(&self, rect: egui::Rect, g: &GizmoView, axis: usize) -> Option<[egui::Pos2; 4]> {
+    /// Whether the plane across world axis `axis` at the gizmo is seen well enough to drag in (not nearly edge on).
+    fn faces(&self, g: &GizmoView, axis: usize) -> bool {
         let eye = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).eye;
         let view = [0, 1, 2].map(|k| g.at[k] - eye[k] as f64);
-        if view[axis].abs() < 0.12 * view.iter().map(|v| v * v).sum::<f64>().sqrt() {
+        view[axis].abs() >= 0.12 * view.iter().map(|v| v * v).sum::<f64>().sqrt()
+    }
+
+    /// The move square across `axis` on screen; None when it is seen nearly edge on.
+    fn square(&self, rect: egui::Rect, g: &GizmoView, axis: usize) -> Option<[egui::Pos2; 4]> {
+        if !self.faces(g, axis) {
             return None;
         }
         let (u, v) = (g.axes[(axis + 1) % 3], g.axes[(axis + 2) % 3]);
@@ -563,7 +570,7 @@ impl Viewport {
             return Some(Handle::Plane(k));
         }
         let handles: Vec<(Handle, f32)> = if self.gizmo_mode == Mode::Rotate {
-            (0..3).map(|k| (Handle::Ring(k), self.ring(rect, &g, k).windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f32::MAX, f32::min))).collect()
+            (0..3).filter(|&k| self.faces(&g, k)).map(|k| (Handle::Ring(k), self.ring(rect, &g, k).windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f32::MAX, f32::min))).collect()
         } else {
             let scale = self.gizmo_mode == Mode::Scale;
             let tips = (0..3).filter_map(|k| g.tips[k].map(|(t, _)| (if scale { Handle::Size(k) } else { Handle::Axis(k) }, t.distance(at))));
@@ -578,7 +585,7 @@ impl Viewport {
         let active = self.drag.as_ref().map(|d| d.handle);
         let outline = egui::Stroke::new(1.5, egui::Color32::from_gray(20));
         if self.gizmo_mode == Mode::Rotate {
-            for k in 0..3 {
+            for k in (0..3).filter(|&k| self.faces(&g, k)) {
                 let lit = active == Some(Handle::Ring(k));
                 let points = self.ring(rect, &g, k);
                 painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(if lit { 8.0 } else { 6.0 }, egui::Color32::from_black_alpha(160))));
@@ -646,25 +653,14 @@ impl Viewport {
         let Some(drag) = &mut self.drag else { return };
         // The pointer's movement along an axis on screen, in file units along it.
         let along = |k: usize| gizmo.as_ref().and_then(|g| g.tips[k]).map_or(0.0, |(_, per)| (d.dot(per) / per.length_sq().max(1e-9)) as f64);
-        if let Handle::Plane(k) = drag.handle {
-            // The direction of the ray through a screen point.
-            let ray = |p: egui::Pos2| {
-                let x = (p.x - rect.center().x) / (rect.width() / 2.0) * c.tan * rect.width() / rect.height().max(1.0);
-                let y = -(p.y - rect.center().y) / (rect.height() / 2.0) * c.tan;
-                [0, 1, 2].map(|i| (c.forward[i] + c.right[i] * x + c.up[i] * y) as f64)
-            };
-            // The plane goes through the gizmo, which moves with the shape but stays in it.
-            if let Some(g) = &gizmo
-                && let Some(delta) = crate::edit::plane_delta(c.eye.map(f64::from), ray(from), ray(to), g.at, k)
-            {
-                for i in 0..3 {
-                    drag.pending[i] += delta[i];
-                }
-            }
-            return;
-        }
+        // The direction of the ray through a screen point.
+        let ray = |p: egui::Pos2| {
+            let x = (p.x - rect.center().x) / (rect.width() / 2.0) * c.tan * rect.width() / rect.height().max(1.0);
+            let y = -(p.y - rect.center().y) / (rect.height() / 2.0) * c.tan;
+            [0, 1, 2].map(|i| (c.forward[i] + c.right[i] * x + c.up[i] * y) as f64)
+        };
+        let eye = c.eye.map(f64::from);
         match drag.handle {
-            Handle::Plane(_) => {}
             Handle::Free => {
                 let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
                 for k in 0..3 {
@@ -672,13 +668,20 @@ impl Viewport {
                 }
             }
             Handle::Axis(k) => drag.pending[k] += along(k),
+            // The plane goes through the gizmo, which moves with the shape but stays in it.
+            Handle::Plane(k) => {
+                if let Some(g) = &gizmo
+                    && let Some(delta) = crate::edit::plane_delta(eye, ray(from), ray(to), g.at, k)
+                {
+                    for i in 0..3 {
+                        drag.pending[i] += delta[i];
+                    }
+                }
+            }
             Handle::Ring(k) => {
-                let Some(g) = &gizmo else { return };
-                let (a, b) = (from - g.centre, to - g.centre);
-                let turn = (a.x * b.y - a.y * b.x).atan2(a.dot(b)) as f64;
-                // The screen's y is down: an axis toward the eye turns against the screen's angle (as on desktop).
-                let away: f64 = (0..3).map(|i| g.axes[k][i] * c.forward[i] as f64).sum();
-                drag.pending[0] += if away < 0.0 { -turn } else { turn };
+                if let Some(g) = &gizmo {
+                    drag.pending[0] += crate::edit::plane_turn(eye, ray(from), ray(to), g.at, k).unwrap_or(0.0);
+                }
             }
             // Right grows, left shrinks; 100 points is a factor of e (as on desktop).
             Handle::Size(CENTRE) => drag.pending[0] += d.x as f64 / 100.0,
@@ -898,6 +901,17 @@ impl Viewport {
         Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
     }
 
+    /// The Head with the rotate gizmo, seen from the front: only the ring facing the eye is shown and grabbed.
+    pub fn demo_front_rotate(&mut self, rs: &egui_wgpu::RenderState) {
+        let head = crate::panels::rows(&self.doc.file).into_iter().find(|r| r.label == "Head").and_then(|r| r.node);
+        self.select_ref(rs, head);
+        self.gizmo_mode = Mode::Rotate;
+        self.look(Side::Front);
+        if let Some(g) = self.gizmo(self.rect) {
+            eprintln!("demo front rotate: rings shown x y z: {:?}", [0, 1, 2].map(|k| self.faces(&g, k)));
+        }
+    }
+
     /// Pans and zooms away, so a framing button has something to do (scripted checks).
     pub fn demo_wander(&mut self) {
         self.target = panned(self.yaw, self.pitch, self.distance, self.target, self.rect.height(), egui::vec2(220.0, 130.0));
@@ -1101,7 +1115,7 @@ impl Viewport {
                 self.drag_by(rect, to - d, to);
             } else {
                 self.yaw -= d.x * 0.01;
-                self.pitch = (self.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+                self.pitch = (self.pitch + d.y * 0.01).clamp(-STEEPEST, STEEPEST);
             }
         }
         // At most one remesh a frame: what the drag moved since the last.
