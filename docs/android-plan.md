@@ -82,6 +82,24 @@ Done: `mobile/patches/winit` (winit 0.30.13 with a "Geode patch", wired in by `[
 while hovering and while touching, stylus touches labelled Stylus, finger touches labelled Finger (a finger reports pressure 1.0 and tilt 0: read pressure
 only from the pen). The main risk of the plan is resolved without Kotlin.
 
+Galaxy S25 Ultra (SM-S938B, Android 17, Snapdragon 8 Elite, Adreno 830, Vulkan; screen set to 1080x2340): runs, no
+errors. Pen: hover, hover state, tilt, Stylus and Finger touches all arrive. Its S Pen has no side button and neither
+device's pen has an eraser end, so the side button is a tablet-only modifier: on the phone the same actions need the
+thumb bar or a long press. Whole-model meshing (single runs; the GPU clock ramps, so the same remesh measured 12 and
+49 ms):
+
+| Model, resolution | Triangles | GPU samples, S25 Ultra | Tab S7 FE | Nets, S25 Ultra |
+|---|---|---|---|---|
+| ToyRobot, 160 | 58k | 12-49 ms | 150-165 ms | 5-6 ms |
+| ToyRobot, 256 | 148k | 156 ms | | 18 ms |
+| ToyRobot, 384 | 332k | 358 ms | | 21 ms |
+| Rook, 160 | 62k | 46 ms | 121 ms | 5 ms |
+| Lamp, 160 | 48k | 63 ms | 214 ms | 7 ms |
+| Snowman, 384 | 397k | 282 ms | 893 ms | 21 ms |
+
+The phone samples about 3x faster than the tablet; at 160 it remeshes a whole model in roughly a frame or three, the
+tablet does not. Dirty-chunk remeshing while dragging is still the design: the tablet is the slower target.
+
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
