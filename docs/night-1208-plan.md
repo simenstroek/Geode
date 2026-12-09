@@ -188,3 +188,14 @@ RES, SEED, TRIS), `GEODE_BENCH_BUST/GRAPH/STEP`, `GEODE_UV_AUTO/BORDER/RUN/SMOOT
 
 Removed (no longer read anywhere in `src/`): `GEODE_CLEAN`, `GEODE_CLEAN_TILE`, `GEODE_CLEAN_STATS`, `GEODE_FILL_SERIAL`,
 `GEODE_CANON`, `GEODE_TILE_THREE`, `GEODE_TILE_FOUR`, `GEODE_PRERANK`, `GEODE_LOOSE_CUTS`, `GEODE_GLOBAL_SMOOTH`, `GEODE_LAYOUT_FIX`.
+
+#### Added by night-1209 (checked 2026-12-09 against `git diff main..HEAD`)
+`GEODE_OFF=points` (patch builder: do not part pinched points before `dissolve_twisted`), `GEODE_OFF=wrapped` (filler count
+solver: no length-following counts for wrapped 3-sided patches). Flags/values: `GEODE_SHORT_ODD=1` (filler: short sides may
+take 1 segment, triangle in an odd patch; off), `GEODE_SHORT_DUMP` (trial-fill dump for pictures, with the above),
+`GEODE_RING_CUT=1` (builder: cut ring patches into disks; off), `GEODE_FLIP_DETAIL=1` (quad test with `GEODE_ATTR`: distance at
+the centre and normal/gradient cosines of each flipped quad), `GEODE_PAIR_PNG` / `GEODE_PAIR_OBJ` (ignored test
+`exact_and_guessed_pairing_pictures`: output folder / model file), `GEODE_BANK_RECOUNT` (bank harness: respace counts of a
+re-cornered crescent; experiment). `GEODE_PANEL_SDF`, `GEODE_SDF`, `GEODE_LAYOUT_EDGE`, `GEODE_QUAD_EDGE`, `GEODE_YAW`, `GEODE_FOCUS`
+were already listed (new uses only). `GEODE_OFF` stage names now: `absorb`, `aimed`, `crumbs`, `despeckle`, `dissolve`,
+`even`, `fold`, `junctions`, `points`, `rings`, `split`, `strips`, `twisted`, `wrapped`.

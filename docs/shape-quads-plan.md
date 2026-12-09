@@ -8,6 +8,8 @@ Quad Mesh node in Geode.
 
 **Update 2026-12-08 (night-1208, details in `docs/night-1208-plan.md`, last section):** the pipeline below still holds. Changed since: proxy resolution follows the thinnest Shell wall, proxy crumbs are dropped and small non-disk patches dissolved, flat 7+ patches skip the plane split, the filler pre-ranks without projection and is par-aware, curved 3/4-sided patches of up to 40 border points use the searched filler. `GEODE_LAYOUT_FIX` and `Options.fix` are gone; switches that remain are listed in `docs/night-1208-plan.md`. Numbers: TopoTests bad sum 20.24 (flipped 372, crossing 0, folded 12), TopoChallenge 0.1 bad 1.98, 0.05 bad 0.65, Boat01 0.1 open 18, Outfit 0.02 bad 8.1.
 
+**Update 2026-12-09 (night-1209, `docs/night-1209-plan.md`, "State at the end"):** pipeline unchanged. Changed since: Boat01 is closed (pinched points parted before the twisted-patch dissolve), odd fixed borders get one triangle, wrapped 3-sided patches follow their lengths, the Quad Mesh keeps each quad's identity through Displace, Subdivide and Auto UVs (exact pairing), a second run on one thread makes the same quads. Off: `GEODE_SHORT_ODD`, `GEODE_RING_CUT`; curved cap stays 40. Numbers: TopoTests unchanged (bad 20.24, flipped 372, crossing 0, folded 12), TopoChallenge unchanged, Boat01 0.1 open 0 (bad 15.09), Outfit (re-saved file) bad 10.27 with 22 patches unfilled, game mean gap 1.8 (gap>5 19%).
+
 The sections below this one are history, oldest decisions first. Current work: better **patch layout**, judged on the user's
 TopoChallenge model (in their library, not in the repo) in the node's "show patches only" preview. The other library files
 are not being scored for now.
