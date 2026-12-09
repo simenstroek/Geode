@@ -56,7 +56,7 @@ impl eframe::App for Spike {
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-fn android_main(app: eframe::winit::platform::android::activity::AndroidApp) {
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
     let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
     eframe::run_native("Geode Mobile", options, Box::new(|_| Ok(Box::new(Spike::default())))).unwrap();
