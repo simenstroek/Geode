@@ -134,7 +134,7 @@ impl SplineTreeParams {
             TreePreset::Aspen => (
                 lv(4, 0.05, 0.2, 0.5, 0.1, 25.0, 10.0, 3, -0.05, 0.0),
                 lv(1, 0.0, 4.0, 0.1, 0.3, 2.0, 3.0, 7, 0.03, 0.0),
-                vec![lv(9, 0.65, 0.25, 0.5, 0.3, 50.0, 15.0, 4, 0.08, 0.4), lv(4, 0.25, 0.5, 0.6, 0.35, 40.0, 15.0, 3, 0.05, 0.2)],
+                vec![lv(14, 0.55, 0.3, 0.5, 0.3, 45.0, 15.0, 4, 0.08, 0.5), lv(5, 0.25, 0.5, 0.6, 0.35, 40.0, 15.0, 3, 0.05, 0.2)],
                 0.5,
                 0.04,
             ),
@@ -148,14 +148,14 @@ impl SplineTreeParams {
             TreePreset::Pine => (
                 lv(5, 0.05, 0.25, 0.5, 0.1, 25.0, 10.0, 3, -0.05, 0.0),
                 lv(1, 0.0, 5.0, 0.15, 0.15, 1.0, 2.0, 8, 0.0, 0.0),
-                vec![lv(18, 0.3, 0.3, 0.35, 0.3, 95.0, 8.0, 4, -0.02, 0.85), lv(3, 0.3, 0.4, 0.6, 0.35, 35.0, 10.0, 3, 0.0, 0.2)],
+                vec![lv(40, 0.25, 0.32, 0.4, 0.3, 100.0, 8.0, 4, -0.02, 0.85), lv(4, 0.3, 0.45, 0.6, 0.35, 40.0, 10.0, 3, 0.0, 0.2)],
                 0.4,
                 0.07,
             ),
             TreePreset::Willow => (
                 lv(6, 0.25, 0.6, 0.8, 0.09, 30.0, 12.0, 5, -0.08, 0.0),
                 lv(1, 0.0, 2.5, 0.15, 0.6, 3.0, 8.0, 5, 0.0, 0.0),
-                vec![lv(6, 0.75, 0.6, 0.45, 0.4, 40.0, 15.0, 5, 0.12, 0.0), lv(7, 0.3, 1.0, 0.5, 0.3, 30.0, 8.0, 6, -0.3, 0.0)],
+                vec![lv(6, 0.75, 0.6, 0.45, 0.4, 50.0, 15.0, 5, 0.12, 0.0), lv(8, 0.25, 1.6, 0.5, 0.3, 60.0, 8.0, 7, -0.6, 0.0)],
                 0.6,
                 0.05,
             ),
@@ -169,7 +169,7 @@ impl SplineTreeParams {
             TreePreset::Cactus => (
                 lv(0, 0.0, 0.2, 0.5, 0.1, 25.0, 10.0, 3, 0.0, 0.0),
                 lv(1, 0.0, 3.0, 0.3, 0.85, 1.0, 3.0, 5, 0.0, 0.0),
-                vec![lv(3, 0.3, 0.45, 0.6, 0.85, 85.0, 3.0, 6, 0.35, 0.3)],
+                vec![lv(3, 0.3, 0.4, 0.65, 0.85, 90.0, 2.0, 6, 0.3, 0.3)],
                 0.8,
                 0.03,
             ),
@@ -263,6 +263,7 @@ impl SplineTreeParams {
         h[17] = tree.grid.cell as f32;
         h[18..21].copy_from_slice(&tree.grid.dims.map(|v| v as f32));
         h[21] = tree.segs.len() as f32;
+        h[22] = tree.margin as f32;
         (h, data)
     }
 }
@@ -407,6 +408,8 @@ pub struct Tree {
     pub kmax: f64,
     /// The largest bark amplitude (bark x the largest radius).
     pub bark_max: f64,
+    /// How far every tube is inside the box at least.
+    pub margin: f64,
 }
 
 /// The tree of `p`: roots, trunk and branch levels as segments in that order (each level after its parents), and its grid.
@@ -478,7 +481,10 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let kmax = segs.iter().map(|s| s.k).fold(0.0, f64::max);
     let rmax = segs.iter().flat_map(|s| s.rows.iter().map(|r| r[3])).fold(0.0, f64::max);
     let bark_max = p.bark.abs() as f64 * rmax;
-    let pad = kmax + bark_max + 1e-6;
+    // A margin round the tubes: outside the box the field is the distance to the box plus this (a lower bound), so a
+    // small noise added in the graph does not raise a surface at the box's sides.
+    let ext = segs.iter().map(|s| { let (c, r) = segment_bound(&s.rows); c[1].abs() + r }).fold(0.0, f64::max);
+    let pad = kmax + bark_max + 0.05 * ext + 1e-6;
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for s in &segs {
         let (c, reach) = segment_bound(&s.rows);
@@ -490,7 +496,7 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     if segs.is_empty() {
         (lo, hi) = ([0.0; 3], [0.0; 3]);
     }
-    let mut tree = Tree { segs, lo, hi, grid: Grid::default(), kmax, bark_max };
+    let mut tree = Tree { segs, lo, hi, grid: Grid::default(), kmax, bark_max, margin: pad };
     tree.grid = build_grid(&tree, 32);
     tree
 }
@@ -541,7 +547,7 @@ impl Tree {
         let c = [0, 1, 2].map(|a| ((p[a] - g.lo[a]) / g.cell).floor());
         if (0..3).any(|a| c[a] < 0.0 || c[a] >= g.dims[a] as f64) {
             let hi = [0, 1, 2].map(|a| g.lo[a] + g.dims[a] as f64 * g.cell);
-            return (box_distance(g.lo, hi, p).max(1e-4), 0.0);
+            return (box_distance(g.lo, hi, p) + self.margin, 0.0);
         }
         let [cell_start, count] = g.cells[c[0] as usize + g.dims[0] * (c[1] as usize + g.dims[1] * c[2] as usize)];
         if count == 0.0 {
@@ -612,7 +618,7 @@ fn build_grid(tree: &Tree, longest_cells: usize) -> Grid {
 pub fn wgsl(id: u32, slot: usize) -> String {
     let p = |i: usize| format!("P[{}u]", slot + i);
     let (ox, oy, oz, s, cx, cy, cz, zup, bark, bark_scale, seed) = (p(0), p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10));
-    let (segs_at, cells_at, list_at, gx, gy, gz, cell, dx, dy, dz) = (p(11), p(12), p(13), p(14), p(15), p(16), p(17), p(18), p(19), p(20));
+    let (segs_at, cells_at, list_at, gx, gy, gz, cell, dx, dy, dz, margin) = (p(11), p(12), p(13), p(14), p(15), p(16), p(17), p(18), p(19), p(20), p(22));
     format!(
         "
 fn tree{id}_row(b: u32, t: f32) -> vec4f {{
@@ -658,7 +664,7 @@ fn tree{id}(f: vec3f) -> vec3f {{
     let g = floor((q - lo) / {cell});
     if (dims.x < 1.0 || any(g < vec3f(0.0)) || any(g >= dims)) {{
         let e = max(max(lo - q, q - (lo + dims * {cell})), vec3f(0.0));
-        return vec3f(max(length(e), 1e-4) * s, 0.0, 0.0);
+        return vec3f((length(e) + {margin}) * s, 0.0, 0.0);
     }}
     let ci = u32({cells_at}) + 2u * u32(g.x + dims.x * (g.y + dims.y * g.z));
     let start = P[ci];
