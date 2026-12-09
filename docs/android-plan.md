@@ -75,6 +75,12 @@ state and `getToolType`. Options: patch winit (a `[patch]` of its Android backen
 and tool type/buttons/tilt through a side channel), or the thin Kotlin layer from the plan forwarding raw `MotionEvent`s.
 Either way egui keeps the finger input it already gets.
 
+Done: `mobile/patches/winit` (winit 0.30.13 with a "Geode patch", wired in by `[patch.crates-io]`) sends hover as
+`CursorEntered`/`CursorMoved`/`CursorLeft`, so egui sees pen hover as pointer movement, and adds
+`winit::platform::android::pen` (`state()`: tool, hovering, side buttons, pressure, distance, tilt, orientation;
+`tool_of(touch_id)`: finger or pen per touch). Verified on the Tab S7 FE: hover moves, hover state, tilt, side button
+while hovering and while touching, stylus touches labelled Stylus. Finger touches labelled Finger: not yet confirmed.
+
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.

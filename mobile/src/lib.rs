@@ -27,11 +27,13 @@ pub struct Spike {
     error: Option<String>,
     resolution: usize,
     example: usize,
+    /// Kinds of input seen at least once on the Input tab.
+    seen: Vec<String>,
 }
 
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160, example: 0 };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160, example: 0, seen: Vec::new() };
         if let Some(rs) = &cc.wgpu_render_state {
             app.open(rs, 0);
         }
@@ -67,6 +69,12 @@ impl Spike {
                     egui::Event::Zoom(z) => format!("zoom {z:.3}"),
                     _ => continue,
                 };
+                if let egui::Event::Touch { id, .. } = e {
+                    note(&mut self.seen, format!("{} touch", tool_of(id.0)));
+                }
+                if let egui::Event::PointerMoved(_) = e && !i.pointer.any_down() {
+                    note(&mut self.seen, "hover move".into());
+                }
                 if self.log.last() != Some(&line) {
                     self.log.push(line);
                 }
@@ -128,9 +136,11 @@ impl eframe::App for Spike {
             },
             Tab::Input => {
                 ui.label("Hover, press and drag with the pen, press its button, then try fingers.");
-                ui.monospace(pen_line());
+                ui.monospace(pen_line(&mut self.seen));
+                ui.monospace(format!("seen: {}", self.seen.join(", ")));
                 if ui.button("Clear").clicked() {
                     self.log.clear();
+                    self.seen.clear();
                 }
                 if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
                     ui.painter().circle_filled(p, 12.0, egui::Color32::from_rgb(255, 140, 0));
@@ -146,10 +156,29 @@ impl eframe::App for Spike {
     }
 }
 
-/// The patched winit's pen state (patches/winit), as one line.
+/// Adds `what` to the list of things seen at least once.
+fn note(seen: &mut Vec<String>, what: String) {
+    if !seen.contains(&what) {
+        seen.push(what);
+    }
+}
+
+/// The patched winit's pen state (patches/winit), as one line; notes what it has shown at least once.
 #[cfg(target_os = "android")]
-fn pen_line() -> String {
+fn pen_line(seen: &mut Vec<String>) -> String {
     let p = winit::platform::android::pen::state();
+    for (on, what) in [
+        (p.hovering, "hover state"),
+        (p.button && p.hovering, "button while hovering"),
+        (p.button && !p.hovering && p.pressure > 0.0, "button while touching"),
+        (p.button2, "button2"),
+        (p.tilt.abs() > 0.01, "tilt"),
+        (p.tool == winit::platform::android::pen::Tool::Eraser, "eraser"),
+    ] {
+        if on {
+            note(seen, what.into());
+        }
+    }
     format!(
         "pen: {:?} hover={} button={} button2={} pressure={:.3} distance={:.2} tilt={:.0}° orientation={:.0}° at {:.0},{:.0}",
         p.tool, p.hovering, p.button, p.button2, p.pressure, p.distance, p.tilt.to_degrees(), p.orientation.to_degrees(), p.x, p.y
@@ -157,7 +186,7 @@ fn pen_line() -> String {
 }
 
 #[cfg(not(target_os = "android"))]
-fn pen_line() -> String {
+fn pen_line(_: &mut Vec<String>) -> String {
     "pen: (Android only)".into()
 }
 
