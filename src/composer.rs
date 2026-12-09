@@ -1692,7 +1692,7 @@ const LABEL_WIDTH: f32 = 92.0;
 const ROW_BUTTON: f32 = 24.0;
 /// An eye button for a visibility flag: true when it was clicked.
 fn eye_toggle(ui: &mut egui::Ui, visible: bool, label: &str, tip: &str) -> bool {
-    crate::icons::button(ui, if visible { "visibility" } else { "visibility_off" }, label, None, true).on_hover_text(tip).clicked()
+    crate::icons::row_button(ui, if visible { "visibility" } else { "visibility_off" }, label, true, None).on_hover_text(tip).clicked()
 }
 
 /// Line heights for labelled_block: a row of icon buttons, and a row of fields or checkboxes.
@@ -2394,21 +2394,21 @@ impl Composer {
                                     (false, true) => "Collapse the group",
                                     (false, false) => "Expand the group",
                                 };
-                                if crate::icons::button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, None, true).on_hover_text(tip).clicked() {
+                                if crate::icons::row_button(ui, if open { "expanded" } else { "collapsed" }, if open { "Collapse" } else { "Expand" }, true, None).on_hover_text(tip).clicked() {
                                     actions.push(Action::ToggleCollapsed(row.path.clone()));
                                 }
                             } else {
-                                ui.add_space(28.0);
+                                ui.add_space(crate::icons::ROW_BUTTON + ui.spacing().item_spacing.x);
                             }
                             if eye_toggle(ui, !row.hidden, &format!("Visible: {}", row.label), "Show or hide") {
                                 actions.push(Action::ToggleHidden(row.path.clone()));
                             }
                             if row.is_point {
                                 // A point has no operation of its own: its spline has.
-                                ui.add(crate::icons::image("spline_point", 16.0, ui.visuals().weak_text_color()));
+                                ui.add_sized([crate::icons::ROW_BUTTON; 2], crate::icons::image("spline_point", 14.0, ui.visuals().weak_text_color()));
                             } else {
                                 let mode_label = MODES.iter().find(|(id, _)| *id == row.mode).map_or("Add", |(_, label)| label);
-                                let mode_button = crate::icons::tinted_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), None, row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
+                                let mode_button = crate::icons::row_button(ui, crate::icons::mode_icon(&row.mode), &format!("Operation: {mode_label}"), row.supported, Some(crate::icons::mode_color(&row.mode))).on_hover_text(format!("Operation: {mode_label}. Click to change it."));
                                 egui::Popup::menu(&mode_button).id(ui.scope_id().with(("composer mode menu", &row.path))).show(|ui| {
                                     for (id, label) in MODES {
                                         let item = egui::Button::image_and_text(crate::icons::image(crate::icons::mode_icon(id), 16.0, crate::icons::mode_color(id)), label).selected(row.mode == id);
@@ -2419,10 +2419,10 @@ impl Composer {
                                 });
                             }
                             if row.is_spline {
-                                ui.add(crate::icons::image("shape_spline", 16.0, ui.visuals().text_color())).on_hover_text("Spline");
+                                ui.add_sized([crate::icons::ROW_BUTTON; 2], crate::icons::image("shape_spline", 14.0, ui.visuals().text_color())).on_hover_text("Spline");
                             }
                             if let Some(brush) = &row.brush {
-                                let shape_button = crate::icons::button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), None, true).on_hover_text(format!("Shape: {brush}. Click to change it."));
+                                let shape_button = crate::icons::row_button(ui, crate::icons::brush_icon(brush), &format!("Shape: {brush}"), true, None).on_hover_text(format!("Shape: {brush}. Click to change it."));
                                 egui::Popup::menu(&shape_button).id(ui.scope_id().with(("composer shape menu", &row.path))).show(|ui| {
                                     for (id, label) in BRUSHES {
                                         let item = egui::Button::image_and_text(crate::icons::image(crate::icons::brush_icon(id), 16.0, ui.visuals().text_color()), label).selected(brush == id);
