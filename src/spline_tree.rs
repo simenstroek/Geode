@@ -109,7 +109,7 @@ pub struct SplineTreeParams {
     /// Roots on the Shape input: + they settle into grooves and hollows, - they run along ridges.
     pub root_grooves: f32,
     /// Branches keep at least this radius (x the tree's longest side) to their tips: thinner twigs only break into dots and pins
-    /// in a mesh (0.005 holds at Remesh 150k triangles).
+    /// in a mesh, or vanish (0.005 holds at Remesh 150k triangles; 0.0025 vanishes even at 600k).
     pub twig_radius: f32,
     /// The Shape input baked around the tree (set by the mesh graph before it compiles; not saved).
     #[serde(skip)]
@@ -1151,7 +1151,7 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
     crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.3).text("bark x radius")));
     crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
-    crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh: 0.005 holds at Remesh 150k triangles, lower it for finer meshes."));
+    crate::setting(ui, "twig_radius", &mut p.twig_radius, d.twig_radius, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.02).text("thinnest twig x size")).on_hover_text("Branches keep at least this radius to their tips; thin twigs shorter than six times it are left out. Thinner twigs break into dots and pins in a mesh, or vanish (a willow loses its curtain): 0.005 holds at Remesh 150k triangles; 0.0025 still vanishes at 600k."));
     crate::setting_ui(ui, "levels", |ui| {
         level_ui(ui, "Roots", &mut p.roots, 0);
         level_ui(ui, "Trunk", &mut p.trunk, 1);
