@@ -470,7 +470,7 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
                     let o = (3.0 * r).max(2.0 * shape.cell);
                     let (a, b) = (shape.distance(add(p, scale(side, o))), shape.distance(sub(p, scale(side, o))));
                     if a.is_finite() && b.is_finite() {
-                        d = norm(tangent(add(d, scale(side, 6.0 * w.grooves * (a - b) / (2.0 * o)))));
+                        d = norm(tangent(add(d, scale(side, 1.5 * w.grooves * (a - b) / (2.0 * o)))));
                     }
                 }
             } else {
@@ -503,9 +503,10 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
             }
             p = sub(p, scale(shape.gradient(p), s - r));
         }
-        // The heading is where the root really went (putting it back on the surface turns it, round a hollow too).
+        // The heading leans halfway to where the root really went (putting it back on the surface turns it, round a
+        // hollow too; all the way would pass the surface's small bumps on as wiggles).
         if len(sub(p, from)) > 1e-9 {
-            d = norm(sub(p, from));
+            d = norm(add(d, norm(sub(p, from))));
         }
         // Turning round the normal, the way it really went.
         let tangent = |a: V3| norm(sub(a, scale(normal, a[0] * normal[0] + a[1] * normal[1] + a[2] * normal[2])));
