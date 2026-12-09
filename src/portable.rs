@@ -209,4 +209,16 @@ mod tests {
         let n = v["nodes"].as_object().unwrap().values().find_map(|n| n["kind"].get(kind)).unwrap();
         (n["file"].as_str().unwrap().into(), ())
     }
+
+    #[test]
+    fn check_accepts_a_path_a_load_would_find() {
+        let d = scratch("check");
+        std::fs::create_dir_all(d.join("lib/SDFs")).unwrap();
+        std::fs::create_dir_all(d.join("lib/Mesh Graphs")).unwrap();
+        std::fs::write(d.join("lib/SDFs/x.sdf"), "x").unwrap();
+        let g = d.join("lib/Mesh Graphs/g.meshgraph");
+        std::fs::write(&g, graph_with("Q:/My Drive/Lib/SDFs/x.sdf")).unwrap();
+        let (errors, _) = crate::agent_cli::validate(&g).unwrap();
+        assert!(!errors.iter().any(|e| e.contains("does not exist")), "{errors:?}");
+    }
 }

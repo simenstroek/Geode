@@ -230,6 +230,7 @@ pub fn validate(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
 pub fn validate_full(path: &Path) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
     let mut info = Vec::new();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::portable::load_text(&text, path); // the same resolver a real load uses
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let (mut errors, mut warnings) = (Vec::new(), Vec::new());
     match ext.as_str() {
