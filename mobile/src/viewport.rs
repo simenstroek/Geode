@@ -1,8 +1,8 @@
 //! The mesh viewport: a `.sdf` meshed in chunks (GPU samples, CPU surface nets) and drawn as triangles, so orbiting costs
 //! only the triangles and an idle view nothing.
 //!
-//! Input: the pen (or the left mouse button) picks and moves shapes, and orbits where it misses; fingers (or the right
-//! mouse button) orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
+//! Input: a tap (pen, finger or mouse) selects; the pen (or the left mouse button) drags shapes, and orbits where it
+//! misses; fingers (or the right mouse button) drag to orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
 //! has a gizmo: dragging one of its three arrow tips (pen, finger or mouse) moves the shape along that axis, dragging its
 //! centre moves it in the view plane. An edit
 //! remeshes only the chunks the moved shape reaches.
@@ -565,13 +565,15 @@ impl Viewport {
             }
             down.len()
         };
+        // Still a pinch on the frame its fingers lift, so that lift is not taken as a one-finger tap or drag end.
+        let was_pinching = self.pinching;
         if multi || touches_down > 1 {
             self.pinching = true;
             self.drag = None;
         } else if !any_down {
             self.pinching = false;
         }
-        let multi = self.pinching;
+        let multi = self.pinching || was_pinching;
         // Two- and three-finger taps: undo and redo.
         let now = ui.input(|i| i.time);
         let mut tapped = None;
@@ -638,7 +640,8 @@ impl Viewport {
                 None => self.drag = None,
             }
         }
-        if response.clicked() && editing_press && grabbed.is_none() {
+        // A tap selects with any tool (fingers too; only a finger drag orbits). Not the taps of a two-finger gesture.
+        if response.clicked() && !multi && grabbed.is_none() {
             let at = response.interact_pointer_pos().unwrap_or(rect.center());
             let pick = self.pick(rect, at).map(|(n, _)| n);
             self.select(rs, pick);
