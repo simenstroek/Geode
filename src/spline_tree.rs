@@ -470,7 +470,7 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
                     let o = (3.0 * r).max(2.0 * shape.cell);
                     let (a, b) = (shape.distance(add(p, scale(side, o))), shape.distance(sub(p, scale(side, o))));
                     if a.is_finite() && b.is_finite() {
-                        d = norm(tangent(add(d, scale(side, 3.0 * w.grooves * (a - b) / (2.0 * o)))));
+                        d = norm(tangent(add(d, scale(side, 6.0 * w.grooves * (a - b) / (2.0 * o)))));
                     }
                 }
             } else {
@@ -480,8 +480,8 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         } else {
             d = norm(add(d, [0.0, level.pull as f64 * step / piece, 0.0]));
         }
-        // No bend tighter than 4 radii (a root does not curl into a hook).
-        let most_turn = step / (4.0 * r);
+        // No bend tighter than 3 radii (a root does not curl into a hook).
+        let most_turn = step / (3.0 * r);
         let cos = (d[0] * before[0] + d[1] * before[1] + d[2] * before[2]).clamp(-1.0, 1.0);
         if cos.acos() > most_turn {
             let across = sub(d, scale(before, cos));
@@ -490,13 +490,10 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
             }
         }
         // A root that keeps turning one way (circling a hollow, curling into a spiral) ends after half a turn.
-        let turn = (d[0] * before[0] + d[1] * before[1] + d[2] * before[2]).clamp(-1.0, 1.0).acos();
-        let c = cross(before, d);
-        let sign = if c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2] >= 0.0 { 1.0 } else { -1.0 };
-        winding = winding * (-step / (0.25 * length)).exp() + if on { sign * turn } else { 0.0 };
         if winding.abs() > std::f64::consts::PI || walked >= if on { most } else { length } {
             break;
         }
+        let from = p;
         p = add(p, scale(d, step));
         // Back to one radius off the surface (or out of it, when free).
         for _ in 0..3 {
@@ -506,6 +503,17 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
             }
             p = sub(p, scale(shape.gradient(p), s - r));
         }
+        // The heading is where the root really went (putting it back on the surface turns it, round a hollow too).
+        if len(sub(p, from)) > 1e-9 {
+            d = norm(sub(p, from));
+        }
+        // Turning round the normal, the way it really went.
+        let tangent = |a: V3| norm(sub(a, scale(normal, a[0] * normal[0] + a[1] * normal[1] + a[2] * normal[2])));
+        let (t0, t1) = (tangent(before), tangent(d));
+        let turn = (t0[0] * t1[0] + t0[1] * t1[1] + t0[2] * t1[2]).clamp(-1.0, 1.0).acos();
+        let c = cross(t0, t1);
+        let sign = if c[0] * normal[0] + c[1] * normal[1] + c[2] * normal[2] >= 0.0 { 1.0 } else { -1.0 };
+        winding = winding * (-step / (0.25 * length)).exp() + if on { sign * turn } else { 0.0 };
         walked += step;
         path.push((p, d, radius(walked)));
         // A root circling in a hollow (it got nowhere over its last 48 steps) ends there.
@@ -1226,14 +1234,14 @@ mod tests {
 
     #[test]
     fn the_groove_setting_steers_roots_into_a_groove_or_out_of_it() {
-        // Flat ground with a groove along z at x = 0.5.
-        let f = |q: V3| q[1].max(0.25 - ((q[0] - 0.5).powi(2) + q[1] * q[1]).sqrt());
+        // Flat ground with a groove along z at x = 0.9, wider than the tightest bend a root may make.
+        let f = |q: V3| q[1].max(0.5 - ((q[0] - 0.9).powi(2) + q[1] * q[1]).sqrt());
         let in_groove = |grooves: f32| {
             let mut p = SplineTreeParams { root_grooves: grooves, root_splits: 0, ..preset(TreePreset::Oak) };
             p.shape = Some(baked(&p, f));
             let tree = grow(&p);
             let roots: Vec<&Seg> = tree.segs.iter().filter(|s| s.flow[1] < 0.0).collect();
-            roots.iter().filter(|s| (s.rows[3][0] - 0.5).abs() < 0.25 && s.rows[3][1] < 0.0).count() as f64 / roots.len() as f64
+            roots.iter().filter(|s| (s.rows[3][0] - 0.9).abs() < 0.5 && s.rows[3][1] < 0.0).count() as f64 / roots.len() as f64
         };
         let (into, along) = (in_groove(1.0), in_groove(-1.0));
         eprintln!("groove: {into:.3} of root segments end in it with +1, {along:.3} with -1");
