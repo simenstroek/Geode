@@ -3,7 +3,8 @@
 //!
 //! Input: the pen (or the left mouse button) picks and moves shapes, and orbits where it misses; fingers (or the right
 //! mouse button) orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
-//! has a gizmo: dragging one of its three arrow tips (pen, finger or mouse) moves the shape along that axis. An edit
+//! has a gizmo: dragging one of its three arrow tips (pen, finger or mouse) moves the shape along that axis, dragging its
+//! centre moves it in the view plane. An edit
 //! remeshes only the chunks the moved shape reaches.
 
 use crate::chunks::{self, ChunkMesh, Lattice, Model};
@@ -48,6 +49,8 @@ const AXES: [egui::Color32; 3] = [egui::Color32::from_rgb(235, 85, 80), egui::Co
 const ARROW: f32 = 90.0;
 /// How near a press must be to an arrow tip to take it (points; a fingertip is about 40).
 const GRAB: f32 = 32.0;
+/// `grab`'s answer for the gizmo's centre.
+const CENTRE: usize = 3;
 
 /// Taps with two or three fingers: every finger down and up again within `TAP_S`, none moving more than `TAP_SLOP` points.
 #[derive(Default)]
@@ -336,10 +339,11 @@ impl Viewport {
         Some((o, axes))
     }
 
-    /// The gizmo axis whose tip is within reach of a screen point.
+    /// The gizmo handle nearest a screen point, within reach: an axis tip (0..3) or the centre (`CENTRE`).
     fn grab(&self, rect: egui::Rect, at: egui::Pos2) -> Option<usize> {
-        let (_, axes) = self.gizmo(rect)?;
-        (0..3).filter_map(|k| axes[k].map(|(t, _)| (k, t.distance(at)))).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+        let (o, axes) = self.gizmo(rect)?;
+        let tips = (0..3).filter_map(|k| axes[k].map(|(t, _)| (k, t.distance(at))));
+        tips.chain([(CENTRE, o.distance(at))]).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
     }
 
     fn draw_gizmo(&self, painter: &egui::Painter, rect: egui::Rect) {
@@ -351,7 +355,9 @@ impl Viewport {
             painter.line_segment([o, *tip], egui::Stroke::new(width, AXES[k]));
             painter.circle(*tip, radius, AXES[k], egui::Stroke::new(1.5, egui::Color32::from_gray(20)));
         }
-        painter.circle_filled(o, 4.0, egui::Color32::from_gray(230));
+        // The centre moves the shape in the view plane (as a pen drag on the shape does).
+        let radius = if self.drag.as_ref().is_some_and(|d| d.axis.is_none()) { 13.0 } else { 10.0 };
+        painter.circle(o, radius, egui::Color32::from_gray(235), egui::Stroke::new(1.5, egui::Color32::from_gray(20)));
     }
 
     pub fn selected_name(&self) -> Option<String> {
@@ -609,12 +615,14 @@ impl Viewport {
             Tool::Mouse => ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()),
         };
 
-        // Press on a gizmo arrow tip (any tool): move along that axis.
+        // Press on a gizmo handle (any tool): an arrow tip moves along its axis, the centre in the view plane.
         let origin = ui.input(|i| i.pointer.press_origin());
         let grabbed = origin.and_then(|o| self.grab(rect, o));
-        if response.drag_started() && !multi && let Some(axis) = grabbed {
+        if response.drag_started() && !multi && let Some(handle) = grabbed {
             self.doc.checkpoint();
-            self.drag = Some(Drag { depth: 0.0, axis: Some(axis), pending: [0.0; 3] });
+            let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+            let depth = self.anchor.map_or(self.distance, |a| (0..3).map(|k| (a[k] as f32 - c.eye[k]) * c.forward[k]).sum());
+            self.drag = Some(Drag { depth, axis: (handle != CENTRE).then_some(handle), pending: [0.0; 3] });
         }
         // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
         if response.drag_started() && editing_press && !multi && grabbed.is_none() {
