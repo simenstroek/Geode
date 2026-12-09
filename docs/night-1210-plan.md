@@ -29,6 +29,7 @@ pictures in `target/scratch/tree/`). This run takes it further.
 | 2 | Presets matched to the references; the known rough spots | Opus | 0, 1 |
 | 3 | Ivy preset | Opus | 1 (after 2, same file) |
 | 4 | App check, speed, demo graphs | Sonnet | 2, 3 |
+| 5 | Portable file paths (absolute + relative) | Sonnet | 1 (meshgraph.rs) |
 | G | Final check and write-up | Sonnet | all |
 
 ### 0. References (Sonnet; owns `docs/tree-refs/`, `docs/tree-refs.md`)
@@ -90,6 +91,19 @@ pictures in `target/scratch/tree/`). This run takes it further.
 - Speed: field view frame time and Remesh time for each preset and for ivy on a rock; write them down.
 - Demo graphs in `target/scratch/tree-demo/` (not the library): a tree on a boulder, ivy on a wall, an oak with flow
   noise bark.
+
+### 5. Portable file paths (Sonnet; after phase 1 releases `meshgraph.rs`; from the user's idea 2026-12-09)
+- Every saved path to another file (Load SDF, Quad Mesh, Scatter, landscape stamps and heightmaps, any node with a file
+  setting; mesh graphs, noise graphs, landscapes, composer files) is stored twice: the absolute path as now, and a path
+  relative to the saved file's own folder (`file_rel`, serde default empty, so old files load).
+- On load, use the absolute path if it exists, else the relative one, else (old files) a fallback: find the longest tail
+  of the absolute path that exists under the saved file's library root (e.g. `G:/My Drive/GeodeLibrary/SDFs/X.sdf` saved
+  in `H:/My Drive/GeodeLibrary/Mesh Graphs/` resolves to `H:/My Drive/GeodeLibrary/SDFs/X.sdf`). Say in the log which
+  path was used when it was not the absolute one.
+- Saving writes both again, so a library moved to another drive or machine heals itself on the next save.
+- Tests: save in one folder, move the folder, load: the file is found by the relative path; an old file with a wrong
+  drive letter is found by the fallback; a path on another drive than the saved file keeps only the absolute path.
+  Library files are read-only: test on copies in `target/scratch/`.
 
 ### G. Final (Sonnet)
 - One exe from HEAD; all spline_tree, sdf_model, agent_cli tests; the comparison sheet and every picture regenerated;
