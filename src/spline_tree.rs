@@ -98,11 +98,14 @@ pub struct SplineTreeParams {
     pub roots: Level,
     pub trunk: Level,
     pub branches: Vec<Level>,
+    /// The Shape input baked around the tree (set by the mesh graph before it compiles; not saved).
+    #[serde(skip)]
+    pub shape: Option<Shape>,
 }
 
 impl Default for SplineTreeParams {
     fn default() -> Self {
-        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new() };
+        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), shape: None };
         p.apply(TreePreset::Ash);
         p
     }
@@ -191,7 +194,10 @@ impl SplineTreeParams {
     pub fn tree(&self) -> Arc<Tree> {
         static CACHE: Mutex<Option<HashMap<String, Arc<Tree>>>> = Mutex::new(None);
         // Placement does not change the tree.
-        let key = serde_json::to_string(&SplineTreeParams { fit: true, size: 0.0, offset: [0.0; 3], z_up: false, ..self.clone() }).unwrap_or_default();
+        let mut key = serde_json::to_string(&SplineTreeParams { fit: true, size: 0.0, offset: [0.0; 3], z_up: false, ..self.clone() }).unwrap_or_default();
+        if let Some(s) = &self.shape {
+            key += &format!("shape {:x}", s.0.key);
+        }
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let map = cache.get_or_insert_with(HashMap::new);
         if let Some(t) = map.get(&key) {
@@ -206,8 +212,10 @@ impl SplineTreeParams {
     }
 
     /// Offset (3), field units per tree unit, the tree point that lands on the offset (3): as `LoadSdfParams::shader_params`.
-    fn placement(&self, tree: &Tree) -> [f32; 7] {
+    /// Fitted to the tree without its shape, so wrapping the roots does not move or rescale the tree.
+    fn placement(&self) -> [f32; 7] {
         if self.fit {
+            let tree = if self.shape.is_some() { SplineTreeParams { shape: None, ..self.clone() }.tree() } else { self.tree() };
             let (lo, hi) = (tree.lo, tree.hi);
             let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-9);
             let c = [0, 1, 2].map(|a| ((lo[a] + hi[a]) * 0.5) as f32);
@@ -223,7 +231,7 @@ impl SplineTreeParams {
         if tree.segs.is_empty() {
             return None;
         }
-        let [ox, oy, oz, scale, cx, cy, cz] = self.placement(&tree);
+        let [ox, oy, oz, scale, cx, cy, cz] = self.placement();
         let (offset, center) = ([ox, oy, oz], [cx, cy, cz]);
         let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
         for corner in 0..8 {
@@ -242,7 +250,7 @@ impl SplineTreeParams {
     pub fn header_and_data(&self, data_at: usize) -> ([f32; HEADER], Vec<f32>) {
         let tree = self.tree();
         let mut h = [0.0f32; HEADER];
-        h[..7].copy_from_slice(&self.placement(&tree));
+        h[..7].copy_from_slice(&self.placement());
         h[7] = if self.z_up { 1.0 } else { 0.0 };
         h[8] = self.bark;
         h[9] = self.bark_scale;
@@ -266,11 +274,208 @@ impl SplineTreeParams {
         h[22] = tree.margin as f32;
         (h, data)
     }
+
+    /// Field units per tree unit.
+    pub fn scale(&self) -> f32 {
+        self.placement()[3]
+    }
+
+    /// A tree point (tree units) in the field.
+    pub fn to_field(&self, q: V3) -> [f32; 3] {
+        let [ox, oy, oz, s, cx, cy, cz] = self.placement();
+        let p = [(q[0] as f32 - cx) * s, (q[1] as f32 - cy) * s, (q[2] as f32 - cz) * s];
+        let rel = if self.z_up { [p[0], -p[2], p[1]] } else { p };
+        [ox + rel[0], oy + rel[1], oz + rel[2]]
+    }
+
+    /// Where the Shape input is baked (tree units, about `points` points, x fastest): round the trunk as far as the roots
+    /// reach, and from a tree's height below the base to half one above, so the base can find the surface under it.
+    /// Returns the grid's corner, cell and points per side, and the points in field units.
+    pub fn shape_points(&self, points: f64) -> (V3, f64, [usize; 3], Vec<[f32; 3]>) {
+        let tree = SplineTreeParams { shape: None, ..self.clone() }.tree();
+        let trunk_r = self.trunk.radius.max(1e-4) as f64;
+        let reach = (self.roots.length * self.trunk.length * (1.0 + self.roots.length_rand)) as f64 + 3.0 * trunk_r;
+        let height = (tree.hi[1] - tree.lo[1]).max(self.trunk.length as f64);
+        let lo = [-reach, -height - reach, -reach];
+        let hi = [reach, 0.5 * height, reach];
+        let ext = [0, 1, 2].map(|a| hi[a] - lo[a]);
+        let cell = (ext.iter().product::<f64>() / points.max(8.0)).cbrt();
+        let dims = ext.map(|e| (e / cell).ceil() as usize + 1);
+        let mut pts = Vec::with_capacity(dims.iter().product());
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    pts.push(self.to_field([lo[0] + x as f64 * cell, lo[1] + y as f64 * cell, lo[2] + z as f64 * cell]));
+                }
+            }
+        }
+        (lo, cell, dims, pts)
+    }
+}
+
+// ---- the shape input ------------------------------------------------------------------------------------------------
+
+/// The Shape input's distance on a grid in tree units (x fastest), read with trilinear interpolation.
+pub struct ShapeGrid {
+    pub lo: V3,
+    pub cell: f64,
+    pub dims: [usize; 3],
+    pub d: Vec<f32>,
+    /// A hash of all of it: the tree cache's key.
+    key: u64,
+}
+
+/// The baked shape on a tree's settings: compared by its hash.
+#[derive(Clone)]
+pub struct Shape(pub Arc<ShapeGrid>);
+
+impl Shape {
+    pub fn new(lo: V3, cell: f64, dims: [usize; 3], d: Vec<f32>) -> Shape {
+        assert_eq!(d.len(), dims[0] * dims[1] * dims[2]);
+        let mut key = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| key = (key ^ v).wrapping_mul(0x100_0000_01b3);
+        lo.iter().chain([&cell]).for_each(|v| mix(v.to_bits()));
+        dims.iter().for_each(|v| mix(*v as u64));
+        d.iter().for_each(|v| mix(v.to_bits() as u64));
+        Shape(Arc::new(ShapeGrid { lo, cell, dims, d, key }))
+    }
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Shape) -> bool {
+        self.0.key == other.0.key
+    }
+}
+
+impl std::fmt::Debug for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Shape({:?} points, {:x})", self.0.dims, self.0.key)
+    }
+}
+
+impl ShapeGrid {
+    /// The distance at `p`; infinite outside the grid (no shape there).
+    pub fn distance(&self, p: V3) -> f64 {
+        let g = [0, 1, 2].map(|a| (p[a] - self.lo[a]) / self.cell);
+        if (0..3).any(|a| !(g[a] >= 0.0 && g[a] <= (self.dims[a] - 1) as f64)) {
+            return f64::INFINITY;
+        }
+        let i = [0, 1, 2].map(|a| (g[a].floor() as usize).min(self.dims[a].saturating_sub(2)));
+        let f = [0, 1, 2].map(|a| g[a] - i[a] as f64);
+        let at = |x: usize, y: usize, z: usize| self.d[(i[0] + x) + self.dims[0] * ((i[1] + y) + self.dims[1] * (i[2] + z))] as f64;
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let x00 = lerp(at(0, 0, 0), at(1, 0, 0), f[0]);
+        let x10 = lerp(at(0, 1, 0), at(1, 1, 0), f[0]);
+        let x01 = lerp(at(0, 0, 1), at(1, 0, 1), f[0]);
+        let x11 = lerp(at(0, 1, 1), at(1, 1, 1), f[0]);
+        lerp(lerp(x00, x10, f[1]), lerp(x01, x11, f[1]), f[2])
+    }
+
+    /// The unit gradient at `p` (central differences over half a cell); up where it cannot be read.
+    pub fn gradient(&self, p: V3) -> V3 {
+        let e = 0.5 * self.cell;
+        let g = [0, 1, 2].map(|a| {
+            let mut q = p;
+            q[a] += e;
+            let hi = self.distance(q);
+            q[a] -= 2.0 * e;
+            hi - self.distance(q)
+        });
+        if g.iter().any(|v| !v.is_finite()) || len(g) < 1e-12 { [0.0, 1.0, 0.0] } else { norm(g) }
+    }
+
+    /// The highest surface in the column at (x, z): where the shape is first entered going down from the grid's top.
+    /// shortcut: a column already inside at the grid's top has no surface (the base stays), fine while the box is tall.
+    fn top(&self, x: f64, z: f64) -> Option<f64> {
+        let top = self.lo[1] + (self.dims[1] - 1) as f64 * self.cell;
+        let step = 0.5 * self.cell;
+        let (mut y, mut above) = (top, self.distance([x, top, z]));
+        if !(above > 0.0) {
+            return None;
+        }
+        while y - step >= self.lo[1] {
+            let d = self.distance([x, y - step, z]);
+            if d <= 0.0 {
+                return Some(y - step * above / (above - d).max(1e-12));
+            }
+            (y, above) = (y - step, d);
+        }
+        None
+    }
+}
+
+/// A root grown over the shape in small steps: near it the root moves along the surface, pulled downhill, and is put back
+/// one radius off it after each step, so it drapes over edges and into hollows; where the surface faces down it lets go
+/// and hangs; away from it it grows as `grow_spline` does (gnarl and pull, but no floor: the shape is the ground).
+#[allow(clippy::too_many_arguments)]
+fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, start: V3, dir: V3, length: f64, r0: f64, flow_rate: f64) -> Branch {
+    let taper = level.taper as f64;
+    let radius = |w: f64| r0 * (1.0 + (taper - 1.0) * (w / length).clamp(0.0, 1.0));
+    // The bends of `grow_spline` are per control point: spread over the small steps so the whole root wanders as much.
+    let piece = length / (level.points.clamp(2, 12) - 1) as f64;
+    let (mut p, mut d) = (start, norm(dir));
+    let mut path = vec![(p, r0)];
+    let mut walked = 0.0;
+    while walked < length - 1e-9 {
+        let r = radius(walked).max(0.5 * shape.cell);
+        let step = (0.5 * r).max(0.25 * shape.cell).min(length - walked);
+        let (u, v) = basis(d);
+        let phi = std::f64::consts::PI * rng.signed();
+        let bend = (level.gnarl as f64).to_radians() * (step / piece).sqrt() * rng.signed().abs();
+        d = norm(add(scale(d, bend.cos()), scale(add(scale(u, phi.cos()), scale(v, phi.sin())), bend.sin())));
+        let s = shape.distance(p);
+        let capture = r + (3.0 * r).max(2.0 * shape.cell);
+        let mut on = false;
+        if s < capture {
+            let n = shape.gradient(p);
+            if n[1] > -0.5 {
+                on = true;
+                let tangent = |a: V3| sub(a, scale(n, a[0] * n[0] + a[1] * n[1] + a[2] * n[2]));
+                let (t, down) = (tangent(d), tangent([0.0, -1.0, 0.0]));
+                let t = if len(t) > 1e-6 { norm(t) } else { down };
+                d = norm(add(t, scale(down, 0.15)));
+            } else {
+                d = norm(add(d, [0.0, -0.3, 0.0]));
+            }
+        } else {
+            d = norm(add(d, [0.0, level.pull as f64 * step / piece, 0.0]));
+        }
+        p = add(p, scale(d, step));
+        // Back to one radius off the surface (or out of it, when free).
+        for _ in 0..3 {
+            let s = shape.distance(p);
+            if !s.is_finite() || (!on && s >= r) {
+                break;
+            }
+            p = sub(p, scale(shape.gradient(p), s - r));
+        }
+        walked += step;
+        path.push((p, radius(walked)));
+    }
+    // Control rows: a point where the path has turned 15 degrees since the last one kept, or gone a tenth of the root.
+    let mut rows = vec![[start[0], start[1], start[2], r0]];
+    let mut flow = vec![0.0];
+    let (mut arc, mut kept_arc, mut kept_dir) = (0.0, 0.0, norm(dir));
+    for i in 1..path.len() {
+        let (a, b) = (path[i - 1].0, path[i].0);
+        arc += len(sub(b, a));
+        let last = rows[rows.len() - 1];
+        let heading = norm(sub(b, [last[0], last[1], last[2]]));
+        let turned = (heading[0] * kept_dir[0] + heading[1] * kept_dir[1] + heading[2] * kept_dir[2]) < 15f64.to_radians().cos();
+        if i + 1 == path.len() || arc - kept_arc >= 0.1 * length || (turned && arc - kept_arc > 2.0 * shape.cell) {
+            rows.push([b[0], b[1], b[2], path[i].1]);
+            flow.push(flow_rate * arc);
+            (kept_arc, kept_dir) = (arc, heading);
+        }
+    }
+    let length = rows.windows(2).map(|w| len(sub([w[1][0], w[1][1], w[1][2]], [w[0][0], w[0][1], w[0][2]]))).sum::<f64>().max(1e-9);
+    Branch { rows, flow, length }
 }
 
 // ---- growing -------------------------------------------------------------------------------------------------------
 
 /// splitmix64.
+#[derive(Clone)]
 struct Rng(u64);
 
 impl Rng {
@@ -422,7 +627,10 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let lean = (p.trunk.angle as f64 + p.trunk.angle_rand as f64 * rng.signed()).to_radians();
     let az = std::f64::consts::PI * rng.signed();
     let dir = [lean.sin() * az.cos(), lean.cos(), lean.sin() * az.sin()];
-    let trunk = grow_spline(&mut rng, &p.trunk, [0.0; 3], dir, trunk_len, (p.trunk.radius as f64).max(1e-4), 0.0, rate, None);
+    // On a shape, the base stands on its surface under the trunk.
+    let shape = p.shape.as_ref().map(|s| &*s.0);
+    let base = shape.and_then(|s| s.top(0.0, 0.0)).unwrap_or(0.0);
+    let trunk = grow_spline(&mut rng, &p.trunk, [0.0, base, 0.0], dir, trunk_len, (p.trunk.radius as f64).max(1e-4), 0.0, rate, None);
     let trunk_r = trunk.rows[0][3];
     // Roots.
     let mut roots = Vec::new();
@@ -434,7 +642,14 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
         let dir = [down.cos() * az.cos(), -down.sin(), down.cos() * az.sin()];
         let length = p.roots.length as f64 * trunk_len * (1.0 + p.roots.length_rand as f64 * rng.signed());
         let r0 = (p.roots.radius as f64 * trunk_r).min(0.95 * r_at.max(trunk_r));
-        roots.push((grow_spline(&mut rng, &p.roots, at, dir, length.max(1e-3), r0, 0.0, -rate, Some(-0.5 * r0)), r0));
+        let mut wrap_rng = rng.clone();
+        let root = grow_spline(&mut rng, &p.roots, at, dir, length.max(1e-3), r0, 0.0, -rate, Some(-0.5 * r0));
+        // A root that never comes near the shape is the root without one.
+        let root = match shape {
+            Some(s) if near_shape(&root, s, r0) => wrap_root(&mut wrap_rng, &p.roots, s, at, dir, length.max(1e-3), r0, -rate),
+            _ => root,
+        };
+        roots.push((root, r0));
     }
     branches.push((trunk, 0.0));
     branches.extend(roots);
@@ -499,6 +714,13 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let mut tree = Tree { segs, lo, hi, grid: Grid::default(), kmax, bark_max, margin: pad };
     tree.grid = build_grid(&tree, 32);
     tree
+}
+
+/// Whether any point of `b` comes within a few radii of the shape.
+fn near_shape(b: &Branch, shape: &ShapeGrid, r0: f64) -> bool {
+    let reach = 4.0 * r0 + 2.0 * shape.cell;
+    let steps = (b.length / shape.cell).ceil().max(1.0) as usize;
+    (0..=steps).any(|i| shape.distance(b.at(i as f64 / steps as f64).0) < reach)
 }
 
 // ---- the field -------------------------------------------------------------------------------------------------------
@@ -806,6 +1028,120 @@ mod tests {
         p
     }
 
+    /// An analytic field baked as the mesh graph bakes the Shape input, over the box `shape_points` gives.
+    fn baked(p: &SplineTreeParams, f: impl Fn(V3) -> f64) -> Shape {
+        let (lo, cell, dims, _) = p.shape_points(1.5e6);
+        let mut d = Vec::with_capacity(dims.iter().product());
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    d.push(f([lo[0] + x as f64 * cell, lo[1] + y as f64 * cell, lo[2] + z as f64 * cell]) as f32);
+                }
+            }
+        }
+        Shape::new(lo, cell, dims, d)
+    }
+
+    fn sphere(c: V3, r: f64) -> impl Fn(V3) -> f64 {
+        move |p| len(sub(p, c)) - r
+    }
+
+    fn cuboid(lo: V3, hi: V3) -> impl Fn(V3) -> f64 {
+        move |p| {
+            let q = [0, 1, 2].map(|a| (lo[a] - p[a]).max(p[a] - hi[a]));
+            len(q.map(|v| v.max(0.0))) + q[0].max(q[1]).max(q[2]).min(0.0)
+        }
+    }
+
+    /// Along every root (at 24 points per segment, past its first segment, which leaves the trunk): the shape's distance at
+    /// the centre line less the root's radius there; returns the largest |gap| and the smallest distance.
+    fn root_gaps(tree: &Tree, f: &impl Fn(V3) -> f64) -> (f64, f64, usize) {
+        let (mut worst, mut nearest, mut n) = (0.0f64, f64::MAX, 0);
+        let mut first = true;
+        for s in &tree.segs {
+            if !(s.flow[1] < s.flow[0]) {
+                continue;
+            }
+            // A root's first segment starts at flow 0.
+            if s.flow[0] == 0.0 {
+                first = true;
+            }
+            for i in 0..=24 {
+                let row = bezier_row(&s.rows, i as f64 / 24.0);
+                let d = f([row[0], row[1], row[2]]);
+                nearest = nearest.min(d);
+                if !first {
+                    worst = worst.max((d - row[3]).abs());
+                    n += 1;
+                }
+            }
+            first = false;
+        }
+        (worst, nearest, n)
+    }
+
+    #[test]
+    fn roots_wrap_a_boulder_and_the_base_stands_on_it() {
+        let mut p = preset(TreePreset::Oak);
+        let f = sphere([0.0, -2.5, 0.0], 3.0);
+        p.shape = Some(baked(&p, &f));
+        let tree = grow(&p);
+        let cell = p.shape.as_ref().unwrap().0.cell;
+        let (worst, nearest, n) = root_gaps(&tree, &f);
+        eprintln!("boulder: {n} root points, largest gap {worst:.4}, nearest centre {nearest:.4}, cell {cell:.4}, root radius {:.3}", p.roots.radius * p.trunk.radius);
+        assert!(n > 500);
+        assert!(nearest > 0.0, "a root's centre is inside the shape");
+        assert!(worst < 0.25 * (p.roots.radius * p.trunk.radius) as f64 + cell, "a root leaves the surface by {worst}");
+        // The trunk's base is on the boulder's top (y 0.5).
+        assert!((tree.segs[0].rows[0][1] - 0.5).abs() < cell, "base at {}", tree.segs[0].rows[0][1]);
+        // Same seed, same tree.
+        assert_eq!(grow(&p).segs, tree.segs);
+    }
+
+    #[test]
+    fn roots_drape_over_a_ledge() {
+        let mut p = preset(TreePreset::Oak);
+        // The tree half a unit from the ledge's edge (x = 0.5); the face goes down further than any root.
+        let f = cuboid([-4.0, -6.0, -4.0], [0.5, 0.0, 4.0]);
+        p.shape = Some(baked(&p, &f));
+        let tree = grow(&p);
+        let cell = p.shape.as_ref().unwrap().0.cell;
+        let (worst, nearest, n) = root_gaps(&tree, &f);
+        let over = tree.segs.iter().filter(|s| s.flow[1] < 0.0 && s.rows[3][0] > 0.5 && s.rows[3][1] < -0.1).count();
+        eprintln!("ledge: {n} root points, largest gap {worst:.4}, nearest centre {nearest:.4}, cell {cell:.4}, {over} segments down the face");
+        assert!(nearest > 0.0, "a root's centre is inside the shape");
+        assert!(worst < 0.5 * (p.roots.radius * p.trunk.radius) as f64 + cell, "a root leaves the surface by {worst}");
+        assert!(over > 0, "no root goes over the edge");
+    }
+
+    #[test]
+    fn a_shape_far_away_leaves_the_tree_as_it_was() {
+        for t in TreePreset::ALL {
+            let mut p = preset(t);
+            let plain = grow(&p);
+            p.shape = Some(baked(&p, sphere([0.0, -60.0, 0.0], 1.0)));
+            assert_eq!(grow(&p).segs, plain.segs, "{}", t.name());
+            // Cached apart from the tree without it, and placed the same.
+            assert_eq!(p.tree().segs, plain.segs);
+            assert_eq!(p.placement(), SplineTreeParams { shape: None, ..p.clone() }.placement());
+        }
+    }
+
+    #[test]
+    fn the_shape_is_baked_in_the_trees_frame() {
+        // z up: the tree's up is the field's +z, and its points land where the shader reads them.
+        let p = SplineTreeParams { z_up: true, ..preset(TreePreset::Oak) };
+        let (a, b) = (p.to_field([0.0; 3]), p.to_field([0.0, 1.0, 0.0]));
+        assert!(b[2] - a[2] > 0.0 && (b[0] - a[0]).abs() < 1e-6 && (b[1] - a[1]).abs() < 1e-6);
+        let [ox, oy, oz, s, cx, cy, cz] = p.placement();
+        let q = [0.3, 1.2, -0.4];
+        let f = p.to_field(q);
+        // The shader's inverse: q = c + (r.x, r.z, -r.y), r = (f - o) / s.
+        let r = [(f[0] - ox) / s, (f[1] - oy) / s, (f[2] - oz) / s];
+        let back = [cx + r[0], cy + r[2], cz - r[1]];
+        assert!((0..3).all(|k| (back[k] as f64 - q[k]).abs() < 1e-5), "{back:?}");
+    }
+
     #[test]
     fn the_same_seed_grows_the_same_tree_and_another_seed_another() {
         let a = grow(&preset(TreePreset::Oak));
@@ -895,7 +1231,7 @@ mod tests {
         // Fitted into the tile, and in tree units (where a bad cell once gave 0: the first blend with 1e30).
         for params in [SplineTreeParams { bark: 0.0, ..preset(TreePreset::Willow) }, SplineTreeParams { bark: 0.0, fit: false, ..preset(TreePreset::Oak) }] {
         let tree = params.tree();
-        let [ox, oy, oz, s, cx, cy, cz] = params.placement(&tree).map(|v| v as f64);
+        let [ox, oy, oz, s, cx, cy, cz] = params.placement().map(|v| v as f64);
         let mut rng = Rng::new(&[3]);
         let pts: Vec<[f32; 3]> = (0..8000)
             .map(|i| {

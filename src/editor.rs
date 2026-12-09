@@ -253,6 +253,7 @@ fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::Layer(_), _) => "Weight",
         (NodeKind::OutDensity, _) => "Density",
         (NodeKind::OutNormal, _) => "Normal",
+        (NodeKind::SplineTree(_), 1) => "Shape",
         (NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_), _) => "Position",
         (NodeKind::Scatter(_), 0) => "Field",
         (NodeKind::Scatter(_), _) => "Roughen",
