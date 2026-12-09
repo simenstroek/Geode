@@ -3,9 +3,10 @@
 //!
 //! Input: a tap (pen, finger or mouse) selects; the pen (or the left mouse button) drags shapes, and orbits where it
 //! misses; fingers (or the right mouse button) drag to orbit; pinch or the wheel zooms; a two-finger tap undoes, a three-finger tap redoes. The selected shape
-//! has a gizmo: dragging one of its three arrow tips (pen, finger or mouse) moves the shape along that axis, dragging its
-//! centre moves it in the view plane. An edit
-//! remeshes only the chunks the moved shape reaches.
+//! has a gizmo (pen, finger or mouse), in one of three modes (header buttons). Move: an arrow tip moves along its world
+//! axis, the centre in the view plane. Rotate: a ring turns the shape about that world axis. Scale: a square tip sizes
+//! the shape along its own axis (a group as a whole), the centre sizes all three. An edit remeshes only the chunks the
+//! shape reaches.
 
 use crate::chunks::{self, ChunkMesh, Lattice, Model};
 use crate::edit::{Doc, NodeRef};
@@ -36,12 +37,52 @@ pub enum Tool {
     Mouse,
 }
 
-/// A shape being dragged: the depth of the plane it moves in (or the gizmo axis it moves along), and the move not yet
-/// applied.
+/// What the gizmo does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Move,
+    Rotate,
+    Scale,
+}
+
+/// What a drag holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Handle {
+    /// The move gizmo's centre, or the shape itself: moves in the view plane.
+    Free,
+    /// A move arrow.
+    Axis(usize),
+    /// A rotate ring.
+    Ring(usize),
+    /// A scale tip, or the centre (`CENTRE`): all three axes.
+    Size(usize),
+}
+
+/// A shape being dragged: the handle, the depth of the plane a free move is in, and the change not yet applied (a move; or
+/// in `pending[0]` an angle, or a growth as `edit::scaled` takes it).
 struct Drag {
     depth: f32,
-    axis: Option<usize>,
+    handle: Handle,
     pending: [f64; 3],
+    /// Scaling: the node's scale when the drag began, and the growth so far.
+    start: [f64; 3],
+    total: f64,
+}
+
+impl Drag {
+    fn new(handle: Handle, depth: f32) -> Drag {
+        Drag { depth, handle, pending: [0.0; 3], start: [1.0; 3], total: 0.0 }
+    }
+}
+
+/// The gizmo as it is now: its place and axes in the world, the file length of an arrow, and where the centre and each
+/// axis tip are on screen (with the screen points per file unit along the axis; None where the axis points at the eye).
+struct GizmoView {
+    at: [f64; 3],
+    axes: [[f64; 3]; 3],
+    length: f64,
+    centre: egui::Pos2,
+    tips: [Option<(egui::Pos2, egui::Vec2)>; 3],
 }
 
 /// The gizmo's arrows: x, y and z in file space (Y up), their colours, and their length on screen in points.
@@ -49,8 +90,11 @@ const AXES: [egui::Color32; 3] = [egui::Color32::from_rgb(235, 85, 80), egui::Co
 const ARROW: f32 = 90.0;
 /// How near a press must be to an arrow tip to take it (points; a fingertip is about 40).
 const GRAB: f32 = 32.0;
-/// `grab`'s answer for the gizmo's centre.
+/// `Handle::Size` of the gizmo's centre.
 const CENTRE: usize = 3;
+/// The rotate rings' radius (as a part of an arrow's length, as the desktop's) and how near a press must be to one.
+const RING: f64 = 0.85;
+const RING_GRAB: f32 = 24.0;
 
 /// Taps with two or three fingers: every finger down and up again within `TAP_S`, none moving more than `TAP_SLOP` points.
 #[derive(Default)]
@@ -111,8 +155,10 @@ pub struct Viewport {
     pub selected: Option<(usize, NodeRef)>,
     /// The layer new shapes go to when nothing is selected (the selection's layer follows).
     pub active_layer: usize,
-    /// Where the gizmo sits: the middle of the selected node's visible surface.
+    /// Where the move gizmo sits: the middle of the selected node's visible surface. Rotate and scale sit at the node's
+    /// own origin, which they turn and size it about.
     anchor: Option<[f64; 3]>,
+    pub gizmo_mode: Mode,
     taps: Taps,
     /// A short note drawn over the view (what a tap did) and until when.
     flash: Option<(&'static str, f64)>,
@@ -162,7 +208,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -407,43 +453,163 @@ impl Viewport {
         })
     }
 
-    /// The gizmo on screen: its centre, and for each axis the tip and the screen points per file unit along it (None where
-    /// the axis points at the eye and has no length to grab).
-    fn gizmo(&self, rect: egui::Rect) -> Option<(egui::Pos2, [Option<(egui::Pos2, egui::Vec2)>; 3])> {
-        let a = self.anchor?;
-        let o = self.project(rect, a)?;
+    fn gizmo(&self, rect: egui::Rect) -> Option<GizmoView> {
+        let (_, r) = self.selected.as_ref()?;
+        let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let (at, axes) = match self.gizmo_mode {
+            Mode::Move => (self.anchor?, world),
+            Mode::Rotate => (self.doc.node_axes(r)?.0, world),
+            Mode::Scale => self.doc.node_axes(r)?,
+        };
+        let centre = self.project(rect, at)?;
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
-        let depth: f32 = (0..3).map(|k| (a[k] as f32 - c.eye[k]) * c.forward[k]).sum();
-        // The file length that is ARROW points on screen at the anchor's depth.
+        let depth: f32 = (0..3).map(|k| (at[k] as f32 - c.eye[k]) * c.forward[k]).sum();
+        // The file length that is ARROW points on screen at that depth.
         let length = (ARROW * 2.0 * depth * c.tan / rect.height().max(1.0)) as f64;
-        let axes = [0, 1, 2].map(|axis| {
-            let mut tip = a;
-            tip[axis] += length;
-            let t = self.project(rect, tip)?;
-            ((t - o).length() > ARROW * 0.2).then(|| (t, (t - o) / length as f32))
+        let tips = [0, 1, 2].map(|axis| {
+            let t = self.project(rect, [0, 1, 2].map(|k| at[k] + axes[axis][k] * length))?;
+            ((t - centre).length() > ARROW * 0.2).then(|| (t, (t - centre) / length as f32))
         });
-        Some((o, axes))
+        Some(GizmoView { at, axes, length, centre, tips })
     }
 
-    /// The gizmo handle nearest a screen point, within reach: an axis tip (0..3) or the centre (`CENTRE`).
-    fn grab(&self, rect: egui::Rect, at: egui::Pos2) -> Option<usize> {
-        let (o, axes) = self.gizmo(rect)?;
-        let tips = (0..3).filter_map(|k| axes[k].map(|(t, _)| (k, t.distance(at))));
-        tips.chain([(CENTRE, o.distance(at))]).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+    /// The rotate ring about `axis`, on screen.
+    fn ring(&self, rect: egui::Rect, g: &GizmoView, axis: usize) -> Vec<egui::Pos2> {
+        let (u, v) = (g.axes[(axis + 1) % 3], g.axes[(axis + 2) % 3]);
+        (0..=48).filter_map(|i| {
+            let (s, c) = (i as f64 / 48.0 * std::f64::consts::TAU).sin_cos();
+            self.project(rect, [0, 1, 2].map(|k| g.at[k] + (u[k] * c + v[k] * s) * g.length * RING))
+        }).collect()
+    }
+
+    /// The gizmo handle nearest a screen point, within reach.
+    fn grab(&self, rect: egui::Rect, at: egui::Pos2) -> Option<Handle> {
+        let g = self.gizmo(rect)?;
+        let handles: Vec<(Handle, f32)> = if self.gizmo_mode == Mode::Rotate {
+            (0..3).map(|k| (Handle::Ring(k), self.ring(rect, &g, k).windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f32::MAX, f32::min))).collect()
+        } else {
+            let scale = self.gizmo_mode == Mode::Scale;
+            let tips = (0..3).filter_map(|k| g.tips[k].map(|(t, _)| (if scale { Handle::Size(k) } else { Handle::Axis(k) }, t.distance(at))));
+            tips.chain([(if scale { Handle::Size(CENTRE) } else { Handle::Free }, g.centre.distance(at))]).collect()
+        };
+        let reach = if self.gizmo_mode == Mode::Rotate { RING_GRAB } else { GRAB };
+        handles.into_iter().filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h)
     }
 
     fn draw_gizmo(&self, painter: &egui::Painter, rect: egui::Rect) {
-        let Some((o, axes)) = self.gizmo(rect) else { return };
-        let active = self.drag.as_ref().and_then(|d| d.axis);
-        for (k, axis) in axes.iter().enumerate() {
-            let Some((tip, _)) = axis else { continue };
-            let (width, radius) = if active == Some(k) { (5.0, 13.0) } else { (3.0, 10.0) };
-            painter.line_segment([o, *tip], egui::Stroke::new(width, AXES[k]));
-            painter.circle(*tip, radius, AXES[k], egui::Stroke::new(1.5, egui::Color32::from_gray(20)));
+        let Some(g) = self.gizmo(rect) else { return };
+        let active = self.drag.as_ref().map(|d| d.handle);
+        let outline = egui::Stroke::new(1.5, egui::Color32::from_gray(20));
+        if self.gizmo_mode == Mode::Rotate {
+            for k in 0..3 {
+                let lit = active == Some(Handle::Ring(k));
+                let points = self.ring(rect, &g, k);
+                painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(if lit { 8.0 } else { 6.0 }, egui::Color32::from_black_alpha(160))));
+                painter.add(egui::Shape::line(points, egui::Stroke::new(if lit { 5.0 } else { 3.0 }, if lit { egui::Color32::WHITE } else { AXES[k] })));
+            }
+            painter.circle(g.centre, 4.0, egui::Color32::WHITE, outline);
+            return;
         }
-        // The centre moves the shape in the view plane (as a pen drag on the shape does).
-        let radius = if self.drag.as_ref().is_some_and(|d| d.axis.is_none()) { 13.0 } else { 10.0 };
-        painter.circle(o, radius, egui::Color32::from_gray(235), egui::Stroke::new(1.5, egui::Color32::from_gray(20)));
+        let scale = self.gizmo_mode == Mode::Scale;
+        for (k, tip) in g.tips.iter().enumerate() {
+            let Some((tip, _)) = *tip else { continue };
+            let lit = active == Some(if scale { Handle::Size(k) } else { Handle::Axis(k) });
+            let (width, r) = if lit { (5.0, 13.0) } else { (3.0, 10.0) };
+            let color = if lit { egui::Color32::WHITE } else { AXES[k] };
+            painter.line_segment([g.centre, tip], egui::Stroke::new(width, color));
+            if scale {
+                painter.rect(egui::Rect::from_center_size(tip, egui::Vec2::splat(r * 1.8)), 2.0, color, outline, egui::StrokeKind::Middle);
+            } else {
+                // An arrow head, so a move handle cannot be mistaken for a scale handle.
+                let along = (tip - g.centre).normalized();
+                let side = egui::vec2(-along.y, along.x);
+                painter.add(egui::Shape::convex_polygon(vec![tip + along * r * 1.4, tip - along * r * 0.7 + side * r, tip - along * r * 0.7 - side * r], color, outline));
+            }
+        }
+        // The centre: moves in the view plane (as a pen drag on the shape does), or scales all three.
+        let lit = active == Some(if scale { Handle::Size(CENTRE) } else { Handle::Free });
+        let r = if lit { 13.0 } else { 10.0 };
+        if scale {
+            painter.rect(egui::Rect::from_center_size(g.centre, egui::Vec2::splat(r * 2.0)), 3.0, egui::Color32::from_gray(235), outline, egui::StrokeKind::Middle);
+        } else {
+            painter.circle(g.centre, r, egui::Color32::from_gray(235), outline);
+        }
+    }
+
+    /// A press took a gizmo handle: one undo step for the whole drag.
+    fn begin_drag(&mut self, handle: Handle) {
+        let Some((_, r)) = self.selected.clone() else { return };
+        self.doc.checkpoint();
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+        let depth = self.anchor.map_or(self.distance, |a| (0..3).map(|k| (a[k] as f32 - c.eye[k]) * c.forward[k]).sum());
+        let mut drag = Drag::new(handle, depth);
+        drag.start = self.doc.node(&r).map_or([1.0; 3], |n| n.scale);
+        self.drag = Some(drag);
+    }
+
+    /// The pointer moved from `from` to `to` while dragging: adds what that means for the held handle to `pending`.
+    fn drag_by(&mut self, rect: egui::Rect, from: egui::Pos2, to: egui::Pos2) {
+        let gizmo = self.gizmo(rect);
+        let Some((_, r)) = self.selected.as_ref() else { return };
+        // A group has one scale: any of its handles sizes it whole.
+        let group = self.doc.node(r).is_some_and(|n| n.kind == "group");
+        // Along a local axis the scale is in the parent's units.
+        let parent = self.doc.parent_scale(r);
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+        let d = to - from;
+        let Some(drag) = &mut self.drag else { return };
+        // The pointer's movement along an axis on screen, in file units along it.
+        let along = |k: usize| gizmo.as_ref().and_then(|g| g.tips[k]).map_or(0.0, |(_, per)| (d.dot(per) / per.length_sq().max(1e-9)) as f64);
+        match drag.handle {
+            Handle::Free => {
+                let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
+                for k in 0..3 {
+                    drag.pending[k] += ((c.right[k] * d.x - c.up[k] * d.y) * s) as f64;
+                }
+            }
+            Handle::Axis(k) => drag.pending[k] += along(k),
+            Handle::Ring(k) => {
+                let Some(g) = &gizmo else { return };
+                let (a, b) = (from - g.centre, to - g.centre);
+                let turn = (a.x * b.y - a.y * b.x).atan2(a.dot(b)) as f64;
+                // The screen's y is down: an axis toward the eye turns against the screen's angle (as on desktop).
+                let away: f64 = (0..3).map(|i| g.axes[k][i] * c.forward[i] as f64).sum();
+                drag.pending[0] += if away < 0.0 { -turn } else { turn };
+            }
+            // Right grows, left shrinks; 100 points is a factor of e (as on desktop).
+            Handle::Size(CENTRE) => drag.pending[0] += d.x as f64 / 100.0,
+            Handle::Size(k) if group => drag.pending[0] += along(k) / gizmo.as_ref().map_or(1.0, |g| g.length),
+            // The tip moving by x grows the side, which reaches both ways, by 2x.
+            Handle::Size(k) => drag.pending[0] += 2.0 * along(k) / parent,
+        }
+    }
+
+    /// Applies what the drag has gathered since the last remesh.
+    fn apply_pending(&mut self, rs: &egui_wgpu::RenderState) {
+        let Some(drag) = &mut self.drag else { return };
+        let pending = std::mem::take(&mut drag.pending);
+        if pending.iter().all(|x| *x == 0.0) {
+            return;
+        }
+        drag.total += pending[0];
+        let (handle, start, total) = (drag.handle, drag.start, drag.total);
+        let Some((field, r)) = self.selected.clone() else { return };
+        match handle {
+            Handle::Free | Handle::Axis(_) => self.apply_move(rs, pending),
+            Handle::Ring(k) => {
+                let mut axis = [0.0; 3];
+                axis[k] = 1.0;
+                self.apply_edit(rs, field, &r, |doc| doc.rotate_node(&r, axis, pending[0]));
+            }
+            Handle::Size(k) => {
+                self.apply_edit(rs, field, &r, |doc| {
+                    doc.node_mut(&r).is_some_and(|n| {
+                        n.scale = crate::edit::scaled(start, (k != CENTRE && n.kind != "group").then_some(k), total);
+                        true
+                    })
+                });
+            }
+        }
     }
 
     pub fn selected_name(&self) -> Option<String> {
@@ -595,7 +761,7 @@ impl Viewport {
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = self.distance * c.tan * 0.2;
         if dragging {
-            self.drag = Some(Drag { depth: self.distance, axis: None, pending: [0.0; 3] });
+            self.drag = Some(Drag::new(Handle::Free, self.distance));
         }
         self.apply_move(rs, c.right.map(|x| (x * step) as f64));
         self.selected_name()
@@ -609,7 +775,7 @@ impl Viewport {
         self.doc.checkpoint();
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = (self.distance * c.tan * 0.02) as f64;
-        self.drag = Some(Drag { depth: self.distance, axis: None, pending: [0.0; 3] });
+        self.drag = Some(Drag::new(Handle::Free, self.distance));
         self.profile = [0.0; 6];
         let t = std::time::Instant::now();
         let mut chunks = 0;
@@ -626,6 +792,58 @@ impl Viewport {
             self.reload(rs);
         }
         Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
+    }
+
+    /// GEODE_MOBILE_DEMO=gizmo:MODE: the Head (else the shape in the middle of the view) with that gizmo, one of its
+    /// handles dragged through the same code as a pen's drag, and the partial remesh compared with a full one.
+    pub fn demo_gizmo(&mut self, rs: &egui_wgpu::RenderState, mode: &str) {
+        let rect = self.rect;
+        match crate::panels::rows(&self.doc.file).into_iter().find(|r| r.label == "Head").and_then(|r| r.node) {
+            Some(head) => self.select_ref(rs, Some(head)),
+            None => self.select_at(rs, rect.center()),
+        }
+        self.gizmo_mode = match mode {
+            "rotate" => Mode::Rotate,
+            "scale" => Mode::Scale,
+            _ => Mode::Move,
+        };
+        let Some((_, r)) = self.selected.clone() else { return };
+        let Some(g) = self.gizmo(rect) else { return };
+        let Some(before) = self.doc.node(&r).cloned() else { return };
+        // The pointer's path along one handle.
+        let (handle, path): (Handle, Vec<egui::Pos2>) = match self.gizmo_mode {
+            Mode::Rotate => (Handle::Ring(1), self.ring(rect, &g, 1)[4..=10].to_vec()),
+            Mode::Scale => (Handle::Size(CENTRE), (0..=6).map(|i| g.centre + egui::vec2(i as f32 * 4.0, 0.0)).collect()),
+            Mode::Move => {
+                let Some((tip, _)) = g.tips[0] else { return };
+                (Handle::Axis(0), (0..=6).map(|i| tip + (tip - g.centre) * (i as f32 * 0.07)).collect())
+            }
+        };
+        let grabbed = self.grab(rect, path[0]);
+        let axes = self.doc.node_axes(&r);
+        self.begin_drag(handle);
+        for step in path.windows(2) {
+            self.drag_by(rect, step[0], step[1]);
+            self.apply_pending(rs);
+        }
+        self.drag = None;
+        self.finish_drag(rs);
+        let Some(after) = self.doc.node(&r) else { return };
+        eprintln!("demo gizmo {mode}: {:?}, a press on the handle grabs {grabbed:?}", self.selected_name());
+        eprintln!("demo gizmo {mode}: position {:?} -> {:?}; rotation {:?} -> {:?}; scale {:?} -> {:?}", before.position, after.position, before.rotation, after.rotation, before.scale, after.scale);
+        // Rotate: the point of the ring that was under the pointer, turned with the shape, must end near where it did.
+        if let (Handle::Ring(_), Some((c, old)), Some((_, new))) = (handle, axes, self.doc.node_axes(&r)) {
+            let (s, co) = (4.0 / 48.0 * std::f64::consts::TAU).sin_cos();
+            let off = [0, 1, 2].map(|k| (g.axes[2][k] * co + g.axes[0][k] * s) * g.length * RING);
+            // new · oldᵀ · off
+            let local = old.map(|a| (0..3).map(|k| a[k] * off[k]).sum::<f64>());
+            let turned = [0, 1, 2].map(|k| c[k] + (0..3).map(|i| new[i][k] * local[i]).sum::<f64>());
+            if let Some(p) = self.project(rect, turned) {
+                eprintln!("demo gizmo rotate: the pointer went {:.0} points, the shape's point ends {:.1} points from it", path[0].distance(path[6]), p.distance(path[6]));
+            }
+        }
+        let (partial, full) = self.partial_and_full(rs);
+        eprintln!("demo gizmo {mode}: partial {partial}, full {full}");
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
@@ -728,14 +946,11 @@ impl Viewport {
             Tool::Mouse => ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()),
         };
 
-        // Press on a gizmo handle (any tool): an arrow tip moves along its axis, the centre in the view plane.
+        // Press on a gizmo handle (any tool).
         let origin = ui.input(|i| i.pointer.press_origin());
         let grabbed = origin.and_then(|o| self.grab(rect, o));
         if response.drag_started() && !multi && let Some(handle) = grabbed {
-            self.doc.checkpoint();
-            let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
-            let depth = self.anchor.map_or(self.distance, |a| (0..3).map(|k| (a[k] as f32 - c.eye[k]) * c.forward[k]).sum());
-            self.drag = Some(Drag { depth, axis: (handle != CENTRE).then_some(handle), pending: [0.0; 3] });
+            self.begin_drag(handle);
         }
         // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
         if response.drag_started() && editing_press && !multi && grabbed.is_none() {
@@ -746,7 +961,7 @@ impl Viewport {
                     self.doc.checkpoint();
                     let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
                     let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
-                    self.drag = Some(Drag { depth, axis: None, pending: [0.0; 3] });
+                    self.drag = Some(Drag::new(Handle::Free, depth));
                 }
                 None => self.drag = None,
             }
@@ -757,37 +972,18 @@ impl Viewport {
             let pick = self.pick(rect, at).map(|(n, _)| n);
             self.select(rs, pick);
         }
-        let d = response.drag_delta();
-        let gizmo = self.gizmo(rect);
-        match &mut self.drag {
-            Some(Drag { axis: Some(axis), pending, .. }) if response.dragged() && !multi => {
-                // The pen's movement along the arrow on screen, in file units along the axis.
-                if let Some((_, axes)) = gizmo
-                    && let Some((_, per)) = axes[*axis]
-                {
-                    pending[*axis] += (d.dot(per) / per.length_sq().max(1e-9)) as f64;
-                }
-            }
-            Some(drag) if response.dragged() && !multi => {
-                let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
-                let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
-                for k in 0..3 {
-                    drag.pending[k] += ((c.right[k] * d.x - c.up[k] * d.y) * s) as f64;
-                }
-            }
-            _ if response.dragged() && !multi => {
+        if response.dragged() && !multi {
+            let d = response.drag_delta();
+            if self.drag.is_some() {
+                let to = response.interact_pointer_pos().unwrap_or(rect.center());
+                self.drag_by(rect, to - d, to);
+            } else {
                 self.yaw -= d.x * 0.01;
                 self.pitch = (self.pitch + d.y * 0.01).clamp(-1.5, 1.5);
             }
-            _ => {}
         }
         // At most one remesh a frame: what the drag moved since the last.
-        if let Some(drag) = &mut self.drag {
-            let pending = std::mem::take(&mut drag.pending);
-            if pending.iter().any(|x| *x != 0.0) {
-                self.apply_move(rs, pending);
-            }
-        }
+        self.apply_pending(rs);
         if response.drag_stopped() {
             self.drag = None;
         }
@@ -997,6 +1193,13 @@ fn upload(device: &wgpu::Device, vertices: &[[f32; 7]], triangles: &[[u32; 3]]) 
     let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
     let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(triangles), usage: wgpu::BufferUsages::INDEX });
     (v, i, triangles.len() as u32 * 3)
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-9)).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

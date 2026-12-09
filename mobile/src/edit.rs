@@ -138,8 +138,7 @@ fn apply(x: &Xf, p: V3) -> V3 {
 }
 
 fn compose(outer: &Xf, inner: &Xf) -> Xf {
-    let r = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| outer.r[i][k] * inner.r[k][j]).sum()));
-    Xf { t: apply(outer, inner.t), r, s: outer.s * inner.s }
+    Xf { t: apply(outer, inner.t), r: multiply(&outer.r, &inner.r), s: outer.s * inner.s }
 }
 
 fn inverse(x: &Xf) -> Xf {
@@ -439,6 +438,60 @@ impl Doc {
     }
 }
 
+// ---- gizmo: rotate and scale ------------------------------------------------------------------------------------------
+
+impl Doc {
+    /// Where a node's own origin is in the file's world, and its own axes there (the gizmo's rotate and scale handles).
+    /// None for a spline's control point, which has neither a rotation nor a scale of its own.
+    pub fn node_axes(&self, r: &NodeRef) -> Option<(V3, [V3; 3])> {
+        let node = self.node(r).filter(|n| n.kind != "control_point")?;
+        let frame = frame_of(&self.file, r.layer, &r.path[..r.path.len() - 1])?;
+        let local = euler_matrix(node.rotation);
+        Some((apply(&frame, node.position), [0, 1, 2].map(|i| rot(&frame.r, [local[0][i], local[1][i], local[2][i]]))))
+    }
+
+    /// The scale of a node's parent frame (layer and groups): its own units to world units.
+    pub fn parent_scale(&self, r: &NodeRef) -> f64 {
+        r.path.split_last().and_then(|(_, parent)| frame_of(&self.file, r.layer, parent)).map_or(1.0, |f| f.s.abs().max(1e-9))
+    }
+
+    /// Turns a node by `angle` (radians, right-handed) about the world direction `axis` through its own origin, whatever
+    /// the rotation (or mirroring) of its layer and groups: `R' = Pᵀ · Q · P · R`.
+    pub fn rotate_node(&mut self, r: &NodeRef, axis: V3, angle: f64) -> bool {
+        let Some(frame) = r.path.split_last().and_then(|(_, parent)| frame_of(&self.file, r.layer, parent)) else { return false };
+        let Some(node) = self.node_mut(r) else { return false };
+        let local = multiply(&transpose(&frame.r), &multiply(&axis_angle(axis, angle), &frame.r));
+        node.rotation = euler_from_matrix(&multiply(&local, &euler_matrix(node.rotation))).map(|a| if a.abs() < 1e-12 { 0.0 } else { a });
+        true
+    }
+}
+
+/// The rotation by `angle` about the direction `axis` (Rodrigues).
+fn axis_angle(axis: V3, angle: f64) -> M3 {
+    let l = axis.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
+    let [x, y, z] = axis.map(|v| v / l);
+    let (s, c) = angle.sin_cos();
+    let t = 1.0 - c;
+    [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+}
+
+fn multiply(a: &M3, b: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// A node's scale after a gizmo drag that began at `start`, as the desktop Composer's: with an axis, `amount` is added to
+/// that side's length; without, every side is multiplied by `e^amount`. Signs (flips) are kept.
+pub fn scaled(start: V3, axis: Option<usize>, amount: f64) -> V3 {
+    match axis {
+        Some(k) => {
+            let mut s = start;
+            s[k] = (start[k].abs() + amount).max(0.001).copysign(start[k]);
+            s
+        }
+        None => start.map(|v| (v.abs() * amount.exp()).max(0.001).copysign(v)),
+    }
+}
+
 /// Flips a node along `axis` of its parent's frame about its own position, as the desktop Composer's Flip buttons do
 /// (copied from composer.rs `flip_node`): the rotation becomes `M_axis · R · M_z` and the Z scale changes sign.
 pub fn flip_node(node: &mut Node, axis: usize) {
@@ -620,6 +673,60 @@ mod tests {
             assert_eq!(n.scale, node.scale);
             assert!((0..3).all(|k| (n.rotation[k] - node.rotation[k]).abs() < 1e-9), "{axis}: {:?}", n.rotation);
         }
+    }
+
+    /// A cube with three different sides, off the middle of a rotated, scaled group in a rotated, scaled layer.
+    fn cube_in_group() -> (Doc, NodeRef) {
+        let mut doc = tree_doc();
+        let r = r(0, &[1, 1]);
+        let n = doc.node_mut(&r).unwrap();
+        n.set("brush", "cube");
+        n.set("round", 0.0);
+        (n.rotation, n.scale) = ([0.4, -0.3, 0.2], [0.5, 0.9, 0.3]);
+        let l = &mut doc.file.layers[0];
+        (l.position, l.rotation, l.scale) = ([0.0, 0.5, 0.0], [0.1, 0.4, -0.2], [1.5, 1.5, 1.5]);
+        (doc, r)
+    }
+
+    const PROBES: [[f64; 3]; 4] = [[1.3, 0.2, 0.4], [-0.7, 1.1, -0.3], [0.2, -0.9, 1.2], [0.1, 0.1, 0.1]];
+
+    /// Turning about a world axis turns the node's surface about its own origin, through the layer and group frames.
+    #[test]
+    fn rotate_about_world_axis_through_groups() {
+        for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            let (mut doc, r) = cube_in_group();
+            let (c, _) = doc.node_axes(&r).unwrap();
+            let before = Model::of(&doc.file);
+            assert!(doc.rotate_node(&r, axis, 0.7));
+            let after = Model::of(&doc.file);
+            let q = axis_angle(axis, 0.7);
+            for off in PROBES {
+                let turned = rot(&q, off);
+                let d0 = before.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + off[k])).unwrap();
+                let d1 = after.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + turned[k])).unwrap();
+                assert!((d0 - d1).abs() < 1e-9, "{axis:?} {off:?}: {d0} vs {d1}");
+            }
+        }
+    }
+
+    /// A uniform scale grows the surface about the node's origin; one axis grows only that side; flips stay flips.
+    #[test]
+    fn uniform_scale_grows_about_the_node() {
+        let (mut doc, r) = cube_in_group();
+        let (c, _) = doc.node_axes(&r).unwrap();
+        let before = Model::of(&doc.file);
+        let n = doc.node_mut(&r).unwrap();
+        n.scale = scaled(n.scale, None, 1.6f64.ln());
+        let after = Model::of(&doc.file);
+        for off in PROBES {
+            let d0 = before.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + off[k])).unwrap();
+            let d1 = after.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + off[k] * 1.6)).unwrap();
+            assert!((d0 * 1.6 - d1).abs() < 1e-9, "{off:?}: {d0} vs {d1}");
+        }
+        assert_eq!(scaled([0.5, 1.0, -2.0], Some(2), 0.5), [0.5, 1.0, -2.5]);
+        assert_eq!(scaled([0.5, 1.0, -2.0], Some(0), -3.0), [0.001, 1.0, -2.0]);
+        let double = scaled([0.5, 1.0, -2.0], None, 2f64.ln());
+        assert!((double[0] - 1.0).abs() < 1e-12 && (double[2] + 4.0).abs() < 1e-12, "{double:?}");
     }
 
     /// Moving a shape inside a rotated, scaled group by a world delta moves its surface by that delta.

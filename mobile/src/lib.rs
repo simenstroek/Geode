@@ -219,6 +219,13 @@ impl eframe::App for Spike {
                     if icons::button(ui, "redo", "Redo", None, v.doc.can_redo()).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
                         v.reload(rs);
                     }
+                    ui.separator();
+                    for (mode, name, icon) in [(viewport::Mode::Move, "Move", "move"), (viewport::Mode::Rotate, "Rotate", "rotate"), (viewport::Mode::Scale, "Scale", "scale")] {
+                        if icons::button(ui, icon, name, Some(v.gizmo_mode == mode), true).on_hover_text(name).clicked() {
+                            v.gizmo_mode = mode;
+                        }
+                    }
+                    ui.separator();
                     // Unsaved changes: the icon in the accent colour.
                     let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
                     if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
@@ -376,6 +383,10 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     eprintln!("demo {demo}: selected {:?} {:?}", v.selected, v.selected_name());
     if demo == "context" {
         demo_context(v, rs);
+    }
+    // gizmo:move|rotate|scale: that gizmo on the Head, one handle dragged by script.
+    if let Some(mode) = demo.strip_prefix("gizmo:") {
+        v.demo_gizmo(rs, mode);
     }
     if demo == "tree" {
         demo_tree(v, rs);
