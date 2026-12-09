@@ -151,14 +151,15 @@ No redraw while static, measured (frames drawn over 10 idle seconds = 0); the fr
 | | Tasks | Model |
 |---|---|---|
 | A | 2 shape tree, 3 parameter panel, 8 inspector parity | Opus |
-| B | 4 context actions, 9 tree and layer parity | Opus |
-| C | 5 gizmo rotate/scale, 10 plane handles and camera | Opus |
-| D | 7 shape colours, 6 losslessness | Opus |
-| E | 11 per-chunk shape lists | Opus |
-| F | 12 files, 13 add on surface | Opus |
+| B | 4 context actions, 9 tree and layer parity | Sonnet |
+| C | 5 gizmo rotate/scale, 10 plane handles and camera | Sonnet |
+| D | 7 shape colours, 6 losslessness | Sonnet |
+| E | 11 per-chunk shape lists | Sonnet |
+| F | 12 files, 13 add on surface | Sonnet |
 | G | 14 if time is left, then the morning report | Sonnet |
 
-Task 1 was done by the manager (c64d30f).
+Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up the 5-hour window fast; Sonnet for B to G
+(A was already running on Opus).
 
 ## Manager rules (survive compaction; follow them all run)
 
@@ -182,6 +183,7 @@ Task 1 was done by the manager (c64d30f).
 - 20:25 Run started (5-hour 21%, resets 00:39 local; weekly 3%). Task 1 done (c64d30f): `apply_edit`; ToyRobot body
   move and a x1.25 size change both give the same triangles as a full remesh (55,788 / 63,596); tablet pen drag 22 ms
   per update, pen lift 41 chunks in 122 ms. Phase A next.
+- 20:28 Phase A started (Opus). 20:32 the user: Sonnet for the later phases; send pictures as phases finish.
 
 ## Morning report
 
