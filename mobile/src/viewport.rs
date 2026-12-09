@@ -131,6 +131,8 @@ pub struct Viewport {
     /// Where an edit's time goes, summed since the last reset (ms): model and scene, dirty chunk list, emptiness test,
     /// GPU samples, surface nets, tint and upload.
     pub profile: [f64; 6],
+    /// A panel slider is held: edits mesh at half resolution until it is let go (as a drag does).
+    pub holding: bool,
     /// The viewport's rectangle last frame (for the Bench button, which is outside it).
     pub rect: egui::Rect,
 }
@@ -157,7 +159,7 @@ impl Viewport {
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
-            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING,
+            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING, holding: false,
             yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, anchor: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
@@ -383,29 +385,41 @@ impl Viewport {
     /// Moves the selected node by `delta` (file units) and remeshes the chunks it reaches before or after.
     fn apply_move(&mut self, rs: &egui_wgpu::RenderState, delta: [f64; 3]) {
         let Some((field, r)) = self.selected.clone() else { return };
+        if self.apply_edit(rs, field, &r, |doc| doc.move_node(&r, delta)) {
+            self.anchor = self.anchor.map(|a| [0, 1, 2].map(|k| a[k] + delta[k]));
+        }
+    }
+
+    /// Changes one node (`edit` returns whether it changed anything) and remeshes only the chunks the node reaches before
+    /// or after: at half resolution while a drag or a slider is held (`holding`), the fine pass when it is let go.
+    /// `field` is the model field the node is drawn by. Returns whether the edit changed the file.
+    pub fn apply_edit(&mut self, rs: &egui_wgpu::RenderState, field: usize, r: &NodeRef, edit: impl FnOnce(&mut Doc) -> bool) -> bool {
         let t = std::time::Instant::now();
         let before = Model::of(&self.doc.file);
-        if !self.doc.move_node(&r, delta) {
-            return;
+        let blend_of = |doc: &Doc| doc.node(r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
+        let blend_before = blend_of(&self.doc);
+        if !edit(&mut self.doc) {
+            return false;
         }
-        self.anchor = self.anchor.map(|a| [0, 1, 2].map(|k| a[k] + delta[k]));
+        self.doc.dirty = true;
         self.model = Model::of(&self.doc.file);
         self.sampler.set_scene(&self.model);
         self.profile[0] += ms(t);
         let t1 = std::time::Instant::now();
-        // A chunk changes where the node's own surface, or its blend with its neighbours, reaches into it, at either
-        // position. The node's own distance is a distance (no 2x allowance as for the whole field's emptiness test).
-        let blend = self.doc.node(&r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
-        let reach = self.lattice.radius() + (blend + self.lattice.step) * self.model.fields[field].layer_scale();
+        // A chunk changes where the node's own surface, or its blend with its neighbours, reaches into it, before or after.
+        // The node's own distance is a distance (no 2x allowance as for the whole field's emptiness test).
+        let blend = blend_before.max(blend_of(&self.doc));
+        let scale = self.model.fields.get(field).map_or(1.0, |f| f.layer_scale());
+        let reach = self.lattice.radius() + (blend + self.lattice.step) * scale;
         let near = |m: &Model, c| m.node_distance(field, &r.path, c).is_some_and(|d| d.abs() <= reach);
         let dirty: Vec<[usize; 3]> = self.lattice.chunk_list().into_iter().filter(|c| {
             let centre = self.lattice.center(*c);
             near(&before, centre) || near(&self.model, centre)
         }).collect();
         self.profile[1] += ms(t1);
-        if self.drag.is_some() {
-            // While the pen is down: the area at half resolution, coarse chunk c over fine chunk c (hidden meanwhile); the
-            // fine chunks are remeshed when the pen lifts (`finish_drag`).
+        if self.drag.is_some() || self.holding {
+            // Held: the area at half resolution, coarse chunk c over fine chunk c (hidden meanwhile); the fine chunks are
+            // remeshed when it is let go (`finish_drag`).
             self.drag_dirty.extend(dirty.iter().copied());
             let n = self.remesh_live(rs, &dirty, true);
             self.drop_gpu(rs, &dirty, false);
@@ -414,6 +428,7 @@ impl Viewport {
             let n = self.remesh_live(rs, &dirty, false);
             self.last_edit = Some((n, ms(t)));
         }
+        true
     }
 
     /// Remeshes the chunks of `list` the whole field may reach; the others lose their mesh without being sampled. Returns
@@ -546,6 +561,14 @@ impl Viewport {
             let all = self.lattice.chunk_list();
             self.remesh_chunks(rs, &all, false);
             eprintln!("demo: moved {name:?}, edit {:?}, triangles after partial remesh {partial}, after full remesh {}", self.last_edit, self.triangles);
+            // A size change through the same edit path.
+            if let Some((field, r)) = self.selected.clone() {
+                self.doc.checkpoint();
+                let changed = self.apply_edit(rs, field, &r, |doc| doc.node_mut(&r).map(|n| n.scale = n.scale.map(|x| x * 1.25)).is_some());
+                let partial = self.triangles;
+                self.remesh_chunks(rs, &all, false);
+                eprintln!("demo: size x1.25 {changed}, edit {:?}, triangles after partial remesh {partial}, after full remesh {}", self.last_edit, self.triangles);
+            }
         }
         let (events, multi, zoom, wheel, hover_pos, any_down) = ui.input(|i| {
             (i.raw.events.clone(), i.multi_touch().is_some(), i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos(), i.pointer.any_down())
@@ -681,7 +704,7 @@ impl Viewport {
             self.drag = None;
         }
         // The drag ended (pen lifted, or a pinch took over): back to full resolution.
-        if self.drag.is_none() {
+        if self.drag.is_none() && !self.holding {
             self.finish_drag(rs);
         }
         if response.hovered() {

@@ -74,7 +74,7 @@ impl Doc {
         nodes.get(*last)
     }
 
-    fn node_mut(&mut self, r: &NodeRef) -> Option<&mut Node> {
+    pub fn node_mut(&mut self, r: &NodeRef) -> Option<&mut Node> {
         let assembly = self.file.layers.get(r.layer)?.assembly;
         let mut nodes = &mut self.file.assemblies.get_mut(assembly)?.shapes;
         let (last, groups) = r.path.split_last()?;
