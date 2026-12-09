@@ -166,3 +166,16 @@ A last picture shows a noise driven by `Position + k * flow`, to show the stretc
 3. The grid and the WGSL, codegen and node registration, the GPU test.
 4. The UI.
 5. Pictures, then a log line in the night plan.
+
+## As built (2026-12-09)
+
+These differ from the plan above:
+- **Far cells.** A grid cell whose lower bound is more than one cell above zero stores only that lower bound, with no list.
+- **Outside the box.** The field is the distance to the box plus a margin (5% of the tree's size, plus the blend and the
+  bark), so a small noise added in the graph does not raise a surface at the box's sides.
+- **List margin.** The rule is `lower < U + 3 * kmax`; with it, the grid equals the plain union of all segments to 1e-6
+  near the surface.
+- **First segment on the GPU.** The shader takes the first listed segment as it is. Blending it with 1e30 lost it to
+  rounding, and whole cells read 0.
+- **Presets from specs.** A spec that names a `preset` gets that preset's settings for everything it leaves out
+  (`agent_cli::complete`).
