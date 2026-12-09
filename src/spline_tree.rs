@@ -672,6 +672,13 @@ fn tree{id}(f: vec3f) -> vec3f {{
         let b = u32({segs_at}) + 20u * u32(P[list + i]);
         let dt = tree{id}_closest(b, q);
         let k = P[b + 18u];
+        // The first: taken as it is (a blend with 1e30 loses it to rounding when the compiler turns it into a mix).
+        if (i == 0u) {{
+            d = dt.x;
+            flow = mix(P[b + 16u], P[b + 17u], dt.y);
+            rad = tree{id}_row(b, dt.y).w;
+            continue;
+        }}
         var h = select(0.0, 1.0, dt.x < d);
         var u = min(dt.x, d);
         if (k > 0.0) {{
@@ -879,11 +886,12 @@ mod tests {
             return;
         };
         use crate::graph::{Graph, NodeKind};
-        let params = SplineTreeParams { bark: 0.0, ..preset(TreePreset::Willow) };
+        // Fitted into the tile, and in tree units (where a bad cell once gave 0: the first blend with 1e30).
+        for params in [SplineTreeParams { bark: 0.0, ..preset(TreePreset::Willow) }, SplineTreeParams { bark: 0.0, fit: false, ..preset(TreePreset::Oak) }] {
         let tree = params.tree();
         let [ox, oy, oz, s, cx, cy, cz] = params.placement(&tree).map(|v| v as f64);
         let mut rng = Rng::new(&[3]);
-        let pts: Vec<[f32; 3]> = (0..400)
+        let pts: Vec<[f32; 3]> = (0..8000)
             .map(|i| {
                 // Half the points on the surface's neighbourhood (near segment rows), half anywhere in the box.
                 let q = if i % 2 == 0 {
@@ -903,13 +911,21 @@ mod tests {
             g.connect(position, node, 0);
             g.connect_from(node, port, out, 0);
             let got = crate::gpu_tests::eval(&gpu, &g, &pts);
+            let mut bad = 0;
             for (f, v) in pts.iter().zip(got) {
                 let q = [(f[0] as f64 - ox) / s + cx, (f[1] as f64 - oy) / s + cy, (f[2] as f64 - oz) / s + cz];
                 let (d, flow) = tree.sample(q);
                 let want = if port == 0 { d * s } else { flow };
-                let tol = if port == 0 { 1e-3 * params.size as f64 } else { 2e-3 };
-                assert!((v as f64 - want).abs() < tol, "{name} at {q:?}: gpu {v} cpu {want}");
+                let tol = if port == 0 { 1e-3 * s.max(params.size as f64) } else { 2e-3 };
+                if (v as f64 - want).abs() >= tol {
+                    if bad < 5 {
+                        eprintln!("{name} at {q:?}: gpu {v} cpu {want}");
+                    }
+                    bad += 1;
+                }
             }
+            assert_eq!(bad, 0, "{name}: {bad} of {} points differ", pts.len());
+        }
         }
     }
 }
