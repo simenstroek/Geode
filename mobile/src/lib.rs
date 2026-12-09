@@ -60,7 +60,7 @@ impl Spike {
                         format!("button {button:?} pressed={pressed} at {:.0},{:.0}", pos.x, pos.y)
                     }
                     egui::Event::Touch { device_id, id, phase, pos, force } => {
-                        format!("touch dev={device_id:?} id={id:?} {phase:?} {:.0},{:.0} force={force:?}", pos.x, pos.y)
+                        format!("touch {} dev={device_id:?} id={id:?} {phase:?} {:.0},{:.0} force={force:?}", tool_of(id.0), pos.x, pos.y)
                     }
                     egui::Event::PointerGone => "pointer gone".into(),
                     egui::Event::MouseWheel { delta, .. } => format!("wheel {delta:?}"),
@@ -128,6 +128,7 @@ impl eframe::App for Spike {
             },
             Tab::Input => {
                 ui.label("Hover, press and drag with the pen, press its button, then try fingers.");
+                ui.monospace(pen_line());
                 if ui.button("Clear").clicked() {
                     self.log.clear();
                 }
@@ -143,6 +144,31 @@ impl eframe::App for Spike {
             }
         });
     }
+}
+
+/// The patched winit's pen state (patches/winit), as one line.
+#[cfg(target_os = "android")]
+fn pen_line() -> String {
+    let p = winit::platform::android::pen::state();
+    format!(
+        "pen: {:?} hover={} button={} button2={} pressure={:.3} distance={:.2} tilt={:.0}° orientation={:.0}° at {:.0},{:.0}",
+        p.tool, p.hovering, p.button, p.button2, p.pressure, p.distance, p.tilt.to_degrees(), p.orientation.to_degrees(), p.x, p.y
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn pen_line() -> String {
+    "pen: (Android only)".into()
+}
+
+#[cfg(target_os = "android")]
+fn tool_of(id: u64) -> String {
+    format!("{:?}", winit::platform::android::pen::tool_of(id))
+}
+
+#[cfg(not(target_os = "android"))]
+fn tool_of(_: u64) -> String {
+    String::new()
 }
 
 /// GEODE_MOBILE_SHOT=file.png (desktop): save the window a few frames in, then quit; for checking the viewport unattended.

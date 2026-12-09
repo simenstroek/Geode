@@ -28,6 +28,11 @@ winit = { version = "0.30", features = ["android-native-activity"] }
 log = "0.4"
 android_logger = "0.14"
 
+# winit 0.30 drops pen hover, the side button, tilt and tool type on Android; patches/winit/ forwards them (search
+# "Geode patch"). Remove when winit does this itself.
+[patch.crates-io]
+winit = { path = "patches/winit" }
+
 [package.metadata.android]
 package = "no.geode.mobile"
 apk_name = "geode_mobile"
