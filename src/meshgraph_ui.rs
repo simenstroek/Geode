@@ -69,7 +69,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 crate::setting_ui(ui, "path", |ui| path_row(ui, "terrain path", &mut p.path, "heightmap .png", Some(("Heightmap", &["png"]))));
             }
             let d = crate::meshgraph::LoadMeshParams::default();
-            crate::setting(ui, "chunks", &mut p.chunks, d.chunks, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=32).prefix("chunks ").suffix(" per side")).on_hover_text("The terrain is cut into this many chunks along each side; a run writes one file per chunk and map, named ending _row_column."));
+            crate::setting(ui, "chunks", &mut p.chunks, d.chunks, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(1..=32).prefix("chunks ").suffix(" per side")).on_hover_text("The terrain is cut into this many chunks along each side; a run writes one file per chunk and map, named ending _row_column."));
             let layers = crate::landscape_field::sidecar_layers(&crate::meshgraph::resolve_in(&base(), &p.path));
             if crate::multiedit::is_mixed("path") {
                 ui.weak("The selected nodes load different terrains: select one to choose its paint layers.");
@@ -86,7 +86,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                 }));
             }
-            crate::setting(ui, "unit_cm", &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001f32..=1.0e6f32).custom_parser(|s| crate::props::at_least(s, 0.0001)).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The unit of the field: 100 for metres, 1 for centimetres (Unreal). Other meshes in the graph must use the same unit."));
+            crate::setting(ui, "unit_cm", &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(crate::numexpr::drag_at_least(v, 0.0001).update_while_editing(false).range(0.0001f32..=1.0e6f32).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The unit of the field: 100 for metres, 1 for centimetres (Unreal). Other meshes in the graph must use the same unit."));
             true
         }
         NodeKind::LoadMesh(p) => {
@@ -99,9 +99,9 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 crate::setting_ui(ui, "path", |ui| path_row(ui, "mesh path", &mut p.path, "mesh file or {batch}", Some(("Mesh", &["obj", "ply", "stl", "gltf", "glb", "fbx", "sdf", "png"]))));
             }
             let d = crate::meshgraph::LoadMeshParams::default();
-            crate::setting(ui, "resolution", &mut p.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(32..=512).suffix(" samples")).on_hover_text("Resolution of the distance grid the mesh is baked into."));
-            crate::setting(ui, "padding", &mut p.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.1f32..=4.0f32).custom_parser(|s| crate::props::at_least(s, 0.1)).speed(0.01).prefix("padding ")).on_hover_text("Room around the mesh in the grid, in units of the mesh's radius: displacement cannot reach past it."));
-            crate::setting(ui, "unit_cm", &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001f32..=1.0e6f32).custom_parser(|s| crate::props::at_least(s, 0.0001)).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The size of one unit of this file: 100 for a file in metres, 1 for centimetres (Unreal and many FBX files). Noise Graph nodes work in metres, so their frequency and amplitude are scaled to the file's units."));
+            crate::setting(ui, "resolution", &mut p.resolution, d.resolution, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(32..=512).suffix(" samples")).on_hover_text("Resolution of the distance grid the mesh is baked into."));
+            crate::setting(ui, "padding", &mut p.padding, d.padding, |ui, v| _ = ui.add(crate::numexpr::drag_at_least(v, 0.1).update_while_editing(false).range(0.1f32..=4.0f32).speed(0.01).prefix("padding ")).on_hover_text("Room around the mesh in the grid, in units of the mesh's radius: displacement cannot reach past it."));
+            crate::setting(ui, "unit_cm", &mut p.unit_cm, d.unit_cm, |ui, v| _ = ui.add(crate::numexpr::drag_at_least(v, 0.0001).update_while_editing(false).range(0.0001f32..=1.0e6f32).speed(0.5).prefix("1 unit = ").suffix(" cm")).on_hover_text("The size of one unit of this file: 100 for a file in metres, 1 for centimetres (Unreal and many FBX files). Noise Graph nodes work in metres, so their frequency and amplitude are scaled to the file's units."));
             crate::setting(ui, "combine/mode", &mut p.combine.mode, d.combine.mode, |ui, v| {
                 egui::ComboBox::from_id_salt("combine mode").selected_text(v.label()).show_ui(ui, |ui| {
                     for m in crate::meshsdf::CombineMode::ALL {
@@ -110,7 +110,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 });
             });
             if p.combine.mode.is_smooth() {
-                crate::setting(ui, "combine/smooth", &mut p.combine.smooth, d.combine.smooth, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.5).text("blend width")));
+                crate::setting(ui, "combine/smooth", &mut p.combine.smooth, d.combine.smooth, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.5).text("blend width")));
             }
             true
         }
@@ -118,8 +118,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             ui.weak("A noise graph used as a node. The file is the source of truth; an embedded copy is kept for when it is missing.");
             crate::setting_ui(ui, "file", |ui| path_row(ui, "noise graph path", &mut p.file, "noise graph file", Some(("Noise graph", &["noisegraph"]))));
             let d = crate::meshgraph::NoiseGraphParams::default();
-            crate::setting(ui, "frequency", &mut p.frequency, d.frequency, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
-            crate::setting(ui, "amplitude", &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
+            crate::setting(ui, "frequency", &mut p.frequency, d.frequency, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
+            crate::setting(ui, "amplitude", &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
             crate::setting_ui(ui, "detached", |ui| {
                 if p.detached {
                     ui.colored_label(crate::tone::WARNING, "Detached: this graph lives in the mesh graph only.");
@@ -154,10 +154,10 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     }
                 }).response.on_hover_text("Adaptive: curvature-following, well-shaped triangles. Surface nets: a regular grid (what the Composer exports), fast. Marching tetrahedra: a regular grid that is always closed. Dual contouring: a regular grid that keeps corners and creases sharp (hard-surface shapes). The grid ones need the surface to be thicker than a cell.");
             });
-            crate::setting(ui, "triangles", triangles, 5000, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(200..=2_000_000).speed(100.0).suffix(if *auto_detail { " triangles (sphere)" } else { " triangles" })));
+            crate::setting(ui, "triangles", triangles, 5000, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(200..=2_000_000).speed(100.0).suffix(if *auto_detail { " triangles (sphere)" } else { " triangles" })));
             crate::setting(ui, "auto_detail", auto_detail, false, |ui, v| _ = ui.checkbox(v, "scale by shape complexity").on_hover_text("Measures how much the shape bends on a coarse version of it (fine surface noise left out) and scales the triangle count: a sphere gets the count above, a plainer shape fewer, a lumpy or complex one up to four times more. Each mesh of a batch gets its own count."));
             ui.add_enabled_ui(*mesher == crate::graph::Mesher::Adaptive, |ui| {
-                crate::setting(ui, "adaptivity", adaptivity, 1.0, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=1.0).text("adaptivity")).on_hover_text("0 gives triangles of one size everywhere; 1 lets them be a quarter of that size on tight curves and five times larger on flat ground."));
+                crate::setting(ui, "adaptivity", adaptivity, 1.0, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=1.0).text("adaptivity")).on_hover_text("0 gives triangles of one size everywhere; 1 lets them be a quarter of that size on tight curves and five times larger on flat ground."));
             });
             crate::symmetry::ui(ui, symmetry, Ok(()));
             true
@@ -188,13 +188,13 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     });
             });
             uv.set_method(method);
-            crate::setting(ui, "resolution", &mut uv.resolution, d.resolution, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(256..=8192).speed(32.0).suffix(" px atlas")));
+            crate::setting(ui, "resolution", &mut uv.resolution, d.resolution, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(256..=8192).speed(32.0).suffix(" px atlas")));
             if method != UvMethod::Planar {
-                crate::setting(ui, "padding", &mut uv.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
+                crate::setting(ui, "padding", &mut uv.padding, d.padding, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
             }
             match method {
                 UvMethod::Automatic => {
-                    crate::setting(ui, "smoothing", &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from, and flattened from. A few rounds merge small bumps into larger islands on a noisy surface, but round the creases of a clean one: 0 for a quad mesh or anything with sharp edges."));
+                    crate::setting(ui, "smoothing", &mut uv.smoothing, d.smoothing, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0..=60).prefix("chart smoothing ")).on_hover_text("Rounds of smoothing of the surface the islands are cut from, and flattened from. A few rounds merge small bumps into larger islands on a noisy surface, but round the creases of a clean one: 0 for a quad mesh or anything with sharp edges."));
                     crate::setting(ui, "absorb_tiny", &mut uv.absorb_tiny, d.absorb_tiny, |ui, v| _ = ui.checkbox(v, "fold tiny islands into neighbours"));
                     crate::setting(ui, "relax", &mut uv.relax, d.relax, |ui, v| _ = ui.checkbox(v, "relax islands").on_hover_text("Flattens each island again on the surface as it is, so the chart smoothing above only decides where the islands are cut and does not bend them; an island keeps the first layout where that is less stretched. The atlas is packed again with the shape of each island. Off: xatlas's own layout and packing."));
     if !uv.relax {
@@ -204,8 +204,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 UvMethod::Patches => {
                     crate::setting(ui, "join_patches", &mut uv.join_patches, d.join_patches, |ui, v| _ = ui.checkbox(v, "join neighbouring patches").on_hover_text("Two neighbouring patches become one island when they flatten together with no triangle turned over, no overlap and no more stretch than the limit below. Fewer seams, bigger islands. Tried pair by pair; slower on meshes with hundreds of patches."));
                     ui.add_enabled_ui(uv.join_patches, |ui| {
-                        crate::setting(ui, "max_stretch", &mut uv.max_stretch, d.max_stretch, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1.0..=4.0).speed(0.01).prefix("stretch up to ")).on_hover_text("The most a joined island may be stretched: 95% of its area stays within this, and so does the average. 1 is none (a surface that unrolls flat, like a cylinder wall or two faces of a box). 1.3: a visible but mild stretch (the Stretch view in the mesh view's options shows it); raise it for fewer, larger islands."));
-                        crate::setting(ui, "min_border", &mut uv.min_border, d.min_border, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=50.0).speed(0.5).prefix("shared border at least ").suffix(" %")).on_hover_text("Two patches join only along a border that is at least this share of the boundary of each, so islands do not grow long strips on thin bridges (which pack badly). 0 joins wherever it flattens; higher keeps more, smaller islands."));
+                        crate::setting(ui, "max_stretch", &mut uv.max_stretch, d.max_stretch, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(1.0..=4.0).speed(0.01).prefix("stretch up to ")).on_hover_text("The most a joined island may be stretched: 95% of its area stays within this, and so does the average. 1 is none (a surface that unrolls flat, like a cylinder wall or two faces of a box). 1.3: a visible but mild stretch (the Stretch view in the mesh view's options shows it); raise it for fewer, larger islands."));
+                        crate::setting(ui, "min_border", &mut uv.min_border, d.min_border, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.0..=50.0).speed(0.5).prefix("shared border at least ").suffix(" %")).on_hover_text("Two patches join only along a border that is at least this share of the boundary of each, so islands do not grow long strips on thin bridges (which pack badly). 0 joins wherever it flattens; higher keeps more, smaller islands."));
                     });
                 }
                 UvMethod::Planar => {}
@@ -221,8 +221,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                     ui.selectable_value(&mut b.size, n, format!("{n} × {n}"));
                 }
             }));
-            crate::setting(ui, "padding", &mut b.padding, d.padding, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
-            crate::setting(ui, "samples", &mut b.samples, d.samples, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all)."));
+            crate::setting(ui, "padding", &mut b.padding, d.padding, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0..=64).prefix("padding ").suffix(" px")));
+            crate::setting(ui, "samples", &mut b.samples, d.samples, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(1..=4).prefix("samples ").suffix(" per side")).on_hover_text("Anti-aliasing: the map is baked at this many times the size and averaged down (not above 4096 px in all)."));
             crate::setting_ui(ui, "channels", |ui| {
                 for c in crate::bake::Channel::ALL {
                     let mut on = b.channels.contains(&c);
@@ -270,19 +270,19 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 });
             });
             if p.method == SubdivideMethod::EdgeLength {
-                crate::setting(ui, "edge_length", &mut p.edge_length, d.edge_length, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0001..=1000.0).speed(0.005).prefix("edges up to ")).on_hover_text("The longest edge left, in the mesh's units (those of the field it came from)."));
+                crate::setting(ui, "edge_length", &mut p.edge_length, d.edge_length, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.0001..=1000.0).speed(0.005).prefix("edges up to ")).on_hover_text("The longest edge left, in the mesh's units (those of the field it came from)."));
             } else {
-                crate::setting(ui, "levels", &mut p.levels, d.levels, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=8).prefix("levels ")).on_hover_text("Each level makes four times the triangles."));
+                crate::setting(ui, "levels", &mut p.levels, d.levels, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(1..=8).prefix("levels ")).on_hover_text("Each level makes four times the triangles."));
             }
-            crate::setting(ui, "max_triangles", &mut p.max_triangles, d.max_triangles, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).range(1000..=50_000_000).speed(1000.0).prefix("at most ").suffix(" triangles")).on_hover_text("A run that would make more triangles stops with an error instead."));
+            crate::setting(ui, "max_triangles", &mut p.max_triangles, d.max_triangles, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(1000..=50_000_000).speed(1000.0).prefix("at most ").suffix(" triangles")).on_hover_text("A run that would make more triangles stops with an error instead."));
             crate::symmetry::ui(ui, &mut Default::default(), Err("Subdivide works on a mesh it is given: a symmetric input gives a symmetric result by itself, and the input cannot be cut in half without knowing where it is symmetric."));
             true
         }
         NodeKind::Displace(p) => {
             let d = crate::displace_mesh::DisplaceParams::default();
             ui.weak("Moves the vertices of the mesh (input 1) by a field (input 2). A number field (noise, Math) moves each vertex along its normal by (value - midlevel) x amount; a vector field moves it by the vector x amount. The mesh needs enough triangles for the detail: put a Subdivide before it.");
-            crate::setting(ui, "amount", &mut p.amount, d.amount, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).prefix("amount ")).on_hover_text("In the mesh's units per unit of the field's value."));
-            crate::setting(ui, "midlevel", &mut p.midlevel, d.midlevel, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("midlevel ")).on_hover_text("The number that leaves a vertex where it is. A vector field has no midlevel."));
+            crate::setting(ui, "amount", &mut p.amount, d.amount, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.005).prefix("amount ")).on_hover_text("In the mesh's units per unit of the field's value."));
+            crate::setting(ui, "midlevel", &mut p.midlevel, d.midlevel, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("midlevel ")).on_hover_text("The number that leaves a vertex where it is. A vector field has no midlevel."));
             crate::symmetry::ui(ui, &mut Default::default(), Err("Displace moves the vertices of a finished mesh by a field: there is no half to mesh first, and the field is not known to be symmetric. Put the symmetry on the Remesh or Quad Mesh before it."));
             true
         }
@@ -301,8 +301,8 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
         }
         NodeKind::ImageLevels { scale, offset, invert } => {
             ui.weak("value × scale + offset, then inverted if ticked, limited to 0 to 1.");
-            crate::setting(ui, "scale", scale, 1.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("scale ")));
-            crate::setting(ui, "offset", offset, 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix("offset ")));
+            crate::setting(ui, "scale", scale, 1.0, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("scale ")));
+            crate::setting(ui, "offset", offset, 0.0, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("offset ")));
             crate::setting(ui, "invert", invert, false, |ui, v| _ = ui.checkbox(v, "invert"));
             true
         }

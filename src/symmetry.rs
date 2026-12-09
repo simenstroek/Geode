@@ -110,7 +110,7 @@ pub fn ui(ui: &mut eframe::egui::Ui, p: &mut SymmetryParams, supported: Result<(
         let on = p.mode.axes();
         for (a, name) in ["x", "y", "z"].into_iter().enumerate() {
             if on[a] {
-                crate::setting(ui, &format!("symmetry/offset/{a}"), &mut p.offset[a], 0.0, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.01).prefix(format!("plane {name} = "))).on_hover_text("Where the mirror plane crosses this axis, in the units of the node (the file's for Quad Mesh, the field's for Remesh). 0 is the origin."));
+                crate::setting(ui, &format!("symmetry/offset/{a}"), &mut p.offset[a], 0.0, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix(format!("plane {name} = "))).on_hover_text("Where the mirror plane crosses this axis, in the units of the node (the file's for Quad Mesh, the field's for Remesh). 0 is the origin."));
             }
         }
     }

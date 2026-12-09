@@ -180,7 +180,6 @@ pub fn files_stamp(graph: &crate::graph::Graph, base: &Path) -> u64 {
 
 /// A stamp's settings.
 pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut StampParams) {
-    use eframe::egui;
     ui.weak("An .sdf shape pressed into the terrain, seen from above: its height over its lowest point, at this place, size and turn. Wire the terrain's height in. Caves and overhangs belong in the Mesh graph.");
     crate::setting_ui(ui, "file", |ui| crate::meshgraph_ui::path_row(ui, "stamp path", &mut p.file, "shape .sdf", Some(("SDF shape", &["sdf"]))));
     let d = StampParams::default();
@@ -192,7 +191,7 @@ pub fn node_ui(ui: &mut eframe::egui::Ui, p: &mut StampParams) {
         let each = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         let height = ui.spacing().interact_size.y;
         for (value, axis) in v.iter_mut().zip(["x ", "y "]) {
-            ui.add_sized([each, height], egui::DragValue::new(value).range(-0.5..=1.5).speed(0.002).prefix(axis));
+            ui.add_sized([each, height], crate::numexpr::drag(value).range(-0.5..=1.5).speed(0.002).prefix(axis));
         }
     });
     crate::param(ui, "rotation_deg", "turn", "Turns the shape about its centre, in degrees.", &mut p.rotation_deg, d.rotation_deg, f32::NEG_INFINITY..=f32::INFINITY, 0.5, "°");

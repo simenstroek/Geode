@@ -1088,7 +1088,7 @@ impl crate::App {
                     *v = on.then_some(ls_default_water());
                 }
                 if let Some(w) = v {
-                    crate::fill(ui, egui::DragValue::new(w).speed(0.1).suffix(" m")).on_hover_text(water_tip);
+                    crate::fill(ui, crate::numexpr::drag(w).speed(0.1).suffix(" m")).on_hover_text(water_tip);
                 }
             });
             crate::param_bool(ui, "terrain/fit", "fit height range", "On: the lowest point is 0 and the highest is the height. Off: the graph's output times the height, around 0.", &mut ls.settings.fit, d.fit);

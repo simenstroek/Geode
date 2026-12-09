@@ -65,6 +65,7 @@ mod shaderexport;
 mod surface;
 mod geode_file;
 mod profile;
+mod numexpr;
 mod props;
 mod toolbar;
 mod update;
@@ -751,7 +752,7 @@ impl App {
                 ui.selectable_value(v, Output::Normal, "Normal");
             });
             let res_default = if s.kind == Kind::Image2d { 1024 } else { 128 };
-            row(ui, &mut s.res, res_default, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=16384).suffix(" px").speed(4.0)).on_hover_text("Texels per tile side"));
+            row(ui, &mut s.res, res_default, |ui, v| _ = ui.add(crate::numexpr::drag(v).range(1..=16384).suffix(" px").speed(4.0)).on_hover_text("Texels per tile side"));
             if !s.is_volume() {
                 row(ui, &mut s.format, d.format, |ui, v| {
                     ui.selectable_value(v, Format::Png8, "PNG 8-bit");

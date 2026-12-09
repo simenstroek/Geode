@@ -189,7 +189,7 @@ mod ui_tests {
             |ui, v: &mut (u32, f32)| {
                 install(ui.ctx());
                 if ui.button("row").clicked() { v.0 += 1; }
-                ui.add(egui::DragValue::new(&mut v.1));
+                ui.add(crate::numexpr::drag(&mut v.1));
             },
             (0, 0.0),
         );
@@ -206,8 +206,8 @@ mod ui_tests {
         let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::Vec2::new(300.0, 200.0)).build_ui_state(
             |ui, v: &mut (f32, f32, String)| {
                 install(ui.ctx());
-                ui.add(egui::DragValue::new(&mut v.0).range(0.0..=10.0));
-                ui.add(egui::DragValue::new(&mut v.1).range(0.0..=1.0));
+                ui.add(crate::numexpr::drag(&mut v.0).range(0.0..=10.0));
+                ui.add(crate::numexpr::drag(&mut v.1).range(0.0..=1.0));
                 ui.text_edit_singleline(&mut v.2);
             },
             (2.5f32, 0.5f32, "hi".to_string()),

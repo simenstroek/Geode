@@ -1524,8 +1524,8 @@ impl crate::App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.mesh_ws.seed).prefix("seed "));
-                ui.add(egui::DragValue::new(&mut self.mesh_ws.batch_runs).range(1..=10_000).prefix("runs ")).on_hover_text("How many times Run × makes the graph");
+                ui.add(crate::numexpr::drag(&mut self.mesh_ws.seed).prefix("seed "));
+                ui.add(crate::numexpr::drag(&mut self.mesh_ws.batch_runs).range(1..=10_000).prefix("runs ")).on_hover_text("How many times Run × makes the graph");
                 egui::ComboBox::from_id_salt("batch seed mode").selected_text(match self.mesh_ws.seed_mode {
                     crate::meshexport::SeedMode::Same => "same seed",
                     crate::meshexport::SeedMode::Increment => "seed + 1 each",

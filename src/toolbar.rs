@@ -71,7 +71,7 @@ pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32
         });
         ui.horizontal(|ui| {
             let label = ui.label("Max ray steps");
-            ui.add(egui::Slider::new(steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+            ui.add(crate::numexpr::slider(steps, 32..=600).logarithmic(true)).labelled_by(label.id);
         });
         ui.weak("Only this tab's view. The starting values are in Preferences > Performance.");
     });
@@ -91,7 +91,7 @@ pub(crate) fn view_button(ui: &mut egui::Ui, view: &mut crate::meshworkspace::Vi
         ui.add_enabled_ui(has_uv && view.checkers, |ui| {
             ui.horizontal(|ui| {
                 let label = ui.label("Checker size");
-                ui.add(egui::DragValue::new(&mut view.checker_size).range(2.0..=128.0).speed(0.25).suffix(" per UV")).labelled_by(label.id).on_hover_text("Squares across the 0 to 1 texture");
+                ui.add(crate::numexpr::drag(&mut view.checker_size).range(2.0..=128.0).speed(0.25).suffix(" per UV")).labelled_by(label.id).on_hover_text("Squares across the 0 to 1 texture");
             });
         });
     });

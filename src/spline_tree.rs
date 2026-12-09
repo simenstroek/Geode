@@ -713,25 +713,25 @@ fn level_ui(ui: &mut eframe::egui::Ui, name: &str, l: &mut Level, kind: u8) {
     // kind: 0 roots, 1 trunk, 2 branches.
     egui::CollapsingHeader::new(name).id_salt(("spline tree level", name)).default_open(false).show(ui, |ui| {
         if kind != 1 {
-            ui.add(egui::Slider::new(&mut l.count, 0..=if kind == 0 { 16 } else { 30 }).text(if kind == 0 { "count" } else { "per parent" }));
-            ui.add(egui::Slider::new(&mut l.start, 0.0..=1.0).text(if kind == 0 { "height on trunk" } else { "start along parent" }));
+            ui.add(crate::numexpr::slider(&mut l.count, 0..=if kind == 0 { 16 } else { 30 }).text(if kind == 0 { "count" } else { "per parent" }));
+            ui.add(crate::numexpr::slider(&mut l.start, 0.0..=1.0).text(if kind == 0 { "height on trunk" } else { "start along parent" }));
         }
         let length_text = match kind {
             1 => "length",
             0 => "length x trunk",
             _ => "length x parent",
         };
-        ui.add(egui::DragValue::new(&mut l.length).range(0.001f32..=1e6f32).speed(0.01).prefix(format!("{length_text} ")));
-        ui.add(egui::Slider::new(&mut l.length_rand, 0.0..=1.0).text("length random"));
-        ui.add(egui::DragValue::new(&mut l.radius).range(0.0001f32..=1e5f32).speed(0.005).prefix(if kind == 1 { "radius " } else { "radius x parent " }));
-        ui.add(egui::Slider::new(&mut l.taper, 0.0..=1.0).text("tip / base radius"));
-        ui.add(egui::Slider::new(&mut l.angle, -90.0..=150.0).text(if kind == 0 { "angle below level" } else if kind == 1 { "lean" } else { "angle" }));
-        ui.add(egui::Slider::new(&mut l.angle_rand, 0.0..=90.0).text("angle random"));
-        ui.add(egui::Slider::new(&mut l.gnarl, 0.0..=90.0).text("gnarl"));
-        ui.add(egui::Slider::new(&mut l.points, 2..=12).text("points"));
-        ui.add(egui::Slider::new(&mut l.pull, -1.0..=1.0).text("pull up"));
+        ui.add(crate::numexpr::drag(&mut l.length).range(0.001f32..=1e6f32).speed(0.01).prefix(format!("{length_text} ")));
+        ui.add(crate::numexpr::slider(&mut l.length_rand, 0.0..=1.0).text("length random"));
+        ui.add(crate::numexpr::drag(&mut l.radius).range(0.0001f32..=1e5f32).speed(0.005).prefix(if kind == 1 { "radius " } else { "radius x parent " }));
+        ui.add(crate::numexpr::slider(&mut l.taper, 0.0..=1.0).text("tip / base radius"));
+        ui.add(crate::numexpr::slider(&mut l.angle, -90.0..=150.0).text(if kind == 0 { "angle below level" } else if kind == 1 { "lean" } else { "angle" }));
+        ui.add(crate::numexpr::slider(&mut l.angle_rand, 0.0..=90.0).text("angle random"));
+        ui.add(crate::numexpr::slider(&mut l.gnarl, 0.0..=90.0).text("gnarl"));
+        ui.add(crate::numexpr::slider(&mut l.points, 2..=12).text("points"));
+        ui.add(crate::numexpr::slider(&mut l.pull, -1.0..=1.0).text("pull up"));
         if kind == 2 {
-            ui.add(egui::Slider::new(&mut l.top_short, 0.0..=1.0).text("shorter to the tip"));
+            ui.add(crate::numexpr::slider(&mut l.top_short, 0.0..=1.0).text("shorter to the tip"));
         }
     });
 }
@@ -756,10 +756,10 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     .response
     .on_hover_text("Sets every setting below but the seed and placement.");
     let d = SplineTreeParams::default();
-    crate::setting(ui, "seed", &mut p.seed, d.seed, |ui, v| _ = ui.add(egui::DragValue::new(v).update_while_editing(false).prefix("seed ")));
-    crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
-    crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=0.3).text("bark x radius")));
-    crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(egui::DragValue::new(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
+    crate::setting(ui, "seed", &mut p.seed, d.seed, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).prefix("seed ")));
+    crate::setting(ui, "blend", &mut p.blend, d.blend, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=2.0).text("blend x radius")).on_hover_text("Width of the smooth join where a branch leaves its parent."));
+    crate::setting(ui, "bark", &mut p.bark, d.bark, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=0.3).text("bark x radius")));
+    crate::setting(ui, "bark_scale", &mut p.bark_scale, d.bark_scale, |ui, v| _ = ui.add(crate::numexpr::drag(v).range(0.01f32..=1e4f32).speed(0.1).prefix("bark frequency ")));
     crate::setting_ui(ui, "levels", |ui| {
         level_ui(ui, "Roots", &mut p.roots, 0);
         level_ui(ui, "Trunk", &mut p.trunk, 1);
@@ -784,13 +784,13 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
         crate::setting_ui(ui, "size", |ui| ui.horizontal(|ui| {
             ui.label("size");
             let step = (p.size * 0.01).max(0.005);
-            ui.add(egui::DragValue::new(&mut p.size).update_while_editing(false).range(1e-4f32..=1e8f32).speed(step));
+            ui.add(crate::numexpr::drag(&mut p.size).update_while_editing(false).range(1e-4f32..=1e8f32).speed(step));
         }));
         crate::setting_ui(ui, "offset", |ui| ui.horizontal(|ui| {
             ui.label("offset");
             let step = (p.size * 0.01).max(0.005);
             for v in &mut p.offset {
-                ui.add(egui::DragValue::new(v).update_while_editing(false).speed(step));
+                ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(step));
             }
         }));
     }
