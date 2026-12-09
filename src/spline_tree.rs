@@ -439,6 +439,7 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         }
         let r = radius(walked).max(0.5 * shape.cell);
         let step = (0.5 * r).max(0.25 * shape.cell);
+        let before = d;
         let (u, v) = basis(d);
         let phi = std::f64::consts::PI * rng.signed();
         let bend = (level.gnarl as f64).to_radians() * (step / piece).sqrt() * rng.signed().abs();
@@ -474,6 +475,15 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
             }
         } else {
             d = norm(add(d, [0.0, level.pull as f64 * step / piece, 0.0]));
+        }
+        // No bend tighter than 4 radii (a root does not curl into a hook).
+        let most_turn = step / (4.0 * r);
+        let cos = (d[0] * before[0] + d[1] * before[1] + d[2] * before[2]).clamp(-1.0, 1.0);
+        if cos.acos() > most_turn {
+            let across = sub(d, scale(before, cos));
+            if len(across) > 1e-9 {
+                d = add(scale(before, most_turn.cos()), scale(norm(across), most_turn.sin()));
+            }
         }
         if walked >= if on { most } else { length } {
             break;
