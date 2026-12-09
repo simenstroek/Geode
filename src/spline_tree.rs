@@ -112,7 +112,7 @@ pub struct Ivy {
 
 impl Default for Ivy {
     fn default() -> Self {
-        Ivy { on: false, starts: 5, climb: 0.6, wander: 45.0, branching: 14.0, radius: 0.012, length: 0.8 }
+        Ivy { on: false, starts: 7, climb: 0.6, wander: 45.0, branching: 18.0, radius: 0.012, length: 0.8 }
     }
 }
 
@@ -517,9 +517,9 @@ impl Avoid {
         let k = self.key(p);
         self.map.entry(k).or_default().push((p, r, stem));
     }
-    /// Near `p` (a tube of radius `r`), stems but `skip`'s: the clearance to the nearest (between the tubes' surfaces), and
+    /// Near `p` (a tube of radius `r`), stems but `own` and `parent` round the fork (within `fork.1` of `fork.0`): the clearance to the nearest (between the tubes' surfaces), and
     /// the way out from those within `clear` of it (unit, or zero), weighted the more the closer.
-    fn near(&self, p: V3, r: f64, clear: f64, skip: [u32; 2]) -> (f64, V3) {
+    fn near(&self, p: V3, r: f64, clear: f64, own: u32, parent: u32, fork: (V3, f64)) -> (f64, V3) {
         let (mut nearest, mut push) = (f64::INFINITY, [0.0; 3]);
         let k = self.key(p);
         for dx in -1..=1 {
@@ -527,7 +527,7 @@ impl Avoid {
                 for dz in -1..=1 {
                     let Some(list) = self.map.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) else { continue };
                     for &(q, rq, stem) in list {
-                        if skip.contains(&stem) {
+                        if stem == own || (stem == parent && len(sub(q, fork.0)) < fork.1) {
                             continue;
                         }
                         let away = sub(p, q);
@@ -596,10 +596,11 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
                     let (t, up) = (tangent(d), tangent([0.0, 1.0, 0.0]));
                     let t = if len(t) > 1e-6 { norm(t) } else if len(up) > 1e-6 { norm(up) } else { basis(n).0 };
                     d = norm(add(t, scale(up, climb * step / piece)));
-                    if let Some((a, own, _)) = avoid {
-                        // Clear of other stems by two of its widths (ivy stems run 3 to 5 widths apart); from its parent too,
-                        // so a shoot moves off it before the climb turns it up alongside.
-                        let (_, push) = a.near(p, r, 4.0 * r, [own, own]);
+                    if let Some((a, own, parent)) = avoid {
+                        // Clear of other stems by two of its widths (ivy stems run 3 to 5 widths apart); of its parent only
+                        // past the fork (pushed off it at once, a shoot would leave at right angles). It ends where it
+                        // touches any (its parent too, but round the fork).
+                        let (_, push) = a.near(p, r, 4.0 * r, own, if walked < 12.0 * r { parent } else { own }, (start, f64::INFINITY));
                         d = norm(add(d, scale(tangent(push), 0.5)));
                     }
                 } else {
@@ -665,7 +666,7 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         winding = winding * (-step / (0.25 * length)).exp() + if on { sign * turn } else { 0.0 };
         // Ivy ends where it would touch another stem.
         if let Some((a, own, parent)) = avoid
-            && a.near(p, r, 0.0, [own, if walked < 12.0 * r { parent } else { own }]).0 < 0.0
+            && a.near(p, r, 0.0, own, parent, (start, 6.0 * r)).0 < 0.0
         {
             break;
         }
@@ -998,7 +999,7 @@ fn finish(p: &SplineTreeParams, branches: Vec<(Branch, f64)>, ivy: bool) -> Tree
         if root {
             rows.push([tip[0], tip[1], tip[2], 0.0]);
             flow.push(flow[n - 1] + (flow[n - 1] - flow[n - 2]) * reach / piece);
-        } else if (i > 0 || ivy) && TWIG_POINT < 1.0 {
+        } else if i > 0 && !ivy && TWIG_POINT < 1.0 {
             // A branch's last segment narrows to a blunt point (no extra segment: twigs are most of them).
             rows[n - 1][3] *= TWIG_POINT;
         }
@@ -1108,8 +1109,7 @@ fn grow_ivy(p: &SplineTreeParams, floor: f64) -> Vec<(Branch, f64)> {
     let rate = 1.0 / length;
     // Wander per eighth of the length.
     let level = Level { gnarl: iv.wander, points: 9, ..Level::default() };
-    // Shoots climb half as hard as the stems from the starts, so they fan out sideways into the gaps; all wander alike
-    // per length.
+    // Shoots climb half as hard as the stems from the starts, so they fan out into the gaps; all wander alike per length.
     let wrap = |climb: f64| Wrap { drape: 0.0, grooves: 0.0, floor: 0.0, climb: Some(climb), piece: length / 8.0 };
     let mut rng = Rng::new(&[p.seed as u64, 9]);
     let count = iv.starts.min(256) as usize;
@@ -1144,8 +1144,8 @@ fn grow_ivy(p: &SplineTreeParams, floor: f64) -> Vec<(Branch, f64)> {
             let own = out.len() as u32;
             // Thick at the bases, thinner by the same amount per length everywhere: the thinnest twig a full length out.
             let radius = |x: f64| (r_start - (r0 - floor) * x / length).max(floor);
-            let (path, walked) = walk(&mut srng, &level, shape, &wrap(iv.climb as f64 * if parent == u32::MAX { 1.0 } else { 0.8 }), start, way, l, &radius, Some((&avoid, own, parent)));
-            if walked < 10.0 * r_start {
+            let (path, walked) = walk(&mut srng, &level, shape, &wrap(iv.climb as f64 * if parent == u32::MAX { 1.0 } else { 0.5 }), start, way, l, &radius, Some((&avoid, own, parent)));
+            if walked < 8.0 * r_start {
                 continue;
             }
             for &(q, _, rq) in &path {
@@ -1160,8 +1160,10 @@ fn grow_ivy(p: &SplineTreeParams, floor: f64) -> Vec<(Branch, f64)> {
                 let k = ((f * (path.len() - 1) as f64) as usize).min(path.len() - 1);
                 let (at, heading, r_at) = path[k];
                 let n = shape.gradient(at);
-                let turn = (if (j + own as usize) % 2 == 0 { 1.0 } else { -1.0 }) * (45.0 + 15.0 * srng.signed()).to_radians();
+                // Mostly to the upper side (a shoot off a sideways stem leaves upward), at 30 to 60 degrees.
                 let side = norm(cross(n, heading));
+                let upper = if side[1] >= 0.0 { 1.0 } else { -1.0 };
+                let turn = (if srng.signed() < 0.5 { upper } else { -upper }) * (45.0 + 15.0 * srng.signed()).to_radians();
                 let dir = add(scale(heading, turn.cos()), scale(side, turn.sin()));
                 let child_len = (0.6 + 0.2 * srng.signed()) * (l - arcs[k]).max(0.4 * l);
                 let child = Rng::new(&[srng.next(), j as u64]);
@@ -1763,7 +1765,7 @@ mod tests {
             assert!(nearest > 0.0, "{name}: a stem's centre is inside the shape");
             assert!(worst < 0.5 * r + 0.02, "{name}: a stem leaves the surface by {worst}");
             assert!(high > 0.5 * top && high < top + 3.0 * r, "{name}: highest point {high}");
-            assert!(clear > -r, "{name}: stems run into each other ({clear})");
+            assert!(clear > -0.25 * r, "{name}: stems run into each other ({clear})");
             assert_eq!(grow(&SplineTreeParams { shape: Some(baked(&preset(TreePreset::Ivy), f)), ..preset(TreePreset::Ivy) }).segs, tree.segs, "{name}: same seed, same ivy");
         }
     }
@@ -1796,7 +1798,7 @@ mod tests {
     fn ivy_with_no_shape_creeps_over_the_ground() {
         let (tree, worst, nearest, high, clear) = ivy_on(None, 1);
         eprintln!("ivy on the ground: {} segments, largest gap {worst:.4}, nearest {nearest:.4}, top {high:.4}, clearance {clear:.4}", tree.segs.len());
-        assert!(tree.segs.len() > 100 && worst < 1e-3 && nearest > 0.0 && clear > -0.01);
+        assert!(tree.segs.len() > 100 && worst < 1e-3 && nearest > 0.0 && clear > -0.005);
         assert_ne!(ivy_on(None, 2).0.segs, tree.segs);
         // The flow: 0 at a start, rising along the stems.
         assert_eq!(tree.segs[0].flow[0], 0.0);
