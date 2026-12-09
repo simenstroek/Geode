@@ -409,7 +409,7 @@ pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool, view: &SdfView) -
 }
 
 fn preview_noise(file: &Path, size: u32) -> Result<image::RgbImage, String> {
-    let graph = Graph::from_json(&std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?)?;
+    let graph = crate::portable::read_graph(file)?;
     crate::sdf_node::set_base(crate::sdf_node::NOISE_GRAPH_BASE, file.parent());
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no GPU adapter: {e}"))?;

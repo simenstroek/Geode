@@ -724,6 +724,7 @@ impl LandscapeWorkspace {
             Ok(t) => t,
             Err(e) => return self.status = format!("could not open: {e}"),
         };
+        let text = crate::portable::load_text(&text, &path);
         let result = if path.extension().is_some_and(|e| e == "landscape") {
             self.from_project(&text)
         } else {
@@ -770,7 +771,7 @@ impl LandscapeWorkspace {
 
     fn write(&mut self, path: &Path, project: bool) {
         let path = path.to_path_buf();
-        let text = if project { self.to_project() } else { self.graph.to_json() };
+        let text = crate::portable::save_text(&if project { self.to_project() } else { self.graph.to_json() }, &path);
         self.status = match std::fs::write(&path, text) {
             Ok(()) => {
                 self.path = Some(path.clone());
@@ -1343,6 +1344,7 @@ impl crate::App {
 /// by side, painted in the layers' colours when the graph has Layer nodes.
 pub fn preview_project(project: &Path, size: u32) -> Result<image::RgbImage, String> {
     let text = std::fs::read_to_string(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let text = crate::portable::load_text(&text, project);
     let mut ls = LandscapeWorkspace::default();
     ls.from_project(&text)?;
     ls.path = Some(project.to_path_buf());
