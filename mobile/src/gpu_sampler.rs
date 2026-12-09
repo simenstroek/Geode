@@ -49,6 +49,12 @@ impl Sampler {
         Sampler { device, queue, pipeline, shapes, ops, op_count, deep }
     }
 
+    /// The model changed (an edit): upload its scene; the pipeline stays.
+    pub fn set_scene(&mut self, model: &Model) {
+        let scene = file_scene_marked_culled(&model.fields, usize::MAX, &[]);
+        (self.shapes, self.ops, self.op_count, self.deep) = scene_buffers(&self.device, &scene);
+    }
+
     pub fn device(&self) -> (&wgpu::Device, &wgpu::Queue) {
         (&self.device, &self.queue)
     }

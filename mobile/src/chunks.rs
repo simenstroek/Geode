@@ -12,7 +12,10 @@ pub const N: usize = 32;
 pub const SIDE: usize = N + 2;
 
 pub struct Model {
+    /// Every layer's field, hidden ones too (the GPU scene skips those itself).
     pub fields: Vec<LayerField>,
+    /// The file layer of each field.
+    pub layer_of: Vec<usize>,
 }
 
 impl Model {
@@ -21,15 +24,33 @@ impl Model {
     }
 
     pub fn of(file: &SdfFile) -> Model {
-        Model { fields: layer_fields(file).into_iter().filter(|f| !f.hidden).collect() }
+        // `layer_fields` leaves out exactly the layers whose assembly index is out of range.
+        let layer_of = file.layers.iter().enumerate().filter(|(_, l)| l.assembly < file.assemblies.len()).map(|(i, _)| i).collect();
+        Model { fields: layer_fields(file), layer_of }
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &LayerField> {
+        self.fields.iter().filter(|f| !f.hidden)
     }
 
     pub fn distance(&self, p: [f64; 3]) -> f64 {
-        self.fields.iter().filter_map(|f| f.distance(p)).fold(f64::INFINITY, f64::min)
+        self.visible().filter_map(|f| f.distance(p)).fold(f64::INFINITY, f64::min)
     }
 
     pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        self.fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k]))))
+        self.visible().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k]))))
+    }
+
+    /// The field (index) and tree path of the node that shapes the surface nearest `p`.
+    pub fn owner(&self, p: [f64; 3]) -> Option<(usize, Vec<usize>)> {
+        let (index, field) = self.fields.iter().enumerate().filter(|(_, f)| !f.hidden).filter_map(|(i, f)| f.distance(p).map(|d| (i, f, d))).min_by(|a, b| a.2.total_cmp(&b.2)).map(|(i, f, _)| (i, f))?;
+        Some((index, field.owner(field.to_assembly(p))?))
+    }
+
+    /// One node's own distance at `p`, in file units.
+    pub fn node_distance(&self, field: usize, path: &[usize], p: [f64; 3]) -> Option<f64> {
+        let f = self.fields.get(field)?;
+        f.node_distance(path, f.to_assembly(p)).map(|d| d * f.layer_scale())
     }
 }
 
@@ -68,6 +89,11 @@ impl Lattice {
 
     /// A chunk whose centre value is further than this from the surface holds none of it (for a field up to 2x steeper
     /// than a distance, as sdf_mesh.rs's band allows), padding included.
+    /// The distance from a chunk's centre to the corner of its samples (padding included).
+    pub fn radius(&self) -> f64 {
+        3f64.sqrt() * 0.5 * (N + 3) as f64 * self.step
+    }
+
     pub fn empty_beyond(&self) -> f64 {
         2.0 * 3f64.sqrt() * 0.5 * (N + 3) as f64 * self.step
     }

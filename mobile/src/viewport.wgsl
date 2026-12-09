@@ -16,15 +16,17 @@ struct U {
 struct Out {
     @builtin(position) pos: vec4f,
     @location(0) normal: vec3f,
+    @location(1) tint: f32,
 }
 
 @vertex
-fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> Out {
+fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) tint: f32) -> Out {
     let v = p - u.eye.xyz;
     let z = dot(v, u.forward.xyz);
     var out: Out;
     out.pos = vec4f(dot(v, u.right.xyz) * u.proj.x, dot(v, u.up.xyz) * u.proj.y, (z - u.proj.z) * u.proj.w / (u.proj.w - u.proj.z), z);
     out.normal = n;
+    out.tint = tint;
     return out;
 }
 
@@ -33,7 +35,9 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var n = normalize(in.normal);
     let sun = max(dot(n, u.sun.xyz), 0.0);
     let sky = 0.5 + 0.5 * n.y;
-    var c = vec3f(0.78, 0.76, 0.72) * (0.85 * sun + 0.35 * sky) + vec3f(0.03);
+    // The selected shape is orange.
+    let albedo = mix(vec3f(0.78, 0.76, 0.72), vec3f(0.95, 0.55, 0.12), clamp(in.tint, 0.0, 1.0));
+    var c = albedo * (0.85 * sun + 0.35 * sky) + vec3f(0.03);
     // egui's target is not sRGB on most devices: write gamma-encoded colour there.
     if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
     return vec4f(c, 1.0);

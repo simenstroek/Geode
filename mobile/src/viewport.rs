@@ -1,16 +1,21 @@
 //! The mesh viewport: a `.sdf` meshed in chunks (GPU samples, CPU surface nets) and drawn as triangles, so orbiting costs
-//! only the triangles and an idle view nothing. Drag orbits, pinch or wheel zooms.
+//! only the triangles and an idle view nothing.
+//!
+//! Input: the pen (or the left mouse button) picks and moves shapes, and orbits where it misses; fingers (or the right
+//! mouse button) orbit; pinch or the wheel zooms. An edit remeshes only the chunks the moved shape reaches.
 
 use crate::chunks::{self, ChunkMesh, Lattice, Model};
+use crate::edit::{Doc, NodeRef};
 use crate::gpu_sampler::Sampler;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use rayon::prelude::*;
+use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// The examples bundled into the app (no file access needed for the spike).
+/// The examples bundled into the app.
 pub const EXAMPLES: [(&str, &str); 6] = [
     ("ToyRobot", include_str!("../../examples/SDFs/ToyRobot.sdf")),
     ("Snowman", include_str!("../../examples/SDFs/Snowman.sdf")),
@@ -20,20 +25,45 @@ pub const EXAMPLES: [(&str, &str); 6] = [
     ("Rook", include_str!("../../examples/SDFs/Rook.sdf")),
 ];
 
+/// What started the current press.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tool {
+    Pen,
+    Finger,
+    Mouse,
+}
+
+/// A shape being dragged: the depth of the plane it moves in, and the move not yet applied.
+struct Drag {
+    depth: f32,
+    pending: [f64; 3],
+}
+
 pub struct Viewport {
-    pub name: String,
+    pub doc: Doc,
     model: Model,
     sampler: Sampler,
     lattice: Lattice,
+    meshes: HashMap<[usize; 3], ChunkMesh>,
     pub resolution: usize,
     yaw: f32,
     pitch: f32,
     distance: f32,
     target: [f32; 3],
+    /// The selected node and the field (index into `model.fields`) it is drawn by.
+    pub selected: Option<(usize, NodeRef)>,
+    /// The name of the node under the hovering pen.
+    pub hover: Option<String>,
+    tool: Tool,
+    drag: Option<Drag>,
+    /// The current gesture has had two fingers down: it zooms, and does not orbit or edit, until every finger is up.
+    pinching: bool,
     pub triangles: usize,
     pub chunks: usize,
-    /// Sampling, nets, upload in ms.
+    /// Whole-model meshing: sampling, nets, upload in ms.
     pub timing: [f64; 3],
+    /// The last edit: chunks remeshed and ms.
+    pub last_edit: Option<(usize, f64)>,
 }
 
 /// What the paint callback draws: one vertex and index buffer per chunk.
@@ -41,13 +71,12 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    meshes: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    meshes: HashMap<[usize; 3], (wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
 impl Viewport {
-    pub fn new(rs: &egui_wgpu::RenderState, name: &str, json: &str, resolution: usize) -> Result<Viewport, String> {
-        let file = crate::sdf_file::SdfFile::from_json(json)?;
-        let model = Model::of(&file);
+    pub fn new(rs: &egui_wgpu::RenderState, doc: Doc, resolution: usize) -> Result<Viewport, String> {
+        let model = Model::of(&doc.file);
         let (lo, hi) = model.bounds().ok_or("nothing visible")?;
         // A shader or limit a mobile GPU rejects is shown as text instead of wgpu's panic.
         let scope = rs.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -55,8 +84,9 @@ impl Viewport {
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) as f32;
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
-            name: name.into(), model, sampler, lattice: Lattice::around(lo, hi, resolution), resolution,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, triangles: 0, chunks: 0, timing: [0.0; 3],
+            doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
             let gpu = Gpu::new(rs);
@@ -75,10 +105,12 @@ impl Viewport {
         rs.renderer.read().callback_resources.get::<Gpu>().is_some()
     }
 
-    /// Meshes every chunk again (after a resolution change).
+    /// Meshes every chunk again (on open and after a resolution change). The lattice covers the model's bounds with
+    /// half its size to spare on each side, so a shape can be moved a little way out and still be meshed.
     pub fn remesh(&mut self, rs: &egui_wgpu::RenderState) {
-        let (lo, hi) = self.model.bounds().unwrap();
-        self.lattice = Lattice::around(lo, hi, self.resolution);
+        let Some((lo, hi)) = self.model.bounds() else { return };
+        let spare = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5;
+        self.lattice = Lattice::around(lo.map(|x| x - spare), hi.map(|x| x + spare), self.resolution * 2);
         let cell = (3f64.sqrt() * self.lattice.step) as f32;
         let t = std::time::Instant::now();
         let all = self.lattice.chunk_list();
@@ -88,29 +120,300 @@ impl Viewport {
         let samples = self.sampler.sample(&self.lattice, &live, cell);
         self.timing[0] = ms(t);
         let t = std::time::Instant::now();
-        let meshes: Vec<ChunkMesh> = live.par_iter().zip(&samples).map(|(c, s)| chunks::chunk_mesh(s, &self.lattice, *c)).collect();
+        let lattice = self.lattice;
+        self.meshes = live.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).filter(|(_, m)| !m.triangles.is_empty()).collect();
         self.timing[1] = ms(t);
         let t = std::time::Instant::now();
-        self.triangles = meshes.iter().map(|m| m.triangles.len()).sum();
-        self.chunks = meshes.iter().filter(|m| !m.triangles.is_empty()).count();
-        let mut renderer = rs.renderer.write();
-        let gpu = renderer.callback_resources.get_mut::<Gpu>().unwrap();
-        gpu.meshes = meshes.iter().filter(|m| !m.triangles.is_empty()).map(|m| upload(&rs.device, m)).collect();
+        if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
+            gpu.meshes.clear();
+        }
+        let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
+        self.upload(rs, &keys);
         self.timing[2] = ms(t);
+        self.count();
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, srgb: bool) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
+    fn count(&mut self) {
+        self.triangles = self.meshes.values().map(|m| m.triangles.len()).sum();
+        self.chunks = self.meshes.len();
+    }
+
+    /// Meshes these chunks again from the current model.
+    fn remesh_chunks(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]]) {
+        let cell = (3f64.sqrt() * self.lattice.step) as f32;
+        let samples = self.sampler.sample(&self.lattice, list, cell);
+        let lattice = self.lattice;
+        let meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).collect();
+        if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
+            for c in list {
+                gpu.meshes.remove(c);
+            }
+        }
+        for (c, m) in meshes {
+            if m.triangles.is_empty() {
+                self.meshes.remove(&c);
+            } else {
+                self.meshes.insert(c, m);
+            }
+        }
+        self.upload(rs, list);
+        self.count();
+    }
+
+    /// Sends these chunks' meshes to the GPU, the selected node's surface tinted.
+    fn upload(&self, rs: &egui_wgpu::RenderState, keys: &[[usize; 3]]) {
+        let near = 0.75 * self.lattice.step;
+        let reach = self.lattice.empty_beyond();
+        let selected = self.selected.as_ref();
+        let built: Vec<([usize; 3], Vec<[f32; 7]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
+            let m = self.meshes.get(c)?;
+            // Only chunks the selected node can reach need the per-vertex test.
+            let tinted = selected.filter(|(f, r)| self.model.node_distance(*f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach));
+            let vertices = m.positions.iter().zip(&m.normals).map(|(p, n)| {
+                let tint = tinted.and_then(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from))).map_or(0.0, |d| if d.abs() < near { 1.0 } else { 0.0 });
+                [p[0], p[1], p[2], n[0], n[1], n[2], tint]
+            }).collect();
+            Some((*c, vertices, m))
+        }).collect();
+        let mut renderer = rs.renderer.write();
+        let Some(gpu) = renderer.callback_resources.get_mut::<Gpu>() else { return };
+        for (c, vertices, m) in built {
+            gpu.meshes.insert(c, upload(&rs.device, &vertices, &m.triangles));
+        }
+    }
+
+    /// Selects a node (or nothing) and redraws the tint.
+    fn select(&mut self, rs: &egui_wgpu::RenderState, pick: Option<(usize, Vec<usize>)>) {
+        let next = pick.map(|(f, path)| (f, NodeRef { layer: self.model.layer_of[f], path }));
+        if next == self.selected {
+            return;
+        }
+        self.selected = next;
+        let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
+        self.upload(rs, &keys);
+    }
+
+    pub fn selected_name(&self) -> Option<String> {
+        let (_, r) = self.selected.as_ref()?;
+        self.doc.node(r).map(|n| if n.name.is_empty() { n.kind.clone() } else { n.name.clone() })
+    }
+
+    /// After undo/redo or anything else that changed the file wholesale.
+    pub fn reload(&mut self, rs: &egui_wgpu::RenderState) {
+        self.model = Model::of(&self.doc.file);
+        self.sampler.set_scene(&self.model);
+        let keep = self.selected.clone();
+        self.selected = None;
+        self.remesh(rs);
+        if let Some((f, r)) = keep {
+            if self.doc.node(&r).is_some() {
+                self.select(rs, Some((f, r.path)));
+            }
+        }
+    }
+
+    /// Moves the selected node by `delta` (file units) and remeshes the chunks it reaches before or after.
+    fn apply_move(&mut self, rs: &egui_wgpu::RenderState, delta: [f64; 3]) {
+        let Some((field, r)) = self.selected.clone() else { return };
+        let t = std::time::Instant::now();
+        let before = Model::of(&self.doc.file);
+        if !self.doc.move_node(&r, delta) {
+            return;
+        }
+        self.model = Model::of(&self.doc.file);
+        self.sampler.set_scene(&self.model);
+        // A chunk changes where the node's own surface, or its blend with its neighbours, reaches into it, at either
+        // position. The node's own distance is a distance (no 2x allowance as for the whole field's emptiness test).
+        let blend = self.doc.node(&r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
+        let reach = self.lattice.radius() + (blend + self.lattice.step) * self.model.fields[field].layer_scale();
+        let near = |m: &Model, c| m.node_distance(field, &r.path, c).is_some_and(|d| d.abs() <= reach);
+        let dirty: Vec<[usize; 3]> = self.lattice.chunk_list().into_iter().filter(|c| {
+            let centre = self.lattice.center(*c);
+            near(&before, centre) || near(&self.model, centre)
+        }).collect();
+        // Of those, the ones the whole field leaves empty now lose their mesh without being sampled.
+        let centres = self.sampler.centres(&self.lattice, &dirty, 0.0);
+        let far = self.lattice.empty_beyond() as f32;
+        let (live, empty): (Vec<_>, Vec<_>) = dirty.iter().zip(&centres).partition(|(_, d)| d.abs() <= far);
+        let live: Vec<[usize; 3]> = live.into_iter().map(|(c, _)| *c).collect();
+        for (c, _) in empty {
+            self.meshes.remove(c);
+            if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
+                gpu.meshes.remove(c);
+            }
+        }
+        self.remesh_chunks(rs, &live);
+        self.last_edit = Some((live.len(), ms(t)));
+    }
+
+    /// The ray from the eye through a point of the viewport.
+    fn ray(&self, rect: egui::Rect, at: egui::Pos2) -> ([f64; 3], [f64; 3]) {
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0));
+        let x = (at.x - rect.center().x) / (rect.width() / 2.0);
+        let y = -(at.y - rect.center().y) / (rect.height() / 2.0);
+        let d = [0, 1, 2].map(|k| c.forward[k] + c.right[k] * x * c.tan * c.aspect + c.up[k] * y * c.tan);
+        (c.eye.map(f64::from), normalize(d).map(f64::from))
+    }
+
+    /// The surface point under a viewport point, by sphere tracing the CPU field.
+    fn hit(&self, rect: egui::Rect, at: egui::Pos2) -> Option<[f64; 3]> {
+        let (eye, dir) = self.ray(rect, at);
+        let (mut t, far, eps) = (0.0, self.distance as f64 * 10.0, self.lattice.step * 0.2);
+        for _ in 0..256 {
+            let p = [0, 1, 2].map(|k| eye[k] + dir[k] * t);
+            let d = self.model.distance(p);
+            if d < eps {
+                return Some(p);
+            }
+            t += d.max(eps * 0.5);
+            if t > far {
+                break;
+            }
+        }
+        None
+    }
+
+    fn pick(&self, rect: egui::Rect, at: egui::Pos2) -> Option<((usize, Vec<usize>), [f64; 3])> {
+        let p = self.hit(rect, at)?;
+        Some((self.model.owner(p)?, p))
+    }
+
+    /// For checking without a person (GEODE_MOBILE_DEMO on desktop): pick the shape at the middle of the view and move it
+    /// right by a tenth of the view's width.
+    pub fn demo_move(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect) -> Option<String> {
+        let (node, _) = self.pick(rect, rect.center())?;
+        self.select(rs, Some(node));
+        self.doc.checkpoint();
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+        let step = self.distance * c.tan * 0.2;
+        self.apply_move(rs, c.right.map(|x| (x * step) as f64));
+        self.selected_name()
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        if std::env::var_os("GEODE_MOBILE_DEMO").is_some() && ui.ctx().cumulative_frame_nr() == 2 {
+            let name = self.demo_move(rs, rect);
+            let partial = self.triangles;
+            // Every chunk again on the same lattice (`remesh` would fit a new one to the moved model). Equal counts: the
+            // partial remesh missed no chunk the move changed.
+            let all = self.lattice.chunk_list();
+            self.remesh_chunks(rs, &all);
+            eprintln!("demo: moved {name:?}, edit {:?}, triangles after partial remesh {partial}, after full remesh {}", self.last_edit, self.triangles);
+        }
+        let (events, multi, zoom, wheel, hover_pos, any_down) = ui.input(|i| {
+            (i.raw.events.clone(), i.multi_touch().is_some(), i.zoom_delta(), i.smooth_scroll_delta.y, i.pointer.hover_pos(), i.pointer.any_down())
+        });
+        // Two touches at once, now or earlier in this gesture: a pinch. egui still reports the first finger as a drag.
+        let touches_down = {
+            let mut down = std::collections::HashSet::new();
+            for e in &events {
+                if let egui::Event::Touch { id, phase, .. } = e {
+                    match phase {
+                        egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                            down.insert(id.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            down.len()
+        };
+        if multi || touches_down > 1 {
+            self.pinching = true;
+            self.drag = None;
+        } else if !any_down {
+            self.pinching = false;
+        }
+        let multi = self.pinching;
+        for e in &events {
+            if let egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. } = e {
+                self.tool = touch_tool(id.0);
+            }
+            if let egui::Event::PointerButton { pressed: true, .. } = e
+                && !events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))
+            {
+                self.tool = Tool::Mouse;
+            }
+        }
+        let editing_press = match self.tool {
+            Tool::Pen => true,
+            Tool::Finger => false,
+            Tool::Mouse => ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()),
+        };
+
+        // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
+        if response.drag_started() && editing_press && !multi {
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+            match self.pick(rect, origin) {
+                Some((node, p)) => {
+                    self.select(rs, Some(node));
+                    self.doc.checkpoint();
+                    let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+                    let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
+                    self.drag = Some(Drag { depth, pending: [0.0; 3] });
+                }
+                None => self.drag = None,
+            }
+        }
+        if response.clicked() && editing_press {
+            let at = response.interact_pointer_pos().unwrap_or(rect.center());
+            let pick = self.pick(rect, at).map(|(n, _)| n);
+            self.select(rs, pick);
+        }
         let d = response.drag_delta();
-        self.yaw -= d.x * 0.01;
-        self.pitch = (self.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+        match &mut self.drag {
+            Some(drag) if response.dragged() && !multi => {
+                let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+                let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
+                for k in 0..3 {
+                    drag.pending[k] += ((c.right[k] * d.x - c.up[k] * d.y) * s) as f64;
+                }
+            }
+            _ if response.dragged() && !multi => {
+                self.yaw -= d.x * 0.01;
+                self.pitch = (self.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+            }
+            _ => {}
+        }
+        // At most one remesh a frame: what the drag moved since the last.
+        if let Some(drag) = &mut self.drag {
+            let pending = std::mem::take(&mut drag.pending);
+            if pending.iter().any(|x| *x != 0.0) {
+                self.apply_move(rs, pending);
+            }
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+        }
         if response.hovered() {
-            let (zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y));
             self.distance /= zoom * (wheel * 0.002).exp();
         }
-        let uniform = camera(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0), srgb);
+        // The pen (or mouse) hovering: name what is under it.
+        self.hover = match hover_pos {
+            Some(p) if !any_down && self.tool != Tool::Finger && rect.contains(p) => self.pick(rect, p).and_then(|((f, path), _)| {
+                self.doc.node(&NodeRef { layer: self.model.layer_of[f], path }).map(|n| n.name.clone())
+            }),
+            _ => None,
+        };
+        let uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
     }
+}
+
+#[cfg(target_os = "android")]
+fn touch_tool(id: u64) -> Tool {
+    use winit::platform::android::pen::{Tool as T, tool_of};
+    match tool_of(id) {
+        T::Stylus | T::Eraser => Tool::Pen,
+        T::Mouse => Tool::Mouse,
+        _ => Tool::Finger,
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn touch_tool(_: u64) -> Tool {
+    Tool::Finger
 }
 
 struct Draw {
@@ -137,14 +440,17 @@ impl egui_wgpu::CallbackTrait for Draw {
 pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh], target: [f32; 3], distance: f32) -> f32 {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut gpu = Gpu::with(device, format);
-    gpu.meshes = meshes.iter().filter(|m| !m.triangles.is_empty()).map(|m| upload(device, m)).collect();
+    for (i, m) in meshes.iter().enumerate().filter(|(_, m)| !m.triangles.is_empty()) {
+        let vertices: Vec<[f32; 7]> = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2], 0.0]).collect();
+        gpu.meshes.insert([i, 0, 0], upload(device, &vertices, &m.triangles));
+    }
     let texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
         label: None, size: wgpu::Extent3d { width: 1000, height: 1000, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
         dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
     }).create_view(&Default::default());
     let color = texture(format, wgpu::TextureUsages::RENDER_ATTACHMENT);
     let depth = texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-    queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&camera(0.6, 0.3, distance, target, 1.0, true)));
+    queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&Camera::orbit(0.6, 0.3, distance, target, 1.0).uniform(true)));
     let mut samples = Vec::new();
     for _ in 0..12 {
         let t = std::time::Instant::now();
@@ -169,28 +475,44 @@ pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh],
     samples[samples.len() / 2]
 }
 
-/// The viewport's uniform for an orbit camera.
-fn camera(yaw: f32, pitch: f32, distance: f32, target: [f32; 3], aspect: f32, srgb: bool) -> [f32; 24] {
-    let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
-    let back = [sy * cp, sp, cy * cp];
-    let eye = [0, 1, 2].map(|a| target[a] + back[a] * distance);
-    let forward = back.map(|x| -x);
-    let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
-    let up = cross(right, forward);
-    let tan = (0.4f32).tan();
-    [
-        eye[0], eye[1], eye[2], 0.0, right[0], right[1], right[2], 0.0, up[0], up[1], up[2], 0.0,
-        forward[0], forward[1], forward[2], 0.0,
-        1.0 / (tan * aspect), 1.0 / tan, distance * 0.02, distance * 10.0,
-        0.48, 0.75, 0.45, if srgb { 1.0 } else { 0.0 },
-    ]
+/// An orbit camera's frame.
+struct Camera {
+    eye: [f32; 3],
+    forward: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    tan: f32,
+    aspect: f32,
+    distance: f32,
+}
+
+impl Camera {
+    fn orbit(yaw: f32, pitch: f32, distance: f32, target: [f32; 3], aspect: f32) -> Camera {
+        let (cy, sy, cp, sp) = (yaw.cos(), yaw.sin(), pitch.cos(), pitch.sin());
+        let back = [sy * cp, sp, cy * cp];
+        let eye = [0, 1, 2].map(|a| target[a] + back[a] * distance);
+        let forward = back.map(|x| -x);
+        let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
+        let up = cross(right, forward);
+        Camera { eye, forward, right, up, tan: 0.4f32.tan(), aspect, distance }
+    }
+
+    /// The viewport shader's uniform.
+    fn uniform(&self, srgb: bool) -> [f32; 24] {
+        let (e, r, u, f) = (self.eye, self.right, self.up, self.forward);
+        [
+            e[0], e[1], e[2], 0.0, r[0], r[1], r[2], 0.0, u[0], u[1], u[2], 0.0, f[0], f[1], f[2], 0.0,
+            1.0 / (self.tan * self.aspect), 1.0 / self.tan, self.distance * 0.02, self.distance * 10.0,
+            0.48, 0.75, 0.45, if srgb { 1.0 } else { 0.0 },
+        ]
+    }
 }
 
 impl Gpu {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
-        for (vertices, indices, count) in &self.meshes {
+        for (vertices, indices, count) in self.meshes.values() {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
@@ -210,7 +532,7 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3] })],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 28, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32] })],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
             primitive: wgpu::PrimitiveState::default(),
@@ -221,15 +543,14 @@ impl Gpu {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 96, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
-        Gpu { pipeline, uniform, bind, meshes: Vec::new() }
+        Gpu { pipeline, uniform, bind, meshes: HashMap::new() }
     }
 }
 
-fn upload(device: &wgpu::Device, m: &ChunkMesh) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    let vertices: Vec<[f32; 6]> = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
-    let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
-    let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&m.triangles), usage: wgpu::BufferUsages::INDEX });
-    (v, i, m.triangles.len() as u32 * 3)
+fn upload(device: &wgpu::Device, vertices: &[[f32; 7]], triangles: &[[u32; 3]]) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+    let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
+    let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(triangles), usage: wgpu::BufferUsages::INDEX });
+    (v, i, triangles.len() as u32 * 3)
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

@@ -100,6 +100,17 @@ thumb bar or a long press. Whole-model meshing (single runs; the GPU clock ramps
 The phone samples about 3x faster than the tablet; at 160 it remeshes a whole model in roughly a frame or three, the
 tablet does not. Dirty-chunk remeshing while dragging is still the design: the tablet is the slower target.
 
+Editing loop (phase 3 start, `edit.rs` + `viewport.rs`): the pen (left mouse on desktop) picks by sphere tracing the CPU
+field and `LayerField::owner`, tints the selected node's surface, and drags it in the view plane (`Doc::move_node` takes
+the delta through the layer and group frames; unit test). Fingers orbit; a gesture that ever had two fingers only zooms
+(egui reports the first finger of a pinch as a drag, which pitched the camera). Each frame of a drag remeshes the chunks
+whose centre is within a chunk radius plus the node's blend of the node's own surface, before or after the move; those the
+whole field now leaves empty are dropped unsampled. Checked on desktop: moving ToyRobot's body remeshes 38 chunks in
+7.5 ms, and a full remesh on the same lattice gives the same 55,788 triangles. Undo/redo (whole-file snapshots), Save
+to the opened file or `<files dir>/<name>.sdf`; the files dir is the app's `Android/data/no.geode.mobile/files` (copy
+`.sdf` files in over USB), listed beside the examples. Not yet: half resolution while dragging, the two-finger-tap
+undo, a gizmo (the drag moves in the view plane only).
+
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
@@ -167,6 +178,10 @@ Same widgets, arranged per device.
 - Context toolbar follows the selection: a shape gives mode, blend, mirror, duplicate, delete; nothing selected gives
   add shape.
 - Sliders support relative drag and tap-to-type for exact numbers. Undo and redo are always visible.
+- Icons: the desktop app's, Google Material Symbols Rounded (Apache 2.0) from Iconify, drawn white and tinted at use.
+  Reuse `assets/ui_icons/*.svg` and `src/icons.rs` (`icons::source(name)`) as they are, through the core crate (phase 0)
+  or the same `#[path]` sharing; fetch any new icon from Iconify's `material-symbols` set, Rounded variant, into the
+  same folder so both apps get it.
 
 ## Library and sync
 

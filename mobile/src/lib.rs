@@ -11,6 +11,7 @@ pub mod sdf_file;
 #[path = "../../src/sdf_model.rs"]
 pub mod sdf_model;
 pub mod chunks;
+pub mod edit;
 pub mod gpu_sampler;
 pub mod viewport;
 
@@ -25,25 +26,58 @@ pub struct Spike {
     log: Vec<String>,
     view: Option<viewport::Viewport>,
     error: Option<String>,
+    /// The last save's outcome.
+    status: Option<String>,
     resolution: usize,
-    example: usize,
     /// Kinds of input seen at least once on the Input tab.
     seen: Vec<String>,
 }
 
+/// The folder the app opens and saves `.sdf` files in: on Android the app's own folder on shared storage
+/// (`Android/data/no.geode.mobile/files`, reachable over USB without a permission); on desktop `GEODE_MOBILE_FILES`, else
+/// `mobile_files` in the working directory.
+static FILES_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+fn files_dir() -> std::path::PathBuf {
+    FILES_DIR.get_or_init(|| std::env::var_os("GEODE_MOBILE_FILES").map(Into::into).unwrap_or_else(|| "mobile_files".into())).clone()
+}
+
+/// The `.sdf` files in the folder, by name.
+fn folder_files() -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(files_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "sdf")).collect();
+    files.sort();
+    files
+}
+
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, resolution: 160, example: 0, seen: Vec::new() };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new() };
         if let Some(rs) = &cc.wgpu_render_state {
-            app.open(rs, 0);
+            app.open_example(rs, 0);
         }
         app
     }
 
-    fn open(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
+    /// A bundled example; Save writes it into the folder under its name.
+    fn open_example(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
         let (name, json) = viewport::EXAMPLES[example];
-        self.example = example;
-        match viewport::Viewport::new(rs, name, json, self.resolution) {
+        match sdf_file::SdfFile::from_json(json) {
+            Ok(file) => self.open(rs, edit::Doc::new(name, file, files_dir().join(format!("{name}.sdf")))),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn open_file(&mut self, rs: &egui_wgpu::RenderState, path: &std::path::Path) {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match sdf_file::SdfFile::load(path) {
+            Ok(file) => self.open(rs, edit::Doc::new(&name, file, path.to_path_buf())),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn open(&mut self, rs: &egui_wgpu::RenderState, doc: edit::Doc) {
+        self.status = None;
+        match viewport::Viewport::new(rs, doc, self.resolution) {
             Ok(v) => (self.view, self.error) = (Some(v), None),
             Err(e) => {
                 #[cfg(target_os = "android")]
@@ -95,10 +129,15 @@ impl eframe::App for Spike {
             self.log_events(&ctx);
         }
         let rs = frame.wgpu_render_state().cloned();
-        // Not opened yet (no renderer at start) or the renderer was made again since.
-        let reopen = if self.view.is_some() { rs.as_ref().is_some_and(|rs| !viewport::Viewport::alive(rs)) } else { self.error.is_none() };
-        if let Some(rs) = &rs && reopen {
-            self.open(rs, self.example);
+        // Not opened yet (no renderer at start), or the renderer was made again since: the document (and its edits) is
+        // kept and meshed again.
+        if let Some(rs) = &rs {
+            if self.view.as_ref().is_some_and(|_| !viewport::Viewport::alive(rs)) {
+                let doc = self.view.take().unwrap().doc;
+                self.open(rs, doc);
+            } else if self.view.is_none() && self.error.is_none() {
+                self.open_example(rs, 0);
+            }
         }
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -106,30 +145,66 @@ impl eframe::App for Spike {
                 ui.selectable_value(&mut self.tab, Tab::Input, "Input");
                 ui.separator();
                 if self.tab == Tab::View && let Some(rs) = &rs {
+                    let open = self.view.as_ref().map(|v| v.doc.path.clone());
                     for (i, (name, _)) in viewport::EXAMPLES.iter().enumerate() {
-                        if ui.selectable_label(self.view.as_ref().is_some_and(|v| v.name == *name), *name).clicked() {
-                            self.open(rs, i);
+                        let path = files_dir().join(format!("{name}.sdf"));
+                        // An example saved to the folder is listed as a file below.
+                        if !path.exists() && ui.selectable_label(open.as_ref() == Some(&path), *name).clicked() {
+                            self.open_example(rs, i);
                         }
                     }
-                    ui.separator();
-                    for res in [64, 128, 160, 256, 384] {
-                        if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() && let Some(v) = &mut self.view {
-                            v.resolution = res;
-                            v.remesh(rs);
+                    for path in folder_files() {
+                        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        if ui.selectable_label(open.as_ref() == Some(&path), name).clicked() {
+                            self.open_file(rs, &path);
                         }
                     }
                 }
             });
-            if let Some(v) = &self.view && self.tab == Tab::View {
-                ui.label(format!(
-                    "{} chunks, {} triangles; samples {:.1} ms, nets {:.1} ms, upload {:.1} ms",
-                    v.chunks, v.triangles, v.timing[0], v.timing[1], v.timing[2]
-                ));
+            if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(v.doc.can_undo(), egui::Button::new("Undo")).clicked() && v.doc.undo() {
+                        v.reload(rs);
+                    }
+                    if ui.add_enabled(v.doc.can_redo(), egui::Button::new("Redo")).clicked() && v.doc.redo() {
+                        v.reload(rs);
+                    }
+                    if ui.button(if v.doc.dirty { "Save *" } else { "Save" }).clicked() {
+                        self.status = Some(match v.doc.save() {
+                            Ok(()) => format!("saved {}", v.doc.path.display()),
+                            Err(e) => e,
+                        });
+                    }
+                    ui.separator();
+                    for res in [64, 128, 160, 256, 384] {
+                        if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() {
+                            v.resolution = res;
+                            v.remesh(rs);
+                        }
+                    }
+                });
+                let mut line = format!(
+                    "{}: {} chunks, {} triangles; meshed in {:.0} ms (samples {:.0}, nets {:.0}, upload {:.0})",
+                    v.doc.name, v.chunks, v.triangles, v.timing.iter().sum::<f64>(), v.timing[0], v.timing[1], v.timing[2]
+                );
+                if let Some((n, t)) = v.last_edit {
+                    line += &format!("; last move: {n} chunks in {t:.0} ms");
+                }
+                if let Some(s) = v.selected_name() {
+                    line += &format!("; selected {s}");
+                }
+                if let Some(h) = &v.hover {
+                    line += &format!("; under pen: {h}");
+                }
+                if let Some(s) = &self.status {
+                    line += &format!("; {s}");
+                }
+                ui.label(line);
             }
         });
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
-                (Some(v), Some(rs)) => v.ui(ui, rs.target_format.is_srgb()),
+                (Some(v), Some(rs)) => v.ui(ui, rs),
                 _ => {
                     ui.label(self.error.as_deref().unwrap_or("no wgpu"));
                 }
@@ -236,6 +311,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("geode"));
     // Android drops stderr: send panics to logcat (`adb logcat -s geode`).
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
+    if let Some(dir) = app.external_data_path() {
+        let _ = FILES_DIR.set(dir);
+    }
     let options = eframe::NativeOptions { android_app: Some(app), ..options() };
     eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))).unwrap();
 }
