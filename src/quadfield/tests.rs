@@ -1106,6 +1106,15 @@ fn attribute(positions: &[V3], faces: &[Vec<u32>], spans: &[(u32, usize, usize, 
             let b = f.iter().filter(|&&p| border(p)).count();
             bump(format!("flipped: {} border pts {}, {}", if b > 0 { "touches" } else { "interior" }, b.min(2), if strip(owner[i]) { "strip" } else { "wide" }));
             eprintln!("ATTR flipped {}", describe(i));
+            if std::env::var_os("GEODE_FLIP_DETAIL").is_some() {
+                // Distance at the centre (in quads) and the cosine of the quad normal with the gradient at the centre and at each corner.
+                let at = |k: usize| positions[f[k % f.len()] as usize];
+                let normal = unit((0..f.len()).fold([0.0; 3], |s, k| add(s, cross(at(k), at(k + 1)))));
+                let c = centre(f);
+                let cos = |p: V3| dot(normal, unit(gradient(&distance, p, target * 1e-3)));
+                let corners: Vec<String> = f.iter().map(|&v| format!("{:.2}", cos(positions[v as usize]))).collect();
+                eprintln!("ATTR   d_centre={:.3} cos_centre={:.2} cos_corners=[{}] sides={:.2?}", distance(c).unwrap_or(f64::NAN) / target, cos(c), corners.join(" "), (0..4).map(|k| len(sub(at(k), at(k + 1))) / target).collect::<Vec<_>>());
+            }
         }
     }
     let (pairs, folds, _) = overlap_lists(positions, faces, target);
