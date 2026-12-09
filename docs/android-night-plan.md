@@ -1,8 +1,9 @@
 # Geode Mobile: unattended night plan (2026-12-09)
 
 Work for one agent, alone, overnight, on branch `android-spike` in `mobile/`. It continues phase 3 (core editing) of
-`docs/android-plan.md`. Everything here can be built and checked on desktop; the user tries it on the tablet in the
-morning.
+`docs/android-plan.md` and starts phase 4. Each task is checked on desktop, then on the tablet (plugged in all night)
+with faked pen and finger input; the user tries it by hand in the morning. There's more here than one night: do them
+in order and stop where the night ends.
 
 ## Rules for the night
 
@@ -17,8 +18,18 @@ morning.
   session scratchpad; test files in `GEODE_MOBILE_FILES` there, not the user's library.
 - **Shell:** one plain command per call in the worktree (combined commands get refused there); don't kill `geode.exe`
   by name.
-- **Tablet:** if `adb devices` lists `R52TA0GLT6L` at the end, build the APK, install it and take one screenshot. No
-  other device actions. If it isn't listed, skip that.
+- **Tablet (stays plugged in, `R52TA0GLT6L`):** after each task's desktop check, build the APK
+  (`& ./mobile/build-apk.ps1`), install it, and drive the new feature with faked input, then screenshot and read it:
+  - pen: `adb -s R52TA0GLT6L shell input stylus tap X Y` / `input stylus swipe X1 Y1 X2 Y2 MS` (the app sees a pen:
+    checked, a stylus swipe on the body dragged it);
+  - finger: `input touchscreen tap` / `swipe` (one finger only: pinch and two/three-finger taps can't be faked, their
+    unit tests stand in);
+  - screenshot: `shell screencap -p /sdcard/geode_shot.png`, then `pull` (never `exec-out` redirected: it corrupts the
+    PNG); coordinates are screenshot pixels (2560x1600); find widgets in the last screenshot before tapping;
+  - errors: `logcat -d -s geode:E`.
+  Only the Geode app: no device settings, no other apps. Test saves go under new names (`NightTest*.sdf`) and are
+  deleted after; the user's `ToyRobot.sdf` in the app folder is left alone. If the tablet drops off `adb devices`, carry
+  on with desktop checks and say so in the report.
 - **Taste calls:** take the plan's layout (`## Layout`) and the desktop app's look; note any real choice in the morning
   report instead of asking.
 - **Stuck for more than about an hour on one task:** write down where it stands, commit what works behind no flag, and
@@ -76,10 +87,64 @@ For each bundled example: open, save without editing, and compare with the origi
 move, only the moved node's position differs. Put this in a unit test.
 **Check:** the test passes for all six examples.
 
-### 7. If time is left
+The desktop Composer is the reference for tasks 7 to 11 (layers top left, shape toolbar, tree with eye/operation/form
+per row and duplicate/delete/up/down beside it, inspector on the right, gizmo with axis arrows and plane squares): same
+names, icons, order and operation colours, laid out for touch.
 
-In this order: layers in the tree (add, hide, pick the active layer); no redraw while static, measured (frames drawn
-over 10 idle seconds = 0); the frame cap preference (30/60/90) from `## Power`.
+### 7. Shape colours
+
+Mobile draws everything grey; desktop shows each shape's `color` (and paint). Carry a colour per vertex from the node
+that owns the surface there (`LayerField::owner`), selection tint on top.
+**Check:** ToyRobot and Mushroom screenshots beside desktop `geode --preview` of the same files: the same colours where
+the same shapes show.
+
+### 8. Inspector parity
+
+Whatever task 3 left out of the desktop inspector: Form (switch brush), Flip X/Y/Z, Color (a touch colour picker),
+Operation as the desktop's grid of nine in their colours, Blend edge (chamfer), Bevel, Repetition (mode, count, steps),
+Symmetry X/Y/Z, reset buttons beside position/rotation/scale.
+**Check:** each control changed once by script; save; `--describe` shows each change and nothing else; screenshot.
+
+### 9. Tree and layer parity
+
+Layers panel (add, hide, rename, the active layer), shape toolbar (sphere, cube, cylinder, prism, polygon, group; spline
+waits for phase 4), reorder up/down, duplicate/delete beside the tree as on desktop, move a node into or out of a group,
+move to another layer.
+**Check:** unit tests on the `Doc` operations (paths stay valid, undo restores the file exactly); scripted reorder and
+group; `--validate` of the saved file.
+
+### 10. Gizmo plane handles and camera
+
+The three plane squares of the desktop gizmo (move in XY, YZ, XZ). Camera: two-finger drag pans (one orbits, pinch
+zooms), buttons for frame all, frame selection, front/right/top.
+**Check:** a unit test that a plane drag keeps the third coordinate; screenshots after each camera button.
+
+### 11. Per-chunk shape lists
+
+Plan `## Rendering` point 3, "the biggest win" on mobile GPUs: each dirty chunk samples only the ops whose bounds (grown
+by blend) touch it, not the whole tree. Read how the desktop's `file_scene_marked_culled` and the sampler's `cull`
+margin already cut work before adding anything.
+**Check:** same triangles as now on all six examples (full remesh); Bench on the tablet (tap the Bench button, read
+`logcat -s geode:I`) before and after, on ToyRobot and Snowman at 384: report both.
+
+### 12. Files
+
+New (empty file with one sphere), Save as (name typed), open the last file on launch, autosave a few seconds after an
+edit, and a warning when the file changed on disk since it was opened (a sync app may have replaced it).
+**Check:** unit tests for the change check and autosave timing; on the tablet: edit, wait, kill and restart the app
+(`am force-stop no.geode.mobile`, then `am start`), the edit is still there.
+
+### 13. Add on the surface
+
+Phase 4's first tool: with an add tool chosen, a pen tap on a surface places the shape there aligned to the surface
+normal; dragging before lifting sets its size.
+**Check:** scripted stylus tap and swipe on the tablet; screenshot; `--describe` shows the new shape's position on the
+surface it was placed on.
+
+### 14. If time is left
+
+No redraw while static, measured (frames drawn over 10 idle seconds = 0); the frame cap preference (30/60/90) from
+`## Power`; snapping for the gizmo (grid steps, held from a header toggle until the thumb bar exists).
 
 ## Morning report
 
