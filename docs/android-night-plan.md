@@ -184,6 +184,11 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   move and a x1.25 size change both give the same triangles as a full remesh (55,788 / 63,596); tablet pen drag 22 ms
   per update, pen lift 41 chunks in 122 ms. Phase A next.
 - 20:28 Phase A started (Opus). 20:32 the user: Sonnet for the later phases; send pictures as phases finish.
+- 20:50 Phase A done (e014988 tree, 7a00c3c inspector, 228c2f0 parity, 89666b8 soft keyboard); checks passed on desktop
+  and tablet, manager looked at the screenshots. Open: the keyboard covers the focused field; stylus tap on a field opens
+  Samsung handwriting; picker copy button shows a missing glyph; **launch opens the bundled ToyRobot with the save path
+  of the user's own ToyRobot.sdf (Save would overwrite it): fixed first in B.** 5-hour 61% (Opus used 40% in 21 min).
+  Phase B started (Sonnet).
 
 ## Morning report
 
