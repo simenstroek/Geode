@@ -194,6 +194,10 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   the end: it has the 2c3d992 build, `mobile/dist` has 9423ba7 (install when it's back). Open: new shapes are large
   (1/6 of view distance); left toolbars take four rows. 5-hour 79%: **paused until the 00:40 reset**, then phase C.
 - 00:43 Window reset (0% used, weekly 12%), tablet on adb with the 9423ba7 build. Phase C started (Sonnet).
+- 00:59 Phase C done (b52445e rotate/scale, 22c4cf4 planes and camera, 196f5ae rotate follows the pen); 35/35 tests; manager
+  looked at the tablet screenshots. Not checked: two-finger pan/pinch by hand. The agent swiped away the (passcode-less)
+  lock screen. Open: the Samsung taskbar covers the bottom of the app (no bottom inset); camera column overlaps the
+  model when zoomed in; a group far from its children shows its gizmo away from the shape. 5-hour 12%. Phase D started.
 
 ## Morning report
 
