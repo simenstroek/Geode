@@ -6,6 +6,7 @@
 //! without them.
 
 use super::*;
+use rayon::prelude::*;
 
 /// How `GEODE_SHORT_ODD` is set (read once): 0 off, 1 on, 2 on and every judged patch printed.
 pub(super) fn level() -> u8 {
@@ -71,12 +72,11 @@ pub(super) fn grade(one: &Alone, sides: &[Vec<u32>], target: f64, project: &(dyn
     let up = unit((0..n).fold([0.0; 3], |s, k| add(s, cross(sub(at(k), middle), sub(at(k + 1), middle)))));
     let spacing = (0..n).map(|k| len(sub(at(k + 1), at(k)))).sum::<f64>() / n as f64;
     let usual = tile::obj::usual_of(&points[..n], &corners, up, sides.len() <= 4);
-    let here = |x: V3| {
-        super::super::set_patch(p);
-        project(x)
-    };
-    let facing = |x: V3| normal.map_or(up, |f| f(x));
-    tile::judge::relax(&mut points, &one.quads, n, spacing, 20, &here, &facing);
+    // A flat settle: no projection to the surface, one facing for the whole patch (the patches tried are small; projecting
+    // each round cost most of the trials).
+    let _ = (project, normal, p);
+    let facing = |_: V3| up;
+    tile::judge::relax(&mut points, &one.quads, n, spacing, 20, &|x: V3| x, &facing);
     let corner_angles = |f: &[u32]| (0..f.len()).map(|k| {
         let [a, b, c] = [k, k + 1, k + f.len() - 1].map(|j| points[f[j % f.len()] as usize]);
         dot(unit(sub(b, a)), unit(sub(c, a))).clamp(-1.0, 1.0).acos().to_degrees()
@@ -105,6 +105,11 @@ pub(super) fn grade(one: &Alone, sides: &[Vec<u32>], target: f64, project: &(dyn
 const STEP_SHORT: f64 = 1.0;
 const STEP_OTHER: f64 = 2.0;
 const CHAIN_MOST: f64 = 6.0;
+/// The most sides and segments of a patch a change may touch (`pick`).
+const SMALL_SIDES: usize = 5;
+const SMALL_TOTAL: i64 = 24;
+/// The most trial fills per patch of the model (`pick`): past it the arcs left keep their two segments.
+const FILLS_PER_PATCH: usize = 3;
 
 
 /// Whether sides of counts `s` are filled by the usual fills (not by moving the corners): an even total, and four sides
@@ -128,7 +133,7 @@ fn fillable_counts(s: &[i64], takes: bool) -> bool {
 /// The change is kept only when every patch it touches fills no worse than before (`trial` fills the listed patches for
 /// given counts and judges them); otherwise the arc keeps its two segments.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles: bool, m: Vec<i64>, trial: &dyn Fn(&[i64], &[usize]) -> Vec<Option<Grade>>, note: &dyn Fn(&str)) -> Vec<i64> {
+pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles: bool, m: Vec<i64>, trial: &(dyn Fn(&[i64], &[usize]) -> Vec<Option<Grade>> + Sync), note: &dyn Fn(&str)) -> Vec<i64> {
     let count = wanted.len();
     let outside = patches.len();
     let mut single = vec![false; count];
@@ -146,7 +151,9 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
         let set: std::collections::BTreeSet<usize> = list.iter().copied().filter(|&p| list.iter().filter(|&&q| q == p).count() % 2 == 1).collect();
         set.into_iter().collect()
     }).collect();
-    let candidate: Vec<bool> = (0..count).map(|a| m[a] == 2 && wanted[a] < SHORT && single[a] && ends[a].len() <= 2 && !users[a].is_empty()).collect();
+    // Big patches (many sides or segments) go to the searched filler, slow to try again and again: no change touches them.
+    let small: Vec<bool> = patches.iter().map(|patch| patch.len() <= SMALL_SIDES && patch.iter().flatten().map(|&(a, _)| m[a]).sum::<i64>() <= SMALL_TOTAL).collect();
+    let candidate: Vec<bool> = (0..count).map(|a| m[a] == 2 && wanted[a] < SHORT && single[a] && ends[a].len() <= 2 && !users[a].is_empty() && users[a].iter().all(|&p| small[p])).collect();
     let mut next: Vec<Vec<(usize, usize)>> = vec![Vec::new(); outside + 1];
     for a in (0..count).filter(|&a| !ends[a].is_empty()) {
         let (x, y) = if let [x, y] = ends[a][..] { (x, y) } else { (ends[a][0], outside) };
@@ -184,7 +191,7 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
                 continue;
             }
             for &(a, y) in &next[x] {
-                if a == skip || !fills(x, now, &came.into_iter().chain([a]).collect::<Vec<usize>>()) {
+                if a == skip || users[a].iter().any(|&p| !small[p]) || !fills(x, now, &came.into_iter().chain([a]).collect::<Vec<usize>>()) {
                     continue;
                 }
                 let step = if candidate[a] { STEP_SHORT } else if now[a] != m[a] { 0.5 } else {
@@ -206,34 +213,67 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
     let mut order: Vec<usize> = (0..count).filter(|&a| candidate[a]).collect();
     order.sort_by(|&a, &b| wanted[a].total_cmp(&wanted[b]).then(a.cmp(&b)));
     let (mut kept, mut kept_triangle, mut refused, mut no_chain) = (0, 0, 0, 0);
-    // Whether every patch the change from `now` to `trying` touches passes (`no_worse`, or `clear_win` where the total is
-    // odd); the grades are cached by the patch's counts.
-    let mut judge = |now: &[i64], trying: &[i64], a: usize| -> (bool, bool) {
-        let mut changed: Vec<usize> = (0..count).filter(|&b| trying[b] != now[b]).flat_map(|b| users[b].iter().copied()).collect();
-        changed.sort_unstable();
-        changed.dedup();
-        for state in [now, trying] {
-            let need: Vec<usize> = changed.iter().copied().filter(|&p| !grades.contains_key(&(p, counts_of(state, p)))).collect();
-            for (&p, g) in need.iter().zip(trial(state, &need)) {
+    // The first of `tries` (changes from `now`) whose every touched patch passes (`no_worse`, or `clear_win` where the
+    // total is odd), and whether it leaves a triangle. The grades are cached by the patch's counts; the fills a call needs
+    // are made in parallel, and none once the budget is spent (`FILLS_PER_PATCH`).
+    let (mut trial_seconds, mut trial_fills, mut over_budget) = (0.0f64, 0usize, 0usize);
+    let budget = FILLS_PER_PATCH * patches.len();
+    let mut judge = |now: &[i64], tries: &[Vec<i64>], a: usize| -> Option<(usize, bool)> {
+        // shortcut: a budget in fills, not seconds (the same picks on every machine); odd trials (a triangle) cost far more
+        // per fill on Boat01 and the outfit, so the pass stays well over 1.5x the fill there. Upgrade: a real time budget.
+        if trial_fills >= budget {
+            over_budget += 1;
+            return None;
+        }
+        let touched = |trying: &[i64]| -> Vec<usize> {
+            let mut changed: Vec<usize> = (0..count).filter(|&b| trying[b] != now[b]).flat_map(|b| users[b].iter().copied()).collect();
+            changed.sort_unstable();
+            changed.dedup();
+            changed
+        };
+        let mut jobs: Vec<(&[i64], Vec<usize>)> = Vec::new();
+        let mut queued: std::collections::HashSet<(usize, Vec<i64>)> = std::collections::HashSet::new();
+        for trying in tries {
+            let changed = touched(trying);
+            for state in [now, &trying[..]] {
+                let need: Vec<usize> = changed.iter().copied().filter(|&p| {
+                    let key = (p, counts_of(state, p));
+                    !grades.contains_key(&key) && queued.insert(key)
+                }).collect();
+                if !need.is_empty() {
+                    jobs.push((state, need));
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let graded: Vec<Vec<Option<Grade>>> = jobs.par_iter().map(|(state, need)| trial(state, need)).collect();
+        trial_seconds += started.elapsed().as_secs_f64();
+        for ((state, need), graded) in jobs.iter().zip(graded) {
+            trial_fills += need.len();
+            for (&p, g) in need.iter().zip(graded) {
                 grades.insert((p, counts_of(state, p)), g);
             }
         }
-        let pass = changed.iter().map(|&p| {
-            let (before, after) = (grades[&(p, counts_of(now, p))], grades[&(p, counts_of(trying, p))]);
-            let odd = now_odd(patches, trying, p);
-            let pass = matches!((after, before), (Some(x), Some(y)) if if odd { x.clear_win(&y) } else { x.no_worse(&y) });
-            if level() >= 2 {
-                note(&format!("SHORTODD_PATCH arc={a} length={:.2} patch={p} sides={:?} odd={odd} before={before:?} after={after:?} pass={pass}", wanted[a], sides_with(p, trying, &[])));
+        tries.iter().enumerate().find_map(|(k, trying)| {
+            let changed = touched(trying);
+            let pass = changed.iter().map(|&p| {
+                let (before, after) = (grades[&(p, counts_of(now, p))], grades[&(p, counts_of(trying, p))]);
+                let odd = now_odd(patches, trying, p);
+                let pass = matches!((after, before), (Some(x), Some(y)) if if odd { x.clear_win(&y) } else { x.no_worse(&y) });
+                if level() >= 2 {
+                    note(&format!("SHORTODD_PATCH arc={a} length={:.2} patch={p} sides={:?} odd={odd} before={before:?} after={after:?} pass={pass}", wanted[a], sides_with(p, trying, &[])));
+                }
+                pass
+            }).fold(true, |x, y| x && y);
+            if !pass {
+                return None;
             }
-            pass
-        }).fold(true, |x, y| x && y);
-        if pass {
             for &p in &changed {
                 let join = |c: Vec<i64>| c.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("-");
                 note(&format!("SHORTODD_KEPT arc={a} patch={p} odd={} before={}_{} after={}_{}", now_odd(patches, trying, p), p, join(counts_of(now, p)), p, join(counts_of(trying, p))));
             }
-        }
-        (pass, changed.iter().any(|&p| now_odd(patches, trying, p)))
+            Some((k, changed.iter().any(|&p| now_odd(patches, trying, p))))
+        })
     };
     // First the rings of short sides (a strip whose two ends are short, next to the same along a ring): every short arc
     // taken, the patches left odd paired along chains of short arcs only, which are then put back; what is left falls
@@ -312,7 +352,7 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
             if (0..patches.len()).any(|p| now_odd(patches, &trying, p)) {
                 continue;
             }
-            if judge(&now, &trying, set[0]).0 {
+            if judge(&now, std::slice::from_ref(&trying), set[0]).is_some() {
                 now = trying;
                 kept += 1;
             } else {
@@ -362,25 +402,56 @@ pub(super) fn pick(wanted: &[f64], patches: &[Patch], takes: &[bool], triangles:
                 tries.push(alone);
             }
         }
-        let mut done = false;
-        for trying in tries {
-            let (pass, with_triangle) = judge(&now, &trying, a);
-            if pass {
-                now = trying;
+        match judge(&now, &tries, a) {
+            Some((k, with_triangle)) => {
+                now = tries[k].clone();
                 kept += 1;
                 kept_triangle += with_triangle as usize;
-                done = true;
-                break;
             }
+            None => refused += 1,
         }
-        refused += !done as usize;
     }
     let taken = (0..count).filter(|&a| candidate[a] && now[a] == 1).count();
     let others = (0..count).filter(|&a| !candidate[a] && now[a] != m[a]).count();
-    note(&format!("SHORTODD candidates={} taken={taken} others_changed={others} kept={kept} with_triangles={kept_triangle} refused={refused} no_chain={no_chain} odd_patches={}", order.len(), (0..patches.len()).filter(|&p| now_odd(patches, &now, p)).count()));
+    note(&format!("SHORTODD candidates={} taken={taken} others_changed={others} kept={kept} with_triangles={kept_triangle} refused={refused} over_budget={over_budget} no_chain={no_chain} odd_patches={} trial_seconds={trial_seconds:.2} trial_fills={trial_fills}", order.len(), (0..patches.len()).filter(|&p| now_odd(patches, &now, p)).count()));
     now
 }
 
 fn now_odd(patches: &[Patch], now: &[i64], p: usize) -> bool {
     patches[p].iter().flatten().map(|&(a, _)| now[a]).sum::<i64>() % 2 != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two four-sided patches sharing short arc 0, each with a short open side opposite (2 and 5): the three are taken
+    /// together when the trials say the patches fill better; a big patch is never tried, and the trials stay in budget.
+    #[test]
+    fn short_sides_skip_big_patches_and_keep_to_the_budget() {
+        let side = |a: usize| vec![(a, true)];
+        let small: Vec<Patch> = vec![vec![side(0), side(1), side(2), side(3)], vec![side(0), side(4), side(5), side(6)]];
+        let mut big = small.clone();
+        big[1].extend([side(7), side(8), side(9)]);
+        for patches in [small, big] {
+            let count = 10;
+            let wanted: Vec<f64> = (0..count).map(|a| if [0, 2, 5].contains(&a) { 0.6 } else { 2.0 }).collect();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let trial = |now: &[i64], list: &[usize]| -> Vec<Option<Grade>> {
+                calls.fetch_add(list.len(), std::sync::atomic::Ordering::Relaxed);
+                list.iter().map(|&p| {
+                    assert!(patches[p].len() <= SMALL_SIDES, "a big patch tried");
+                    let ones = patches[p].iter().flatten().filter(|&&(a, _)| now[a] == 1).count();
+                    Some(Grade { bad: 0, irregular: 0, short: 1.0, score: 0.5 + 0.1 * ones as f64, triangles: 0, tri_angle: 180.0 })
+                }).collect()
+            };
+            let got = pick(&wanted, &patches, &[false; 2], true, vec![2; count], &trial, &|_| {});
+            assert!(calls.into_inner() <= FILLS_PER_PATCH * patches.len());
+            if patches[1].len() == 4 {
+                assert_eq!([got[0], got[2], got[5]], [1, 1, 1]);
+            } else {
+                assert_eq!([got[0], got[5]], [2, 2]);
+            }
+        }
+    }
 }

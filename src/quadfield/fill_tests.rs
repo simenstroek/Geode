@@ -790,3 +790,17 @@ fn obj_triangles_paired_back() {
     let quads = faces.iter().filter(|f| f.len() == 4).count();
     eprintln!("PAIRBACK file quads={quads} triangles={} -> paired quads={} triangles={}", faces.len() - quads, poly.quad_count(), poly.faces.len() - poly.quad_count());
 }
+
+/// The same layout run three times on one thread gives the same quads: no patch left set on the thread from the run before
+/// (`patch_now`) may steer where the next run's arc points land.
+#[test]
+#[ignore = "slow: three layouts of box.sdf"]
+fn a_layout_repeats_on_one_thread() {
+    let file = crate::sdf_file::SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf"))).unwrap();
+    let counts: Vec<usize> = (0..3).map(|_| {
+        let (_, faces) = crate::quadfield::patches::shape_layout_file(&file, 0.1, "", true, 0.0, 0, true, &mut |_| {}, &|_| {}).unwrap();
+        eprintln!("REPEAT faces={} patch_after={}", faces.len(), patch_now());
+        faces.len()
+    }).collect();
+    assert!(counts.iter().all(|&c| c == counts[0]), "{counts:?}");
+}

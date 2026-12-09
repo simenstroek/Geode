@@ -1784,7 +1784,9 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
                 normal.is_some() && (w || (patch.len() == 3 || patch.len() == 4) && all.gently_curved(&sides_of(patch, &points)))
             }).collect()
         };
+        let short_started = std::time::Instant::now();
         let picked = short::pick(&wanted, patches, &takes, true, m, &trial, note);
+        note(&format!("  took: {:.2} s for the short sides", short_started.elapsed().as_secs_f64()));
         super::set_patch(was);
         let sides: Vec<(i64, f64)> = patches.iter().flatten().map(|side| side.iter().fold((0, 0.0), |(c, l), &(a, _)| (c + picked[a], l + wanted[a]))).collect();
         note(&format!("SHORTSIDES after short=1: short2={} one={}", sides.iter().filter(|s| s.1 < SHORT && s.0 == 2).count(), sides.iter().filter(|s| s.0 == 1).count()));
