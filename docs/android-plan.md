@@ -122,6 +122,21 @@ does not give access to whole folders, so:
 The app has a library view (same layout as desktop: SDFs, references beside them, thumbnails), opens the last file on
 launch and autosaves. A sync app does not merge, so the app warns when a file changed on disk since it was opened.
 
+## Power
+
+Battery life matters as much as frame rate.
+
+- **No frame without a change.** Redraw only while something moves (orbit, drag, a remesh landing) and stop at once
+  after; a static view draws nothing. The spike already only repaints on input in the View tab.
+- **Frame cap while moving**, a preference: 30 / 60 / 90 fps (90 on the S25 Ultra and Tab panels that do 120). Remeshing
+  during a drag runs at most once per frame too.
+- **Power profiles**: separate settings for on battery, on the charger, and in battery saver, e.g. 60 fps and full
+  resolution refine when plugged in, 30 fps and a lower drag resolution in battery saver. All three are readable
+  without permissions: `PowerManager.isPowerSaveMode()` and its change broadcast, the sticky `ACTION_BATTERY_CHANGED`
+  intent (plugged, level), and `PowerManager.getCurrentThermalStatus()` (API 29) or the NDK's `AThermal_*` (API 30) to
+  back off when the device runs hot. Reached from Rust through JNI (`ndk-context` gives the VM and activity).
+- Measure it: frame time and battery drain per minute of orbiting, on both devices, in phase 6.
+
 ## Phases
 
 0. **Core crate split** (desktop only, no behaviour change): model, lossless file round-trip tests, spec, WGSL library,
@@ -132,5 +147,6 @@ launch and autosaves. A sync app does not merge, so the app warns when a file ch
 3. **Core editing:** selection, gizmo, parameters, undo, layers.
 4. **Stylus tools:** surface placement, spline drawing from strokes, radial menu.
 5. **References:** images (textured planes) and meshes (ghost material).
-6. **Polish:** phone and tablet layouts, library view and sync conflict warning, thermal and battery.
+6. **Polish:** phone and tablet layouts, library view and sync conflict warning, power preferences (fps cap, battery/charger/saver
+   profiles, thermal back-off; see Power).
 7. **Optional:** paint editing, iOS.
