@@ -42,12 +42,37 @@ pub(crate) fn quad_quality(p: [[f32; 3]; 4]) -> f32 {
     1.0 - worst
 }
 
+/// For each triangle, the other half of its quad by `RawMesh::quad_id`: the one other triangle with that id, when the
+/// two share an edge.
+pub(crate) fn quad_partners(mesh: &RawMesh) -> Vec<Option<u32>> {
+    let mut partner = vec![None; mesh.triangles.len()];
+    if mesh.quad_id.len() != mesh.triangles.len() {
+        return partner;
+    }
+    let mut members: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (t, &q) in mesh.quad_id.iter().enumerate() {
+        if q != u32::MAX {
+            members.entry(q).or_default().push(t as u32);
+        }
+    }
+    for m in members.values() {
+        if let [x, y] = m[..]
+            && mesh.triangles[x as usize].iter().filter(|v| mesh.triangles[y as usize].contains(v)).count() == 2
+        {
+            partner[x as usize] = Some(y);
+            partner[y as usize] = Some(x);
+        }
+    }
+    partner
+}
+
 /// The longest alternating chain (in pairs changed) a lone triangle is paired again along.
 const CHAIN: usize = 12;
 
 impl PolyMesh {
-    /// Pairs the triangles of `mesh` into quads, best quads first, then lone triangles along alternating chains; a triangle
-    /// without a good partner stays a triangle.
+    /// Pairs the triangles of `mesh` into quads. Two triangles with the same `quad_id` that share an edge are that quad,
+    /// whatever its shape. The others are paired by a guess: best quads first, then lone triangles along alternating
+    /// chains; a triangle without a good partner stays a triangle.
     pub fn from_triangles(mesh: &RawMesh) -> PolyMesh {
         // Every edge, by its two corners (low, high), with the triangles that use it.
         let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
@@ -57,9 +82,15 @@ impl PolyMesh {
                 edges.entry((a.min(b), a.max(b))).or_default().push(t as u32);
             }
         }
+        let partner = quad_partners(mesh);
         let mut pairs: Vec<(f32, u32, u32, [u32; 4])> = Vec::new();
         for ((lo, hi), users) in &edges {
             let [t1, t2] = users[..] else { continue };
+            // A marked triangle pairs with its own partner only, and that pair goes before any guess.
+            let exact = partner[t1 as usize] == Some(t2);
+            if !exact && (partner[t1 as usize].is_some() || partner[t2 as usize].is_some()) {
+                continue;
+            }
             let (first, second) = (mesh.triangles[t1 as usize], mesh.triangles[t2 as usize]);
             // `first` runs a to b along the shared edge and `second` runs b to a, when both wind the same way.
             let Some(k) = (0..3).find(|&k| first[k] == *lo && first[(k + 1) % 3] == *hi || first[k] == *hi && first[(k + 1) % 3] == *lo) else { continue };
@@ -70,7 +101,7 @@ impl PolyMesh {
                 continue;
             }
             let quad = [a, d, b, c];
-            let score = quad_quality(quad.map(|v| mesh.positions[v as usize]));
+            let score = if exact { 2.0 } else { quad_quality(quad.map(|v| mesh.positions[v as usize])) };
             if score > 0.0 {
                 pairs.push((score, t1, t2, quad));
             }
@@ -230,6 +261,34 @@ mod tests {
         // Best first alone leaves 22 triangles here (133 quads); some of the cut quads are concave and cannot pair.
         let lone = poly.faces.len() - poly.quad_count();
         assert!(lone <= 10, "{lone} triangles");
+    }
+
+    /// The same jittered grid with each quad's triangles marked: every quad comes back, also the concave ones.
+    #[test]
+    fn marked_triangles_pair_exactly() {
+        let mut mesh = grid(12);
+        let mut seed = 12345u32;
+        for p in mesh.positions.iter_mut() {
+            if p[0] > 0.0 && p[0] < 12.0 && p[1] > 0.0 && p[1] < 12.0 {
+                for c in 0..2 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    p[c] += 0.9 * ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5);
+                }
+            }
+        }
+        mesh.quad_id = (0..mesh.triangles.len() as u32).map(|t| t / 2).collect();
+        let poly = PolyMesh::from_triangles(&mesh);
+        assert_eq!((poly.faces.len(), poly.quad_count()), (144, 144));
+        // Each face is the quad its two triangles make.
+        for f in &poly.faces {
+            let t = mesh.triangles.iter().position(|t| t.iter().all(|v| f.contains(v))).unwrap();
+            let q = mesh.quad_id[t];
+            assert!(mesh.triangles.iter().zip(&mesh.quad_id).filter(|&(_, &id)| id == q).all(|(t, _)| t.iter().all(|v| f.contains(v))));
+        }
+        // An unmarked triangle in among them is paired by the guess, with an unmarked neighbour only.
+        mesh.quad_id[0] = u32::MAX;
+        mesh.quad_id[1] = u32::MAX;
+        assert_eq!(PolyMesh::from_triangles(&mesh).quad_count(), 144);
     }
 
     #[test]
