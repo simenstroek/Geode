@@ -98,6 +98,12 @@ pub struct SplineTreeParams {
     pub roots: Level,
     pub trunk: Level,
     pub branches: Vec<Level>,
+    /// Roots on the Shape input: how much further than their length they keep going down it (x their length).
+    pub root_drape: f32,
+    /// Roots on the Shape input: strands each splits into (each strand into one fewer).
+    pub root_splits: u32,
+    /// Roots on the Shape input: + they settle into grooves and hollows, - they run along ridges.
+    pub root_grooves: f32,
     /// The Shape input baked around the tree (set by the mesh graph before it compiles; not saved).
     #[serde(skip)]
     pub shape: Option<Shape>,
@@ -105,7 +111,7 @@ pub struct SplineTreeParams {
 
 impl Default for SplineTreeParams {
     fn default() -> Self {
-        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), shape: None };
+        let mut p = SplineTreeParams { preset: TreePreset::Ash, seed: 1, fit: true, size: 0.8, offset: [0.5; 3], z_up: false, blend: 0.5, bark: 0.06, bark_scale: 12.0, roots: Level::default(), trunk: Level::default(), branches: Vec::new(), root_drape: 2.0, root_splits: 3, root_grooves: 0.5, shape: None };
         p.apply(TreePreset::Ash);
         p
     }
@@ -404,26 +410,39 @@ impl ShapeGrid {
     }
 }
 
-/// A root grown over the shape in small steps: near it the root moves along the surface, pulled downhill, and is put back
-/// one radius off it after each step, so it drapes over edges and into hollows; where the surface faces down it lets go
-/// and hangs; away from it it grows as `grow_spline` does (gnarl and pull, but no floor: the shape is the ground).
+/// How roots behave on the Shape input (settings of the tree).
+struct Wrap {
+    /// How much further than its length a root keeps going while it is on the shape (x its length).
+    drape: f64,
+    /// Steering by the surface's curvature: + into grooves and hollows, - along ridges.
+    grooves: f64,
+}
+
+/// One walk over the shape in small steps: near it the root moves along the surface (its heading made tangent, pulled
+/// downhill, steered by curvature) and is put back `radius` off it after each step, so it drapes over edges and into
+/// hollows; where the surface faces down it lets go and hangs; away from it, gnarl and pull as `grow_spline` (no floor:
+/// the shape is the ground). Stops at `length` off the shape, at `length` x (1 + drape) on it.
+/// Returns the points with their heading and the radius used, and the length walked.
 #[allow(clippy::too_many_arguments)]
-fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, start: V3, dir: V3, length: f64, r0: f64, flow_rate: f64) -> Branch {
-    let taper = level.taper as f64;
-    let radius = |w: f64| r0 * (1.0 + (taper - 1.0) * (w / length).clamp(0.0, 1.0));
-    // The bends of `grow_spline` are per control point: spread over the small steps so the whole root wanders as much.
+fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, dir: V3, length: f64, radius: &dyn Fn(f64) -> f64) -> (Vec<(V3, V3, f64)>, f64) {
+    // The bends of `grow_spline` are per control point: spread over the small steps so the root wanders as much.
     let piece = length / (level.points.clamp(2, 12) - 1) as f64;
     let (mut p, mut d) = (start, norm(dir));
-    let mut path = vec![(p, r0)];
+    let mut path = vec![(p, d, radius(0.0))];
     let mut walked = 0.0;
-    while walked < length - 1e-9 {
+    let most = length * (1.0 + w.drape.max(0.0));
+    loop {
         let r = radius(walked).max(0.5 * shape.cell);
-        let step = (0.5 * r).max(0.25 * shape.cell).min(length - walked);
+        let step = (0.5 * r).max(0.25 * shape.cell);
         let (u, v) = basis(d);
         let phi = std::f64::consts::PI * rng.signed();
         let bend = (level.gnarl as f64).to_radians() * (step / piece).sqrt() * rng.signed().abs();
         d = norm(add(scale(d, bend.cos()), scale(add(scale(u, phi.cos()), scale(v, phi.sin())), bend.sin())));
         let s = shape.distance(p);
+        // Past the baked grid the shape is unknown: the root ends there.
+        if !s.is_finite() {
+            break;
+        }
         let capture = r + (3.0 * r).max(2.0 * shape.cell);
         let mut on = false;
         if s < capture {
@@ -433,12 +452,26 @@ fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, start: V3, dir: V3
                 let tangent = |a: V3| sub(a, scale(n, a[0] * n[0] + a[1] * n[1] + a[2] * n[2]));
                 let (t, down) = (tangent(d), tangent([0.0, -1.0, 0.0]));
                 let t = if len(t) > 1e-6 { norm(t) } else { down };
-                d = norm(add(t, scale(down, 0.15)));
+                d = norm(add(t, scale(down, 0.6)));
+                // Curvature: toward the side where the surface falls away from the root's height (a groove's edge, a
+                // hollow; inside a groove both walls are near, so it stays at the bottom), or away from it (- : ridges).
+                if w.grooves != 0.0 {
+                    let side = norm(cross(n, d));
+                    let o = (3.0 * r).max(2.0 * shape.cell);
+                    let (a, b) = (shape.distance(add(p, scale(side, o))), shape.distance(sub(p, scale(side, o))));
+                    if a.is_finite() && b.is_finite() {
+                        d = norm(tangent(add(d, scale(side, 3.0 * w.grooves * (a - b) / (2.0 * o)))));
+                    }
+                }
             } else {
-                d = norm(add(d, [0.0, -0.3, 0.0]));
+                // Under an overhang: hang.
+                d = norm(add(scale(d, 0.2), [0.0, -1.0, 0.0]));
             }
         } else {
             d = norm(add(d, [0.0, level.pull as f64 * step / piece, 0.0]));
+        }
+        if walked >= if on { most } else { length } {
+            break;
         }
         p = add(p, scale(d, step));
         // Back to one radius off the surface (or out of it, when free).
@@ -450,26 +483,58 @@ fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, start: V3, dir: V3
             p = sub(p, scale(shape.gradient(p), s - r));
         }
         walked += step;
-        path.push((p, radius(walked)));
+        path.push((p, d, radius(walked)));
     }
+    (path, walked)
+}
+
+/// A root over the shape and the strands it splits into, appended to `out` (each with its base radius). The root tapers
+/// over the length it really walks (walked twice: once to find it).
+#[allow(clippy::too_many_arguments)]
+fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, dir: V3, length: f64, r0: f64, flow0: f64, flow_rate: f64, splits: u32, out: &mut Vec<(Branch, f64)>) {
+    let taper = level.taper as f64;
+    let mut first = rng.clone();
+    let most = length * (1.0 + w.drape.max(0.0));
+    let (_, walked) = walk(&mut first, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / most).clamp(0.0, 1.0)));
+    let total = walked.max(1e-9);
+    let (path, _) = walk(rng, level, shape, w, start, dir, length, &|x| r0 * (1.0 + (taper - 1.0) * (x / total).clamp(0.0, 1.0)));
     // Control rows: a point where the path has turned 15 degrees since the last one kept, or gone a tenth of the root.
     let mut rows = vec![[start[0], start[1], start[2], r0]];
-    let mut flow = vec![0.0];
+    let mut flow = vec![flow0];
+    let mut arcs = vec![0.0];
     let (mut arc, mut kept_arc, mut kept_dir) = (0.0, 0.0, norm(dir));
     for i in 1..path.len() {
         let (a, b) = (path[i - 1].0, path[i].0);
         arc += len(sub(b, a));
+        arcs.push(arc);
         let last = rows[rows.len() - 1];
         let heading = norm(sub(b, [last[0], last[1], last[2]]));
         let turned = (heading[0] * kept_dir[0] + heading[1] * kept_dir[1] + heading[2] * kept_dir[2]) < 15f64.to_radians().cos();
-        if i + 1 == path.len() || arc - kept_arc >= 0.1 * length || (turned && arc - kept_arc > 2.0 * shape.cell) {
-            rows.push([b[0], b[1], b[2], path[i].1]);
-            flow.push(flow_rate * arc);
+        if i + 1 == path.len() || arc - kept_arc >= 0.1 * total || (turned && arc - kept_arc > 2.0 * shape.cell) {
+            rows.push([b[0], b[1], b[2], path[i].2]);
+            flow.push(flow0 + flow_rate * arc);
             (kept_arc, kept_dir) = (arc, heading);
         }
     }
-    let length = rows.windows(2).map(|w| len(sub([w[1][0], w[1][1], w[1][2]], [w[0][0], w[0][1], w[0][2]]))).sum::<f64>().max(1e-9);
-    Branch { rows, flow, length }
+    let blen = rows.windows(2).map(|w| len(sub([w[1][0], w[1][1], w[1][2]], [w[0][0], w[0][1], w[0][2]]))).sum::<f64>().max(1e-9);
+    out.push((Branch { rows, flow, length: blen }, r0));
+    // Strands: they leave along the way, turned to either side round the surface's normal, and wrap as their parent.
+    for j in 0..splits {
+        let f = 0.15 + 0.7 * (j as f64 + 0.5 + 0.4 * rng.signed()) / splits as f64;
+        let k = ((f * (path.len() - 1) as f64) as usize).min(path.len() - 1);
+        let (at, heading, r_at) = path[k];
+        let child_r = 0.6 * r_at;
+        if child_r < 0.35 * shape.cell {
+            continue;
+        }
+        let n = shape.gradient(at);
+        let turn = (if j % 2 == 0 { 1.0 } else { -1.0 }) * (30.0 + 15.0 * rng.signed().abs()).to_radians();
+        let side = norm(cross(n, heading));
+        let child_dir = add(scale(heading, turn.cos()), scale(side, turn.sin()));
+        let mut child_rng = Rng::new(&[rng.next(), j as u64]);
+        let child_len = 0.8 * (total - arcs[k]).max(0.0) / (1.0 + w.drape.max(0.0)) + 0.5 * length;
+        wrap_root(&mut child_rng, level, shape, w, at, child_dir, child_len, child_r, flow0 + flow_rate * arcs[k], flow_rate, splits - 1, out);
+    }
 }
 
 // ---- growing -------------------------------------------------------------------------------------------------------
@@ -634,6 +699,7 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let trunk_r = trunk.rows[0][3];
     // Roots.
     let mut roots = Vec::new();
+    let wrap = Wrap { drape: p.root_drape as f64, grooves: p.root_grooves as f64 };
     for i in 0..p.roots.count.min(64) {
         let mut rng = Rng::new(&[p.seed as u64, 1, 0, i as u64 + 1]);
         let (at, _, r_at, _) = trunk.at(p.roots.start as f64);
@@ -645,11 +711,10 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
         let mut wrap_rng = rng.clone();
         let root = grow_spline(&mut rng, &p.roots, at, dir, length.max(1e-3), r0, 0.0, -rate, Some(-0.5 * r0));
         // A root that never comes near the shape is the root without one.
-        let root = match shape {
-            Some(s) if near_shape(&root, s, r0) => wrap_root(&mut wrap_rng, &p.roots, s, at, dir, length.max(1e-3), r0, -rate),
-            _ => root,
-        };
-        roots.push((root, r0));
+        match shape {
+            Some(s) if near_shape(&root, s, r0) => wrap_root(&mut wrap_rng, &p.roots, s, &wrap, at, dir, length.max(1e-3), r0, 0.0, -rate, p.root_splits.min(4), &mut roots),
+            _ => roots.push((root, r0)),
+        }
     }
     branches.push((trunk, 0.0));
     branches.extend(roots);
@@ -1000,6 +1065,10 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     });
     let tree = p.tree();
     ui.weak(format!("{} segments{}", tree.segs.len(), if tree.segs.len() + 12 > MAX_SEGMENTS { " (limit reached: no more branches grow)" } else { "" }));
+    ui.label("Roots on the Shape input");
+    crate::setting(ui, "root_drape", &mut p.root_drape, d.root_drape, |ui, v| _ = ui.add(egui::Slider::new(v, 0.0..=6.0).text("drape x length")).on_hover_text("How much further than their length roots keep going down the shape."));
+    crate::setting(ui, "root_splits", &mut p.root_splits, d.root_splits, |ui, v| _ = ui.add(egui::Slider::new(v, 0..=4).text("strands")).on_hover_text("Thinner strands each root splits into on the shape (each strand into one fewer)."));
+    crate::setting(ui, "root_grooves", &mut p.root_grooves, d.root_grooves, |ui, v| _ = ui.add(egui::Slider::new(v, -1.0..=1.0).text("into grooves")).on_hover_text("Steering by the shape's curvature: + roots settle into grooves and hollows, - they run along ridges."));
     crate::setting_ui(ui, "z_up", |ui| ui.checkbox(&mut p.z_up, "Z is up (terrain graphs)"));
     crate::setting_ui(ui, "fit", |ui| ui.checkbox(&mut p.fit, "Fit to the tile").on_hover_text("Scale the tree so its longest side is the size below, its centre at the offset. Off: tree units, base at the origin."));
     if p.fit {
@@ -1062,8 +1131,8 @@ mod tests {
             if !(s.flow[1] < s.flow[0]) {
                 continue;
             }
-            // A root's first segment starts at flow 0.
-            if s.flow[0] == 0.0 {
+            // A root's (or strand's) first segment leaves its parent.
+            if s.k > 0.0 {
                 first = true;
             }
             for i in 0..=24 {
@@ -1112,6 +1181,22 @@ mod tests {
         assert!(nearest > 0.0, "a root's centre is inside the shape");
         assert!(worst < 0.5 * (p.roots.radius * p.trunk.radius) as f64 + cell, "a root leaves the surface by {worst}");
         assert!(over > 0, "no root goes over the edge");
+    }
+
+    #[test]
+    fn the_groove_setting_steers_roots_into_a_groove_or_out_of_it() {
+        // Flat ground with a groove along z at x = 0.5.
+        let f = |q: V3| q[1].max(0.25 - ((q[0] - 0.5).powi(2) + q[1] * q[1]).sqrt());
+        let in_groove = |grooves: f32| {
+            let mut p = SplineTreeParams { root_grooves: grooves, root_splits: 0, ..preset(TreePreset::Oak) };
+            p.shape = Some(baked(&p, f));
+            let tree = grow(&p);
+            let roots: Vec<&Seg> = tree.segs.iter().filter(|s| s.flow[1] < 0.0).collect();
+            roots.iter().filter(|s| (s.rows[3][0] - 0.5).abs() < 0.25 && s.rows[3][1] < 0.0).count() as f64 / roots.len() as f64
+        };
+        let (into, along) = (in_groove(1.0), in_groove(-1.0));
+        eprintln!("groove: {into:.3} of root segments end in it with +1, {along:.3} with -1");
+        assert!(into > along + 0.05);
     }
 
     #[test]
