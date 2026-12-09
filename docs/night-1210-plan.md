@@ -152,3 +152,35 @@ pictures in `target/scratch/tree/`). This run takes it further.
 - 15:00 Reset passed (weekly 86%). Phase 3 (ivy, Opus) started.
 - 16:01 Weekly 90%. Order for the rest: finish ivy, then phase 4 and G merged into one Sonnet agent; commit everything before the weekly limit (pause at ~97%).
 - 16:44 Phase 3 done (Opus): 94e62b3 57471e5 b1a7222. Ivy preset: 7 starts at the foot of the Shape, climb 0.6, wander 45, 18 shoots per stem, radius 0.012 x size, length 0.8 x size; stems one radius off the surface, ending at overhangs, tops, the box and each other; ground creep with no shape. Trees byte-identical. Pictures target/scratch/ivy (wall, column, rock, trunk, island). Left: ivy needs size about the host's to show on a big tree; a few start hooks in creases; island coverage patchy. Next: phase 4 + G in one Sonnet agent (weekly 91%).
+- 16:55 Phase 4 + G (Sonnet). Tests on HEAD d80fe78: spline_tree 13 pass (2 ignored dumps), sdf_model 17, agent_cli 5, portable 5. App check by screenshots (`--select 0`): see "State at the end". Speed (150k triangles, whole headless run, exe from HEAD): see below.
+
+## State at the end (2026-12-09, branch `night-1210`)
+
+### What landed, by phase
+- **0 References** (757f531, cd9a96b): 45 freely licensed photos in `docs/tree-refs/` (gitignored), `docs/tree-refs.md` with links, authors, licences and proportion notes. Aspen and Bush weak (no bare solitary aspen or whole hazel on Commons).
+- **1 Shape input** (bbe1316, f246875, 8196e3d, 46066c3, 4377c04, 43f593a, 3b205f1, dd259c6, 00e3cb4): second port "Shape", baked on the GPU round the tree (0.8 s boulder, 4.4 s RockIsland, cached), roots wrap it one radius off, drape, split into strands, drift into grooves, end in a point; the base stands on the surface. No shape: the old tree.
+- **2 Presets** (eb9520e tools/tree_compare.py, f1c621a, 0c36c92, adbdaaa, 96ad0d2): level controls `angle_tip` and `whorl`, 5 branch levels, `twig_radius` ("thinnest twig x size"), even share at the segment cap, shorter grid lists, tapered tips; all 7 presets within 20% of their references (150k sheets in `target/scratch/p2/round3/`).
+- **3 Ivy** (94e62b3, 57471e5, b1a7222): preset Ivy, vines that climb the Shape input; controls starts, climb, wander, branching, stem radius x size, length x size; ground creep with no shape.
+- **5 Portable paths** (db1c00a, 2b1a510): `<field>_rel` beside every file path; load tries absolute, relative, longest tail under the file's folders (`src/portable.rs`, 5 tests).
+- **4 / G** (this commit): app check, speed, demo graphs, the Shape description text in the node's panel, this section.
+
+### Controls added to the node
+Shape input port; roots on the Shape: drape x length, strands, into grooves; per level: angle toward the parent's tip, whorl (children per node); thinnest twig x size; Ivy section (above); preset Ivy.
+
+### App check (screenshots, no clicks; `target/scratch/g_ui_oak.png`, `g_ui_ivy.png`)
+- Works: the panel opens for a tree with a Shape wired (Oak) and for Ivy; preset dropdown shows the name; per-level sections (Roots, Trunk, Branches 1-3) as collapsible headers; segment count; "Roots on the Shape input" sliders; the Ivy section replaces the roots/trunk/branch levels; the Shape port shows on the node. The viewport shows the tree and the wall with the ivy.
+- Not checkable without clicks: the open dropdown list, the expanded level sliders.
+- Unclear / rough: the panel text called every preset "a tree ... trunk and branch levels" (fixed: it now mentions Ivy and the optional Shape input); "bark frequency" is a drag box while neighbours are sliders; the window title shows "*" (unsaved) right after loading a graph file saved by a script (not looked into); `--window 1500x1300` is clamped to the screen.
+
+### Speed: Remesh 150k triangles, whole headless run (compile, bake, grow, mesh, quality report), HEAD exe, final preset values
+Ash 46.4 s, Aspen 43.7 s, Oak 45.3 s, Pine 47.9 s, Willow 48.5 s, Bush 50.3 s, Cactus 17.3 s, Ivy on a rock (116^3 bake 0.1 s) 63.1 s. At 600k the ivy on the rock took 237 s, on the wall 222 s, on the island 300 s. Field view frame time not measured (`--bench-busy` is vsync-bound, see the 12:10 log line).
+
+### Demo graphs (`target/scratch/tree-demo/`, 300k triangles)
+`tree_on_boulder`, `ivy_on_wall`, `oak_flow_bark` (flow x 0.6 + position into a Perlin, scale 5, 0.004 added to the distance; scale 14 and 0.012 made the branches into beads): meshgraph + png each.
+
+### Left (open items from the logs)
+- Phase 1: roots do not avoid each other (bunch in a shared crease); a strand thinner than the mesh cell can break into dots; root placement is not biased by curvature (the user's 09:50 idea).
+- Phase 2: Aspen and Bush references are weak; other seeds not checked; the 600k Remesh drops twigs below about 0.0025 x size (a mesh limit, not the generator); Quad Mesh cannot take a tree (reads `.sdf` only).
+- Phase 3: ivy size should be about the host's to show on a big tree; a few start hooks in creases; coverage of the island is patchy; no leaves (by design).
+- Phase 4: field view frame time not measured; dropdown list and expanded level sliders not seen (need clicks).
+- Preset values in the speed runs came from `target/scratch/p2/final/*.json`, not from the code's defaults (the same intended values).

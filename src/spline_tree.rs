@@ -1454,7 +1454,7 @@ fn ivy_ui(ui: &mut eframe::egui::Ui, v: &mut Ivy) {
 
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     use eframe::egui;
-    ui.weak("A tree grown from a seed: roots, trunk and branch levels as spline tubes joined by smooth blends, with bark noise. Output 1 is the flow: the length along the tree from its base over the trunk's length (roots negative). Add flow times a small number to a Position node to stretch a noise along the branches.");
+    ui.weak("A tree grown from a seed: roots, trunk and branch levels as spline tubes joined by smooth blends, with bark noise (the Ivy preset grows vines instead). The Shape input is optional: roots wrap it and ivy climbs it. Output 1 is the flow: the length along the tree from its base over the trunk's length (roots negative). Add flow times a small number to a Position node to stretch a noise along the branches.");
     crate::setting_ui(ui, "preset", |ui| ui.horizontal(|ui| {
         ui.label("preset");
         let mut chosen = None;
