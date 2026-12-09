@@ -58,6 +58,23 @@ not per frame. While dragging, remesh only the dirty chunks at half resolution (
 numbers), and per-chunk shape lists are now worth measuring here. Surface nets rounds sharp creases (Rook's rings
 show stair-stepping at 160); dual contouring stays on the list.
 
+Stylus test on the Tab S7 FE (the main risk). The digitizer (`sec_e-pen`, from `getevent`) reports pressure (0-4095),
+hover distance, tilt x/y and the side button (`BTN_STYLUS`). What reaches egui through winit 0.30:
+
+| | Hardware | egui |
+|---|---|---|
+| Pen touch and drag, position | yes | yes, as `Touch` |
+| Pressure | yes | yes, `force` 0..1 |
+| Hover | yes (the system draws a cursor) | no events at all |
+| Side button | yes | no |
+| Tilt | yes | no |
+| Pen vs finger | yes (tool type) | no: same `Touch` events, no tool type |
+
+So the fallback is needed: winit's Android backend handles touch actions only and drops `ACTION_HOVER_*`, the button
+state and `getToolType`. Options: patch winit (a `[patch]` of its Android backend, forwarding hover as cursor moves
+and tool type/buttons/tilt through a side channel), or the thin Kotlin layer from the plan forwarding raw `MotionEvent`s.
+Either way egui keeps the finger input it already gets.
+
 Not done: remeshing only the chunks an edit touches (needs editing, phase 3), half resolution while dragging.
 
 Target devices: Galaxy Tab (S Pen) and Galaxy S25 Ultra (S Pen). The pen is the main input.
