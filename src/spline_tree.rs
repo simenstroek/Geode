@@ -416,6 +416,8 @@ struct Wrap {
     drape: f64,
     /// Steering by the surface's curvature: + into grooves and hollows, - along ridges.
     grooves: f64,
+    /// Roots and strands end where they get thinner than this (thinner ones only break up in a mesh).
+    floor: f64,
 }
 
 /// One walk over the shape in small steps: near it the root moves along the surface (its heading made tangent, pulled
@@ -432,6 +434,9 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
     let mut walked = 0.0;
     let most = length * (1.0 + w.drape.max(0.0));
     loop {
+        if radius(walked) < w.floor {
+            break;
+        }
         let r = radius(walked).max(0.5 * shape.cell);
         let step = (0.5 * r).max(0.25 * shape.cell);
         let (u, v) = basis(d);
@@ -484,6 +489,10 @@ fn walk(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V3, di
         }
         walked += step;
         path.push((p, d, radius(walked)));
+        // A root circling in a hollow (it got nowhere over its last 24 steps) ends there.
+        if path.len() > 24 && len(sub(p, path[path.len() - 25].0)) < 6.0 * step {
+            break;
+        }
     }
     (path, walked)
 }
@@ -524,7 +533,7 @@ fn wrap_root(rng: &mut Rng, level: &Level, shape: &ShapeGrid, w: &Wrap, start: V
         let k = ((f * (path.len() - 1) as f64) as usize).min(path.len() - 1);
         let (at, heading, r_at) = path[k];
         let child_r = 0.6 * r_at;
-        if child_r < 0.35 * shape.cell {
+        if child_r < (0.35 * shape.cell).max(2.0 * w.floor) {
             continue;
         }
         let n = shape.gradient(at);
@@ -699,7 +708,7 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let trunk_r = trunk.rows[0][3];
     // Roots.
     let mut roots = Vec::new();
-    let wrap = Wrap { drape: p.root_drape as f64, grooves: p.root_grooves as f64 };
+    let wrap = Wrap { drape: p.root_drape as f64, grooves: p.root_grooves as f64, floor: 0.06 * trunk_r };
     for i in 0..p.roots.count.min(64) {
         let mut rng = Rng::new(&[p.seed as u64, 1, 0, i as u64 + 1]);
         let (at, _, r_at, _) = trunk.at(p.roots.start as f64);
@@ -754,8 +763,17 @@ pub fn grow(p: &SplineTreeParams) -> Tree {
     let mut segs = Vec::new();
     for (i, (b, r0)) in branches.iter().enumerate() {
         let k = if i == 0 { 0.0 } else { p.blend.max(0.0) as f64 * r0 };
-        for (n, s) in bezier_segments(&b.rows, false, 1.0).into_iter().enumerate() {
-            segs.push(Seg { rows: s, flow: [b.flow[n], b.flow[n + 1]], k: if n == 0 { k } else { 0.0 } });
+        // Every spline ends in a short point (2.5 tip radii) instead of a blunt round cap.
+        let (mut rows, mut flow) = (b.rows.clone(), b.flow.clone());
+        let n = rows.len();
+        let (a, z) = (rows[n - 2], rows[n - 1]);
+        let piece = len(sub([z[0], z[1], z[2]], [a[0], a[1], a[2]])).max(1e-12);
+        let reach = 2.5 * z[3];
+        let tip = add([z[0], z[1], z[2]], scale(norm(sub([z[0], z[1], z[2]], [a[0], a[1], a[2]])), reach));
+        rows.push([tip[0], tip[1], tip[2], 0.0]);
+        flow.push(flow[n - 1] + (flow[n - 1] - flow[n - 2]) * reach / piece);
+        for (n, s) in bezier_segments(&rows, false, 1.0).into_iter().enumerate() {
+            segs.push(Seg { rows: s, flow: [flow[n], flow[n + 1]], k: if n == 0 { k } else { 0.0 } });
         }
     }
     let kmax = segs.iter().map(|s| s.k).fold(0.0, f64::max);
