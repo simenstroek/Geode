@@ -250,6 +250,46 @@ impl Panels {
 }
 
 impl Panels {
+    /// Context actions floating at the top of the view: with a node selected, duplicate, delete and its operation; with
+    /// nothing selected, add a sphere, cube or cylinder at the middle of the view (selected, so the gizmo can place it).
+    pub fn context_bar(&mut self, ctx: &egui::Context, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        if !v.rect.is_finite() {
+            return;
+        }
+        let at = v.rect.center_top() + egui::vec2(0.0, 8.0);
+        let mode = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).map(|n| n.text("mode").unwrap_or("add").to_string());
+        egui::Area::new(egui::Id::new("context bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let Some(mode) = mode else {
+                        for (id, name) in &BRUSHES[..3] {
+                            if icon_button(ui, icons::brush_icon(id), &format!("Add {}", name.to_lowercase()), false, None).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
+                                v.add_shape(rs, id);
+                            }
+                        }
+                        return;
+                    };
+                    if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
+                        v.duplicate_selected(rs);
+                    }
+                    if icon_button(ui, "delete", "Delete", false, None).on_hover_text("Delete").clicked() {
+                        v.delete_selected(rs);
+                    }
+                    ui.separator();
+                    for (id, label) in MODES {
+                        if icon_button(ui, icons::mode_icon(id), label, mode == id, Some(icons::mode_color(id))).on_hover_text(label).clicked() && mode != id {
+                            v.doc.checkpoint();
+                            v.edit_selected(rs, |n| {
+                                n.set("mode", id);
+                                true
+                            });
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     /// The selected node's settings, as the desktop Composer's inspector lists them. The widgets edit a copy; a change
     /// replaces the node (`set_node`), with one undo step per gesture: the first change of a drag or of typing makes
     /// it, and while a slider is dragged the viewport meshes at half resolution (`holding`).

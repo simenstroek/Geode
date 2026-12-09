@@ -109,6 +109,8 @@ pub struct Viewport {
     target: [f32; 3],
     /// The selected node and the field (index into `model.fields`) it is drawn by.
     pub selected: Option<(usize, NodeRef)>,
+    /// The layer new shapes go to when nothing is selected (the selection's layer follows).
+    pub active_layer: usize,
     /// Where the gizmo sits: the middle of the selected node's visible surface.
     anchor: Option<[f64; 3]>,
     taps: Taps,
@@ -160,7 +162,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, anchor: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -290,6 +292,9 @@ impl Viewport {
         if next == self.selected {
             return;
         }
+        if let Some((_, r)) = &next {
+            self.active_layer = r.layer;
+        }
         self.selected = next;
         self.anchor = self.surface_middle();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
@@ -306,6 +311,46 @@ impl Viewport {
     pub fn select_at(&mut self, rs: &egui_wgpu::RenderState, at: egui::Pos2) {
         let pick = self.pick(self.rect, at).map(|(n, _)| n);
         self.select(rs, pick);
+    }
+
+    /// A change of structure (add, delete, reorder, regroup, layer): `op` gets the document and the selection and returns
+    /// what to select afterwards (None: nothing changed). The model is meshed again whole, and the selection follows.
+    pub fn structural(&mut self, rs: &egui_wgpu::RenderState, op: impl FnOnce(&mut Doc, Option<&NodeRef>) -> Option<Option<NodeRef>>) -> bool {
+        let sel = self.selected.as_ref().map(|(_, r)| r.clone());
+        let Some(next) = op(&mut self.doc, sel.as_ref()) else { return false };
+        self.selected = None;
+        self.reload(rs);
+        if let Some(r) = &next {
+            self.active_layer = r.layer;
+        }
+        self.select_ref(rs, next);
+        true
+    }
+
+    /// `structural` for an operation on the selected node that returns the node's new place.
+    pub fn restructure(&mut self, rs: &egui_wgpu::RenderState, op: impl FnOnce(&mut Doc, &NodeRef) -> Option<NodeRef>) -> bool {
+        self.structural(rs, |doc, sel| op(doc, sel?).map(Some))
+    }
+
+    /// Adds a shape of `brush` (or an empty group with "group") at the middle of the view, about a sixth of the view's
+    /// distance across, next to the selected node (inside it, if it is a group) or at the end of the active layer.
+    pub fn add_shape(&mut self, rs: &egui_wgpu::RenderState, kind: &str) -> bool {
+        let group = kind == "group";
+        let node = if group { crate::edit::new_group() } else { crate::edit::new_shape(kind) };
+        let (world, size) = (self.target.map(f64::from), if group { 0.0 } else { f64::from(self.distance) / 6.0 });
+        let layer = self.active_layer.min(self.doc.file.layers.len().saturating_sub(1));
+        self.structural(rs, |doc, sel| doc.add_near(layer, sel, node, world, size).map(Some))
+    }
+
+    /// Copies the selected node, a little to the right in the view.
+    pub fn duplicate_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
+        let right = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).right;
+        let offset = right.map(|x| f64::from(x * self.distance) * 0.06);
+        self.restructure(rs, |doc, r| doc.duplicate_node(r, offset))
+    }
+
+    pub fn delete_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
+        self.structural(rs, |doc, sel| doc.delete_node(sel?))
     }
 
     /// Changes the selected node through `apply_edit`; the gizmo moves to its new surface unless a slider is still held

@@ -274,6 +274,9 @@ impl eframe::App for Spike {
                 v.holding = false;
             }
         }
+        if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
+            self.panels.context_bar(&ctx, v, rs);
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
                 (Some(v), Some(rs)) => v.ui(ui, rs),
@@ -371,6 +374,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         eprintln!("demo hide: {} triangles", v.triangles);
     }
     eprintln!("demo {demo}: selected {:?} {:?}", v.selected, v.selected_name());
+    if demo == "context" {
+        demo_context(v, rs);
+    }
     // panel: the shape in the middle; each kind of inspector edit remeshed partially against a full remesh (equal
     // triangles: the partial remesh missed nothing), each undone; then blend 0.06 and size x1.25 kept and saved as
     // NightTestPanel.sdf.
@@ -408,6 +414,38 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         v.doc.path = files_dir().join("NightTestPanel.sdf");
         eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?} to {}", v.doc.save(), v.doc.path.display());
     }
+}
+
+/// `context`: add a sphere and a cube (nothing selected, then the sphere), duplicate the cube, switch the copy to
+/// subtract, delete the first cube, undo everything and redo it; saved as NightTestContext.sdf.
+fn demo_context(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
+    let original = v.doc.file.clone();
+    let show = |v: &viewport::Viewport, what: &str| eprintln!("demo context: {what}: selected {:?} {:?}, {} triangles", v.selected.as_ref().map(|(_, r)| &r.path), v.selected_name(), v.triangles);
+    v.select_ref(rs, None);
+    v.add_shape(rs, "sphere");
+    show(v, "add sphere");
+    v.add_shape(rs, "cube");
+    show(v, "add cube");
+    let cube = v.selected.as_ref().map(|(_, r)| r.clone());
+    v.duplicate_selected(rs);
+    show(v, "duplicate");
+    v.doc.checkpoint();
+    v.edit_selected(rs, |n| {
+        n.set("mode", "sub");
+        true
+    });
+    show(v, "mode sub");
+    v.select_ref(rs, cube);
+    v.delete_selected(rs);
+    show(v, "delete the first cube");
+    let edited = v.doc.file.clone();
+    v.doc.path = files_dir().join("NightTestContext.sdf");
+    eprintln!("demo context: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    while v.doc.undo() {}
+    eprintln!("demo context: undone to the original: {}", v.doc.file == original);
+    while v.doc.redo() {}
+    eprintln!("demo context: redone to the edited file: {}", v.doc.file == edited);
+    v.reload(rs);
 }
 
 /// `inspector`: each inspector control of task 8 used once (one undo step each) on the Body and the Head, saved as
