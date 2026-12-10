@@ -207,13 +207,13 @@ fn toggle(ui: &mut egui::Ui, on: bool, text: &str, width: f32) -> bool {
     ui.add(egui::Button::selectable(on, text).frame_when_inactive(true).min_size(egui::vec2(width, ROW))).clicked()
 }
 
-/// Replaces the selected node with `node`: one undo step is the caller's. Name and colour change no surface and are
-/// set without meshing; anything else goes through `apply_edit`.
+/// Replaces the selected node with `node`: one undo step is the caller's. A name changes nothing drawn and is set
+/// without meshing; anything else, colour included (it is stored per vertex), goes through `apply_edit`.
 pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
     let Some((_, r)) = v.selected.clone() else { return };
     let Some(old) = v.doc.node(&r) else { return };
     let mut same = node.clone();
-    (same.name, same.color) = (old.name.clone(), old.color);
+    same.name = old.name.clone();
     if same == *old {
         if let Some(n) = v.doc.node_mut(&r) {
             *n = node;
