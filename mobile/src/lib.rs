@@ -385,13 +385,6 @@ impl Spike {
                         self.tree_open = !self.tree_open;
                     }
                     ui.separator();
-                    let place = egui::Button::image_and_text(icons::image("add_point", 16.0, ui.visuals().text_color()), "Place").selected(v.place.is_some()).frame_when_inactive(true);
-                    if ui.add(place).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
-                        v.place = match v.place {
-                            Some(_) => None,
-                            None => Some("sphere"),
-                        };
-                    }
                     if icons::button(ui, "snap", "Snap", Some(v.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
                         v.snap = !v.snap;
                     }

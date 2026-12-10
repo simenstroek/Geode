@@ -264,7 +264,7 @@ The pen edits, fingers move the camera. No mode switching, palm rejection for fr
 
 ## Layout
 
-Later: a left-handed mode that mirrors the thumb bar (undo, redo, move, rotate, scale; today bottom left).
+Later: a left-handed mode that mirrors the thumb bar (undo, redo, move, rotate, scale, place; today bottom left).
 
 Same widgets, arranged per device.
 

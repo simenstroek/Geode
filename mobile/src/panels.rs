@@ -13,7 +13,7 @@ use eframe::egui_wgpu;
 pub const ROW: f32 = 40.0;
 const FIELD: f32 = 32.0;
 /// The thumb bar's buttons: the most used actions.
-const THUMB: f32 = 44.0;
+const THUMB: f32 = 48.0;
 
 pub const BRUSHES: [(&str, &str); 5] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon")];
 pub const MODES: [(&str, &str); 9] = [
@@ -101,26 +101,36 @@ fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected:
     response
 }
 
-/// Undo, redo and the gizmo's mode, where the left thumb rests.
+/// The most used actions, where the left thumb rests: undo and redo, and under them (nearest the thumb) what the pen
+/// does: move, rotate, scale or place a new shape.
 // Right-handed only; a left-handed mode mirrors this later (docs/android-plan.md).
 pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let faded = ui.visuals().weak_text_color();
-        let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
-        if sized_button(ui, THUMB, "undo", "Undo", false, (!undo).then_some(faded)).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
-            v.reload(rs);
-        }
-        if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
-            v.reload(rs);
-        }
-        ui.separator();
-        for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
-            if sized_button(ui, THUMB, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
-                v.gizmo_mode = mode;
-                v.place = None;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.horizontal(|ui| {
+            let faded = ui.visuals().weak_text_color();
+            let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
+            if sized_button(ui, THUMB, "undo", "Undo", false, (!undo).then_some(faded)).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
+                v.reload(rs);
             }
-        }
+            if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
+                v.reload(rs);
+            }
+        });
+        ui.horizontal(|ui| {
+            for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
+                if sized_button(ui, THUMB, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
+                    v.gizmo_mode = mode;
+                    v.place = None;
+                }
+            }
+            if sized_button(ui, THUMB, "add_point", "Place", v.place.is_some(), None).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
+                v.place = match v.place {
+                    Some(_) => None,
+                    None => Some("sphere"),
+                };
+            }
+        });
     });
 }
 
