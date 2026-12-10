@@ -323,6 +323,11 @@ impl eframe::App for Spike {
         self.frame(ui, frame.wgpu_render_state().cloned());
     }
 
+    /// The activity is being closed (and `android_main` ends the process): an edit still waiting for the autosave.
+    fn on_exit(&mut self) {
+        self.flush();
+    }
+
     /// How much of the window's bottom the system bar covers: the window reaches under it (Samsung's taskbar takes 102
     /// pixels of the tablet), and egui-winit only tells egui about such areas on iOS.
     #[cfg(target_os = "android")]
@@ -867,5 +872,10 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     }
     let _ = ANDROID_APP.set(app.clone());
     let options = eframe::NativeOptions { android_app: Some(app), ..options() };
-    eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))).unwrap();
+    if let Err(e) = eframe::run_native("Geode Mobile", options, Box::new(|cc| Ok(Box::new(Spike::new(cc))))) {
+        log::error!("{e}");
+    }
+    // Android may start another activity in this process, which would run `android_main` again, and winit allows one
+    // event loop per process (`RecreationAttempt`). So the process ends with the activity.
+    std::process::exit(0);
 }
