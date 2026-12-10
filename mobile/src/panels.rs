@@ -582,7 +582,7 @@ fn reference_rows(ui: &mut egui::Ui, t: &mut Track, v: &Viewport, reference: &cr
         s.opacity = opacity as f32;
     }
     if ui.add(egui::Button::new("Stand beside the model").min_size(egui::vec2(ui.available_width(), ROW))).clicked()
-        && let Some(offset) = v.beside(s.height)
+        && let Some(offset) = v.beside(reference.width(s.height), s.height)
     {
         s.offset = offset;
     }

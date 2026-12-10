@@ -267,6 +267,9 @@ mod tests {
         assert!(shown.mesh.triangle_count() > 1000);
         assert!((shown.bounds().1[1] - shown.bounds().0[1] - shown.settings.height).abs() < 1e-3);
         assert!(!app.view.as_ref().unwrap().doc.dirty);
+        // Beside the snowman (2.5 wide, its foot at -2.36), on the same floor.
+        let at = app.view.as_ref().unwrap().beside(app.reference.width(5.0), 5.0).unwrap();
+        assert!(at[0] > 1.26 + 1.0 && at[0] < 4.0 && (at[1] + 2.36).abs() < 0.1, "{at:?}");
         assert_eq!(picture(&mut app), without, "the reference is in the library picture");
         let v = app.view.as_mut().unwrap();
         v.doc.checkpoint();

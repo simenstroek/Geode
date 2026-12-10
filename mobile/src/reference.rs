@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// The bundled human, hidden until asked for. The examples are 3 to 5.5 units tall around the origin: it stands to their
 /// right, 5 tall.
 fn defaults() -> ReferenceSettings {
-    ReferenceSettings { path: HUMAN.into(), visible: false, opacity: 0.6, height: 5.0, offset: [3.5, -2.2, 0.0], yaw: 0.0 }
+    ReferenceSettings { path: HUMAN.into(), visible: false, opacity: 0.6, height: 5.0, offset: [3.2, -2.2, 0.0], yaw: 0.0 }
 }
 
 pub struct State {
@@ -89,6 +89,12 @@ impl State {
         }
         let mesh = self.loaded.as_ref()?.1.as_ref().ok()?.clone();
         Some(Reference { settings: self.settings.clone(), mesh })
+    }
+
+    /// How wide the loaded model is (along x) when it is `height` tall.
+    pub fn width(&self, height: f64) -> f64 {
+        let mesh = self.loaded.as_ref().and_then(|(_, m)| m.as_ref().ok());
+        mesh.map_or(0.0, |m| height * f64::from((m.hi[0] - m.lo[0]) / (m.hi[1] - m.lo[1]).max(1e-6)))
     }
 
     /// Why the chosen model is not drawn.

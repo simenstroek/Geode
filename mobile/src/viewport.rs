@@ -369,10 +369,17 @@ impl Viewport {
         }
     }
 
-    /// Where a reference of this height stands just right of the model, on the same floor.
-    pub fn beside(&self, height: f64) -> Option<[f64; 3]> {
-        let (lo, hi) = self.model.bounds()?;
-        Some([hi[0] + 0.4 * height, lo[1], (lo[2] + hi[2]) / 2.0].map(|x| (x * 100.0).round() / 100.0))
+    /// Where a reference of this size stands just right of the model, on the same floor. From the meshed surface: the
+    /// model's own bounds have room to spare.
+    pub fn beside(&self, width: f64, height: f64) -> Option<[f64; 3]> {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in self.meshes.values().flat_map(|m| &m.positions) {
+            for a in 0..3 {
+                (lo[a], hi[a]) = (lo[a].min(p[a]), hi[a].max(p[a]));
+            }
+        }
+        let at = [hi[0] + width as f32 / 2.0 + 0.05 * height as f32, lo[1], (lo[2] + hi[2]) / 2.0];
+        (lo[0] <= hi[0]).then(|| at.map(|x| (f64::from(x) * 100.0).round() / 100.0))
     }
 
     /// False after the renderer was made again (Android recreates it when the app comes back): open the file again.
