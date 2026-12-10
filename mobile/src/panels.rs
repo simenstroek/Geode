@@ -369,6 +369,23 @@ impl Panels {
         let mode = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).map(|n| n.text("mode").unwrap_or("add").to_string());
         egui::Area::new(egui::Id::new("context bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
+                // The add tool on: which shape it places, and a button to turn it off.
+                if let Some(brush) = v.place {
+                    ui.set_max_width((6.0 * (ROW + ui.spacing().item_spacing.x) + 12.0).min(width));
+                    ui.label("Tap a surface with the pen; drag for size");
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, name) in BRUSHES {
+                            if icon_button(ui, icons::brush_icon(id), &format!("Place {}", name.to_lowercase()), brush == id, None).on_hover_text(name).clicked() {
+                                v.place = Some(id);
+                            }
+                        }
+                        ui.separator();
+                        if icon_button(ui, "close", "Stop placing", false, None).on_hover_text("Stop placing").clicked() {
+                            v.place = None;
+                        }
+                    });
+                    return;
+                }
                 // One row when it fits: duplicate, delete, a separator and the nine operations.
                 let wanted = if mode.is_some() { 11.0 * (ROW + ui.spacing().item_spacing.x) + 12.0 } else { 3.0 * (ROW + ui.spacing().item_spacing.x) };
                 ui.set_max_width(wanted.min(width));

@@ -237,9 +237,17 @@ impl eframe::App for Spike {
                     }
                     ui.separator();
                     for (mode, name, icon) in [(viewport::Mode::Move, "Move", "move"), (viewport::Mode::Rotate, "Rotate", "rotate"), (viewport::Mode::Scale, "Scale", "scale")] {
-                        if icons::button(ui, icon, name, Some(v.gizmo_mode == mode), true).on_hover_text(name).clicked() {
+                        if icons::button(ui, icon, name, Some(v.place.is_none() && v.gizmo_mode == mode), true).on_hover_text(name).clicked() {
                             v.gizmo_mode = mode;
+                            v.place = None;
                         }
+                    }
+                    let place = egui::Button::image_and_text(icons::image("add_point", 16.0, ui.visuals().text_color()), "Place").selected(v.place.is_some()).frame_when_inactive(true);
+                    if ui.add(place).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
+                        v.place = match v.place {
+                            Some(_) => None,
+                            None => Some("sphere"),
+                        };
                     }
                     ui.separator();
                     if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
@@ -444,6 +452,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     }
     if demo == "tree" {
         demo_tree(v, rs);
+    }
+    if demo == "place" {
+        v.demo_place(rs, files_dir().join("NightTestPlace.sdf"));
     }
     // panel: the shape in the middle; each kind of inspector edit remeshed partially against a full remesh (equal
     // triangles: the partial remesh missed nothing), each undone; then blend 0.06 and size x1.25 kept and saved as

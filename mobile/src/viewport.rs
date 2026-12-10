@@ -68,6 +68,8 @@ enum Handle {
     Ring(usize),
     /// A scale tip, or the centre (`CENTRE`): all three axes.
     Size(usize),
+    /// A shape just placed on a surface, pressed at this screen point: the drag's length is its radius.
+    Place(egui::Pos2),
 }
 
 /// A shape being dragged: the handle, the depth of the plane a free move is in, and the change not yet applied (a move; or
@@ -104,6 +106,9 @@ const ARROW: f32 = 90.0;
 const GRAB: f32 = 32.0;
 /// `Handle::Size` of the gizmo's centre.
 const CENTRE: usize = 3;
+/// A tapped-in shape's size, as a part of the view's distance; a dragged one's smallest, in screen points.
+const PLACED: f64 = 1.0 / 20.0;
+const PLACED_LEAST: f32 = 16.0;
 /// The rotate rings' radius (as a part of an arrow's length, as the desktop's) and how near a press must be to one.
 const RING: f64 = 0.85;
 const RING_GRAB: f32 = 24.0;
@@ -177,6 +182,8 @@ pub struct Viewport {
     /// own origin, which they turn and size it about.
     anchor: Option<[f64; 3]>,
     pub gizmo_mode: Mode,
+    /// The add tool: the brush a pen tap places on a surface. While on, there is no gizmo.
+    pub place: Option<&'static str>,
     taps: Taps,
     /// A short note drawn over the view (what a tap did) and until when.
     flash: Option<(&'static str, f64)>,
@@ -227,7 +234,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -421,6 +428,28 @@ impl Viewport {
         self.structural(rs, |doc, sel| doc.add_near(layer, sel, node, world, size).map(Some))
     }
 
+    /// The add tool at a screen point: a shape of `brush` on the surface there, standing along its normal, at the end of
+    /// that surface's layer, selected. `held`: the pen is dragging, and the drag sets the size. False off the surface.
+    fn place_at(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect, at: egui::Pos2, brush: &str, held: bool) -> bool {
+        let Some(((field, _), p)) = self.pick(rect, at) else { return false };
+        let (p, normal) = self.model.surface_at(p, self.lattice.step * 0.5);
+        let layer = self.model.layer_of[field];
+        let Some(end) = self.doc.file.layers.get(layer).and_then(|l| self.doc.file.assemblies.get(l.assembly)).map(|a| a.shapes.len()) else { return false };
+        let r = NodeRef { layer, path: vec![end] };
+        let size = f64::from(self.distance) * PLACED;
+        self.select(rs, None);
+        (self.selected, self.active_layer) = (Some((field, r.clone())), layer);
+        if held {
+            let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
+            let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
+            self.drag = Some(Drag::new(Handle::Place(at), depth));
+        }
+        let node = crate::edit::new_shape(brush);
+        self.apply_edit(rs, field, &r, |doc| doc.add_on_surface(layer, node, p, normal, size).is_some());
+        self.anchor = if held { Some(p) } else { self.surface_middle() };
+        true
+    }
+
     /// Copies the selected node, a little to the right in the view.
     pub fn duplicate_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
         let right = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).right;
@@ -527,6 +556,9 @@ impl Viewport {
     }
 
     fn gizmo(&self, rect: egui::Rect) -> Option<GizmoView> {
+        if self.place.is_some() {
+            return None;
+        }
         let (_, r) = self.selected.as_ref()?;
         let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let (at, axes) = match self.gizmo_mode {
@@ -676,6 +708,13 @@ impl Viewport {
         };
         let eye = c.eye.map(f64::from);
         match drag.handle {
+            // The diameter, in file units: twice the way from the press, at the surface's depth.
+            Handle::Place(origin) => {
+                let points = (2.0 * (to - origin).length()).max(PLACED_LEAST);
+                // No larger than the meshed space has room for.
+                let most = self.resolution as f64 * self.lattice.step;
+                drag.pending[0] = f64::from(points * 2.0 * drag.depth * c.tan / rect.height().max(1.0)).min(most);
+            }
             Handle::Free => {
                 let s = 2.0 * drag.depth * c.tan / rect.height().max(1.0);
                 for k in 0..3 {
@@ -717,6 +756,13 @@ impl Viewport {
         let (handle, start, total) = (drag.handle, drag.start, drag.total);
         let Some((field, r)) = self.selected.clone() else { return };
         match handle {
+            Handle::Place(_) => {
+                let size = pending[0] / self.doc.parent_scale(&r);
+                // A pen held still changes nothing.
+                if self.doc.node(&r).is_some_and(|n| (n.scale[0] - size).abs() > 1e-9) {
+                    self.apply_edit(rs, field, &r, |doc| doc.node_mut(&r).map(|n| n.scale = [size; 3]).is_some());
+                }
+            }
             Handle::Free | Handle::Axis(_) | Handle::Plane(_) => self.apply_move(rs, pending),
             Handle::Ring(k) => {
                 let mut axis = [0.0; 3];
@@ -920,6 +966,28 @@ impl Viewport {
         Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
     }
 
+    /// GEODE_MOBILE_DEMO=place: a cylinder tapped onto the shape a little left of the middle, a cube dragged out to its
+    /// right; each compared with a full remesh; saved as NightTestPlace.sdf. The tool is left on.
+    pub fn demo_place(&mut self, rs: &egui_wgpu::RenderState, path: std::path::PathBuf) {
+        let rect = self.rect;
+        for (brush, offset, drag) in [("cylinder", egui::vec2(-25.0, -20.0), 0.0), ("cube", egui::vec2(25.0, 40.0), 45.0)] {
+            self.place = Some(if brush == "cube" { "cube" } else { "cylinder" });
+            let at = rect.center() + offset;
+            let placed = self.place_at(rs, rect, at, brush, drag > 0.0);
+            if drag > 0.0 {
+                self.drag_by(rect, at, at + egui::vec2(drag, 0.0));
+                self.apply_pending(rs);
+                self.drag = None;
+                self.finish_drag(rs);
+            }
+            let node = self.selected.as_ref().and_then(|(_, r)| self.doc.node(r));
+            eprintln!("demo place {brush}: {placed}, {:?}", node.map(|n| (n.position, n.rotation, n.scale)));
+            let (partial, full) = self.partial_and_full(rs);
+            eprintln!("demo place {brush}: partial {partial}, full {full}");
+        }
+        eprintln!("demo place: save {:?}", self.doc.save_as(path));
+    }
+
     /// The Head with the rotate gizmo, seen from the front: only the ring facing the eye is shown and grabbed.
     pub fn demo_front_rotate(&mut self, rs: &egui_wgpu::RenderState) {
         let head = crate::panels::rows(&self.doc.file).into_iter().find(|r| r.label == "Head").and_then(|r| r.node);
@@ -1107,8 +1175,13 @@ impl Viewport {
         if response.drag_started() && !multi && let Some(handle) = grabbed {
             self.begin_drag(handle);
         }
+        // The add tool: a pen (or left mouse) press on a surface places a shape and the drag sizes it; off it, it orbits.
+        if response.drag_started() && editing_press && !multi && let Some(brush) = self.place {
+            self.drag = None;
+            self.place_at(rs, rect, origin.unwrap_or(rect.center()), brush, true);
+        }
         // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
-        if response.drag_started() && editing_press && !multi && grabbed.is_none() {
+        if response.drag_started() && editing_press && !multi && grabbed.is_none() && self.place.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             match self.pick(rect, origin) {
                 Some((node, p)) => {
@@ -1124,8 +1197,15 @@ impl Viewport {
         // A tap selects with any tool (fingers too; only a finger drag orbits). Not the taps of a two-finger gesture.
         if response.clicked() && !multi && grabbed.is_none() {
             let at = response.interact_pointer_pos().unwrap_or(rect.center());
-            let pick = self.pick(rect, at).map(|(n, _)| n);
-            self.select(rs, pick);
+            match self.place {
+                Some(brush) if editing_press => {
+                    self.place_at(rs, rect, at, brush, false);
+                }
+                _ => {
+                    let pick = self.pick(rect, at).map(|(n, _)| n);
+                    self.select(rs, pick);
+                }
+            }
         }
         if response.dragged() && !multi {
             let d = response.drag_delta();

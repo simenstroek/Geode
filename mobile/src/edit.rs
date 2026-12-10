@@ -390,6 +390,16 @@ impl Doc {
         })
     }
 
+    /// Adds `node` at the end of `layer`, `size` across, centred on `at` (file coordinates) with its own +Y along
+    /// `normal`, whatever the layer's placement. One undo step. Returns its path.
+    pub fn add_on_surface(&mut self, layer: usize, node: Node, at: V3, normal: V3, size: f64) -> Option<NodeRef> {
+        let frame = frame_of(&self.file, layer, &[])?;
+        let r = self.add_near(layer, None, node, at, size)?;
+        let local = multiply(&transpose(&frame.r), &upright(normal));
+        self.node_mut(&r)?.rotation = euler_from_matrix(&local).map(|a| if a.abs() < 1e-12 { 0.0 } else { a });
+        Some(r)
+    }
+
     /// Deletes a node. Returns what to select next, as the desktop does: the node above it, else the one that took its place,
     /// else its group, else nothing.
     pub fn delete_node(&mut self, r: &NodeRef) -> Option<Option<NodeRef>> {
@@ -594,6 +604,19 @@ pub fn plane_turn(eye: V3, from: V3, to: V3, at: V3, axis: usize) -> Option<f64>
     Some((a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]))
 }
 
+/// A rotation that takes +Y to `normal` (none for +Y itself).
+fn upright(normal: V3) -> M3 {
+    let unit = |v: V3| {
+        let l = v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
+        v.map(|x| x / l)
+    };
+    let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let y = unit(normal);
+    let x = unit(cross(y, if y[2].abs() < 0.99 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] }));
+    let z = cross(x, y);
+    [0, 1, 2].map(|i| [x[i], y[i], z[i]])
+}
+
 /// The rotation by `angle` about the direction `axis` (Rodrigues).
 fn axis_angle(axis: V3, angle: f64) -> M3 {
     let l = axis.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
@@ -717,6 +740,42 @@ mod tests {
             (a, b) if a == b => {}
             _ => out.push(at.into()),
         }
+    }
+
+    /// A shape added on a surface sits at the point, its own Y along the normal, also in a rotated and scaled layer;
+    /// one undo takes it away.
+    #[test]
+    fn added_on_surface_follows_the_normal() {
+        let mut doc = tree_doc();
+        let before = doc.file.clone();
+        for layer in [0, 1] {
+            for normal in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.48, -0.6, 0.64]] {
+                let at = [1.0, 2.0, 3.0];
+                let r = doc.add_on_surface(layer, new_shape("cylinder"), at, normal, 0.5).unwrap();
+                let (centre, axes) = doc.node_axes(&r).unwrap();
+                for k in 0..3 {
+                    assert!((centre[k] - at[k]).abs() < 1e-9 && (axes[1][k] - normal[k]).abs() < 1e-9, "layer {layer}, {normal:?}: {centre:?} {:?}", axes[1]);
+                }
+                assert!((doc.node(&r).unwrap().scale[0] * doc.parent_scale(&r) - 0.5).abs() < 1e-9);
+                assert!(doc.undo());
+                assert_eq!(doc.file, before);
+            }
+        }
+    }
+
+    /// What a pen tap hits, pulled onto the surface: on the sphere `a` (radius 0.25 at the origin), normal outward. The
+    /// shape placed there is centred on the surface as it was before.
+    #[test]
+    fn surface_point_and_normal() {
+        let mut doc = tree_doc();
+        let model = Model::of(&doc.file);
+        let (p, n) = model.surface_at([0.153, 0.204, 0.001], 0.005);
+        assert!(model.distance(p).abs() < 1e-4, "{p:?}");
+        for k in 0..3 {
+            assert!((n[k] - p[k] / 0.25).abs() < 1e-3, "{n:?} at {p:?}");
+        }
+        let r = doc.add_on_surface(0, new_shape("sphere"), p, n, 0.1).unwrap();
+        assert!(model.distance(doc.node_axes(&r).unwrap().0).abs() < 1e-4);
     }
 
     /// Each bundled example saved without an edit is the same JSON as the original; after one move (each top-level node

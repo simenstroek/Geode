@@ -40,6 +40,20 @@ impl Model {
     }
 
     /// The field (index) and tree path of the node that shapes the surface nearest `p`.
+    /// The point of the surface next to `p` (which is near it) and the normal there, from the field's slope over `h`.
+    pub fn surface_at(&self, p: [f64; 3], h: f64) -> ([f64; 3], [f64; 3]) {
+        let slope = [0, 1, 2].map(|a| {
+            let (mut low, mut high) = (p, p);
+            low[a] -= h;
+            high[a] += h;
+            self.distance(high) - self.distance(low)
+        });
+        let l = slope.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let n = if l > 1e-12 { slope.map(|x| x / l) } else { [0.0, 1.0, 0.0] };
+        let d = self.distance(p);
+        ([0, 1, 2].map(|a| p[a] - n[a] * d), n)
+    }
+
     pub fn owner(&self, p: [f64; 3]) -> Option<(usize, Vec<usize>)> {
         let (index, field) = self.fields.iter().enumerate().filter(|(_, f)| !f.hidden).filter_map(|(i, f)| f.distance(p).map(|d| (i, f, d))).min_by(|a, b| a.2.total_cmp(&b.2)).map(|(i, f, _)| (i, f))?;
         Some((index, field.owner(field.to_assembly(p))?))
