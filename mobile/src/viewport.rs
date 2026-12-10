@@ -303,7 +303,10 @@ impl Viewport {
             let renderer = rs.renderer.read();
             let gpu = renderer.callback_resources.get::<Gpu>().ok_or("no renderer")?;
             let camera = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, SIZE[0] as f32 / SIZE[1] as f32);
-            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&camera.uniform(format.is_srgb())));
+            let mut uniform = camera.uniform(format.is_srgb());
+            // Without the selection colour.
+            uniform[3] = 1.0;
+            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
             // The view's dark grey.
             let grey = if format.is_srgb() { 0.011 } else { 0.106 };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

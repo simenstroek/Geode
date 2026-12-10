@@ -1,6 +1,7 @@
 // The mobile viewport: chunk meshes, lit by one sun and a sky term.
 
 struct U {
+    // w = 1: no selection colour (the library picture)
     eye: vec4f,
     right: vec4f,
     up: vec4f,
@@ -38,7 +39,7 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let sun = max(dot(n, u.sun.xyz), 0.0);
     let sky = 0.5 + 0.5 * n.y;
     // File colours are display colours (linearised as the desktop does); the selected shape is the desktop's orange.
-    let albedo = mix(pow(in.color, vec3f(2.2)), pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2)), clamp(in.tint, 0.0, 1.0));
+    let albedo = mix(pow(in.color, vec3f(2.2)), pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2)), clamp(in.tint, 0.0, 1.0) * (1.0 - u.eye.w));
     var c = albedo * (0.85 * sun + 0.35 * sky) + vec3f(0.03);
     // egui's target is not sRGB on most devices: write gamma-encoded colour there.
     if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
