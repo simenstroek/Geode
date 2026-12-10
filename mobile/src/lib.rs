@@ -18,6 +18,7 @@ pub mod edit;
 mod files;
 pub mod gpu_sampler;
 pub mod panels;
+mod phone;
 pub mod viewport;
 
 #[derive(PartialEq)]
@@ -46,6 +47,8 @@ pub struct Spike {
     seen: Vec<String>,
     /// The shape tree drawer is open.
     tree_open: bool,
+    /// The upright phone's bottom sheet.
+    sheet: phone::Sheet,
     panels: panels::Panels,
     /// The soft keyboard was asked to show.
     keyboard: bool,
@@ -57,11 +60,11 @@ pub struct Spike {
     drawn: std::time::Instant,
 }
 
-/// The interface's scale for a screen whose shorter side is `short` points at the system's own scale. A phone gets the
-/// tablet's layout drawn smaller, until it has one of its own.
-// shortcut: buttons end up about 4 mm on a phone; replace with a phone layout.
-fn ui_scale(short: f32) -> f32 {
-    if short < 600.0 { 0.65 } else { 1.0 }
+/// The interface's scale for a screen of `size` points at the system's own scale. A phone on its side gets the tablet's
+/// layout drawn smaller; upright it has a layout of its own (phone.rs) at full size.
+// shortcut: buttons end up about 4 mm on a sideways phone; give it a layout if it gets used that way.
+fn ui_scale(size: egui::Vec2) -> f32 {
+    if size.x.min(size.y) < 600.0 && !phone::is_upright(size) { 0.65 } else { 1.0 }
 }
 
 /// The frame cap's choices ("Power" in docs/android-plan.md). A still view draws nothing whatever the cap.
@@ -125,9 +128,13 @@ mod tests {
 
     #[test]
     fn phones_are_scaled_down_and_tablets_are_not() {
-        // S25 Ultra sideways, Tab S7 FE.
-        assert_eq!(ui_scale(384.0), 0.65);
-        assert_eq!(ui_scale(800.0), 1.0);
+        let size = egui::vec2;
+        // S25 Ultra sideways and upright, Tab S7 FE both ways.
+        assert_eq!(ui_scale(size(832.0, 384.0)), 0.65);
+        assert_eq!(ui_scale(size(384.0, 832.0)), 1.0);
+        assert!(phone::is_upright(size(384.0, 832.0)) && !phone::is_upright(size(832.0, 384.0)));
+        assert_eq!(ui_scale(size(1280.0, 800.0)), 1.0);
+        assert!(!phone::is_upright(size(800.0, 1280.0)));
     }
 
     #[test]
@@ -227,19 +234,105 @@ mod tests {
     /// drag must go on, and after the release the meshes (colours too) must be those of a full remesh.
     #[test]
     fn a_drag_that_selects_its_shape_follows_the_pen_and_ends_at_full_resolution() {
+        drag_a_shape("tablet", egui::vec2(1600.0, 1000.0), phone::Sheet::Closed);
+    }
+
+    /// The same on an upright phone, with the sheet closed and with the inspector in it.
+    #[test]
+    fn a_drag_on_an_upright_phone_does_not_move_the_view() {
+        drag_a_shape("phone", egui::vec2(384.0, 832.0), phone::Sheet::Closed);
+        drag_a_shape("sheet", egui::vec2(384.0, 832.0), phone::Sheet::Properties);
+    }
+
+    /// Turning the phone swaps layouts and keeps the document, its edits and the selection.
+    #[test]
+    fn turning_the_phone_keeps_the_selection_and_edits() {
         let rs = test_render_state();
-        let dir = std::env::temp_dir().join(format!("geode_drag_{}", std::process::id()));
+        test_files_dir();
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Turn", file, std::env::temp_dir().join(format!("geode_turn_{}.sdf", std::process::id()))));
+        let node = panels::rows(&app.view.as_ref().unwrap().doc.file)[1].node.clone();
+        let v = app.view.as_mut().unwrap();
+        v.select_ref(&rs, node);
+        v.doc.checkpoint();
+        v.edit_selected(&rs, |n| {
+            n.position[1] += 0.5;
+            true
+        });
+        let (selected, file) = (v.selected.clone(), v.doc.file.clone());
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        for sheet in [phone::Sheet::Closed, phone::Sheet::Shapes, phone::Sheet::Properties] {
+            app.sheet = sheet;
+            for (w, h) in [(384.0, 832.0), (832.0, 384.0), (384.0, 832.0)] {
+                for _ in 0..3 {
+                    time += 1.0 / 60.0;
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))), time: Some(time), ..Default::default() };
+                    ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone()))).textures_delta.clear();
+                }
+                let v = app.view.as_ref().unwrap();
+                assert!(v.selected == selected && v.doc.file == file && v.doc.can_undo(), "{sheet:?} at {w}x{h}");
+                // The view has the width of an upright screen; sideways the side panels take theirs.
+                assert!(w > h || (v.rect.width() - w).abs() < 20.0, "{sheet:?} at {w}x{h}: view {:?}", v.rect);
+            }
+        }
+    }
+
+    /// A name field tapped in the upright phone's sheet ends up in the top half, clear of the soft keyboard.
+    #[test]
+    fn a_name_field_stays_above_the_phones_keyboard() {
+        let rs = test_render_state();
+        test_files_dir();
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Keys", file, std::env::temp_dir().join(format!("geode_keys_{}.sdf", std::process::id()))));
+        app.sheet = phone::Sheet::Properties;
+        let node = panels::rows(&app.view.as_ref().unwrap().doc.file)[1].node.clone();
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut Spike, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(384.0, 832.0))), time: Some(time), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone()))).textures_delta.clear();
+        };
+        // With a shape selected (its Name field), then with none (the layer's).
+        for pick in [node, None] {
+            ctx.memory_mut(|m| m.stop_text_input());
+            app.view.as_mut().unwrap().select_ref(&rs, pick.clone());
+            for _ in 0..30 {
+                frame(&mut app, Vec::new());
+            }
+            let row = || ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("row", "Name")))).unwrap();
+            let at = row().center();
+            assert!(at.y > 416.0, "the sheet is in the lower half: {at:?}");
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&mut app, vec![egui::Event::PointerMoved(at), button(true)]);
+            frame(&mut app, vec![button(false)]);
+            for _ in 0..60 {
+                frame(&mut app, Vec::new());
+            }
+            assert!(ctx.text_edit_focused(), "{pick:?}: the field did not take the focus");
+            assert!(row().bottom() < 416.0 && row().top() > 40.0, "{pick:?}: the field is at {:?}", row());
+        }
+    }
+
+    /// A press on a shape that is not selected yet selects it and drags it, on a screen of this size.
+    fn drag_a_shape(name: &str, screen: egui::Vec2, sheet: phone::Sheet) {
+        let rs = test_render_state();
+        let dir = std::env::temp_dir().join(format!("geode_drag_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         test_files_dir();
         let mut app = Spike::empty();
         let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
         app.open(&rs, edit::Doc::new("Snowman", file, dir.join("Snowman.sdf")));
+        app.sheet = sheet;
         let ctx = egui::Context::default();
         let mut time = 0.0;
         // One frame `after` seconds later; returns how long the app is content to wait for the next without input.
         let mut run = |app: &mut Spike, after: f64, events: Vec<egui::Event>| {
             time += after;
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(time), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)), time: Some(time), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone())));
             output.textures_delta.clear();
             output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
@@ -303,7 +396,7 @@ mod tests {
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, sheet: Default::default(), panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
@@ -312,6 +405,12 @@ impl Spike {
         refresh_access();
         // GEODE_MOBILE_DEMO=browser (desktop): start in the file browser.
         app.browser.open = std::env::var("GEODE_MOBILE_DEMO").is_ok_and(|d| d == "browser");
+        // GEODE_MOBILE_SHEET=shapes|properties (desktop, with a phone-shaped window): start with the sheet open.
+        app.sheet = match std::env::var("GEODE_MOBILE_SHEET").as_deref() {
+            Ok("shapes") => phone::Sheet::Shapes,
+            Ok("properties") => phone::Sheet::Properties,
+            _ => Default::default(),
+        };
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
@@ -320,6 +419,23 @@ impl Spike {
             }
         }
         app
+    }
+
+    fn save(&mut self) {
+        let Some(v) = &mut self.view else { return };
+        self.status = Some(match v.doc.save() {
+            Ok(()) => format!("saved {}", v.doc.path.display()),
+            Err(e) => e,
+        });
+    }
+
+    /// Times a drag of whatever is in the middle of the view.
+    fn bench(&mut self, rs: &egui_wgpu::RenderState) {
+        let Some(v) = &mut self.view else { return };
+        let rect = v.rect;
+        self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
+        #[cfg(target_os = "android")]
+        log::info!("{}", self.status.as_deref().unwrap_or(""));
     }
 
     /// A bundled example, not yet a file. Saving it never targets an existing file.
@@ -444,7 +560,9 @@ impl Spike {
         let ctx = ui.ctx().clone();
         // The screen in points shrinks as the zoom grows, so multiplied back: the answer does not depend on it.
         let size = ctx.input(|i| i.viewport_rect().size());
-        ctx.set_zoom_factor(ui_scale(size.x.min(size.y) * ctx.zoom_factor()));
+        let size = size * ctx.zoom_factor();
+        ctx.set_zoom_factor(ui_scale(size));
+        let upright = phone::is_upright(size);
         screenshot_check(&ctx);
         soft_keyboard(&ctx, &mut self.keyboard);
         if self.tab == Tab::Input {
@@ -467,6 +585,13 @@ impl Spike {
         egui::Panel::bottom("system bar").exact_size(covered).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| {});
         let mut browse = false;
         egui::Panel::top("tabs").show(ui, |ui| {
+            if upright {
+                self.phone_header(ui, rs.as_ref(), &mut browse, &mut new_file);
+                if self.tab == Tab::View && let Some(rs) = &rs {
+                    self.file_rows(ui, rs);
+                }
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 if icons::text_tab(ui, "view_3d", "View", self.tab == Tab::View).clicked() {
                     self.tab = Tab::View;
@@ -488,10 +613,7 @@ impl Spike {
                 // Unsaved changes: the icon in the accent colour.
                 let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
                 if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
-                    self.status = Some(match v.doc.save() {
-                        Ok(()) => format!("saved {}", v.doc.path.display()),
-                        Err(e) => e,
-                    });
+                    self.save();
                 }
                 if icons::button(ui, "save_as", "Save as", Some(self.save_as.is_some()), true).on_hover_text("Save under a new name").clicked() {
                     self.save_as = match self.save_as {
@@ -507,10 +629,7 @@ impl Spike {
                     self.tree_open = !self.tree_open;
                 }
                 if let Some(rs) = &rs && ui.add(egui::Button::image_and_text(icons::image("play", 16.0, ui.visuals().text_color()), "Bench")).clicked() {
-                    let rect = v.rect;
-                    self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
-                    #[cfg(target_os = "android")]
-                    log::info!("{}", self.status.as_deref().unwrap_or(""));
+                    self.bench(rs);
                 }
             });
             if self.tab == Tab::View && self.browser.open && let Some(s) = &self.status {
@@ -552,6 +671,10 @@ impl Spike {
         let view = self.tab == Tab::View && !self.browser.open;
         if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             demo_panels(&ctx, v, rs);
+        }
+        if view && upright && let Some(rs) = &rs {
+            self.phone_panels(ui, rs);
+        } else if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             // Both side panels resize by their edge, with a grab zone a finger can hit.
             ctx.all_styles_mut(|s| s.interaction.resize_grab_radius_side = 14.0);
             if self.tree_open {
@@ -569,13 +692,18 @@ impl Spike {
         }
         if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             panels::place_bar(&ctx, v);
-            panels::camera_bar(&ctx, v);
+            if !upright {
+                panels::camera_bar(&ctx, v);
+            }
             // With the tree closed the thumb bar floats in the same corner.
-            if !self.tree_open && v.rect.is_finite() {
+            if !upright && !self.tree_open && v.rect.is_finite() {
                 egui::Area::new(egui::Id::unique("floating thumb bar")).order(egui::Order::Foreground).fixed_pos(v.rect.left_bottom() + egui::vec2(8.0, -8.0)).pivot(egui::Align2::LEFT_BOTTOM).show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| panels::thumb_bar(ui, v, rs));
                 });
             }
+        }
+        if view && upright {
+            self.phone_overlays(&ctx);
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View if self.browser.open && let Some(rs) = &rs => self.browser_ui(ui, rs),

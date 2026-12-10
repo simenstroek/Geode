@@ -106,10 +106,11 @@ impl Spike {
         let Some(v) = &mut self.view else { return };
         if let Some(name) = &mut self.save_as {
             let (mut save, mut cancel) = (false, false);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Save as");
                 let hint = format!("{} copy", v.doc.name);
-                let field = ui.add_sized([320.0, crate::panels::ROW], egui::TextEdit::singleline(name).hint_text(&hint).align(egui::Align2::LEFT_CENTER));
+                let width = 320f32.min(ui.available_width() - 8.0);
+                let field = ui.add_sized([width, crate::panels::ROW], egui::TextEdit::singleline(name).hint_text(&hint).align(egui::Align2::LEFT_CENTER));
                 // Ready to type as soon as it opens.
                 let id = egui::Id::unique("save as focused");
                 if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {

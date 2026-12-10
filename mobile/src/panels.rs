@@ -109,49 +109,66 @@ fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected:
 pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        ui.horizontal(|ui| {
-            let faded = ui.visuals().weak_text_color();
-            let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
-            if sized_button(ui, THUMB, "undo", "Undo", false, (!undo).then_some(faded)).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
-                v.reload(rs);
-            }
-            if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
-                v.reload(rs);
-            }
-            let snap = sized_button(ui, THUMB, "snap", "Snap", v.snap, None).on_hover_text("Move and scale in steps, rotate in steps of 15 degrees. Hold for the grid size.");
-            if snap.clicked() {
-                v.snap = !v.snap;
-            }
-            // Held (or right-clicked): the grid sizes. Picking one turns snap on.
-            egui::Popup::context_menu(&snap).show(|ui| {
-                ui.label("Grid size");
-                for step in GRID_STEPS {
-                    if ui.add(egui::Button::selectable(v.snap_step == step, step.to_string()).min_size(egui::vec2(96.0, ROW))).clicked() {
-                        v.snap_step = step;
-                        v.snap = true;
-                    }
-                }
-            });
-            let selected = v.selected.is_some();
-            if sized_button(ui, THUMB, "delete", "Delete", false, (!selected).then(|| ui.visuals().weak_text_color())).on_hover_text("Delete the selected shape").clicked() && selected {
-                v.delete_selected(rs);
-            }
-        });
-        ui.horizontal(|ui| {
-            for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
-                if sized_button(ui, THUMB, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
-                    v.gizmo_mode = mode;
-                    v.place = None;
-                }
-            }
-            if sized_button(ui, THUMB, "add_point", "Place", v.place.is_some(), None).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
-                v.place = match v.place {
-                    Some(_) => None,
-                    None => Some("sphere"),
-                };
-            }
-        });
+        ui.horizontal(|ui| edit_buttons(ui, THUMB, v, rs));
+        ui.horizontal(|ui| tool_buttons(ui, THUMB, v));
     });
+}
+
+/// The thumb bar on one line, along the bottom of an upright phone.
+pub fn thumb_row(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        let size = ((ui.available_width() - 7.0 * 3.0) / 8.0).min(THUMB);
+        edit_buttons(ui, size, v, rs);
+        tool_buttons(ui, size, v);
+    });
+}
+
+/// Undo, redo, snap and delete.
+fn edit_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    let faded = ui.visuals().weak_text_color();
+    let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
+    if sized_button(ui, size, "undo", "Undo", false, (!undo).then_some(faded)).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
+        v.reload(rs);
+    }
+    if sized_button(ui, size, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
+        v.reload(rs);
+    }
+    let snap = sized_button(ui, size, "snap", "Snap", v.snap, None).on_hover_text("Move and scale in steps, rotate in steps of 15 degrees. Hold for the grid size.");
+    if snap.clicked() {
+        v.snap = !v.snap;
+    }
+    // Held (or right-clicked): the grid sizes. Picking one turns snap on.
+    egui::Popup::context_menu(&snap).show(|ui| {
+        ui.label("Grid size");
+        for step in GRID_STEPS {
+            if ui.add(egui::Button::selectable(v.snap_step == step, step.to_string()).min_size(egui::vec2(96.0, ROW))).clicked() {
+                v.snap_step = step;
+                v.snap = true;
+            }
+        }
+    });
+    let selected = v.selected.is_some();
+    if sized_button(ui, size, "delete", "Delete", false, (!selected).then_some(faded)).on_hover_text("Delete the selected shape").clicked() && selected {
+        v.delete_selected(rs);
+    }
+}
+
+/// Move, rotate, scale and place.
+fn tool_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport) {
+    for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
+        if sized_button(ui, size, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
+            v.gizmo_mode = mode;
+            v.place = None;
+        }
+    }
+    if sized_button(ui, size, "add_point", "Place", v.place.is_some(), None).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
+        v.place = match v.place {
+            Some(_) => None,
+            None => Some("sphere"),
+        };
+    }
 }
 
 /// The camera buttons, down the left side of the view.
@@ -161,24 +178,26 @@ pub fn camera_bar(ctx: &egui::Context, v: &mut Viewport) {
     }
     let at = v.rect.left_center() + egui::vec2(8.0, 0.0);
     egui::Area::new(egui::Id::unique("camera bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::LEFT_CENTER).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.vertical(|ui| {
-                let size = egui::vec2(1.5 * ROW, ROW);
-                let button = |ui: &mut egui::Ui, text: &str, enabled: bool, hint: &str| ui.add_enabled(enabled, egui::Button::new(text).min_size(size)).on_hover_text(hint).clicked();
-                if button(ui, "All", true, "Frame everything") {
-                    v.frame_all();
-                }
-                if button(ui, "Selected", v.selected.is_some(), "Frame the selected shape") {
-                    v.frame_selected();
-                }
-                ui.separator();
-                for (side, name) in [(Side::Front, "Front"), (Side::Right, "Right"), (Side::Top, "Top")] {
-                    if button(ui, name, true, &format!("Look from the {}", name.to_lowercase())) {
-                        v.look(side);
-                    }
-                }
-            });
-        });
+        egui::Frame::popup(ui.style()).show(ui, |ui| camera_buttons(ui, v));
+    });
+}
+
+pub fn camera_buttons(ui: &mut egui::Ui, v: &mut Viewport) {
+    ui.vertical(|ui| {
+        let size = egui::vec2(1.5 * ROW, ROW);
+        let button = |ui: &mut egui::Ui, text: &str, enabled: bool, hint: &str| ui.add_enabled(enabled, egui::Button::new(text).min_size(size)).on_hover_text(hint).clicked();
+        if button(ui, "All", true, "Frame everything") {
+            v.frame_all();
+        }
+        if button(ui, "Selected", v.selected.is_some(), "Frame the selected shape") {
+            v.frame_selected();
+        }
+        ui.separator();
+        for (side, name) in [(Side::Front, "Front"), (Side::Right, "Right"), (Side::Top, "Top")] {
+            if button(ui, name, true, &format!("Look from the {}", name.to_lowercase())) {
+                v.look(side);
+            }
+        }
     });
 }
 
@@ -195,6 +214,8 @@ pub struct Panels {
     finger: Option<(u64, egui::Pos2, Option<bool>)>,
     /// The inspector's scroll area as a drag target.
     scroll: Option<egui::Id>,
+    /// A phone's soft keyboard is up: the field typed in is kept at the top of its panel, clear of it.
+    pub typing: bool,
 }
 
 /// How far a finger moves before its direction counts, in points.
@@ -205,12 +226,16 @@ const SWIPE: f32 = 10.0;
 struct Track {
     dragging: bool,
     focus: bool,
+    typing: bool,
 }
 
 impl Track {
     fn add(&mut self, r: egui::Response) -> bool {
         self.dragging |= r.dragged();
         self.focus |= r.has_focus();
+        if self.typing && r.has_focus() {
+            r.scroll_to_me(Some(egui::Align::TOP));
+        }
         r.changed()
     }
 }
@@ -316,6 +341,11 @@ impl Panels {
     /// buttons, down its side the organise buttons, under it the thumb bar.
     pub fn tree(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
         egui::Panel::bottom("thumb bar").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| thumb_bar(ui, v, rs));
+        self.outliner(ui, v, rs);
+    }
+
+    /// The tree without the thumb bar.
+    pub fn outliner(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
         egui::Panel::top("tree add").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| add_buttons(ui, v, rs));
         egui::Panel::right("tree organise").resizable(false).exact_size(ROW + 4.0).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| organise_buttons(ui, v, rs));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.tree_rows(ui, v, rs));
@@ -386,6 +416,9 @@ impl Panels {
             // Applied when the field loses focus.
             let edit = row(ui, "Name", None, |ui, w| ui.add_sized([w, FIELD], egui::TextEdit::singleline(&mut self.layer_name.1).align(egui::Align2::LEFT_CENTER))).0;
             self.layer_name.2 = edit.has_focus();
+            if self.typing && edit.has_focus() {
+                edit.scroll_to_me(Some(egui::Align::TOP));
+            }
             if edit.lost_focus() && self.layer_name.1 != name {
                 v.doc.rename_layer(layer, &self.layer_name.1.clone());
             }
@@ -450,7 +483,7 @@ impl Panels {
     pub fn inspector(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
         let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
         let mut node = original.clone();
-        let mut t = Track::default();
+        let mut t = Track { typing: self.typing, ..Default::default() };
         // A finger changes a value by a tap (to type it) or a sideways drag. Any other drag scrolls the panel, even one
         // that starts on a number field or the colour picker: they would take it, so it is handed to the scroll area.
         self.follow_finger(ui.ctx());
@@ -464,6 +497,10 @@ impl Panels {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
             node_fields(ui, &mut t, &mut node, &mut self.picker);
+            // Room to scroll the last field up to the top.
+            if t.typing {
+                ui.add_space(ui.clip_rect().height());
+            }
         });
         self.scroll = Some(area.id.with("area"));
         // Until its direction shows, a finger that is down changes nothing; a scrolling one not even as it lifts.

@@ -202,9 +202,10 @@ fn copy_into(files: &[PathBuf], library: &Path) -> Result<usize, String> {
 
 // ---- the view ---------------------------------------------------------------------------------------------------
 
-/// A card, in points: a 4:3 picture and the name under it.
-const CARD: egui::Vec2 = egui::vec2(184.0, 168.0);
-const PICTURE: egui::Vec2 = egui::vec2(176.0, 132.0);
+/// A card's width in a browser `room` points wide: 184, or half the room on a screen too narrow for two of those.
+fn card_width(room: f32, gap: f32) -> f32 {
+    ((room - gap) / 2.0).floor().min(184.0)
+}
 /// Pictures read from disk in one frame, so opening a large folder does not stall.
 const DECODES: usize = 6;
 const RESCAN_S: f32 = 2.0;
@@ -301,9 +302,11 @@ impl Browser {
 }
 
 /// A card: the picture (else an icon), the name, and a line under it.
-fn card(ui: &mut egui::Ui, picture: Option<egui::TextureHandle>, icon: &str, tint: egui::Color32, name: &str, caption: &str, selected: bool) -> egui::Response {
+fn card(ui: &mut egui::Ui, width: f32, picture: Option<egui::TextureHandle>, icon: &str, tint: egui::Color32, name: &str, caption: &str, selected: bool) -> egui::Response {
+    // A 4:3 picture and the name under it.
+    let inside = egui::vec2(width - 8.0, (width - 8.0) * 0.75);
     // Clicks only: a finger's drag scrolls the list.
-    let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, inside.y + 36.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -313,7 +316,7 @@ fn card(ui: &mut egui::Ui, picture: Option<egui::TextureHandle>, icon: &str, tin
     if selected {
         ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(2.0, ui.visuals().selection.bg_fill), egui::StrokeKind::Inside);
     }
-    let area = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), PICTURE);
+    let area = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), inside);
     match picture {
         Some(t) => {
             let size = t.size_vec2();
@@ -324,15 +327,15 @@ fn card(ui: &mut egui::Ui, picture: Option<egui::TextureHandle>, icon: &str, tin
     }
     let text = |ui: &egui::Ui, s: &str, y: f32, size: f32, gray: u8| {
         let mut job = egui::text::LayoutJob::simple_singleline(s.into(), egui::FontId::proportional(size), egui::Color32::from_gray(gray));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(PICTURE.x - 4.0);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(inside.x - 4.0);
         let galley = ui.painter().layout_job(job);
-        ui.painter().galley(rect.left_top() + egui::vec2(6.0, y), galley, egui::Color32::from_gray(gray));
+        ui.painter().galley(rect.left_top() + egui::vec2(6.0, inside.y + y), galley, egui::Color32::from_gray(gray));
     };
     if caption.is_empty() {
-        text(ui, name, 142.0, 15.0, 220);
+        text(ui, name, 10.0, 15.0, 220);
     } else {
-        text(ui, name, 137.0, 14.0, 220);
-        text(ui, caption, 154.0, 11.0, 140);
+        text(ui, name, 5.0, 14.0, 220);
+        text(ui, caption, 22.0, 11.0, 140);
     }
     response
 }
@@ -349,10 +352,10 @@ enum Do {
 }
 
 /// A file's card with its menu: a long press on the card, or the button in its corner.
-fn file_card(ui: &mut egui::Ui, b: &mut Browser, file: &Path, caption: &str, open: Option<&Path>, budget: &mut usize, act: &mut Option<Do>) {
+fn file_card(ui: &mut egui::Ui, width: f32, b: &mut Browser, file: &Path, caption: &str, open: Option<&Path>, budget: &mut usize, act: &mut Option<Do>) {
     let name = stem(file);
     let picture = b.picture(ui.ctx(), file, budget);
-    let response = card(ui, picture, "shape_cube", egui::Color32::from_gray(110), &name, caption, open == Some(file));
+    let response = card(ui, width, picture, "shape_cube", egui::Color32::from_gray(110), &name, caption, open == Some(file));
     let corner = egui::Rect::from_min_size(response.rect.right_top() + egui::vec2(-38.0, 2.0), egui::vec2(36.0, 36.0));
     // Drawn over the card without taking room in the row (`ui.put` would).
     let more = ui.interact(corner, response.id.with("more"), egui::Sense::click());
@@ -464,13 +467,13 @@ impl Spike {
         }
         if let Some((ask, text, focused)) = &mut b.ask {
             let mut cancel = false;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(match ask {
                     Ask::Rename(f) => format!("Rename {} to", stem(f)),
                     Ask::NewFolder => "New folder".into(),
                     Ask::LibraryPath => "Library folder".into(),
                 });
-                let width = if *ask == Ask::LibraryPath { 520.0 } else { 320.0 };
+                let width = if *ask == Ask::LibraryPath { 520f32 } else { 320.0 }.min(ui.available_width() - 8.0);
                 let field = ui.add_sized([width, crate::panels::ROW], egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER));
                 if !*focused {
                     field.request_focus();
@@ -487,17 +490,18 @@ impl Spike {
         ui.separator();
         let mut budget = DECODES;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let width = card_width(ui.available_width(), ui.spacing().item_spacing.x);
             ui.horizontal_wrapped(|ui| {
                 for (path, count) in &folders {
                     let items = if *count == 1 { "1 file".into() } else { format!("{count} files") };
-                    if card(ui, None, "open", egui::Color32::from_rgb(210, 170, 80), &folder_name(path), &items, false).clicked() {
+                    if card(ui, width, None, "open", egui::Color32::from_rgb(210, 170, 80), &folder_name(path), &items, false).clicked() {
                         act = Some(Do::Enter(path.clone()));
                     }
                 }
                 for file in &files {
                     // In a search, the folder each was found in.
                     let caption = if searching { file.parent().and_then(|p| p.strip_prefix(&folder).ok()).map(|p| p.display().to_string()).unwrap_or_default() } else { String::new() };
-                    file_card(ui, &mut b, file, &caption, open.as_deref(), &mut budget, &mut act);
+                    file_card(ui, width, &mut b, file, &caption, open.as_deref(), &mut budget, &mut act);
                 }
             });
             if folders.is_empty() && files.is_empty() {
@@ -517,7 +521,7 @@ impl Spike {
                 ui.horizontal_wrapped(|ui| {
                     for file in &own {
                         let caption = if missing.contains(file) { "not in the library" } else { "also in the library" };
-                        file_card(ui, &mut b, file, caption, open.as_deref(), &mut budget, &mut act);
+                        file_card(ui, width, &mut b, file, caption, open.as_deref(), &mut budget, &mut act);
                     }
                 });
             }
@@ -526,7 +530,7 @@ impl Spike {
                 ui.heading("Examples");
                 ui.horizontal_wrapped(|ui| {
                     for (i, (name, _)) in viewport::EXAMPLES.iter().enumerate() {
-                        if card(ui, None, "template", egui::Color32::from_gray(150), name, "built in; saved as a new file", false).clicked() {
+                        if card(ui, width, None, "template", egui::Color32::from_gray(150), name, "built in; saved as a new file", false).clicked() {
                             act = Some(Do::Example(i));
                         }
                     }
@@ -536,7 +540,7 @@ impl Spike {
         if let Some(file) = b.delete.clone() {
             let (mut yes, mut no) = (false, false);
             let modal = egui::Modal::new(egui::Id::unique("delete file")).show(ui.ctx(), |ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(420f32.min(ui.ctx().content_rect().width() - 48.0));
                 ui.heading(format!("Delete {}?", stem(&file)));
                 ui.label(format!("It is moved to the {TRASH} folder of the library, and can be fetched back from there with a file manager."));
                 ui.horizontal(|ui| {
