@@ -114,3 +114,8 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
 - 11:44 G2 done (0da402e long-press menu, 1e20828 + 62e889d hover tint, 7d53e5e export OBJ/PLY to <library>/Export);
   89 tests; user files unchanged. Nothing tried on the tablet (locked). Export runs on the UI thread, time unmeasured.
   5-hour 8%. Phase H started.
+- Phase H done (f7d06b5, 8ad8aa5, 2f4192b); 90 tests; user files unchanged; tablet chunk/triangle counts unchanged.
+  One of three GPU round trips gone: ToyRobot 160 drag update 39 -> 35 ms; Mushroom 384 move 963 -> 883 ms. Heavy meshing
+  split across frames: longest block 3 s -> 0.2 s (full mesh total 3.1 -> 3.5 s). Export at 384: under 0.4 s. Open: model
+  builds up visibly on open/undo; undo or file switch mid-mesh not tried; switching mid-mesh skips the thumbnail; next
+  lever is reusing the readback buffer. Phase I started.
