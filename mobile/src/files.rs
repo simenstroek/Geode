@@ -14,6 +14,20 @@ fn last_note() -> PathBuf {
     LAST.get().cloned().unwrap_or_else(|| files_dir().join(".last"))
 }
 
+/// The frame cap chosen last, kept beside the note of the last file; 60 until one is chosen.
+pub(crate) fn saved_cap() -> u32 {
+    let saved = std::fs::read_to_string(last_note().with_file_name("fps")).ok().and_then(|s| s.trim().parse().ok());
+    saved.filter(|c| crate::CAPS.contains(c)).unwrap_or(60)
+}
+
+pub(crate) fn save_cap(cap: u32) {
+    let note = last_note().with_file_name("fps");
+    if let Some(dir) = note.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(note, cap.to_string());
+}
+
 /// The file noted down last, if it is still there and reads.
 fn last_file(note: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(std::fs::read_to_string(note).ok()?);

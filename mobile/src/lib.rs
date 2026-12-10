@@ -47,6 +47,18 @@ pub struct Spike {
     panels: panels::Panels,
     /// The soft keyboard was asked to show.
     keyboard: bool,
+    /// At most this many frames a second while something moves (one of `CAPS`), and when the last one was drawn.
+    cap: u32,
+    drawn: std::time::Instant,
+}
+
+/// The frame cap's choices ("Power" in docs/android-plan.md). A still view draws nothing whatever the cap.
+const CAPS: [u32; 3] = [30, 60, 90];
+
+/// How long to wait before drawing, `since` after the last frame. 5 ms short of the cap's period: the display's refresh
+/// does the rest. Measured on the 60 Hz tablet: frames come jittered, and with 2 ms a cap of 60 drew only 30.
+fn cap_wait(cap: u32, since: std::time::Duration) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(1.0 / f64::from(cap)).saturating_sub(since + std::time::Duration::from_millis(5))
 }
 
 /// The folder the app opens and saves `.sdf` files in: on Android the app's own folder on shared storage
@@ -80,6 +92,16 @@ mod tests {
         assert_eq!(example_save_path(dir, "ToyRobot", one), dir.join("ToyRobot 2.sdf"));
         let two = |p: &std::path::Path| p == dir.join("ToyRobot.sdf") || p == dir.join("ToyRobot 2.sdf");
         assert_eq!(example_save_path(dir, "ToyRobot", two), dir.join("ToyRobot 3.sdf"));
+    }
+
+    #[test]
+    fn the_cap_waits_out_most_of_a_frame_and_never_after_a_pause() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(cap_wait(30, ms(10)).as_millis(), 18);
+        assert_eq!(cap_wait(60, ms(0)).as_millis(), 11);
+        for cap in CAPS {
+            assert_eq!(cap_wait(cap, ms(40)), ms(0));
+        }
     }
 
     /// A press on a shape that is not selected yet selects it, which opens the inspector in the middle of the drag. The
@@ -157,11 +179,12 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
         let mut app = Spike::empty();
+        app.cap = files::saved_cap();
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
@@ -249,6 +272,8 @@ impl Spike {
 
 impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        std::thread::sleep(cap_wait(self.cap, self.drawn.elapsed()));
+        self.drawn = std::time::Instant::now();
         self.frame(ui, frame.wgpu_render_state().cloned());
     }
 
@@ -369,6 +394,13 @@ impl Spike {
                         if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() {
                             v.resolution = res;
                             v.remesh(rs);
+                        }
+                    }
+                    ui.separator();
+                    ui.label("fps");
+                    for cap in CAPS {
+                        if ui.selectable_value(&mut self.cap, cap, cap.to_string()).on_hover_text("Most frames a second: fewer saves battery").clicked() {
+                            files::save_cap(cap);
                         }
                     }
                 });
