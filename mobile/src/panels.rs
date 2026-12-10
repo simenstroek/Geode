@@ -49,7 +49,7 @@ pub struct Row {
     pub hidden: bool,
 }
 
-/// Every layer, each followed by its tree (groups open; a spline's points are not listed).
+/// Every layer, each followed by its tree (groups and splines open).
 pub fn rows(file: &SdfFile) -> Vec<Row> {
     fn walk(nodes: &[Node], layer: usize, path: &mut Vec<usize>, out: &mut Vec<Row>) {
         for (i, node) in nodes.iter().enumerate() {
@@ -64,11 +64,12 @@ pub fn rows(file: &SdfFile) -> Vec<Row> {
                     "shape" => Some(icons::brush_icon(node.text("brush").unwrap_or("sphere"))),
                     "group" => Some("group_row"),
                     "spline" => Some("shape_spline"),
+                    "control_point" => Some("spline_point"),
                     _ => None,
                 },
                 hidden: node.hidden,
             });
-            if node.kind == "group" {
+            if node.kind == "group" || node.kind == "spline" {
                 walk(node.children(), layer, path, out);
             }
             path.pop();
@@ -94,7 +95,7 @@ fn follow(collapsed: &mut Vec<(NodeRef, Node)>, doc: &crate::edit::Doc, rows: &[
             *r = moved.clone();
             return true;
         }
-        match doc.node(r).filter(|n| n.kind == "group") {
+        match doc.node(r).filter(|n| n.kind == "group" || n.kind == "spline") {
             Some(n) => {
                 *was = n.clone();
                 true
@@ -116,6 +117,7 @@ fn label(node: &Node) -> String {
         ("shape", "" | "Stroke") => brush.unwrap_or("Shape").into(),
         ("group", "") => "Group".into(),
         ("spline", "") => "Spline".into(),
+        ("control_point", "") => "Point".into(),
         (kind, "") => kind.replace('_', " "),
         (_, name) => name.into(),
     }
@@ -425,7 +427,7 @@ impl Panels {
                     if icon_button(ui, eye, &format!("Visible: {}", row.label), false, None).clicked() {
                         toggle = Some((row.layer, row.node.clone()));
                     }
-                    if row.form == Some("group_row")
+                    if matches!(row.form, Some("group_row" | "shape_spline"))
                         && let Some(node) = &row.node
                     {
                         let open = !self.collapsed.iter().any(|(g, _)| g == node);
@@ -448,7 +450,9 @@ impl Panels {
                     // The operation and form icons inside the row's button, so the whole row takes the tap.
                     egui_extras::install_image_loaders(ui.ctx());
                     let mode = row.mode.as_deref().unwrap_or("add");
-                    let mode_icon = icons::image(icons::mode_icon(mode), 20.0, icons::mode_color(mode));
+                    // A point has no operation of its own.
+                    let tint = if row.form == Some("spline_point") { egui::Color32::TRANSPARENT } else { icons::mode_color(mode) };
+                    let mode_icon = icons::image(icons::mode_icon(mode), 20.0, tint);
                     let form_icon = icons::image(row.form.unwrap_or("shape_sphere"), 20.0, ui.visuals().text_color());
                     let is_selected = v.is_selected(node);
                     let width = ui.available_width() - HANDLE - ui.spacing().item_spacing.x;
@@ -762,12 +766,15 @@ fn add_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-        // All seven on one line, however narrow the panel is.
-        let size = ((ui.available_width() - 6.0 * 3.0) / 7.0).min(ROW);
+        // All eight on one line, however narrow the panel is.
+        let size = ((ui.available_width() - 7.0 * 3.0) / 8.0).min(ROW);
         for (id, label) in BRUSHES {
             if sized_button(ui, size, icons::brush_icon(id), &format!("Add {}", label.to_lowercase()), false, None).on_hover_text(format!("Add a {}", label.to_lowercase())).clicked() {
                 v.add_shape(rs, id);
             }
+        }
+        if sized_button(ui, size, "shape_spline", "Add spline", false, None).on_hover_text("Add a spline").clicked() {
+            v.add_shape(rs, "spline");
         }
         if sized_button(ui, size, "group_row", "Add group", false, None).on_hover_text("Add an empty group").clicked() {
             v.add_shape(rs, "group");
@@ -785,10 +792,14 @@ fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderS
     let has = v.selected.is_some();
     // The rest are for one node at a time.
     let one = v.extra.is_empty();
+    let spline = one && v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).is_some_and(|n| n.kind == "spline" || n.kind == "control_point");
     egui::ScrollArea::vertical().id_salt("organise").show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         if icon_button(ui, "select_several", "Select several", v.several, None).on_hover_text("Select several: a tap adds to the selection or takes out of it").clicked() {
             v.several = !v.several;
+        }
+        if spline && icon_button(ui, "spline_point", "Add point", false, None).on_hover_text("Add a point after this one, or at the spline's end").clicked() {
+            v.restructure(rs, |d, r| d.add_point(r));
         }
         ui.add_enabled_ui(has, |ui| {
             ui.vertical(|ui| {
@@ -863,6 +874,19 @@ pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
 fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut Picker, several: bool) {
     let kind = node.kind.clone();
     let (is_shape, is_group) = (kind == "shape", kind == "group");
+    if kind == "control_point" {
+        ui.heading("Point");
+        let moved = node.position != [0.0; 3];
+        if vec3(ui, t, "Position", &mut node.position, 0.01, Some(moved)).1 {
+            node.position = [0.0; 3];
+        }
+        // Half its X scale, times the spline's (sdf_model's `spline_rows`).
+        let mut radius = node.scale[0].abs() / 2.0;
+        if row(ui, "Radius", None, |ui, w| t.add(ui.add_sized([w, FIELD], drag(&mut radius, 0.005, Some(0.001..=1000.0))))).0 {
+            node.scale = [2.0 * radius; 3];
+        }
+        return;
+    }
     ui.heading(match kind.as_str() {
         "shape" => "Shape",
         "group" => "Group",
@@ -932,6 +956,34 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut P
     }
     if mirrored {
         ui.weak("Mirrored: its Z scale is stored as negative. Flip again to undo it.");
+    }
+    if kind == "spline" {
+        ui.separator();
+        ui.label("Curve");
+        let smooth = node.text("spline_behavior") == Some("smooth");
+        let (pick, _) = row(ui, "Behaviour", None, |ui, w| {
+            let each = (w - ui.spacing().item_spacing.x) / 2.0;
+            let precise = toggle(ui, !smooth, "Precise", each);
+            (precise, toggle(ui, smooth, "Smooth", each))
+        });
+        match pick {
+            (true, _) if smooth => node.set("spline_behavior", "precise"),
+            (_, true) if !smooth => node.set("spline_behavior", "smooth"),
+            _ => {}
+        }
+        if !smooth {
+            param_number(ui, t, node, "curvature", "Curvature", 1.0, 0.005, Some(0.0..=1.0));
+        }
+        // The thickest point's radius; changing it keeps the points' proportions.
+        if let Some(points) = node.children.as_mut() {
+            let was = points.iter().map(|p| p.scale[0].abs() / 2.0).fold(0.0, f64::max);
+            let mut radius = was;
+            if was > 0.0 && row(ui, "Radius", None, |ui, w| t.add(ui.add_sized([w, FIELD], drag(&mut radius, 0.005, Some(0.001..=1000.0))))).0 {
+                for p in points {
+                    p.scale = p.scale.map(|s| s * radius / was);
+                }
+            }
+        }
     }
     if is_shape || kind == "spline" {
         color_rows(ui, t, node, picker);

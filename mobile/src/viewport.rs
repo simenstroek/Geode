@@ -111,6 +111,8 @@ const GRAB: f32 = 32.0;
 const CENTRE: usize = 3;
 /// An added shape's size, as a part of the model's longest side.
 const NEW: f64 = 0.15;
+/// How near a press must be to a control point's dot to take it (points).
+const DOT_REACH: f32 = 20.0;
 /// A tapped-in shape's size, as a part of the view's distance; a dragged one's smallest, in screen points.
 const PLACED: f64 = 1.0 / 20.0;
 const PLACED_LEAST: f32 = 16.0;
@@ -613,9 +615,15 @@ impl Viewport {
     /// middle of the view, else at the view's centre.
     pub fn add_shape(&mut self, rs: &egui_wgpu::RenderState, kind: &str) -> bool {
         let group = kind == "group";
-        let node = if group { crate::edit::new_group() } else { crate::edit::new_shape(kind) };
         let close = f64::from(self.distance) / 10.0;
         let size = self.model.bounds().map_or(close, |(lo, hi)| ((0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * NEW).min(close));
+        // A spline is made to size: its own scale stays 1, so the points' radii are in file units.
+        let spline = kind == "spline";
+        let node = match kind {
+            "group" => crate::edit::new_group(),
+            "spline" => crate::edit::new_spline(size * 1.5),
+            _ => crate::edit::new_shape(kind),
+        };
         let hit = if self.rect.is_finite() { self.hit(self.rect, self.rect.center()) } else { None };
         let (world, size) = match hit {
             // A group is empty: it has no size, and stays at the view's centre.
@@ -625,6 +633,7 @@ impl Viewport {
             }
             _ => (self.target.map(f64::from), if group { 0.0 } else { size }),
         };
+        let size = if spline { 0.0 } else { size };
         let layer = self.active_layer.min(self.doc.file.layers.len().saturating_sub(1));
         self.structural(rs, |doc, sel| doc.add_near(layer, sel, node, world, size).map(Some))
     }
@@ -763,6 +772,13 @@ impl Viewport {
     /// origin is outside that surface's bounds (by more than a tenth of their size): an origin among the shapes may
     /// have been put there to turn about, one far off only gets in the way.
     fn set_anchor(&mut self) {
+        // A control point's gizmo is on the point itself, not the middle of its spline's surface.
+        if let Some((_, r)) = self.selected.as_ref()
+            && self.doc.is_point(r)
+        {
+            (self.anchor, self.off_centre) = (self.doc.origin(r), false);
+            return;
+        }
         let bounds = self.surface_bounds();
         self.anchor = bounds.map(|(lo, hi)| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0));
         self.off_centre = bounds.zip(self.selected.as_ref()).is_some_and(|((lo, hi), (_, r))| {
@@ -1099,7 +1115,7 @@ impl Viewport {
         // With snap, the drag adds up from where the node would be without it, or small moves would round away.
         let from = self.drag.as_ref().and_then(|d| d.free).filter(|_| snap).unwrap_or(old);
         let mut free = from;
-        let was = self.doc.node_axes(&r).map(|a| a.0);
+        let was = self.doc.origin(&r);
         let others = self.extra.clone();
         let moved = self.apply_edit(rs, field, &r, |doc| {
             let Some(n) = doc.node_mut(&r) else { return false };
@@ -1117,7 +1133,7 @@ impl Viewport {
             let changed = n.position != old;
             // The others go as far as the first did.
             if changed
-                && let Some((a, (b, _))) = was.zip(doc.node_axes(&r))
+                && let Some((a, b)) = was.zip(doc.origin(&r))
             {
                 for other in &others {
                     doc.move_node(other, [0, 1, 2].map(|k| b[k] - a[k]));
@@ -1130,8 +1146,8 @@ impl Viewport {
         }
         if moved {
             // As far as the node went (with snap, not as far as the pen).
-            let went = match (was, self.doc.node_axes(&r)) {
-                (Some(a), Some((b, _))) => [0, 1, 2].map(|k| b[k] - a[k]),
+            let went = match (was, self.doc.origin(&r)) {
+                (Some(a), Some(b)) => [0, 1, 2].map(|k| b[k] - a[k]),
                 _ => delta,
             };
             self.anchor = self.anchor.map(|a| [0, 1, 2].map(|k| a[k] + went[k]));
@@ -1148,6 +1164,12 @@ impl Viewport {
         let mut nodes = vec![r.clone()];
         if self.selected.as_ref().is_some_and(|(_, s)| s == r) {
             nodes.extend(self.extra.iter().cloned());
+        }
+        // A control point's edit is its spline's: the blend and the operation are there.
+        for n in &mut nodes {
+            if self.doc.is_point(n) {
+                n.path.pop();
+            }
         }
         let blend_of = |doc: &Doc| nodes.iter().filter_map(|r| doc.node(r)?.number("blend")).fold(0.0, |a: f64, b| a.max(b.abs()));
         let blend_before = blend_of(&self.doc);
@@ -1232,6 +1254,27 @@ impl Viewport {
         let y = -(at.y - rect.center().y) / (rect.height() / 2.0);
         let d = [0, 1, 2].map(|k| c.forward[k] + c.right[k] * x * c.tan * c.aspect + c.up[k] * y * c.tan);
         (c.eye.map(f64::from), normalize(d).map(f64::from))
+    }
+
+    /// The control points of the selected spline (or of the selected point's) where they are on screen.
+    fn point_dots(&self, rect: egui::Rect) -> Vec<(NodeRef, egui::Pos2)> {
+        let Some((_, r)) = self.selected.as_ref() else { return Vec::new() };
+        let mut spline = r.clone();
+        if self.doc.is_point(&spline) {
+            spline.path.pop();
+        }
+        let Some(node) = self.doc.node(&spline).filter(|n| n.kind == "spline") else { return Vec::new() };
+        (0..node.children().len())
+            .filter_map(|i| {
+                let r = NodeRef { layer: spline.layer, path: [spline.path.clone(), vec![i]].concat() };
+                let at = self.project(rect, self.doc.origin(&r)?)?;
+                Some((r, at))
+            })
+            .collect()
+    }
+
+    fn dot_at(&self, rect: egui::Rect, at: egui::Pos2) -> Option<NodeRef> {
+        self.point_dots(rect).into_iter().map(|(r, p)| (r, p.distance(at))).filter(|(_, d)| *d < DOT_REACH).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(r, _)| r)
     }
 
     /// The surface point under a viewport point, by sphere tracing the CPU field.
@@ -1520,7 +1563,12 @@ impl Viewport {
         // Press: pick. A pen press on a shape selects it and starts moving it; elsewhere it orbits.
         if response.drag_started() && editing_press && !multi && grabbed.is_none() && self.place.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
-            match self.pick(rect, origin) {
+            let dot = self.dot_at(rect, origin);
+            if dot.is_some() {
+                self.select_ref(rs, dot.clone());
+                self.begin_drag(Handle::Free);
+            }
+            match self.pick(rect, origin).filter(|_| dot.is_none()) {
                 Some((node, p)) => {
                     // A press on one of several selected moves them all; while adding, a drag never takes one out.
                     let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
@@ -1534,7 +1582,8 @@ impl Viewport {
                     let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
                     self.drag = Some(Drag::new(Handle::Free, depth));
                 }
-                None => self.drag = None,
+                None if dot.is_none() => self.drag = None,
+                None => {}
             }
         }
         // A tap selects with any tool (fingers too; only a finger drag orbits). Not the taps of a two-finger gesture.
@@ -1544,11 +1593,14 @@ impl Viewport {
                 Some(brush) if editing_press => {
                     self.place_at(rs, rect, at, brush, false);
                 }
-                _ => {
-                    let pick = self.pick(rect, at).map(|(n, _)| n);
-                    let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                    self.tapped(rs, pick, adding);
-                }
+                _ => match self.dot_at(rect, at) {
+                    Some(r) => self.select_ref(rs, Some(r)),
+                    None => {
+                        let pick = self.pick(rect, at).map(|(n, _)| n);
+                        let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                        self.tapped(rs, pick, adding);
+                    }
+                },
             }
         }
         if response.dragged() && !multi {
@@ -1583,6 +1635,10 @@ impl Viewport {
         let uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
         let painter = ui.painter_at(rect);
+        for (r, at) in self.point_dots(rect) {
+            let lit = self.is_selected(&r);
+            painter.circle(at, if lit { 8.0 } else { 6.0 }, if lit { egui::Color32::from_rgb(235, 150, 70) } else { egui::Color32::WHITE }, egui::Stroke::new(2.0, egui::Color32::BLACK));
+        }
         self.draw_gizmo(&painter, rect);
         if let Some((text, until)) = self.flash {
             if now < until {

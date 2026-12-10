@@ -210,9 +210,15 @@ impl Doc {
         let mut nodes = &assembly.shapes;
         for &i in &r.path[..r.path.len().saturating_sub(1)] {
             let Some(group) = nodes.get(i) else { return false };
-            d = into_frame(&node_frame(group.rotation, group.scale), d);
-            let s = scale(group.scale[0].abs());
-            d = d.map(|x| x / s);
+            // A control point's spline scales each axis by itself (sdf_model's `spline_rows`).
+            if group.kind == "spline" {
+                d = into_frame(&euler_matrix(group.rotation), d);
+                d = [0, 1, 2].map(|k| d[k] / scale(group.scale[k]));
+            } else {
+                d = into_frame(&node_frame(group.rotation, group.scale), d);
+                let s = scale(group.scale[0].abs());
+                d = d.map(|x| x / s);
+            }
             let Some(children) = group.children.as_ref() else { return false };
             nodes = children;
         }
@@ -339,6 +345,29 @@ pub fn new_group() -> Node {
     Node { name: "Group".into(), hidden: false, kind: "group".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(vec![]) }
 }
 
+/// A spline's control point: a ball `size` across at `position` in the spline's frame (composer.rs `new_control_point`).
+pub fn new_control_point(position: V3, size: f64) -> Node {
+    let mut params = serde_json::Map::new();
+    params.insert("smooth".into(), false.into());
+    params.insert("tint".into(), false.into());
+    Node { name: String::new(), hidden: false, kind: "control_point".into(), position, rotation: [0.0; 3], scale: [size; 3], color: [0.8; 3], params, children: None }
+}
+
+/// A spline of three points (composer.rs `new_spline`), `size` times as big.
+pub fn new_spline(size: f64) -> Node {
+    use serde_json::json;
+    let mut params = serde_json::Map::new();
+    for (key, value) in [
+        ("mode", json!("add")), ("chamfer", json!(false)), ("blend", json!(0.02)), ("blend_strength", json!(0.0)),
+        ("mirror_x", json!(false)), ("mirror_y", json!(false)), ("mirror_z", json!(false)), ("mirror_blend", json!(0)),
+        ("brush", json!("sphere")), ("curvature", json!(1)), ("spline_behavior", json!("precise")),
+    ] {
+        params.insert(key.into(), value);
+    }
+    let points = [[-0.6, -0.1, 0.0], [0.0, 0.2, 0.0], [0.6, -0.1, 0.0]].map(|p: V3| new_control_point(p.map(|x| x * size), 0.3 * size));
+    Node { name: "Spline".into(), hidden: false, kind: "spline".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(points.to_vec()) }
+}
+
 /// A new layer over assembly `assembly` (composer.rs `new_layer`).
 fn new_layer(name: &str, assembly: usize) -> crate::sdf_file::Layer {
     use serde_json::json;
@@ -382,6 +411,9 @@ impl Doc {
     /// end of `layer`. `world` (file coordinates) and `size` (file units; 0 keeps the node's scale) place it, written in
     /// the frame of the list it lands in. Returns its path.
     pub fn add_near(&mut self, layer: usize, selected: Option<&NodeRef>, mut node: Node, world: V3, size: f64) -> Option<NodeRef> {
+        // Nothing but points goes into a spline: with a point selected, the node goes after its spline.
+        let spline = selected.filter(|r| self.is_point(r)).map(|r| NodeRef { layer: r.layer, path: r.path[..r.path.len() - 1].to_vec() });
+        let selected = spline.as_ref().or(selected);
         self.atomic(|doc| {
             let (layer, parent, at) = match selected.and_then(|r| doc.node(r).map(|n| (r, n.kind == "group"))) {
                 Some((r, true)) => (r.layer, r.path.clone(), usize::MAX),
@@ -414,6 +446,9 @@ impl Doc {
     /// else its group, else nothing.
     pub fn delete_node(&mut self, r: &NodeRef) -> Option<Option<NodeRef>> {
         self.atomic(|doc| {
+            if doc.is_last_points(r) {
+                return None;
+            }
             let (index, parent) = (*r.path.last()?, &r.path[..r.path.len() - 1]);
             let list = doc.list_mut(r.layer, parent)?;
             if index >= list.len() {
@@ -451,6 +486,9 @@ impl Doc {
             let mut nodes = nodes.to_vec();
             nodes.sort_by(|a, b| b.path.cmp(&a.path));
             for r in &nodes {
+                if doc.is_last_points(r) {
+                    return None;
+                }
                 let (&index, parent) = r.path.split_last()?;
                 let list = doc.list_mut(r.layer, parent)?;
                 if index >= list.len() {
@@ -505,6 +543,9 @@ impl Doc {
 
     /// Wraps a node in a new group of its own; returns the node inside it.
     pub fn group_node(&mut self, r: &NodeRef) -> Option<NodeRef> {
+        if self.is_point(r) {
+            return None;
+        }
         self.atomic(|doc| {
             let (index, parent) = (*r.path.last()?, &r.path[..r.path.len() - 1]);
             let list = doc.list_mut(r.layer, parent)?;
@@ -560,7 +601,11 @@ impl Doc {
                     if layer == from.layer && onto.starts_with(&from.path) {
                         return None;
                     }
-                    let group = doc.node(&NodeRef { layer, path: onto.to_vec() })?.kind == "group";
+                    let target = NodeRef { layer, path: onto.to_vec() };
+                    if doc.is_point(&target) {
+                        return None;
+                    }
+                    let group = doc.node(&target)?.kind == "group";
                     let (&index, parent) = onto.split_last()?;
                     match zone {
                         Zone::Inside => {
@@ -594,6 +639,9 @@ impl Doc {
 
     /// Moves a node out of its group to just after it, staying where it is in the scene.
     pub fn outdent(&mut self, r: &NodeRef) -> Option<NodeRef> {
+        if self.is_point(r) {
+            return None;
+        }
         self.atomic(|doc| {
             let n = r.path.len();
             if n < 2 {
@@ -669,6 +717,73 @@ impl Doc {
 }
 
 // ---- gizmo: rotate and scale ------------------------------------------------------------------------------------------
+
+// ---- splines ---------------------------------------------------------------------------------------------------------
+impl Doc {
+    pub fn is_point(&self, r: &NodeRef) -> bool {
+        self.node(r).is_some_and(|n| n.kind == "control_point")
+    }
+
+    /// A spline keeps at least two points.
+    fn is_last_points(&self, r: &NodeRef) -> bool {
+        self.is_point(r) && self.node(&NodeRef { layer: r.layer, path: r.path[..r.path.len() - 1].to_vec() }).is_some_and(|s| s.children().len() <= 2)
+    }
+
+    /// Where a node's origin is in the file's world; a control point's too.
+    pub fn origin(&self, r: &NodeRef) -> Option<V3> {
+        if !self.is_point(r) {
+            return self.node_axes(r).map(|a| a.0);
+        }
+        let (_, parent) = r.path.split_last()?;
+        let spline = self.node(&NodeRef { layer: r.layer, path: parent.to_vec() })?;
+        let frame = frame_of(&self.file, r.layer, &parent[..parent.len().checked_sub(1)?])?;
+        let point = self.node(r)?;
+        let q = rot(&euler_matrix(spline.rotation), [0, 1, 2].map(|k| point.position[k] * spline.scale[k]));
+        Some(apply(&frame, [0, 1, 2].map(|k| spline.position[k] + q[k])))
+    }
+
+    /// Adds a control point after the selected point (halfway to the next one, or on past the last), or at the end of
+    /// the selected spline (composer.rs `add_point`). Returns it.
+    pub fn add_point(&mut self, r: &NodeRef) -> Option<NodeRef> {
+        let (spline, after) = match self.node(r)?.kind.as_str() {
+            "control_point" => (r.path[..r.path.len() - 1].to_vec(), r.path.last().copied()),
+            "spline" => (r.path.clone(), None),
+            _ => return None,
+        };
+        self.atomic(|doc| {
+            let points = doc.list_mut(r.layer, &spline)?;
+            let at = after.unwrap_or(points.len().checked_sub(1)?);
+            let last = points.get(at)?;
+            let point = match points.get(at + 1) {
+                Some(next) => new_control_point([0, 1, 2].map(|k| 0.5 * (last.position[k] + next.position[k])), 0.5 * (last.scale[0].abs() + next.scale[0].abs())),
+                None => {
+                    let step = if at > 0 { [0, 1, 2].map(|k| last.position[k] - points[at - 1].position[k]) } else { [0.5, 0.0, 0.0] };
+                    new_control_point([0, 1, 2].map(|k| last.position[k] + step[k]), last.scale[0].abs())
+                }
+            };
+            points.insert(at + 1, point);
+            Some(NodeRef { layer: r.layer, path: [spline.clone(), vec![at + 1]].concat() })
+        })
+    }
+
+    /// A new spline at the end of `layer` through `points` (file coordinates), `radius` thick. Returns its path.
+    pub fn add_spline(&mut self, layer: usize, points: &[V3], radius: f64) -> Option<NodeRef> {
+        if points.len() < 2 {
+            return None;
+        }
+        let frame = frame_of(&self.file, layer, &[])?;
+        let local: Vec<V3> = points.iter().map(|p| into_frame(&frame.r, [0, 1, 2].map(|k| p[k] - frame.t[k])).map(|v| v / frame.s)).collect();
+        let middle = [0, 1, 2].map(|k| local.iter().map(|p| p[k]).sum::<f64>() / local.len() as f64);
+        let mut spline = new_spline(1.0);
+        spline.position = middle;
+        spline.children = Some(local.iter().map(|p| new_control_point([0, 1, 2].map(|k| p[k] - middle[k]), 2.0 * radius / frame.s.abs())).collect());
+        self.atomic(|doc| {
+            let list = doc.list_mut(layer, &[])?;
+            list.push(spline);
+            Some(NodeRef { layer, path: vec![list.len() - 1] })
+        })
+    }
+}
 
 impl Doc {
     /// Where a node's own origin is in the file's world, and its own axes there (the gizmo's rotate and scale handles).
@@ -1140,6 +1255,47 @@ mod tests {
     }
 
     /// An added node lands at the world point asked, whatever frame its list is in.
+    /// Points are added and deleted (never below two) and undo restores exactly; nothing else gets into a spline.
+    #[test]
+    fn spline_points_add_delete_and_stay_alone() {
+        let mut doc = tree_doc();
+        let before = doc.file.clone();
+        let spline = doc.add_spline(0, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0.1).unwrap();
+        let first = r(0, &[spline.path[0], 0]);
+        assert!(doc.origin(&first).unwrap().iter().all(|a| a.abs() < 1e-9));
+        let mid = doc.add_point(&first).unwrap();
+        assert_eq!(doc.node(&spline).unwrap().children().len(), 3);
+        assert!(doc.origin(&mid).unwrap().iter().zip([0.5, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9));
+        let three = doc.file.clone();
+        assert!(doc.group_node(&mid).is_none() && doc.drop_node(&r(0, &[0]), 0, Some(&mid.path), Zone::Before).is_none() && doc.outdent(&mid).is_none());
+        assert_eq!(doc.file, three);
+        let added = doc.add_near(0, Some(&mid), new_shape("cube"), [0.0; 3], 0.1).unwrap();
+        assert_eq!(added.path, vec![spline.path[0] + 1]);
+        doc.undo();
+        doc.delete_node(&mid).unwrap();
+        assert!(doc.delete_node(&first).is_none() && !doc.delete_nodes(std::slice::from_ref(&first)));
+        for _ in 0..3 {
+            doc.undo();
+        }
+        assert_eq!(doc.file, before);
+    }
+
+    /// A point moves by the world delta under a turned, unevenly and negatively scaled spline.
+    #[test]
+    fn a_moved_point_follows_the_pen() {
+        let mut doc = tree_doc();
+        let spline = doc.add_spline(0, &[[0.0, 0.0, 0.0], [1.0, 0.5, 0.0]], 0.1).unwrap();
+        let n = doc.node_mut(&spline).unwrap();
+        (n.rotation, n.scale) = ([0.3, -0.7, 1.1], [1.0, 2.0, -0.5]);
+        let point = r(0, &[spline.path[0], 1]);
+        let was = doc.origin(&point).unwrap();
+        assert!(doc.move_node(&point, [0.1, -0.2, 0.3]));
+        let now = doc.origin(&point).unwrap();
+        for (k, d) in [0.1, -0.2, 0.3].into_iter().enumerate() {
+            assert!((now[k] - was[k] - d).abs() < 1e-9, "{was:?} {now:?}");
+        }
+    }
+
     #[test]
     fn added_node_is_at_the_world_point() {
         for (layer, parent) in [(0, vec![]), (0, vec![1]), (1, vec![])] {
