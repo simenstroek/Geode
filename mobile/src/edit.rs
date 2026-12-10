@@ -51,7 +51,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// A node in the file: the layer it is drawn by and its path in that layer's assembly tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeRef {
     pub layer: usize,
     pub path: Vec<usize>,

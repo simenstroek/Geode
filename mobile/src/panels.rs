@@ -9,10 +9,13 @@ use crate::viewport::{Mode, Side, Viewport};
 use crate::composer_reference::ReferenceSettings;
 use eframe::egui;
 use eframe::egui_wgpu;
+use std::collections::HashSet;
 
 /// Height of a row and of each control, in points (a fingertip is about 40).
 pub const ROW: f32 = 40.0;
 const FIELD: f32 = 32.0;
+/// The collapse button before a group's row.
+const CHEVRON: f32 = 28.0;
 /// The thumb bar's buttons: the most used actions.
 const THUMB: f32 = 48.0;
 /// The snap grid sizes offered, in file units.
@@ -77,6 +80,11 @@ pub fn rows(file: &SdfFile) -> Vec<Row> {
         walk(&assembly.shapes, i, &mut Vec::new(), &mut out);
     }
     out
+}
+
+/// Whether `node` is somewhere inside the group `group`.
+fn inside(node: &NodeRef, group: &NodeRef) -> bool {
+    node.layer == group.layer && node.path.len() > group.path.len() && node.path.starts_with(&group.path)
 }
 
 /// A node's name in the tree, as the desktop names it: a shape by its form unless it was given a name of its own.
@@ -206,6 +214,9 @@ pub fn camera_buttons(ui: &mut egui::Ui, v: &mut Viewport) {
 pub struct Panels {
     /// The selection the tree last scrolled to.
     shown: Option<NodeRef>,
+    /// Groups whose children the tree leaves out. Never saved; kept by path, so a change of structure can hand a
+    /// closed state to the group that takes that place.
+    collapsed: HashSet<NodeRef>,
     /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
     gesture: bool,
     picker: Picker,
@@ -359,11 +370,29 @@ impl Panels {
         // Scroll to a selection made in the viewport.
         let scroll = selected.is_some() && selected != self.shown;
         self.shown = selected.clone();
-        let (mut select, mut toggle) = (None, None);
+        self.collapsed.retain(|r| v.doc.node(r).is_some_and(|n| n.kind == "group"));
+        // A selection made in the view opens the groups above it.
+        if scroll && let Some(s) = &selected {
+            self.collapsed.retain(|g| !inside(s, g));
+        }
+        let (mut select, mut toggle, mut fold) = (None, None, None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for row in &rows {
-                ui.horizontal(|ui| {
+                if row.node.as_ref().is_some_and(|n| self.collapsed.iter().any(|g| inside(n, g))) {
+                    continue;
+                }
+                // Ids by the row's node, so rows coming and going above it do not change them (a drag would be dropped).
+                ui.push_id((row.layer, row.node.as_ref().map(|n| &n.path)), |ui| ui.horizontal(|ui| {
                     ui.add_space(row.depth.saturating_sub(1) as f32 * 16.0);
+                    if row.form == Some("group_row")
+                        && let Some(node) = &row.node
+                    {
+                        let open = !self.collapsed.contains(node);
+                        let text = if open { "Collapse" } else { "Expand" };
+                        if sized_button(ui, CHEVRON, if open { "expanded" } else { "collapsed" }, &format!("{text}: {}", row.label), false, None).clicked() {
+                            fold = Some(node.clone());
+                        }
+                    }
                     let eye = if row.hidden { "visibility_off" } else { "visibility" };
                     if icon_button(ui, eye, &format!("Visible: {}", row.label), false, None).clicked() {
                         toggle = Some((row.layer, row.node.clone()));
@@ -392,9 +421,14 @@ impl Panels {
                     if is_selected && scroll {
                         r.scroll_to_me(Some(egui::Align::Center));
                     }
-                });
+                }));
             }
         });
+        if let Some(node) = fold
+            && !self.collapsed.remove(&node)
+        {
+            self.collapsed.insert(node);
+        }
         if let Some(pick) = select {
             v.select_ref(rs, pick);
             self.shown = v.selected.as_ref().map(|(_, r)| r.clone());
