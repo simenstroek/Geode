@@ -84,3 +84,14 @@ Splitting out the shared core crate (changes the desktop app), paint editing, le
   the thumbnail (sync uploads it each time); folders can't be renamed or deleted. 5-hour 40%. Phase C started.
 - 08:25 Phase C done (9c370bc, new mobile/src/phone.rs); 67/67 tests; tablet unchanged. **Phone not connected: not
   installed or tried there** (install mobile/dist APK when it is back). 5-hour 47%. Phase D started.
+- 08:37 Phase D done (921e5fa, 25bfea3: built-in human 18k triangles, library Reference folder OBJ/FBX); 74 tests;
+  user files unchanged. 5-hour 55% (resets 12:30). Phase E started.
+
+For each next agent prompt (survives compaction): worktree E:/_Noiser/.claude/worktrees/android-spike; Sonnet,
+background; read this plan + Rules for the night; build `cargo build --release --manifest-path mobile/Cargo.toml`,
+tests `cargo test --release --manifest-path mobile/Cargo.toml --lib`; desktop shot env GEODE_MOBILE_FILES/DEMO/SHOT/OPEN/SIZE;
+APK `mobile/build-apk.ps1`, copy to mobile/dist, `adb -s R52TA0GLT6L install -r`; user files in
+/sdcard/Android/data/no.geode.mobile/files must keep md5 (ToyRobot 6bc240f1da3bfc21875e0b9c04d2f8aa, Untitled
+f234e39bae2cf2ffbbe17447c9ad71eb, bla c2419b853b435698ba3e848c64b6a464), test only on NightTest* files; commits end
+with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final report with screenshot paths.
+
