@@ -95,3 +95,7 @@ APK `mobile/build-apk.ps1`, copy to mobile/dist, `adb -s R52TA0GLT6L install -r`
 f234e39bae2cf2ffbbe17447c9ad71eb, bla c2419b853b435698ba3e848c64b6a464), test only on NightTest* files; commits end
 with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final report with screenshot paths.
 
+- 08:54 Phase E done (0feace9 collapse, 18b2b25 delete layer, 1fcf698 drag rows by a handle, 17304c9 select several,
+  f04b3e6 and a follow-up fix); 80/80 tests; user files unchanged. Not tried on tablet: drop into group/layer; editing,
+  duplicating, deleting several. Open: dropping on a shape's middle groups both (easy by accident on touch); status line
+  says "selected 2 selected"; desktop crate not rebuilt after the new icons.rs lines. 5-hour 64%. Phase F started.
