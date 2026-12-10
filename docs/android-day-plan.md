@@ -108,3 +108,6 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
   highlight, export mesh), then H, I, then the report.
 - 09:03 User asked (added to G1): colour-code outliner groups (top-level groups cycle red, green, blue, cyan, magenta,
   yellow; sub-groups get variations).
+- 09:04 G1 done (440a80b drag moves the duplicate, 0940074 World/Local gizmo, 05f7275 Colours toggle, 3ec4ae5 group
+  colours); 86 tests; on the tablet. Open: Local + Snap can drift off the tilted axis; phone thumb row has 9 small
+  buttons. Pausing for the usage reset (11:30), then G2 (long-press menu, hover highlight, export mesh), H, I, report.
