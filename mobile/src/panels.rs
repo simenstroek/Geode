@@ -883,7 +883,7 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut P
         if vec3(ui, t, "Position", &mut node.position, 0.01, Some(moved)).1 {
             node.position = [0.0; 3];
         }
-        // Half its X scale, times the spline's (sdf_model's `spline_rows`).
+        // shortcut: half its X scale, ignoring the spline's own scale; pass that in if scaled desktop splines need the true radius.
         let mut radius = node.scale[0].abs() / 2.0;
         if row(ui, "Radius", None, |ui, w| t.add(ui.add_sized([w, FIELD], drag(&mut radius, 0.005, Some(0.001..=1000.0))))).0 {
             node.scale = [2.0 * radius; 3];
