@@ -198,6 +198,10 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   looked at the tablet screenshots. Not checked: two-finger pan/pinch by hand. The agent swiped away the (passcode-less)
   lock screen. Open: the Samsung taskbar covers the bottom of the app (no bottom inset); camera column overlaps the
   model when zoomed in; a group far from its children shows its gizmo away from the shape. 5-hour 12%. Phase D started.
+- 01:11 Phase D done (ba037bd colours, 831adc3 lossless test for all six examples, 02bb1b8 picked colour remeshes);
+  37/37 tests; manager looked at the screenshots. `geode --preview` is grey, so colours were compared with the file
+  values. Cost: drag update about +5.5 ms (to 31-36 ms on the tablet). Open: selection orange is close to the ToyRobot
+  Panel orange; colour swatch looks lighter than the surface. 5-hour 20%. Phase E started.
 
 ## Morning report
 
