@@ -119,3 +119,7 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
   split across frames: longest block 3 s -> 0.2 s (full mesh total 3.1 -> 3.5 s). Export at 384: under 0.4 s. Open: model
   builds up visibly on open/undo; undo or file switch mid-mesh not tried; switching mid-mesh skips the thumbnail; next
   lever is reusing the readback buffer. Phase I started.
+- Phase I done (d2d81f8): fps cap per power state (default 90/60/30), heat caps at 30; idle screen draws 0 frames in 10 s;
+  92 tests; user files unchanged. The tablet has battery saver on while plugged in, so it runs at 30. Not checked live:
+  unplugged, saver off, thermal.
+- All phases done. One more pass: try on the tablet what was only tested in code, then the report.
