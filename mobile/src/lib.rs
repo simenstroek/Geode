@@ -79,6 +79,16 @@ fn example_save_path(dir: &std::path::Path, name: &str, taken: impl Fn(&std::pat
     (2..).map(|n| dir.join(format!("{name} {n}.sdf"))).find(|p| !taken(p)).unwrap()
 }
 
+/// A GPU without a window, for tests that need the viewport.
+#[cfg(test)]
+fn test_render_state() -> egui_wgpu::RenderState {
+    let config = egui_wgpu::WgpuConfiguration { wgpu_setup: options().wgpu_options.wgpu_setup, ..Default::default() };
+    pollster::block_on(async {
+        let instance = config.wgpu_setup.new_instance().await;
+        egui_wgpu::RenderState::create(&config, &instance, None, Default::default()).await
+    }).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,11 +118,7 @@ mod tests {
     /// drag must go on, and after the release the meshes (colours too) must be those of a full remesh.
     #[test]
     fn a_drag_that_selects_its_shape_follows_the_pen_and_ends_at_full_resolution() {
-        let config = egui_wgpu::WgpuConfiguration { wgpu_setup: options().wgpu_options.wgpu_setup, ..Default::default() };
-        let rs = pollster::block_on(async {
-            let instance = config.wgpu_setup.new_instance().await;
-            egui_wgpu::RenderState::create(&config, &instance, None, Default::default()).await
-        }).unwrap();
+        let rs = test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_drag_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let _ = FILES_DIR.set(dir.clone());
@@ -226,8 +232,13 @@ impl Spike {
 
     fn open(&mut self, rs: &egui_wgpu::RenderState, doc: edit::Doc) {
         self.status = None;
+        // Snap stays as it was for the file opened next.
+        let snap = self.view.as_ref().is_some_and(|v| v.snap);
         match viewport::Viewport::new(rs, doc, self.resolution) {
-            Ok(v) => (self.view, self.error) = (Some(v), None),
+            Ok(mut v) => {
+                v.snap = snap;
+                (self.view, self.error) = (Some(v), None);
+            }
             Err(e) => {
                 #[cfg(target_os = "android")]
                 log::error!("{e}");
@@ -364,6 +375,9 @@ impl Spike {
                             Some(_) => None,
                             None => Some("sphere"),
                         };
+                    }
+                    if icons::button(ui, "snap", "Snap", Some(v.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
+                        v.snap = !v.snap;
                     }
                     ui.separator();
                     if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
