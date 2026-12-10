@@ -1825,7 +1825,7 @@ impl Viewport {
         }
         // The pen (or mouse) hovering: name and light up what is under it.
         let under = match hover_pos {
-            Some(p) if !any_down && self.tool != Tool::Finger && response.contains_pointer() => self.pick(rect, p).map(|((f, path), _)| (f, NodeRef { layer: self.model.layer_of[f], path })),
+            Some(p) if !any_down && response.contains_pointer() => self.pick(rect, p).map(|((f, path), _)| (f, NodeRef { layer: self.model.layer_of[f], path })),
             _ => None,
         };
         self.hover = under.as_ref().and_then(|(_, r)| self.doc.node(r)).map(|n| n.name.clone());
