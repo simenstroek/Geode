@@ -347,9 +347,14 @@ pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
         }
         v.doc.touch();
     } else {
-        v.edit_selected(rs, |n| {
-            *n = node;
-            true
+        let (old, others) = (old.clone(), v.extra.clone());
+        v.edit_selection(rs, |doc, r| {
+            for other in &others {
+                if let Some(n) = doc.node_mut(other) {
+                    crate::edit::copy_changes(&old, &node, n);
+                }
+            }
+            doc.node_mut(r).map(|n| *n = node).is_some()
         });
     }
 }
@@ -381,7 +386,7 @@ impl Panels {
         if scroll && let Some(s) = &selected {
             self.collapsed.retain(|g| !inside(s, g));
         }
-        let (mut select, mut toggle, mut fold) = (None, None, None);
+        let (mut select, mut toggle, mut fold, mut add) = (None, None, None, None);
         // While a row is dragged: the row under the pointer and where on it.
         let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|_| self.dragged.is_some());
         let mut onto: Option<(usize, Option<NodeRef>, Zone)> = None;
@@ -425,7 +430,7 @@ impl Panels {
                     let mode = row.mode.as_deref().unwrap_or("add");
                     let mode_icon = icons::image(icons::mode_icon(mode), 20.0, icons::mode_color(mode));
                     let form_icon = icons::image(row.form.unwrap_or("shape_sphere"), 20.0, ui.visuals().text_color());
-                    let is_selected = selected.as_ref() == Some(node);
+                    let is_selected = v.is_selected(node);
                     let width = ui.available_width() - HANDLE - ui.spacing().item_spacing.x;
                     let r = ui.add(egui::Button::selectable(is_selected, (mode_icon, form_icon, text, egui::Atom::grow())).truncate().min_size(egui::vec2(width, ROW)));
                     // Only the handle drags: a drag anywhere else scrolls the list.
@@ -441,9 +446,13 @@ impl Panels {
                         d.insert_temp(egui::Id::unique(("tree row", &row.label)), r.rect);
                     });
                     if r.clicked() {
-                        select = Some(Some(node.clone()));
+                        if v.several || ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                            add = Some(node.clone());
+                        } else {
+                            select = Some(Some(node.clone()));
+                        }
                     }
-                    if is_selected && scroll {
+                    if selected.as_ref() == Some(node) && scroll {
                         r.scroll_to_me(Some(egui::Align::Center));
                     }
                 }))
@@ -499,6 +508,10 @@ impl Panels {
         }
         if let Some(pick) = select {
             v.select_ref(rs, pick);
+            self.shown = v.selected.as_ref().map(|(_, r)| r.clone());
+        }
+        if let Some(node) = add {
+            v.toggle_selected(rs, node);
             self.shown = v.selected.as_ref().map(|(_, r)| r.clone());
         }
         if let Some((layer, node)) = toggle {
@@ -651,9 +664,13 @@ impl Panels {
         let mut node = original.clone();
         let mut t = Track { typing: self.typing, ..Default::default() };
         let scrolling = self.finger_scrolls(ui);
+        let several = (!v.extra.is_empty()).then(|| v.extra.len() + 1);
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
-            node_fields(ui, &mut t, &mut node, &mut self.picker);
+            if let Some(n) = several {
+                ui.weak(format!("{n} selected. What you change here changes on all of them."));
+            }
+            node_fields(ui, &mut t, &mut node, &mut self.picker, several.is_some());
             // Room to scroll the last field up to the top.
             if t.typing {
                 ui.add_space(ui.clip_rect().height());
@@ -745,12 +762,21 @@ fn add_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState)
 /// What can be done with the selected node, in a column beside the tree as on desktop.
 fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
     let has = v.selected.is_some();
+    // The rest are for one node at a time.
+    let one = v.extra.is_empty();
     egui::ScrollArea::vertical().id_salt("organise").show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if icon_button(ui, "select_several", "Select several", v.several, None).on_hover_text("Select several: a tap adds to the selection or takes out of it").clicked() {
+            v.several = !v.several;
+        }
         ui.add_enabled_ui(has, |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
                     v.duplicate_selected(rs);
+                }
+                if !one {
+                    ui.disable();
                 }
                 if icon_button(ui, "up", "Earlier", false, None).on_hover_text("Earlier: applied before its neighbour").clicked() {
                     v.restructure(rs, |d, r| d.reorder(r, false));
@@ -813,7 +839,7 @@ pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
     });
 }
 
-fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut Picker) {
+fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut Picker, several: bool) {
     let kind = node.kind.clone();
     let (is_shape, is_group) = (kind == "shape", kind == "group");
     ui.heading(match kind.as_str() {
@@ -826,7 +852,10 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut P
         ui.weak(format!("A {kind} is kept in the file but not edited here."));
         return;
     }
-    row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, FIELD], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
+    // Each keeps its own name.
+    if !several {
+        row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, FIELD], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
+    }
     if is_shape {
         let brush = node.text("brush").unwrap_or("sphere").to_string();
         if let (Some(id), _) = row(ui, "Form", None, |ui, w| icon_choice(ui, w, &brush, &BRUSHES, icons::brush_icon, None)) {

@@ -193,6 +193,11 @@ pub struct Viewport {
     target: [f32; 3],
     /// The selected node and the field (index into `model.fields`) it is drawn by.
     pub selected: Option<(usize, NodeRef)>,
+    /// The other nodes selected with it: of the same layer, none inside another. Edits, delete, duplicate and the move
+    /// gizmo apply to all.
+    pub extra: Vec<NodeRef>,
+    /// A tap adds to the selection or takes out of it (as Ctrl or Shift does).
+    pub several: bool,
     /// The layer new shapes go to when nothing is selected (the selection's layer follows).
     pub active_layer: usize,
     /// Where the move gizmo sits: the middle of the selected node's visible surface. Rotate and scale sit at the node's
@@ -264,7 +269,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -486,13 +491,14 @@ impl Viewport {
         let (lattice, store) = if coarse { (self.lattice.coarse(), &self.coarse) } else { (self.lattice, &self.meshes) };
         let near = 0.75 * lattice.step;
         let reach = lattice.empty_beyond();
-        let selected = self.selected.as_ref();
+        let selected = self.marked();
         let built: Vec<([usize; 3], Vec<[f32; 8]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
             let m = store.get(c)?;
             // Only chunks the selected node can reach need the per-vertex test.
-            let tinted = selected.filter(|(f, r)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach));
+            let tinted: Vec<(usize, &NodeRef)> = selected.iter().copied().filter(|(f, r)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach)).collect();
             let vertices = m.positions.iter().zip(&m.normals).zip(&m.colors).map(|((p, n), c)| {
-                let tint = tinted.and_then(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from))).map_or(0.0, |d| if d.abs() < near { 1.0 } else { 0.0 });
+                let on = tinted.iter().any(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from)).is_some_and(|d| d.abs() < near));
+                let tint = if on { 1.0 } else { 0.0 };
                 vertex(*p, *n, tint, *c)
             }).collect();
             Some((*c, vertices, m))
@@ -508,16 +514,66 @@ impl Viewport {
     /// Selects a node (or nothing) and redraws the tint.
     fn select(&mut self, rs: &egui_wgpu::RenderState, pick: Option<(usize, Vec<usize>)>) {
         let next = pick.map(|(f, path)| (f, NodeRef { layer: self.model.layer_of[f], path }));
-        if next == self.selected {
+        if next == self.selected && self.extra.is_empty() {
             return;
         }
         if let Some((_, r)) = &next {
             self.active_layer = r.layer;
         }
         self.selected = next;
+        self.extra.clear();
+        self.show_selection(rs);
+    }
+
+    fn show_selection(&mut self, rs: &egui_wgpu::RenderState) {
         self.set_anchor();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
+    }
+
+    /// Every selected node with the field it is drawn by.
+    fn marked(&self) -> Vec<(usize, &NodeRef)> {
+        self.selected.iter().flat_map(|(f, r)| std::iter::once(r).chain(&self.extra).map(move |r| (*f, r))).collect()
+    }
+
+    /// Every selected node, the one the inspector shows first.
+    pub fn selection(&self) -> Vec<NodeRef> {
+        self.marked().into_iter().map(|(_, r)| r.clone()).collect()
+    }
+
+    pub fn is_selected(&self, r: &NodeRef) -> bool {
+        self.marked().iter().any(|(_, n)| *n == r)
+    }
+
+    /// Adds a node to the selection, or takes it out. One layer at a time, and never a node together with one inside it:
+    /// those give way to the one added.
+    pub fn toggle_selected(&mut self, rs: &egui_wgpu::RenderState, r: NodeRef) {
+        let mut all = self.selection();
+        match all.iter().position(|n| *n == r) {
+            Some(i) => _ = all.remove(i),
+            None => {
+                all.retain(|n| n.layer == r.layer && !n.path.starts_with(&r.path) && !r.path.starts_with(&n.path));
+                all.push(r);
+            }
+        }
+        self.set_selection(rs, all);
+    }
+
+    fn set_selection(&mut self, rs: &egui_wgpu::RenderState, mut all: Vec<NodeRef>) {
+        let first = (!all.is_empty()).then(|| all.remove(0));
+        self.select_ref(rs, first);
+        if self.selected.is_some() && !all.is_empty() {
+            self.extra = all;
+            self.show_selection(rs);
+        }
+    }
+
+    /// A tap on a shape in the view (None: beside the model).
+    fn tapped(&mut self, rs: &egui_wgpu::RenderState, pick: Option<(usize, Vec<usize>)>, adding: bool) {
+        match pick {
+            Some((f, path)) if adding => self.toggle_selected(rs, NodeRef { layer: self.model.layer_of[f], path }),
+            pick => self.select(rs, pick),
+        }
     }
 
     /// Selects a node of the file (from the tree), or nothing.
@@ -538,6 +594,7 @@ impl Viewport {
         let sel = self.selected.as_ref().map(|(_, r)| r.clone());
         let Some(next) = op(&mut self.doc, sel.as_ref()) else { return false };
         self.selected = None;
+        self.extra.clear();
         self.reload(rs);
         if let Some(r) = &next {
             self.active_layer = r.layer;
@@ -598,18 +655,38 @@ impl Viewport {
     pub fn duplicate_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
         let right = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).right;
         let offset = right.map(|x| f64::from(x * self.distance) * 0.06);
-        self.restructure(rs, |doc, r| doc.duplicate_node(r, offset))
+        if self.extra.is_empty() {
+            return self.restructure(rs, |doc, r| doc.duplicate_node(r, offset));
+        }
+        let (all, mut copies) = (self.selection(), Vec::new());
+        let done = self.structural(rs, |doc, _| {
+            copies = doc.duplicate_nodes(&all, offset)?;
+            Some(None)
+        });
+        if done {
+            self.set_selection(rs, copies);
+        }
+        done
     }
 
     pub fn delete_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
-        self.structural(rs, |doc, sel| doc.delete_node(sel?))
+        if self.extra.is_empty() {
+            return self.structural(rs, |doc, sel| doc.delete_node(sel?));
+        }
+        let all = self.selection();
+        self.structural(rs, |doc, _| doc.delete_nodes(&all).then_some(None))
     }
 
     /// Changes the selected node through `apply_edit`; the gizmo moves to its new surface unless a slider is still held
     /// (then on release, in `finish_drag`).
     pub fn edit_selected(&mut self, rs: &egui_wgpu::RenderState, edit: impl FnOnce(&mut crate::sdf_file::Node) -> bool) -> bool {
+        self.edit_selection(rs, |doc, r| doc.node_mut(r).is_some_and(edit))
+    }
+
+    /// `edit_selected` for an edit that may reach the others selected too; it gets the first one's place.
+    pub fn edit_selection(&mut self, rs: &egui_wgpu::RenderState, edit: impl FnOnce(&mut Doc, &NodeRef) -> bool) -> bool {
         let Some((field, r)) = self.selected.clone() else { return false };
-        let changed = self.apply_edit(rs, field, &r, |doc| doc.node_mut(&r).is_some_and(edit));
+        let changed = self.apply_edit(rs, field, &r, |doc| edit(doc, &r));
         if changed && !self.holding {
             self.set_anchor();
         }
@@ -707,18 +784,20 @@ impl Viewport {
 
     /// The bounds of the selected node's surface in the fine meshes: the vertices the tint marks.
     fn surface_bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        let (f, r) = self.selected.as_ref()?;
+        let marked = self.marked();
         let (near, reach) = (0.75 * self.lattice.step, self.lattice.empty_beyond());
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for (c, m) in &self.meshes {
-            if !self.model.node_distance(*f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach) {
-                continue;
-            }
-            for p in &m.positions {
-                let p = p.map(f64::from);
-                if self.model.node_distance(*f, &r.path, p).is_some_and(|d| d.abs() < near) {
-                    for a in 0..3 {
-                        (lo[a], hi[a]) = (lo[a].min(p[a]), hi[a].max(p[a]));
+            for &(f, r) in &marked {
+                if !self.model.node_distance(f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach) {
+                    continue;
+                }
+                for p in &m.positions {
+                    let p = p.map(f64::from);
+                    if self.model.node_distance(f, &r.path, p).is_some_and(|d| d.abs() < near) {
+                        for a in 0..3 {
+                            (lo[a], hi[a]) = (lo[a].min(p[a]), hi[a].max(p[a]));
+                        }
                     }
                 }
             }
@@ -740,7 +819,8 @@ impl Viewport {
     }
 
     fn gizmo(&self, rect: egui::Rect) -> Option<GizmoView> {
-        if self.place.is_some() {
+        // Several are only moved: rotate and scale have no handles for them.
+        if self.place.is_some() || (!self.extra.is_empty() && self.gizmo_mode != Mode::Move) {
             return None;
         }
         let (_, r) = self.selected.as_ref()?;
@@ -987,6 +1067,9 @@ impl Viewport {
 
     pub fn selected_name(&self) -> Option<String> {
         let (_, r) = self.selected.as_ref()?;
+        if !self.extra.is_empty() {
+            return Some(format!("{} selected", self.extra.len() + 1));
+        }
         self.doc.node(r).map(|n| if n.name.is_empty() { n.kind.clone() } else { n.name.clone() })
     }
 
@@ -996,6 +1079,8 @@ impl Viewport {
         self.sampler.set_scene(&self.model);
         let keep = self.selected.clone();
         self.selected = None;
+        // After an undo their paths may be other nodes.
+        self.extra.clear();
         self.anchor = None;
         self.remesh(rs);
         // By its place in the file: the field index can change (a layer hidden or shown before it).
@@ -1015,6 +1100,7 @@ impl Viewport {
         let from = self.drag.as_ref().and_then(|d| d.free).filter(|_| snap).unwrap_or(old);
         let mut free = from;
         let was = self.doc.node_axes(&r).map(|a| a.0);
+        let others = self.extra.clone();
         let moved = self.apply_edit(rs, field, &r, |doc| {
             let Some(n) = doc.node_mut(&r) else { return false };
             n.position = from;
@@ -1028,7 +1114,16 @@ impl Viewport {
             if snap {
                 n.position = free.map(|x| on_grid(x, step));
             }
-            n.position != old
+            let changed = n.position != old;
+            // The others go as far as the first did.
+            if changed
+                && let Some((a, (b, _))) = was.zip(doc.node_axes(&r))
+            {
+                for other in &others {
+                    doc.move_node(other, [0, 1, 2].map(|k| b[k] - a[k]));
+                }
+            }
+            changed
         });
         if let Some(d) = &mut self.drag {
             d.free = Some(free);
@@ -1049,9 +1144,14 @@ impl Viewport {
     pub fn apply_edit(&mut self, rs: &egui_wgpu::RenderState, field: usize, r: &NodeRef, edit: impl FnOnce(&mut Doc) -> bool) -> bool {
         let t = std::time::Instant::now();
         let before = Model::of(&self.doc.file);
-        let blend_of = |doc: &Doc| doc.node(r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
+        // The node, and the others selected with it (an edit of the first reaches them too).
+        let mut nodes = vec![r.clone()];
+        if self.selected.as_ref().is_some_and(|(_, s)| s == r) {
+            nodes.extend(self.extra.iter().cloned());
+        }
+        let blend_of = |doc: &Doc| nodes.iter().filter_map(|r| doc.node(r)?.number("blend")).fold(0.0, |a: f64, b| a.max(b.abs()));
         let blend_before = blend_of(&self.doc);
-        let paints = |doc: &Doc| doc.node(r).is_some_and(|n| n.text("mode") == Some("paint"));
+        let paints = |doc: &Doc| nodes.iter().any(|r| doc.node(r).is_some_and(|n| n.text("mode") == Some("paint")));
         let painted_before = paints(&self.doc);
         if !edit(&mut self.doc) {
             return false;
@@ -1068,7 +1168,7 @@ impl Viewport {
         let reach = self.lattice.radius() + (blend + self.lattice.step) * scale;
         // Paint colours everything inside its brush, so there the chunks deep inside it change too.
         let paint = painted_before || paints(&self.doc);
-        let near = |m: &Model, c| m.node_distance(field, &r.path, c).is_some_and(|d| if paint { d <= reach } else { d.abs() <= reach });
+        let near = |m: &Model, c| nodes.iter().any(|r| m.node_distance(field, &r.path, c).is_some_and(|d| if paint { d <= reach } else { d.abs() <= reach }));
         let dirty: Vec<[usize; 3]> = self.lattice.chunk_list().into_iter().filter(|c| {
             let centre = self.lattice.center(*c);
             near(&before, centre) || near(&self.model, centre)
@@ -1422,7 +1522,13 @@ impl Viewport {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             match self.pick(rect, origin) {
                 Some((node, p)) => {
-                    self.select(rs, Some(node));
+                    // A press on one of several selected moves them all.
+                    let layer = self.model.layer_of[node.0];
+                    let held = !self.extra.is_empty() && self.marked().iter().any(|(_, s)| s.layer == layer && node.1.starts_with(&s.path));
+                    if !held {
+                        let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                        self.tapped(rs, Some(node), adding);
+                    }
                     self.doc.checkpoint();
                     let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
                     let depth = (0..3).map(|k| (p[k] as f32 - c.eye[k]) * c.forward[k]).sum();
@@ -1440,7 +1546,8 @@ impl Viewport {
                 }
                 _ => {
                     let pick = self.pick(rect, at).map(|(n, _)| n);
-                    self.select(rs, pick);
+                    let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.tapped(rs, pick, adding);
                 }
             }
         }
@@ -1587,6 +1694,59 @@ mod tests {
         assert!(apart(after, middle) < 0.1, "the shape swung from {middle:?} to {after:?}");
         assert!(apart(v.doc.node_axes(&group).unwrap().0, origin) > 1.0, "the origin did not go round the shape");
         v.assert_same_as_full_remesh(&rs);
+    }
+
+    /// Several shapes: dragged together, edited together and deleted together, one undo step each, and the partial
+    /// remesh as good as a full one.
+    #[test]
+    fn several_shapes_move_and_change_together() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        let (a, b) = (NodeRef { layer: 0, path: vec![0] }, NodeRef { layer: 0, path: vec![2] });
+        v.select_ref(&rs, Some(a.clone()));
+        v.toggle_selected(&rs, b.clone());
+        assert_eq!(v.selection(), [a.clone(), b.clone()]);
+        let before = v.doc.file.clone();
+        let at = |v: &Viewport, r| v.doc.node(r).unwrap().position;
+        let was = [at(&v, &a), at(&v, &b)];
+        v.begin_drag(Handle::Axis(0));
+        for _ in 0..3 {
+            v.drag.as_mut().unwrap().pending = [0.3, 0.0, 0.0];
+            v.apply_pending(&rs);
+        }
+        v.drag = None;
+        v.finish_drag(&rs);
+        for (r, was) in [&a, &b].into_iter().zip(was) {
+            assert!((at(&v, r)[0] - was[0] - 0.9).abs() < 1e-9, "{r:?}");
+        }
+        v.assert_same_as_full_remesh(&rs);
+        assert!(v.doc.undo() && v.doc.file == before && !v.doc.can_undo());
+        v.reload(&rs);
+        v.select_ref(&rs, Some(a.clone()));
+        v.toggle_selected(&rs, b.clone());
+        // A setting changed in the inspector.
+        let mut node = v.doc.node(&a).unwrap().clone();
+        node.set("blend", 0.4);
+        node.color = [1.0, 0.0, 0.0];
+        v.doc.checkpoint();
+        crate::panels::set_node(&mut v, &rs, node);
+        for r in [&a, &b] {
+            assert_eq!((v.doc.node(r).unwrap().number("blend"), v.doc.node(r).unwrap().color), (Some(0.4), [1.0, 0.0, 0.0]));
+        }
+        assert_eq!(at(&v, &b), was[1], "only what was changed");
+        v.assert_same_as_full_remesh(&rs);
+        assert!(v.doc.undo() && v.doc.file == before);
+        v.reload(&rs);
+        v.select_ref(&rs, Some(a.clone()));
+        v.toggle_selected(&rs, b.clone());
+        let count = |v: &Viewport| v.doc.file.assemblies[0].shapes.len();
+        let all = count(&v);
+        assert!(v.duplicate_selected(&rs));
+        assert_eq!((count(&v), v.selection().len()), (all + 2, 2));
+        assert!(v.delete_selected(&rs));
+        assert_eq!((count(&v), v.selection().len()), (all, 0));
+        assert!(v.doc.undo() && v.doc.undo() && v.doc.file == before && !v.doc.can_undo());
     }
 
     #[test]

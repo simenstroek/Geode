@@ -444,6 +444,51 @@ impl Doc {
         })
     }
 
+    /// Deletes several nodes of one layer, none inside another: one undo step.
+    pub fn delete_nodes(&mut self, nodes: &[NodeRef]) -> bool {
+        self.atomic(|doc| {
+            // From the end, so the paths still to go keep their places.
+            let mut nodes = nodes.to_vec();
+            nodes.sort_by(|a, b| b.path.cmp(&a.path));
+            for r in &nodes {
+                let (&index, parent) = r.path.split_last()?;
+                let list = doc.list_mut(r.layer, parent)?;
+                if index >= list.len() {
+                    return None;
+                }
+                list.remove(index);
+            }
+            Some(())
+        })
+        .is_some()
+    }
+
+    /// `duplicate_node` for several nodes of one layer, none inside another: one undo step. Returns the copies, in the
+    /// order given.
+    pub fn duplicate_nodes(&mut self, nodes: &[NodeRef], offset: V3) -> Option<Vec<NodeRef>> {
+        self.atomic(|doc| {
+            let mut order: Vec<usize> = (0..nodes.len()).collect();
+            order.sort_by(|&a, &b| nodes[b].path.cmp(&nodes[a].path));
+            let mut copies: Vec<Option<NodeRef>> = vec![None; nodes.len()];
+            for i in order {
+                let r = &nodes[i];
+                let copy = doc.node(r)?.clone();
+                let (&index, parent) = r.path.split_last()?;
+                doc.list_mut(r.layer, parent)?.insert(index + 1, copy);
+                // The copies made so far that come after this one move along.
+                for made in copies.iter_mut().flatten() {
+                    if made.path.len() > parent.len() && made.path.starts_with(parent) && made.path[parent.len()] > index {
+                        made.path[parent.len()] += 1;
+                    }
+                }
+                let new = NodeRef { layer: r.layer, path: [parent, &[index + 1]].concat() };
+                doc.move_node(&new, offset);
+                copies[i] = Some(new);
+            }
+            copies.into_iter().collect()
+        })
+    }
+
     /// Swaps a node with the one before it (`down` false: applied earlier) or after it.
     pub fn reorder(&mut self, r: &NodeRef, down: bool) -> Option<NodeRef> {
         self.atomic(|doc| {
@@ -741,6 +786,44 @@ pub fn flip_node(node: &mut Node, axis: usize) {
 }
 
 /// Euler angles `(x, y, z)` whose `Rz · Ry · Rx` is `m` (composer.rs).
+/// With several nodes selected: what was changed on the first (`old` to `new`) is done to `to` as well, setting by
+/// setting (composer.rs `copy_setting`). A flip flips each about its own position.
+pub fn copy_changes(old: &Node, new: &Node, to: &mut Node) {
+    for axis in 0..3 {
+        let mut flipped = old.clone();
+        flip_node(&mut flipped, axis);
+        if flipped == *new {
+            flip_node(to, axis);
+            return;
+        }
+    }
+    for k in 0..3 {
+        if new.position[k] != old.position[k] {
+            to.position[k] = new.position[k];
+        }
+        if new.rotation[k] != old.rotation[k] {
+            to.rotation[k] = new.rotation[k];
+        }
+        if new.scale[k] != old.scale[k] {
+            let size = new.scale[k].abs();
+            if to.kind == "group" {
+                // A group has one scale.
+                to.scale = to.scale.map(|s| size.copysign(s));
+            } else {
+                to.scale[k] = size.copysign(to.scale[k]);
+            }
+        }
+    }
+    if new.color != old.color && to.kind != "group" {
+        to.color = new.color;
+    }
+    for (key, value) in &new.params {
+        if old.params.get(key) != Some(value) && (to.params.contains_key(key) || to.kind == new.kind) {
+            to.params.insert(key.clone(), value.clone());
+        }
+    }
+}
+
 fn euler_from_matrix(m: &[[f64; 3]; 3]) -> [f64; 3] {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     if y.cos().abs() > 1e-6 { [m[2][1].atan2(m[2][2]), y, m[1][0].atan2(m[0][0])] } else { [(-m[1][2]).atan2(m[1][1]), y, 0.0] }
@@ -1000,6 +1083,24 @@ mod tests {
         assert!(doc.drop_node(&r(0, &[0]), 0, Some(&[1]), Zone::Before).is_none());
         assert!(doc.drop_node(&r(0, &[3]), 0, None, Zone::After).is_none());
         assert!(doc.file == before && !doc.can_undo());
+    }
+
+    #[test]
+    fn several_nodes_are_deleted_and_duplicated_in_one_step() {
+        let mut doc = tree_doc();
+        let before = doc.file.clone();
+        // a, c (inside g) and e, in the order they were picked.
+        let picked = [r(0, &[2]), r(0, &[0]), r(0, &[1, 0])];
+        let copies = doc.duplicate_nodes(&picked, [0.2, 0.0, 0.0]).unwrap();
+        assert_eq!(copies.iter().map(|c| name(&doc, c)).collect::<Vec<_>>(), ["e", "a", "c"]);
+        assert_eq!(copies, [r(0, &[4]), r(0, &[1]), r(0, &[2, 1])]);
+        assert!(doc.undo() && doc.file == before && !doc.can_undo());
+        assert!(doc.delete_nodes(&picked));
+        assert_eq!(name(&doc, &r(0, &[0])), "g");
+        assert_eq!(name(&doc, &r(0, &[0, 0])), "d");
+        assert_eq!(name(&doc, &r(0, &[1])), "h");
+        assert!(doc.undo() && doc.file == before && !doc.can_undo());
+        assert!(!doc.delete_nodes(&[r(0, &[0]), r(0, &[9])]) && doc.file == before && !doc.can_undo());
     }
 
     /// A refused operation changes nothing and leaves no undo step.
