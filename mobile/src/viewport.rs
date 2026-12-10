@@ -265,6 +265,8 @@ struct Job {
     left: Vec<[usize; 3]>,
     started: std::time::Instant,
     remeshed: usize,
+    /// The longest slice, ms: how long input waited.
+    longest: f64,
     /// The whole model (open, undo, resolution), or after a pen lift: what to report when done.
     full: bool,
     lift: bool,
@@ -452,7 +454,7 @@ impl Viewport {
         self.drag_dirty.clear();
         self.count();
         self.timing = [ms(t), 0.0, 0.0];
-        self.job = Some(Job { left: live, started: t, remeshed: 0, full: true, lift: false });
+        self.job = Some(Job { left: live, started: t, remeshed: 0, longest: 0.0, full: true, lift: false });
         self.work(rs);
     }
 
@@ -486,17 +488,18 @@ impl Viewport {
             }
         }
         job.remeshed += n;
+        job.longest = job.longest.max(ms(t));
         if !job.left.is_empty() {
             self.job = Some(job);
             return n;
         }
         if job.full {
             let [a, b, c] = self.timing;
-            crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms; done after {:.0} ms", self.resolution, self.chunks, self.triangles, ms(job.started));
+            crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms; done after {:.0} ms, longest slice {:.0} ms", self.resolution, self.chunks, self.triangles, ms(job.started), job.longest);
         }
         if job.lift {
             self.last_refine = Some((job.remeshed, ms(job.started)));
-            crate::timed!("pen lift: {} chunks, done after {:.0} ms", job.remeshed, ms(job.started));
+            crate::timed!("pen lift: {} chunks, done after {:.0} ms, longest slice {:.0} ms", job.remeshed, ms(job.started), job.longest);
         }
         if self.selected.is_some() {
             self.set_anchor();
@@ -513,7 +516,7 @@ impl Viewport {
 
     /// Adds chunks to what is waiting and meshes the first slice now: a small edit is done at once.
     fn queue(&mut self, rs: &egui_wgpu::RenderState, list: Vec<[usize; 3]>, lift: bool) -> usize {
-        let job = self.job.get_or_insert_with(|| Job { left: Vec::new(), started: std::time::Instant::now(), remeshed: 0, full: false, lift: false });
+        let job = self.job.get_or_insert_with(|| Job { left: Vec::new(), started: std::time::Instant::now(), remeshed: 0, longest: 0.0, full: false, lift: false });
         job.lift |= lift;
         job.left.extend(list);
         job.left.sort();
