@@ -1324,6 +1324,17 @@ impl Viewport {
         Some((self.model.owner(p)?, p))
     }
 
+    /// Whether a drag pressed on `node` at the surface point `p` moves the selection as it is: the point is also on a
+    /// selected node's surface (a duplicate lies exactly on its original, which owns the pick), or the node is one of
+    /// several selected.
+    fn holds(&self, node: &(usize, Vec<usize>), p: [f64; 3], adding: bool) -> bool {
+        let near = 0.75 * self.lattice.step;
+        let marked = self.marked();
+        let layer = self.model.layer_of[node.0];
+        marked.iter().any(|(f, s)| self.model.node_distance(*f, &s.path, p).is_some_and(|d| d.abs() < near))
+            || ((adding || !self.extra.is_empty()) && marked.iter().any(|(_, s)| s.layer == layer && node.1.starts_with(&s.path)))
+    }
+
     /// For checking without a person (GEODE_MOBILE_DEMO on desktop): pick the shape at the middle of the view and move it
     /// right by a tenth of the view's width.
     /// With `dragging`, as a pen drag: at half resolution, the fine pass left for `finish_drag`.
@@ -1640,9 +1651,7 @@ impl Viewport {
                 Some((node, p)) => {
                     // A press on one of several selected moves them all; while adding, a drag never takes one out.
                     let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                    let layer = self.model.layer_of[node.0];
-                    let held = (adding || !self.extra.is_empty()) && self.marked().iter().any(|(_, s)| s.layer == layer && node.1.starts_with(&s.path));
-                    if !held {
+                    if !self.holds(&node, p, adding) {
                         self.tapped(rs, Some(node), adding);
                     }
                     self.doc.checkpoint();
@@ -1830,6 +1839,23 @@ mod tests {
         assert!(apart(after, middle) < 0.1, "the shape swung from {middle:?} to {after:?}");
         assert!(apart(v.doc.node_axes(&group).unwrap().0, origin) > 1.0, "the origin did not go round the shape");
         v.assert_same_as_full_remesh(&rs);
+    }
+
+    /// A duplicate lies on its original: a drag pressed there moves the copy, which is the one selected.
+    #[test]
+    fn a_drag_on_a_duplicate_keeps_the_copy() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        v.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+        let (node, _) = v.pick(v.rect, v.rect.center()).unwrap();
+        v.select(&rs, Some(node.clone()));
+        assert!(v.duplicate_selected(&rs));
+        let copy = v.selected.clone().unwrap().1;
+        let (owner, p) = v.pick(v.rect, v.rect.center()).unwrap();
+        assert!(copy.path != node.1 && v.holds(&owner, p, false));
+        v.select(&rs, None);
+        assert!(!v.holds(&owner, p, false));
     }
 
     /// Several shapes: dragged together, edited together and deleted together, one undo step each, and the partial

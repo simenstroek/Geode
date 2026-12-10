@@ -106,3 +106,5 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
   83/83 tests; user files unchanged. 5-hour 71% (resets 11:30 local). Phase G split: G1 now (small: a drag on a fresh
   duplicate must move the copy, gizmo local/world, colours toggle), G2 after the reset (long-press menu, hover
   highlight, export mesh), then H, I, then the report.
+- 09:03 User asked (added to G1): colour-code outliner groups (top-level groups cycle red, green, blue, cyan, magenta,
+  yellow; sub-groups get variations).
