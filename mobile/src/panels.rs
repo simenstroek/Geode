@@ -9,7 +9,6 @@ use crate::viewport::{Mode, Side, Viewport};
 use crate::composer_reference::ReferenceSettings;
 use eframe::egui;
 use eframe::egui_wgpu;
-use std::collections::HashSet;
 
 /// Height of a row and of each control, in points (a fingertip is about 40).
 pub const ROW: f32 = 40.0;
@@ -82,6 +81,27 @@ pub fn rows(file: &SdfFile) -> Vec<Row> {
         walk(&assembly.shapes, i, &mut Vec::new(), &mut out);
     }
     out
+}
+
+/// Keeps each collapsed group's place up to date: where it was; else wherever it went; else, edited in place, whatever
+/// group is there now.
+fn follow(collapsed: &mut Vec<(NodeRef, Node)>, doc: &crate::edit::Doc, rows: &[Row]) {
+    collapsed.retain_mut(|(r, was)| {
+        if doc.node(r) == Some(was) {
+            return true;
+        }
+        if let Some(moved) = rows.iter().filter_map(|row| row.node.as_ref()).find(|n| doc.node(n) == Some(was)) {
+            *r = moved.clone();
+            return true;
+        }
+        match doc.node(r).filter(|n| n.kind == "group") {
+            Some(n) => {
+                *was = n.clone();
+                true
+            }
+            None => false,
+        }
+    });
 }
 
 /// Whether `node` is somewhere inside the group `group`.
@@ -216,9 +236,9 @@ pub fn camera_buttons(ui: &mut egui::Ui, v: &mut Viewport) {
 pub struct Panels {
     /// The selection the tree last scrolled to.
     shown: Option<NodeRef>,
-    /// Groups whose children the tree leaves out. Never saved; kept by path, so a change of structure can hand a
-    /// closed state to the group that takes that place.
-    collapsed: HashSet<NodeRef>,
+    /// Groups whose children the tree leaves out, each with the group as it was last seen, to find it again when a
+    /// change of structure moves it. Never saved.
+    collapsed: Vec<(NodeRef, Node)>,
     /// The node being dragged by its handle.
     dragged: Option<NodeRef>,
     /// The layer "Delete layer" asks about.
@@ -381,10 +401,10 @@ impl Panels {
         // Scroll to a selection made in the viewport.
         let scroll = selected.is_some() && selected != self.shown;
         self.shown = selected.clone();
-        self.collapsed.retain(|r| v.doc.node(r).is_some_and(|n| n.kind == "group"));
+        follow(&mut self.collapsed, &v.doc, &rows);
         // A selection made in the view opens the groups above it.
         if scroll && let Some(s) = &selected {
-            self.collapsed.retain(|g| !inside(s, g));
+            self.collapsed.retain(|(g, _)| !inside(s, g));
         }
         let (mut select, mut toggle, mut fold, mut add) = (None, None, None, None);
         // While a row is dragged: the row under the pointer and where on it.
@@ -395,24 +415,24 @@ impl Panels {
             let pointer = pointer.filter(|p| view.contains(*p));
             let mut last = None;
             for row in &rows {
-                if row.node.as_ref().is_some_and(|n| self.collapsed.iter().any(|g| inside(n, g))) {
+                if row.node.as_ref().is_some_and(|n| self.collapsed.iter().any(|(g, _)| inside(n, g))) {
                     continue;
                 }
                 // Ids by the row's node, so rows coming and going above it do not change them (a drag would be dropped).
                 let drawn = ui.push_id((row.layer, row.node.as_ref().map(|n| &n.path)), |ui| ui.horizontal(|ui| {
                     ui.add_space(row.depth.saturating_sub(1) as f32 * 16.0);
+                    let eye = if row.hidden { "visibility_off" } else { "visibility" };
+                    if icon_button(ui, eye, &format!("Visible: {}", row.label), false, None).clicked() {
+                        toggle = Some((row.layer, row.node.clone()));
+                    }
                     if row.form == Some("group_row")
                         && let Some(node) = &row.node
                     {
-                        let open = !self.collapsed.contains(node);
+                        let open = !self.collapsed.iter().any(|(g, _)| g == node);
                         let text = if open { "Collapse" } else { "Expand" };
                         if sized_button(ui, CHEVRON, if open { "expanded" } else { "collapsed" }, &format!("{text}: {}", row.label), false, None).clicked() {
                             fold = Some(node.clone());
                         }
-                    }
-                    let eye = if row.hidden { "visibility_off" } else { "visibility" };
-                    if icon_button(ui, eye, &format!("Visible: {}", row.label), false, None).clicked() {
-                        toggle = Some((row.layer, row.node.clone()));
                     }
                     let text = egui::RichText::new(&row.label);
                     let text = if row.hidden { text.weak() } else { text };
@@ -501,10 +521,11 @@ impl Panels {
         {
             v.structural(rs, |d, _| d.drop_node(&from, layer, node.as_ref().map(|n| n.path.as_slice()), zone).map(Some));
         }
-        if let Some(node) = fold
-            && !self.collapsed.remove(&node)
-        {
-            self.collapsed.insert(node);
+        if let Some(node) = fold {
+            match self.collapsed.iter().position(|(g, _)| *g == node) {
+                Some(i) => _ = self.collapsed.remove(i),
+                None => self.collapsed.extend(v.doc.node(&node).cloned().map(|n| (node, n))),
+            }
         }
         if let Some(pick) = select {
             v.select_ref(rs, pick);
@@ -1120,6 +1141,26 @@ mod tests {
             "linear_repeats":[1,1,1],"steps":[1,1,1],"radial_repeats":1,"radius":1,"repeat_axis":"x"}}"#,
             at[0], at[1], at[2]
         )
+    }
+
+    /// A collapsed group stays collapsed when a drag moves it up the list.
+    #[test]
+    fn a_collapsed_group_is_followed() {
+        let group = format!(r#"{{"name":"g","hidden":false,"type":"group","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"color":[1,1,1],"mode":"add","blend":0,"children":[{}]}}"#, sphere("b", [0.0; 3], false));
+        let json = format!(
+            r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{},{group}]}}],
+            "layers":[{{"name":"L0","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#,
+            sphere("a", [1.0, 0.0, 0.0], false)
+        );
+        let mut doc = crate::edit::Doc::new("t", SdfFile::from_json(&json).unwrap(), "t.sdf".into());
+        let at = |i| NodeRef { layer: 0, path: vec![i] };
+        let mut collapsed = vec![(at(1), doc.node(&at(1)).unwrap().clone())];
+        doc.drop_node(&at(0), 0, None, Zone::After).unwrap();
+        follow(&mut collapsed, &doc, &rows(&doc.file));
+        assert_eq!(collapsed[0].0, at(0));
+        doc.delete_node(&at(0)).unwrap();
+        follow(&mut collapsed, &doc, &rows(&doc.file));
+        assert!(collapsed.is_empty());
     }
 
     #[test]
