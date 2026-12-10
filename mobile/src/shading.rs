@@ -102,15 +102,14 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
                 }
             }
         });
-        ui.label("Effects");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (on, text, hint) in [(0, "Occlusion", "Darkens where surfaces are close together"), (1, "Curvature", "Lights up ridges and darkens creases")] {
-                if ui.add(egui::Button::selectable(v.effects[on], text).frame_when_inactive(true).min_size(egui::vec2(96.0, ROW))).on_hover_text(hint).clicked() {
-                    v.effects[on] = !v.effects[on];
-                }
-            }
-        });
+        // Switches of their own, over whichever look is chosen above.
+        ui.separator();
+        ui.spacing_mut().interact_size.y = ROW;
+        ui.spacing_mut().icon_width = 22.0;
+        ui.spacing_mut().icon_width_inner = 12.0;
+        for (on, text, hint) in [(0, "Occlusion", "Darkens where surfaces are close together"), (1, "Curvature", "Lights up ridges and darkens creases")] {
+            ui.checkbox(&mut v.effects[on], text).on_hover_text(hint);
+        }
         if v.shading != before.0 {
             crate::files::save_shading(name(v.shading));
         }
