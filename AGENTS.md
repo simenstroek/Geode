@@ -149,3 +149,11 @@ fixed: `gpu_tests::radial_positions_and_displacement_outputs`. Node kinds live i
 `tools/mcp/geode_mcp.py` is a small stdio MCP server over the commands above (schema, describe, build, validate, preview, terrain graph, run
 mesh graph, landscape export); build, describe, validate and preview take `.sdf` files too, and preview returns the picture. It needs only Python 3 and a built `geode.exe`; set `GEODE_EXE` if it is not at
 `target/release/geode.exe`. Register it with `claude mcp add geode -- python tools/mcp/geode_mcp.py`.
+
+## Geode Mobile (Android, `mobile/`)
+
+It compiles `src/sdf_file.rs`, `src/sdf_model.rs`, `src/icons.rs` and the shader library straight from the desktop app, so
+after changing one of those run `cargo test --release --manifest-path mobile/Cargo.toml --lib`. `mobile/build-apk.ps1`
+builds the APK. Releases are separate from desktop's: raise the version in `mobile/Cargo.toml`, then
+`mobile/release.ps1 -Publish` (tag `mobile-v<version>`). Never let one become GitHub's "Latest": the desktop updater reads it.
+The signing key and its password are `geode-release.*` in `~/.android`, never in the repo.
