@@ -57,3 +57,8 @@ label = "Geode Mobile"
 icon = "@mipmap/ic_launcher"
 # Full screen: the status bar otherwise covers (and takes the taps of) the top of the window.
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+# Rotating the device (or docking a keyboard, changing the theme) resizes the window instead of making the activity
+# again, which winit cannot survive: the app froze. `screenLayout` is the one a tablet changes on rotation.
+[package.metadata.android.application.activity]
+config_changes = "orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode"
