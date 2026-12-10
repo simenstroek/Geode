@@ -467,15 +467,13 @@ impl Doc {
         })
     }
 
-    /// Copies a node right after itself, moved by `offset` (file units) so the copy can be seen. Returns the copy.
-    pub fn duplicate_node(&mut self, r: &NodeRef, offset: V3) -> Option<NodeRef> {
+    /// Copies a node right after itself, in the same place. Returns the copy.
+    pub fn duplicate_node(&mut self, r: &NodeRef) -> Option<NodeRef> {
         self.atomic(|doc| {
             let copy = doc.node(r)?.clone();
             let (index, parent) = (*r.path.last()?, &r.path[..r.path.len() - 1]);
             doc.list_mut(r.layer, parent)?.insert(index + 1, copy);
-            let new = NodeRef { layer: r.layer, path: [parent, &[index + 1]].concat() };
-            doc.move_node(&new, offset);
-            Some(new)
+            Some(NodeRef { layer: r.layer, path: [parent, &[index + 1]].concat() })
         })
     }
 
@@ -503,7 +501,7 @@ impl Doc {
 
     /// `duplicate_node` for several nodes of one layer, none inside another: one undo step. Returns the copies, in the
     /// order given.
-    pub fn duplicate_nodes(&mut self, nodes: &[NodeRef], offset: V3) -> Option<Vec<NodeRef>> {
+    pub fn duplicate_nodes(&mut self, nodes: &[NodeRef]) -> Option<Vec<NodeRef>> {
         self.atomic(|doc| {
             let mut order: Vec<usize> = (0..nodes.len()).collect();
             order.sort_by(|&a, &b| nodes[b].path.cmp(&nodes[a].path));
@@ -519,9 +517,7 @@ impl Doc {
                         made.path[parent.len()] += 1;
                     }
                 }
-                let new = NodeRef { layer: r.layer, path: [parent, &[index + 1]].concat() };
-                doc.move_node(&new, offset);
-                copies[i] = Some(new);
+                copies[i] = Some(NodeRef { layer: r.layer, path: [parent, &[index + 1]].concat() });
             }
             copies.into_iter().collect()
         })
@@ -1105,7 +1101,7 @@ mod tests {
             ("add", |d| d.add_near(0, Some(&r(0, &[0])), new_shape("cube"), [1.0, 0.0, 0.0], 0.5), "Cube"),
             ("add in group", |d| d.add_near(0, Some(&r(0, &[1])), new_shape("cube"), [1.0, 0.0, 0.0], 0.5), "Cube"),
             ("add to layer 1", |d| d.add_near(1, None, new_shape("cylinder"), [1.0, 0.0, 6.0], 0.5), "Cylinder"),
-            ("duplicate", |d| d.duplicate_node(&r(0, &[1, 1]), [0.2, 0.0, 0.0]), "d"),
+            ("duplicate", |d| d.duplicate_node(&r(0, &[1, 1])), "d"),
             ("reorder down", |d| d.reorder(&r(0, &[0]), true), "a"),
             ("group", |d| d.group_node(&r(0, &[0])), "a"),
             ("indent", |d| d.indent(&r(0, &[2])), "e"),
@@ -1206,7 +1202,10 @@ mod tests {
         let before = doc.file.clone();
         // a, c (inside g) and e, in the order they were picked.
         let picked = [r(0, &[2]), r(0, &[0]), r(0, &[1, 0])];
-        let copies = doc.duplicate_nodes(&picked, [0.2, 0.0, 0.0]).unwrap();
+        let originals: Vec<_> = picked.iter().map(|p| doc.node(p).unwrap().clone()).collect();
+        let copies = doc.duplicate_nodes(&picked).unwrap();
+        // Identical, in the same place.
+        assert!(copies.iter().zip(&originals).all(|(c, o)| doc.node(c) == Some(o)));
         assert_eq!(copies.iter().map(|c| name(&doc, c)).collect::<Vec<_>>(), ["e", "a", "c"]);
         assert_eq!(copies, [r(0, &[4]), r(0, &[1]), r(0, &[2, 1])]);
         assert!(doc.undo() && doc.file == before && !doc.can_undo());

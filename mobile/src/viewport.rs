@@ -686,16 +686,14 @@ impl Viewport {
         self.structural(rs, |doc, _| doc.add_spline(layer, &world, radius).map(Some))
     }
 
-    /// Copies the selected node, a little to the right in the view.
+    /// Copies the selected nodes where they are; the copies become the selection.
     pub fn duplicate_selected(&mut self, rs: &egui_wgpu::RenderState) -> bool {
-        let right = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).right;
-        let offset = right.map(|x| f64::from(x * self.distance) * 0.06);
         if self.extra.is_empty() {
-            return self.restructure(rs, |doc, r| doc.duplicate_node(r, offset));
+            return self.restructure(rs, |doc, r| doc.duplicate_node(r));
         }
         let (all, mut copies) = (self.selection(), Vec::new());
         let done = self.structural(rs, |doc, _| {
-            copies = doc.duplicate_nodes(&all, offset)?;
+            copies = doc.duplicate_nodes(&all)?;
             Some(None)
         });
         if done {
