@@ -81,6 +81,53 @@ mod tests {
         let two = |p: &std::path::Path| p == dir.join("ToyRobot.sdf") || p == dir.join("ToyRobot 2.sdf");
         assert_eq!(example_save_path(dir, "ToyRobot", two), dir.join("ToyRobot 3.sdf"));
     }
+
+    /// A press on a shape that is not selected yet selects it, which opens the inspector in the middle of the drag. The
+    /// drag must go on, and after the release the meshes (colours too) must be those of a full remesh.
+    #[test]
+    fn a_drag_that_selects_its_shape_follows_the_pen_and_ends_at_full_resolution() {
+        let config = egui_wgpu::WgpuConfiguration { wgpu_setup: options().wgpu_options.wgpu_setup, ..Default::default() };
+        let rs = pollster::block_on(async {
+            let instance = config.wgpu_setup.new_instance().await;
+            egui_wgpu::RenderState::create(&config, &instance, None, Default::default()).await
+        }).unwrap();
+        let dir = std::env::temp_dir().join(format!("geode_drag_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = FILES_DIR.set(dir.clone());
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Snowman", file, dir.join("Snowman.sdf")));
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut Spike, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(time), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone())));
+            output.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        let rect = app.view.as_ref().unwrap().rect;
+        let start = rect.center() + egui::vec2(0.0, rect.height() * 0.2);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(start), button(start, true)]);
+        for i in 1..=8 {
+            frame(&mut app, vec![egui::Event::PointerMoved(start + egui::vec2(10.0 * i as f32, 0.0))]);
+        }
+        let end = start + egui::vec2(80.0, 0.0);
+        frame(&mut app, vec![button(end, false)]);
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        let v = app.view.as_mut().unwrap();
+        assert_eq!(v.selected_name().as_deref(), Some("Bottom"));
+        let (_, r) = v.selected.clone().unwrap();
+        let moved = v.doc.node(&r).unwrap().position;
+        assert!(moved[0].hypot(moved[2]) > 0.2, "the shape did not follow the pen: {moved:?}");
+        v.assert_same_as_full_remesh(&rs);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// The `.sdf` files in the folder, by name.
@@ -91,8 +138,13 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 }
 
 impl Spike {
+    /// With no file open yet.
+    fn empty() -> Spike {
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true }
+    }
+
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true };
+        let mut app = Spike::empty();
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
@@ -180,13 +232,19 @@ impl Spike {
 
 impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.frame(ui, frame.wgpu_render_state().cloned());
+    }
+}
+
+impl Spike {
+    /// One frame of the app (apart from `eframe`, so a test can run it).
+    fn frame(&mut self, ui: &mut egui::Ui, rs: Option<egui_wgpu::RenderState>) {
         let ctx = ui.ctx().clone();
         screenshot_check(&ctx);
         soft_keyboard(&ctx, &mut self.keyboard);
         if self.tab == Tab::Input {
             self.log_events(&ctx);
         }
-        let rs = frame.wgpu_render_state().cloned();
         // Not opened yet (no renderer at start), or the renderer was made again since: the document (and its edits) is
         // kept and meshed again.
         if let Some(rs) = &rs {

@@ -481,6 +481,28 @@ impl Viewport {
         (partial, self.triangles)
     }
 
+    /// No drag left over, only fine chunks kept and drawn, and each exactly what meshing every chunk again gives.
+    #[cfg(test)]
+    pub fn assert_same_as_full_remesh(&mut self, rs: &egui_wgpu::RenderState) {
+        assert!(self.drag.is_none(), "the drag never ended");
+        assert!(self.drag_dirty.is_empty() && self.coarse.is_empty(), "{} chunks left at half resolution", self.drag_dirty.len());
+        let drawn = |rs: &egui_wgpu::RenderState| rs.renderer.read().callback_resources.get::<Gpu>().unwrap().meshes.keys().copied().collect::<HashSet<_>>();
+        let before = (self.meshes.clone(), drawn(rs));
+        assert_eq!(before.1, self.meshes.keys().map(|c| (*c, false)).collect(), "drawn chunks");
+        let all = self.lattice.chunk_list();
+        self.remesh_live(rs, &all, false);
+        assert_eq!(before.0.len(), self.meshes.len(), "number of chunks");
+        for (c, full) in &self.meshes {
+            let partial = before.0.get(c).unwrap_or_else(|| panic!("chunk {c:?} missing"));
+            assert!(partial.triangles == full.triangles && partial.positions.len() == full.positions.len(), "chunk {c:?}: shape differs");
+            let step = self.lattice.step as f32;
+            let off = partial.positions.iter().flatten().zip(full.positions.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-3 * step, "chunk {c:?}: a vertex is {} cells off", off / step);
+            let colour = partial.colors.iter().zip(&full.colors).flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes()).map(|(a, b)| a.abs_diff(b))).max().unwrap_or(0);
+            assert!(colour == 0, "chunk {c:?}: colours differ by {colour}/255");
+        }
+    }
+
     /// Everything in view, from the current direction.
     pub fn frame_all(&mut self) {
         if let Some((lo, hi)) = self.model.bounds() {
@@ -1064,7 +1086,10 @@ impl Viewport {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+        // A fixed id: an automatic one changes when the inspector opens (a panel before this one), and a drag that
+        // selected its shape was then lost, its release too, leaving half-resolution chunks beside fine ones.
+        let response = ui.interact(rect, egui::Id::unique("viewport"), egui::Sense::click_and_drag());
         self.rect = rect;
         // GEODE_MOBILE_DEMO=drag: leave the half-resolution state on screen (no pen lift).
         let demo = std::env::var("GEODE_MOBILE_DEMO").ok();
