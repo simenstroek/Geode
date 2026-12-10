@@ -1522,11 +1522,11 @@ impl Viewport {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             match self.pick(rect, origin) {
                 Some((node, p)) => {
-                    // A press on one of several selected moves them all.
+                    // A press on one of several selected moves them all; while adding, a drag never takes one out.
+                    let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     let layer = self.model.layer_of[node.0];
-                    let held = !self.extra.is_empty() && self.marked().iter().any(|(_, s)| s.layer == layer && node.1.starts_with(&s.path));
+                    let held = (adding || !self.extra.is_empty()) && self.marked().iter().any(|(_, s)| s.layer == layer && node.1.starts_with(&s.path));
                     if !held {
-                        let adding = self.several || ui.input(|i| i.modifiers.command || i.modifiers.shift);
                         self.tapped(rs, Some(node), adding);
                     }
                     self.doc.checkpoint();
