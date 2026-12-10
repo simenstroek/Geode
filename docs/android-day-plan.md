@@ -99,3 +99,6 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
   f04b3e6 and a follow-up fix); 80/80 tests; user files unchanged. Not tried on tablet: drop into group/layer; editing,
   duplicating, deleting several. Open: dropping on a shape's middle groups both (easy by accident on touch); status line
   says "selected 2 selected"; desktop crate not rebuilt after the new icons.rs lines. 5-hour 64%. Phase F started.
+- 09:10 Phase F done (64dfa08 points in tree/inspector, add, delete, move; 27e7d20 pen stroke); 83/83 tests; partial
+  remesh equals full; --validate and --preview ok; tablet: stroke drawn, point dragged; user files unchanged. Not tried
+  on tablet: add/delete point buttons, finger orbit with the draw tool on.
