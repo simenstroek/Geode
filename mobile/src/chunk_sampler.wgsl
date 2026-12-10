@@ -8,6 +8,8 @@ struct U {
     counts: vec4u,
     // sample offset in cells (xyz), culling margin (w, 0: none)
     offset: vec4f,
+    // x: the first chunk of this dispatch (chunks that share an op list are dispatched together)
+    first: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -27,13 +29,13 @@ fn cs_sample(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) 
     let per_chunk = side * side * side;
     let n = id.x + id.y * groups.x * 64u;
     if (n >= per_chunk * u.counts.y) { return; }
-    let chunk = n / per_chunk;
+    let chunk = u.first.x + n / per_chunk;
     let s = n % per_chunk;
     let local = vec3f(f32(s % side), f32(s / side % side), f32(s / (side * side)));
     let p = u.lo.xyz + (vec3f(chunk_origin[chunk].xyz) + local + u.offset.xyz) * u.lo.w;
     sdf_cull = select(1e30, u.offset.w, u.offset.w > 0.0);
     sdf_deep = u.counts.w == 1u;
-    out[n] = map(p);
+    out[chunk * per_chunk + s] = map(p);
 }
 
 // The surface colour at mesh vertices (the library's `surface_color`, as the desktop Composer draws), one invocation per
