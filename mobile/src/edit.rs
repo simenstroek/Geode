@@ -544,6 +544,25 @@ impl Doc {
         self.atomic(|doc| Some(doc.add_layer_unrecorded())).unwrap()
     }
 
+    /// Removes a layer, and its shapes unless another layer shows them too (composer.rs `delete_layer`). Never the
+    /// last one.
+    pub fn delete_layer(&mut self, layer: usize) -> bool {
+        self.atomic(|doc| {
+            if doc.file.layers.len() <= 1 || layer >= doc.file.layers.len() {
+                return None;
+            }
+            let removed = doc.file.layers.remove(layer);
+            if removed.assembly < doc.file.assemblies.len() && !doc.file.layers.iter().any(|l| l.assembly == removed.assembly) {
+                doc.file.assemblies.remove(removed.assembly);
+                for l in doc.file.layers.iter_mut().filter(|l| l.assembly > removed.assembly) {
+                    l.assembly -= 1;
+                }
+            }
+            Some(())
+        })
+        .is_some()
+    }
+
     pub fn rename_layer(&mut self, layer: usize, name: &str) -> bool {
         self.atomic(|doc| {
             let l = doc.file.layers.get_mut(layer).filter(|l| l.name != name)?;
@@ -865,6 +884,22 @@ mod tests {
         assert_eq!(doc.delete_node(&r(1, &[0])), Some(None));
         while doc.undo() {}
         assert_eq!(doc.file, before);
+    }
+
+    #[test]
+    fn deleting_a_layer_undoes_exactly_and_never_takes_the_last() {
+        let mut doc = tree_doc();
+        let before = doc.file.clone();
+        assert!(doc.delete_layer(0));
+        // The second layer is left, with its own shapes.
+        assert_eq!((doc.file.layers.len(), doc.file.assemblies.len()), (1, 1));
+        assert_eq!(name(&doc, &r(0, &[0])), "f");
+        assert!(!doc.delete_layer(0), "the last layer");
+        assert!(doc.undo() && doc.file == before && !doc.can_undo());
+        // Two layers showing the same shapes: deleting one keeps them.
+        doc.file.layers[1].assembly = 0;
+        assert!(doc.delete_layer(1));
+        assert_eq!(doc.file.assemblies.len(), 2);
     }
 
     /// A refused operation changes nothing and leaves no undo step.

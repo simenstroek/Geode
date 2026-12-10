@@ -217,6 +217,8 @@ pub struct Panels {
     /// Groups whose children the tree leaves out. Never saved; kept by path, so a change of structure can hand a
     /// closed state to the group that takes that place.
     collapsed: HashSet<NodeRef>,
+    /// The layer "Delete layer" asks about.
+    deleting: Option<usize>,
     /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
     gesture: bool,
     picker: Picker,
@@ -463,6 +465,10 @@ impl Panels {
             if row(ui, "Visible", None, |ui, w| toggle(ui, !hidden, if hidden { "Hidden" } else { "Shown" }, w)).0 {
                 toggle_hidden(v, rs, layer, None);
             }
+            let more = v.doc.file.layers.len() > 1;
+            if row(ui, "Layer", None, |ui, w| ui.add_enabled(more, egui::Button::new("Delete layer").min_size(egui::vec2(w, FIELD))).clicked()).0 {
+                self.deleting = Some(layer);
+            }
             ui.separator();
             ui.heading("Reference");
             reference_rows(ui, &mut t, v, reference, &mut placed);
@@ -497,9 +503,34 @@ impl Panels {
         if !scrolling {
             reference.set(placed);
         }
+        self.confirm_delete_layer(ui.ctx(), v, rs);
         // Written once the drag is over.
         if !ui.input(|i| i.pointer.any_down()) {
             reference.keep();
+        }
+    }
+
+    fn confirm_delete_layer(&mut self, ctx: &egui::Context, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        let Some(layer) = self.deleting else { return };
+        let Some(name) = v.doc.file.layers.get(layer).map(|l| l.name.clone()) else {
+            self.deleting = None;
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("delete layer")).show(ctx, |ui| {
+            ui.set_max_width(260.0);
+            ui.label(format!("Delete the layer \"{name}\" and its shapes? Undo brings it back."));
+            ui.horizontal(|ui| {
+                let button = |ui: &mut egui::Ui, text| ui.add(egui::Button::new(text).min_size(egui::vec2(96.0, ROW))).clicked();
+                (button(ui, "Delete"), button(ui, "Cancel"))
+            })
+            .inner
+        });
+        let (delete, cancel) = modal.inner;
+        if delete {
+            v.structural(rs, |d, _| d.delete_layer(layer).then_some(None));
+        }
+        if delete || cancel || modal.should_close() {
+            self.deleting = None;
         }
     }
 
