@@ -6,7 +6,7 @@ them on desktop later. Personal tool first; iOS is a maybe.
 ## Current state (2026-12-10): day run done
 
 Every phase of `docs/android-day-plan.md` is built, on branch `android-spike`, local only (nothing pushed or merged).
-92 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`. The phone was not
+93 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`. The phone was not
 connected, so the upright layout has only been seen at phone size on the desktop. Your three files on the tablet are
 byte-identical to this morning.
 
@@ -52,7 +52,6 @@ Nothing has been tested with that access granted or with a real synced folder.
 ### Decisions for you
 
 - Battery saver beats the charger, so your plugged-in tablet (saver on) runs at 30 fps. Keep that?
-- Should a drawn spline follow the surface? Now it stays in the view plane and sinks into curved shapes.
 - Dropping a row on a shape groups the two, as on desktop. Keep it on touch?
 
 ### Choices made without you
@@ -66,13 +65,12 @@ Nothing has been tested with that access granted or with a real synced folder.
 
 In `C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\` (a reboot or cleanup can remove them):
 `b_browser.png`, `phone_props.png`, `refshot\tablet_human.png`, `e_t7.png`, `spl.png`, `groups.png`, `g2_menu.png`,
-`i_settings.png`, `spline_sinks.png`.
+`i_settings.png`, `sf4.png` (spline following the surface).
 
 The tablet check cleared the tablet's crash log before it started.
 
 ### Known issues
 
-- A spline drawn across a curved surface sinks into it, leaving only the ends visible.
 - Dropping a row on the middle of a shape groups the two, as desktop does; easy to do by accident by touch.
 - Holding still for a second and then dragging opens the menu instead of dragging.
 - With Local axes and Snap both on, a move can drift off the tilted axis.

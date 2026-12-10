@@ -792,27 +792,37 @@ impl Viewport {
         true
     }
 
-    /// A pen stroke becomes a spline in the view plane, at the depth of the surface under its start (else of the view's
-    /// centre), on that surface's layer (else the active one), selected. False for a stroke too short to be one.
+    /// A pen stroke becomes a spline lying on the surface the pen passed over; where it passed over nothing, in the view
+    /// plane at the depth of the last surface (else of the first to come, else of the view's centre). It goes on the
+    /// first surface's layer (else the active one), selected. False for a stroke too short to be one.
     fn draw_spline(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect, stroke: &[egui::Pos2]) -> bool {
-        let points = simplified(stroke);
-        if points.len() < 2 {
+        if stroke.iter().all(|p| p.distance(stroke[0]) < PLACED_LEAST) {
             return false;
         }
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0));
-        let under = self.pick(rect, stroke[0]);
-        let depth = under.as_ref().map_or(f64::from(self.distance), |(_, p)| (0..3).map(|k| (p[k] - f64::from(c.eye[k])) * f64::from(c.forward[k])).sum());
-        let world: Vec<[f64; 3]> = points
+        let depth_of = |p: &[f64; 3]| (0..3).map(|k| (p[k] - f64::from(c.eye[k])) * f64::from(c.forward[k])).sum::<f64>();
+        let samples = resampled(stroke, 6.0);
+        let hits: Vec<Option<[f64; 3]>> = samples.iter().map(|&at| self.hit(rect, at)).collect();
+        let first = hits.iter().flatten().next().copied();
+        let mut depth = first.as_ref().map_or(f64::from(self.distance), depth_of);
+        let world: Vec<[f64; 3]> = samples
             .iter()
-            .map(|at| {
+            .zip(&hits)
+            .map(|(at, hit)| {
+                if let Some(p) = hit {
+                    depth = depth_of(p);
+                    return *p;
+                }
                 let x = (at.x - rect.center().x) / (rect.width() / 2.0) * c.tan * c.aspect;
                 let y = -(at.y - rect.center().y) / (rect.height() / 2.0) * c.tan;
                 [0, 1, 2].map(|k| f64::from(c.eye[k]) + f64::from(c.forward[k] + c.right[k] * x + c.up[k] * y) * depth)
             })
             .collect();
-        let layer = under.map_or(self.active_layer.min(self.doc.file.layers.len().saturating_sub(1)), |((f, _), _)| self.model.layer_of[f]);
+        let layer = first.and_then(|p| self.model.owner(p)).map_or(self.active_layer.min(self.doc.file.layers.len().saturating_sub(1)), |(f, _)| self.model.layer_of[f]);
         let radius = f64::from(self.distance) * PLACED / 4.0;
-        self.structural(rs, |doc, _| doc.add_spline(layer, &world, radius).map(Some))
+        // Half a radius: a straight piece between two points then never dips far enough to bury the tube.
+        let points = simplified(&world, radius * 0.5);
+        self.structural(rs, |doc, _| doc.add_spline(layer, &points, radius).map(Some))
     }
 
     /// Copies the selected nodes where they are; the copies become the selection.
@@ -2186,13 +2196,35 @@ mod tests {
 
     #[test]
     fn a_stroke_becomes_a_few_points() {
-        let line: Vec<egui::Pos2> = (0..=100).map(|i| egui::pos2(i as f32 * 3.0, (i % 2) as f32)).collect();
-        assert_eq!(simplified(&line).len(), 2);
-        let corner: Vec<egui::Pos2> = (0..=50).map(|i| egui::pos2(i as f32 * 4.0, 0.0)).chain((1..=50).map(|i| egui::pos2(200.0, i as f32 * 4.0))).collect();
-        assert_eq!(simplified(&corner), vec![egui::pos2(0.0, 0.0), egui::pos2(200.0, 0.0), egui::pos2(200.0, 200.0)]);
-        let wiggle: Vec<egui::Pos2> = (0..500).map(|i| egui::pos2(i as f32, (i as f32 / 40.0).sin() * 60.0)).collect();
-        assert!((4..=16).contains(&simplified(&wiggle).len()));
-        assert!(simplified(&[egui::pos2(1.0, 1.0), egui::pos2(3.0, 2.0)]).is_empty());
+        let line: Vec<[f64; 3]> = (0..=100).map(|i| [i as f64 * 3.0, (i % 2) as f64, 0.0]).collect();
+        assert_eq!(simplified(&line, 6.0).len(), 2);
+        let corner: Vec<[f64; 3]> = (0..=50).map(|i| [i as f64 * 4.0, 0.0, 0.0]).chain((1..=50).map(|i| [200.0, 0.0, i as f64 * 4.0])).collect();
+        assert_eq!(simplified(&corner, 6.0), vec![[0.0, 0.0, 0.0], [200.0, 0.0, 0.0], [200.0, 0.0, 200.0]]);
+        let wiggle: Vec<[f64; 3]> = (0..500).map(|i| [i as f64, (i as f64 / 40.0).sin() * 60.0, 0.0]).collect();
+        assert!((4..=16).contains(&simplified(&wiggle, 6.0).len()));
+        let sparse = resampled(&[egui::pos2(0.0, 0.0), egui::pos2(60.0, 0.0)], 6.0);
+        assert_eq!((sparse.len(), sparse[10]), (11, egui::pos2(60.0, 0.0)));
+    }
+
+    #[test]
+    fn a_drawn_spline_follows_the_surface() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let middle = v.project(rect, v.doc.origin(&NodeRef { layer: 0, path: vec![0] }).unwrap()).unwrap();
+        // Across the bottom ball: a straight stroke on screen, which has to bend round it.
+        assert!(v.draw_spline(&rs, rect, &[middle - egui::vec2(50.0, 0.0), middle + egui::vec2(50.0, 0.0)]));
+        let (_, spline) = v.selected.clone().unwrap();
+        let points: Vec<[f64; 3]> = (0..v.doc.node(&spline).unwrap().children().len())
+            .map(|i| v.doc.origin(&NodeRef { layer: spline.layer, path: [spline.path.clone(), vec![i]].concat() }).unwrap())
+            .collect();
+        assert!(points.len() > 2, "{points:?}");
+        assert!(v.doc.undo());
+        v.reload(&rs);
+        for p in points {
+            assert!(v.model.distance(p).abs() < v.lattice.step, "{p:?} is {} off", v.model.distance(p));
+        }
     }
 
     #[test]
@@ -2371,13 +2403,28 @@ fn upload(device: &wgpu::Device, vertices: &[[f32; 8]], triangles: &[[u32; 3]]) 
     (v, i, triangles.len() as u32 * 3)
 }
 
-/// A stroke cut down to a few control points: Ramer-Douglas-Peucker, coarser until no more than `MOST_POINTS` are
-/// left. Empty for a stroke that goes nowhere.
-fn simplified(stroke: &[egui::Pos2]) -> Vec<egui::Pos2> {
+/// The stroke with a point at least every `spacing`, so the surface under all of it gets looked at.
+fn resampled(stroke: &[egui::Pos2], spacing: f32) -> Vec<egui::Pos2> {
+    let mut out: Vec<egui::Pos2> = stroke.first().copied().into_iter().collect();
+    for w in stroke.windows(2) {
+        let n = (w[0].distance(w[1]) / spacing).ceil().max(1.0) as usize;
+        out.extend((1..=n).map(|i| w[0].lerp(w[1], i as f32 / n as f32)));
+    }
+    out
+}
+
+/// A line cut down to a few control points: Ramer-Douglas-Peucker to `within`, coarser until no more than
+/// `MOST_POINTS` are left.
+fn simplified(line: &[[f64; 3]], mut within: f64) -> Vec<[f64; 3]> {
     const MOST_POINTS: usize = 16;
-    fn keep(s: &[egui::Pos2], within: f32, out: &mut Vec<egui::Pos2>) {
+    fn off(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (ap, ab) = ([0, 1, 2].map(|k| p[k] - a[k]), [0, 1, 2].map(|k| b[k] - a[k]));
+        let t = ((0..3).map(|k| ap[k] * ab[k]).sum::<f64>() / (0..3).map(|k| ab[k] * ab[k]).sum::<f64>().max(1e-12)).clamp(0.0, 1.0);
+        (0..3).map(|k| (ap[k] - ab[k] * t).powi(2)).sum::<f64>().sqrt()
+    }
+    fn keep(s: &[[f64; 3]], within: f64, out: &mut Vec<[f64; 3]>) {
         let (a, b) = (s[0], s[s.len() - 1]);
-        let far = (1..s.len() - 1).map(|i| (i, to_segment(s[i], a, b))).max_by(|a, b| a.1.total_cmp(&b.1));
+        let far = (1..s.len() - 1).map(|i| (i, off(s[i], a, b))).max_by(|a, b| a.1.total_cmp(&b.1));
         match far {
             Some((i, d)) if d > within => {
                 keep(&s[..=i], within, out);
@@ -2386,14 +2433,12 @@ fn simplified(stroke: &[egui::Pos2]) -> Vec<egui::Pos2> {
             _ => out.push(b),
         }
     }
-    let Some(&first) = stroke.first() else { return Vec::new() };
-    if stroke.iter().all(|p| p.distance(first) < PLACED_LEAST) {
-        return Vec::new();
+    if line.len() < 2 {
+        return line.to_vec();
     }
-    let mut within = 6.0;
     loop {
-        let mut out = vec![first];
-        keep(stroke, within, &mut out);
+        let mut out = vec![line[0]];
+        keep(line, within, &mut out);
         if out.len() <= MOST_POINTS {
             return out;
         }
