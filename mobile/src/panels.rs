@@ -152,7 +152,7 @@ pub fn thumb_row(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderStat
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-        let size = ((ui.available_width() - 7.0 * 3.0) / 8.0).min(THUMB);
+        let size = ((ui.available_width() - 8.0 * 3.0) / 9.0).min(THUMB);
         edit_buttons(ui, size, v, rs);
         tool_buttons(ui, size, v);
     });
@@ -188,7 +188,7 @@ fn edit_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport, rs: &egui_wgpu::
     }
 }
 
-/// Move, rotate, scale and place.
+/// Move, rotate, scale and place, and whose axes the first two go along.
 fn tool_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport) {
     for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
         if sized_button(ui, size, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
@@ -201,6 +201,10 @@ fn tool_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport) {
             Some(_) => None,
             None => Some("sphere"),
         };
+    }
+    let (icon, name) = if v.local_axes { ("local", "Local") } else { ("global", "World") };
+    if sized_button(ui, size, icon, name, v.local_axes, None).on_hover_text("Move and rotate along the shape's own axes, or the world's").clicked() {
+        v.local_axes = !v.local_axes;
     }
 }
 

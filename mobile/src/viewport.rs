@@ -123,6 +123,10 @@ const RING_GRAB: f32 = 24.0;
 /// fingertip).
 const PLANE: [f64; 2] = [0.3, 0.65];
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 /// Snapping, as the desktop Composer's: a gizmo drag moves and sizes in grid steps, and turns in steps of 15 degrees.
 fn on_grid(v: f64, step: f64) -> f64 {
     // Divided by the steps per unit, so that 3 steps of 0.05 is 0.15 and not 0.15000000000000002.
@@ -208,6 +212,9 @@ pub struct Viewport {
     anchor: Option<[f64; 3]>,
     off_centre: bool,
     pub gizmo_mode: Mode,
+    /// Move and rotate along the shape's own axes, not the world's. Scale is always along its own.
+    /// shortcut: snap still steps the position on the parent's grid, which can leave a tilted axis.
+    pub local_axes: bool,
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -274,7 +281,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -864,10 +871,9 @@ impl Viewport {
             return None;
         }
         let (_, r) = self.selected.as_ref()?;
-        let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let (at, axes) = match self.gizmo_mode {
-            Mode::Move => (self.anchor?, world),
-            Mode::Rotate => (self.pivot().unwrap_or(self.doc.node_axes(r)?.0), world),
+            Mode::Move => (self.anchor?, self.axes(r)),
+            Mode::Rotate => (self.pivot().unwrap_or(self.doc.node_axes(r)?.0), self.axes(r)),
             Mode::Scale => {
                 let (origin, axes) = self.doc.node_axes(r)?;
                 (self.pivot().unwrap_or(origin), axes)
@@ -885,6 +891,12 @@ impl Viewport {
         Some(GizmoView { at, axes, length, centre, tips })
     }
 
+    /// The directions move and rotate go along: the world's, or the one selected node's own (a control point has none).
+    fn axes(&self, r: &NodeRef) -> [[f64; 3]; 3] {
+        let own = (self.local_axes && self.extra.is_empty()).then(|| self.doc.node_axes(r)).flatten();
+        own.map_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], |(_, a)| a)
+    }
+
     /// The rotate ring about `axis`, on screen.
     fn ring(&self, rect: egui::Rect, g: &GizmoView, axis: usize) -> Vec<egui::Pos2> {
         let (u, v) = (g.axes[(axis + 1) % 3], g.axes[(axis + 2) % 3]);
@@ -894,11 +906,11 @@ impl Viewport {
         }).collect()
     }
 
-    /// Whether the plane across world axis `axis` at the gizmo is seen well enough to drag in (not nearly edge on).
+    /// Whether the plane across gizmo axis `axis` is seen well enough to drag in (not nearly edge on).
     fn faces(&self, g: &GizmoView, axis: usize) -> bool {
         let eye = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0).eye;
         let view = [0, 1, 2].map(|k| g.at[k] - eye[k] as f64);
-        view[axis].abs() >= 0.12 * view.iter().map(|v| v * v).sum::<f64>().sqrt()
+        dot(view, g.axes[axis]).abs() >= 0.12 * view.iter().map(|v| v * v).sum::<f64>().sqrt()
     }
 
     /// The move square across `axis` on screen; None when it is seen nearly edge on.
@@ -1028,20 +1040,35 @@ impl Viewport {
                     drag.pending[k] += ((c.right[k] * d.x - c.up[k] * d.y) * s) as f64;
                 }
             }
-            Handle::Axis(k) => drag.pending[k] += along(k),
+            Handle::Axis(k) => {
+                if let Some(g) = &gizmo {
+                    let by = along(k);
+                    for i in 0..3 {
+                        drag.pending[i] += g.axes[k][i] * by;
+                    }
+                }
+            }
             // The plane goes through the gizmo, which moves with the shape but stays in it.
             Handle::Plane(k) => {
-                if let Some(g) = &gizmo
-                    && let Some(delta) = crate::edit::plane_delta(eye, ray(from), ray(to), g.at, k)
-                {
-                    for i in 0..3 {
-                        drag.pending[i] += delta[i];
+                if let Some(g) = &gizmo {
+                    // In the gizmo's own coordinates, and back.
+                    let into = |v| g.axes.map(|a| dot(v, a));
+                    let e = into([0, 1, 2].map(|i| eye[i] - g.at[i]));
+                    if let Some(delta) = crate::edit::plane_delta(e, into(ray(from)), into(ray(to)), [0.0; 3], k) {
+                        for i in 0..3 {
+                            drag.pending[i] += (0..3).map(|j| g.axes[j][i] * delta[j]).sum::<f64>();
+                        }
                     }
                 }
             }
             Handle::Ring(k) => {
                 if let Some(g) = &gizmo {
-                    drag.pending[0] += crate::edit::plane_turn(eye, ray(from), ray(to), g.at, k).unwrap_or(0.0);
+                    let into = |v| g.axes.map(|a| dot(v, a));
+                    let e = into([0, 1, 2].map(|i| eye[i] - g.at[i]));
+                    let [x, y, z] = g.axes;
+                    // A mirrored frame turns the other way about its axes.
+                    let hand = dot(x, [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]]).signum();
+                    drag.pending[0] += hand * crate::edit::plane_turn(e, into(ray(from)), into(ray(to)), [0.0; 3], k).unwrap_or(0.0);
                 }
             }
             // Right grows, left shrinks; 100 points is a factor of e (as on desktop).
@@ -1072,8 +1099,7 @@ impl Viewport {
             }
             Handle::Free | Handle::Axis(_) | Handle::Plane(_) => self.apply_move(rs, pending),
             Handle::Ring(k) => {
-                let mut axis = [0.0; 3];
-                axis[k] = 1.0;
+                let axis = self.axes(&r)[k];
                 // Snapped: nothing until the whole drag's angle reaches the next step.
                 let angle = if self.snap { on_turn_grid(total) - on_turn_grid(total - pending[0]) } else { pending[0] };
                 if angle != 0.0 {
@@ -1856,6 +1882,36 @@ mod tests {
         assert!(copy.path != node.1 && v.holds(&owner, p, false));
         v.select(&rs, None);
         assert!(!v.holds(&owner, p, false));
+    }
+
+    /// With own axes, an arrow drag moves a tilted shape along its tilted axis, and a ring turns it about it.
+    #[test]
+    fn own_axes_move_and_turn_along_the_shape() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        v.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+        let r = NodeRef { layer: 0, path: vec![0] };
+        v.doc.node_mut(&r).unwrap().rotation = [0.0, 0.0, 0.6];
+        v.reload(&rs);
+        v.select_ref(&rs, Some(r.clone()));
+        v.local_axes = true;
+        let (was, axes) = v.doc.node_axes(&r).unwrap();
+        let g = v.gizmo(v.rect).unwrap();
+        assert_eq!(g.axes, axes);
+        v.begin_drag(Handle::Axis(0));
+        let (tip, _) = g.tips[0].unwrap();
+        v.drag_by(v.rect, tip, tip + (tip - g.centre));
+        v.apply_pending(&rs);
+        let now = v.doc.node_axes(&r).unwrap().0;
+        let d = [0, 1, 2].map(|k| now[k] - was[k]);
+        let along = dot(d, axes[0]);
+        assert!(along > 0.0 && (dot(d, d) - along * along).abs() < 1e-9, "{d:?} not along {:?}", axes[0]);
+        v.begin_drag(Handle::Ring(0));
+        v.drag.as_mut().unwrap().pending[0] = 0.5;
+        v.apply_pending(&rs);
+        let turned = v.doc.node_axes(&r).unwrap().1;
+        assert!((dot(turned[0], axes[0]) - 1.0).abs() < 1e-9 && (dot(turned[1], axes[1]) - 0.5f64.cos()).abs() < 1e-9, "{turned:?}");
     }
 
     /// Several shapes: dragged together, edited together and deleted together, one undo step each, and the partial
