@@ -2247,34 +2247,6 @@ mod tests {
         }
     }
 
-    /// Writes the spheres the render menu shows (run after changing a matcap in viewport.wgsl).
-    #[test]
-    #[ignore = "writes assets/matcaps"]
-    fn write_matcap_spheres() {
-        let rs = crate::test_render_state();
-        let mut v = Viewport::new(&rs, Doc::new("Sphere", crate::files::new_scene().unwrap(), "unused.sdf".into()), 160).unwrap();
-        v.look(Side::Front);
-        v.frame_all();
-        std::fs::create_dir_all("assets/matcaps").unwrap();
-        // The matcaps come after the four lights.
-        for i in 4..crate::shading::CHOICES {
-            v.shading = i;
-            let picture = v.picture(&rs).unwrap();
-            let background = *picture.get_pixel(0, 0);
-            // The sphere's top and bottom give its size; the camera looks at its centre.
-            let rows: Vec<u32> = (0..picture.height()).filter(|&y| picture.get_pixel(picture.width() / 2, y) != &background).collect();
-            let side = rows[rows.len() - 1] - rows[0] + 1;
-            let mut ball = image::imageops::crop_imm(&picture, (picture.width() - side) / 2, rows[0], side, side).to_image();
-            let r = side as f32 / 2.0;
-            for (x, y, p) in ball.enumerate_pixels_mut() {
-                let d = (x as f32 + 0.5 - r).hypot(y as f32 + 0.5 - r);
-                p.0[3] = ((r - 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
-            }
-            let ball = image::imageops::resize(&ball, 96, 96, image::imageops::FilterType::Lanczos3);
-            ball.save(format!("assets/matcaps/{}.png", crate::shading::name(i).to_lowercase())).unwrap();
-        }
-    }
-
     #[test]
     fn taps_count_fingers() {
         let mut taps = Taps::default();
@@ -2311,7 +2283,7 @@ impl egui_wgpu::CallbackTrait for Draw {
 /// after 3, submit to finished).
 pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh], target: [f32; 3], distance: f32) -> f32 {
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut gpu = Gpu::with(device, format);
+    let mut gpu = Gpu::with(device, queue, format);
     for (i, m) in meshes.iter().enumerate().filter(|(_, m)| !m.triangles.is_empty()) {
         // The bench meshes without colours: grey.
         let vertices: Vec<[f32; 8]> = m.positions.iter().zip(&m.normals).enumerate().map(|(k, (p, n))| vertex(*p, *n, 0.0, m.colors.get(k).copied().unwrap_or(0xffb8c2c7))).collect();
@@ -2407,10 +2379,10 @@ impl Gpu {
     }
 
     fn new(rs: &egui_wgpu::RenderState) -> Gpu {
-        Gpu::with(&rs.device, rs.target_format)
+        Gpu::with(&rs.device, &rs.queue, rs.target_format)
     }
 
-    fn with(device: &wgpu::Device, format: wgpu::TextureFormat) -> Gpu {
+    fn with(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("viewport"), source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()) });
         let make = |entry: &str, blend: Option<wgpu::BlendState>, write_mask, depth_write, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viewport"),
@@ -2429,18 +2401,42 @@ impl Gpu {
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let bound = |pipeline: wgpu::RenderPipeline| {
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
+        let matcaps = matcap_textures(device, queue);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        // `textured`: the shader reads the matcaps too (the reference model's does not).
+        let bound = |pipeline: wgpu::RenderPipeline, textured: bool| {
+            let entries = [
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&matcaps) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ];
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries[..if textured { 3 } else { 1 }] });
             (pipeline, bind)
         };
         use wgpu::{ColorWrites, CompareFunction};
-        let (pipeline, bind) = bound(make("fs", None, ColorWrites::ALL, true, CompareFunction::Less));
+        let (pipeline, bind) = bound(make("fs", None, ColorWrites::ALL, true, CompareFunction::Less), true);
         let reference_passes = [
-            bound(make("fs_reference", None, ColorWrites::empty(), true, CompareFunction::Less)),
-            bound(make("fs_reference", Some(wgpu::BlendState::ALPHA_BLENDING), ColorWrites::ALL, false, CompareFunction::LessEqual)),
+            bound(make("fs_reference", None, ColorWrites::empty(), true, CompareFunction::Less), false),
+            bound(make("fs_reference", Some(wgpu::BlendState::ALPHA_BLENDING), ColorWrites::ALL, false, CompareFunction::LessEqual), false),
         ];
         Gpu { pipeline, uniform, bind, meshes: HashMap::new(), reference_passes, reference: None }
     }
+}
+
+/// The matcap pictures as the layers of one texture.
+fn matcap_textures(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    const SIDE: u32 = 256;
+    let mut pixels = Vec::new();
+    for (name, png) in crate::shading::MATCAPS {
+        let picture = image::load_from_memory(png).expect(name).to_rgba8();
+        assert_eq!(picture.dimensions(), (SIDE, SIDE), "{name}");
+        pixels.extend(picture.into_raw());
+    }
+    let size = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: crate::shading::MATCAPS.len() as u32 };
+    let texture = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
+        label: Some("matcaps"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+    }, wgpu::util::TextureDataOrder::LayerMajor, &pixels);
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
 }
 
 /// Position, normal, selection tint and the colour's four bytes.

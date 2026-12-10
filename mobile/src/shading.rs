@@ -1,5 +1,5 @@
 //! How the view is lit: the desktop's lighting presets (`Lighting::PRESETS` in src/main.rs, which is in the desktop
-//! binary and cannot be shared, so the numbers are repeated here) and a few matcaps (viewport.wgsl). Never in a file.
+//! binary and cannot be shared, so the numbers are repeated here) and a few matcaps. Never in a file.
 
 use crate::{panels::ROW, viewport::Viewport};
 use eframe::egui;
@@ -24,22 +24,20 @@ const LIGHTS: [Light; 4] = [
     Light { name: "Night", azimuth: 200.0, elevation: 35.0, sun: 0.45, sun_color: [0.55, 0.65, 1.0], ambient: 0.5, sky_top: [0.02, 0.03, 0.07], sky_bottom: [0.01, 0.01, 0.03] },
 ];
 
-/// In the order viewport.wgsl's `matcap` takes them.
-const MATCAPS: [&str; 4] = ["Clay", "Wax", "Chrome", "Normals"];
-
-/// Their spheres in the menu, drawn by the shader itself (`write_matcap_spheres` in viewport.rs).
-const SPHERES: [egui::ImageSource; 4] = [
-    egui::include_image!("../assets/matcaps/clay.png"),
-    egui::include_image!("../assets/matcaps/wax.png"),
-    egui::include_image!("../assets/matcaps/chrome.png"),
-    egui::include_image!("../assets/matcaps/normals.png"),
+/// Name and picture (assets/matcaps/SOURCE.md says where from): a lit sphere filling a 256px square. In the order of
+/// the texture layers viewport.wgsl reads.
+pub const MATCAPS: [(&str, &[u8]); 4] = [
+    ("Steel", include_bytes!("../assets/matcaps/steel.png")),
+    ("Porcelain", include_bytes!("../assets/matcaps/porcelain.png")),
+    ("Normals", include_bytes!("../assets/matcaps/normals.png")),
+    ("Stone", include_bytes!("../assets/matcaps/stone.png")),
 ];
 
 /// A choice is an index: the lights, then the matcaps.
 pub const CHOICES: usize = LIGHTS.len() + MATCAPS.len();
 
 pub fn name(choice: usize) -> &'static str {
-    LIGHTS.get(choice).map_or_else(|| MATCAPS[(choice - LIGHTS.len()).min(MATCAPS.len() - 1)], |l| l.name)
+    LIGHTS.get(choice).map_or_else(|| MATCAPS[(choice - LIGHTS.len()).min(MATCAPS.len() - 1)].0, |l| l.name)
 }
 
 /// The choice with this name, else Studio.
@@ -94,8 +92,9 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
-            for (i, sphere) in (LIGHTS.len()..).zip(SPHERES) {
-                let image = egui::Image::new(sphere).fit_to_exact_size(egui::Vec2::splat(40.0));
+            for (i, (matcap, png)) in (LIGHTS.len()..).zip(MATCAPS) {
+                // Rounded all the way: the corners around the sphere are cut off.
+                let image = egui::Image::from_bytes(format!("bytes://matcap-{matcap}.png"), png).fit_to_exact_size(egui::Vec2::splat(40.0)).corner_radius(20);
                 let button = ui.add(egui::Button::image(image).selected(v.shading == i).frame_when_inactive(true));
                 button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name(i)));
                 if button.on_hover_text(name(i)).clicked() {
