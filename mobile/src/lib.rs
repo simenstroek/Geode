@@ -55,8 +55,8 @@ pub struct Spike {
 /// The frame cap's choices ("Power" in docs/android-plan.md). A still view draws nothing whatever the cap.
 const CAPS: [u32; 3] = [30, 60, 90];
 
-/// How long to wait before drawing, `since` after the last frame. 5 ms short of the cap's period: the display's refresh
-/// does the rest. Measured on the 60 Hz tablet: frames come jittered, and with 2 ms a cap of 60 drew only 30.
+/// How long to wait before drawing, `since` after the last frame. 5 ms short of the cap's period, so a frame that comes
+/// a little early is not pushed past the display's next refresh.
 fn cap_wait(cap: u32, since: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_secs_f64(1.0 / f64::from(cap)).saturating_sub(since + std::time::Duration::from_millis(5))
 }
@@ -171,6 +171,20 @@ mod tests {
             wait = run(&mut app, 0.5, Vec::new());
         }
         assert_eq!(wait, std::time::Duration::MAX, "an idle view asks for frames");
+        // Another edit, and a sync app replaces the file before the autosave: the autosave must not write over it.
+        let v = app.view.as_mut().unwrap();
+        v.doc.checkpoint();
+        assert!(v.edit_selected(&rs, |n| {
+            n.position[1] += 0.5;
+            true
+        }));
+        run(&mut app, 0.2, Vec::new());
+        std::fs::write(dir.join("Snowman.sdf"), "from elsewhere").unwrap();
+        for _ in 0..3 {
+            run(&mut app, edit::AUTOSAVE_S, Vec::new());
+        }
+        assert!(app.view.as_ref().unwrap().doc.conflict, "the change on disk was not noticed");
+        assert_eq!(std::fs::read_to_string(dir.join("Snowman.sdf")).unwrap(), "from elsewhere");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
