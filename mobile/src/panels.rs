@@ -47,13 +47,41 @@ pub struct Row {
     /// The form's icon: a shape's brush, a group or a spline.
     pub form: Option<&'static str>,
     pub hidden: bool,
+    /// The colour of the group the row is, or is in.
+    pub group: Option<egui::Color32>,
+}
+
+/// The top-level groups' colours, in tree order and then over again: soft blue, teal, green, sand, mauve and rose (red
+/// last, so it is not read as an error).
+const GROUPS: [egui::Color32; 6] = [
+    egui::Color32::from_rgb(110, 140, 195),
+    egui::Color32::from_rgb(95, 165, 165),
+    egui::Color32::from_rgb(125, 170, 115),
+    egui::Color32::from_rgb(190, 170, 115),
+    egui::Color32::from_rgb(170, 125, 170),
+    egui::Color32::from_rgb(190, 125, 130),
+];
+
+/// The `n`th sub-group's colour: its parent's, lighter and darker in turn.
+fn variation(parent: egui::Color32, n: usize) -> egui::Color32 {
+    let (to, part) = if n % 2 == 0 { (255.0, 0.5) } else { (0.0, 0.4) };
+    let [r, g, b] = [parent.r(), parent.g(), parent.b()].map(|c| (f32::from(c) * (1.0 - part) + to * part) as u8);
+    egui::Color32::from_rgb(r, g, b)
 }
 
 /// Every layer, each followed by its tree (groups and splines open).
 pub fn rows(file: &SdfFile) -> Vec<Row> {
-    fn walk(nodes: &[Node], layer: usize, path: &mut Vec<usize>, out: &mut Vec<Row>) {
+    // `next` counts the groups beside each other: at the top across the whole file, below that within one parent.
+    fn walk(nodes: &[Node], layer: usize, path: &mut Vec<usize>, inherited: Option<egui::Color32>, next: &mut usize, out: &mut Vec<Row>) {
         for (i, node) in nodes.iter().enumerate() {
             path.push(i);
+            let group = if node.kind == "group" {
+                let n = *next;
+                *next += 1;
+                Some(inherited.map_or(GROUPS[n % GROUPS.len()], |c| variation(c, n)))
+            } else {
+                inherited
+            };
             out.push(Row {
                 layer,
                 node: Some(NodeRef { layer, path: path.clone() }),
@@ -68,18 +96,21 @@ pub fn rows(file: &SdfFile) -> Vec<Row> {
                     _ => None,
                 },
                 hidden: node.hidden,
+                group,
             });
-            if node.kind == "group" || node.kind == "spline" {
-                walk(node.children(), layer, path, out);
+            if node.kind == "group" {
+                walk(node.children(), layer, path, group, &mut 0, out);
+            } else if node.kind == "spline" {
+                walk(node.children(), layer, path, group, next, out);
             }
             path.pop();
         }
     }
-    let mut out = Vec::new();
+    let (mut out, mut next) = (Vec::new(), 0);
     for (i, layer) in file.layers.iter().enumerate() {
         let Some(assembly) = file.assemblies.get(layer.assembly) else { continue };
-        out.push(Row { layer: i, node: None, depth: 0, label: layer.name.clone(), mode: None, form: None, hidden: layer.hidden });
-        walk(&assembly.shapes, i, &mut Vec::new(), &mut out);
+        out.push(Row { layer: i, node: None, depth: 0, label: layer.name.clone(), mode: None, form: None, hidden: layer.hidden, group: None });
+        walk(&assembly.shapes, i, &mut Vec::new(), None, &mut next, &mut out);
     }
     out
 }
@@ -457,7 +488,8 @@ impl Panels {
                     // A point has no operation of its own.
                     let tint = if row.form == Some("spline_point") { egui::Color32::TRANSPARENT } else { icons::mode_color(mode) };
                     let mode_icon = icons::image(icons::mode_icon(mode), 20.0, tint);
-                    let form_icon = icons::image(row.form.unwrap_or("shape_sphere"), 20.0, ui.visuals().text_color());
+                    let form_tint = row.group.filter(|_| row.form == Some("group_row"));
+                    let form_icon = icons::image(row.form.unwrap_or("shape_sphere"), 20.0, form_tint.unwrap_or(ui.visuals().text_color()));
                     let is_selected = v.is_selected(node);
                     let width = ui.available_width() - HANDLE - ui.spacing().item_spacing.x;
                     let r = ui.add(egui::Button::selectable(is_selected, (mode_icon, form_icon, text, egui::Atom::grow())).truncate().min_size(egui::vec2(width, ROW)));
@@ -487,6 +519,12 @@ impl Panels {
                 .response
                 .rect;
                 last = Some((row.layer, drawn.bottom()));
+                // The group's bar, in the indent: no width of its own.
+                if let Some(colour) = row.group {
+                    let left = drawn.left() + row.depth.saturating_sub(1) as f32 * 16.0;
+                    let bar = egui::Rect::from_x_y_ranges(left..=left + 3.0, drawn.y_range());
+                    ui.painter().rect_filled(bar.expand2(egui::vec2(0.0, ui.spacing().item_spacing.y / 2.0)), 0.0, colour);
+                }
                 // A little taller than the row, so there is no gap between rows to miss.
                 if let Some(p) = pointer
                     && p.y >= drawn.top() - 2.0
@@ -1265,5 +1303,33 @@ mod tests {
         }
         assert_eq!(rows[1].node, Some(NodeRef { layer: 0, path: vec![0] }));
         assert!(rows[1].hidden);
+    }
+}
+
+#[cfg(test)]
+mod group_colour_tests {
+    use super::*;
+
+    /// Top-level groups take the colours in turn (over again after six), their contents the same, sub-groups variations.
+    #[test]
+    fn groups_are_colour_coded() {
+        let mut file = SdfFile::from_json(crate::viewport::EXAMPLES[1].1).unwrap();
+        let assembly = file.layers[0].assembly;
+        let shape = file.assemblies[assembly].shapes[0].clone();
+        let group = |children: Vec<Node>| Node { kind: "group".into(), children: Some(children), ..shape.clone() };
+        let mut top = vec![shape.clone(), group(vec![group(vec![shape.clone()]), group(vec![shape.clone()])])];
+        top.extend((0..6).map(|_| group(vec![shape.clone()])));
+        file.assemblies[assembly].shapes = top;
+        file.layers.truncate(1);
+        let rows = rows(&file);
+        let at = |path: &[usize]| rows.iter().find(|r| r.node.as_ref().is_some_and(|n| n.path == path)).unwrap().group;
+        assert_eq!((rows[0].group, at(&[0])), (None, None));
+        assert_eq!(at(&[1]), Some(GROUPS[0]));
+        let (a, b) = (at(&[1, 0]).unwrap(), at(&[1, 1]).unwrap());
+        assert!(a != b && a != GROUPS[0] && b != GROUPS[0]);
+        assert_eq!(at(&[1, 0, 0]), Some(a));
+        for k in 0..6 {
+            assert_eq!(at(&[2 + k, 0]), Some(GROUPS[(1 + k) % 6]));
+        }
     }
 }
