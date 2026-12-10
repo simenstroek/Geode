@@ -23,12 +23,12 @@ Nothing has been tested with that access granted or with a real synced folder.
 
 | Phase | What | Commits |
 |---|---|---|
-| A bugs | inspector swipe scrolls, restart crash, save on leaving, new-shape size, colour picker, far-group gizmo | dfadb13, ccd2705, 4d55d8f, b06b4f8, 444b9a6, b09beaa |
+| A bugs | inspector swipe scrolls, restart crash, save on leaving, new-shape size, colour picker, far-group gizmo | ccd2705, dfadb13, b06b4f8, 444b9a6, b09beaa, 4d55d8f |
 | B files | file browser with thumbnails replaces the top bar; library folder | 130be3c, eb1fd7a, 38028ee, 49327ce |
 | C phone | upright layout with a bottom sheet | 9c370bc |
 | D reference | your character built in (18k triangles); OBJ/FBX from the library's `Reference` folder | 921e5fa, 25bfea3 |
-| E outliner | collapse groups, delete layer, drag rows by a handle, select several | 0feace9, 18b2b25, 1fcf698, 17304c9, f04b3e6 |
-| F splines | add, edit, draw with the pen; duplicate now copies in place | 64dfa08, 27e7d20, cf122ef |
+| E outliner | collapse groups, delete layer, drag rows by a handle, select several | 0feace9, 18b2b25, 1fcf698, 17304c9, f04b3e6, 14cc304 |
+| F splines | add, edit, draw with the pen; duplicate now copies in place | 64dfa08, 27e7d20, 966cbfa, cf122ef |
 | G tools | long-press menu, hover tint, OBJ/PLY export, World/Local gizmo, colours toggle, group colours | 440a80b, 0940074, 05f7275, 3ec4ae5, 0da402e, 1e20828, 62e889d, 7d53e5e |
 | H speed | longest freeze at 384 went from 3 s to 0.2 s; drags slightly faster | f7d06b5, 8ad8aa5, 2f4192b |
 | I battery | frame cap per power state, heat caps at 30; a still screen draws nothing | d2d81f8 |
@@ -41,6 +41,35 @@ Nothing has been tested with that access granted or with a real synced folder.
 - Anything with a real synced library, including your own `Reference` folder.
 - Battery: unplugged, battery saver off, thermal back-off.
 
+### Try these
+
+1. Hover the pen over shapes (tint), then hold still on one for the menu.
+2. Two fingers: pan, pinch, two-finger tap to undo.
+3. Draw a spline with the pen (Place bar), then drag its points.
+4. Files, the reference human (tap an empty spot, then Reference on the right), group colours.
+5. The phone, once plugged in: `adb -s R5CXC3EPPFV install -r mobile/dist/geode_mobile.apk`
+
+### Decisions for you
+
+- Battery saver beats the charger, so your plugged-in tablet (saver on) runs at 30 fps. Keep that?
+- Should a drawn spline follow the surface? Now it stays in the view plane and sinks into curved shapes.
+- Dropping a row on a shape groups the two, as on desktop. Keep it on touch?
+
+### Choices made without you
+
+- Group colours: blue, teal, green, sand, mauve, rose.
+- Frame caps 90 (charger), 60 (battery), 30 (saver). Reference hidden by default, height 5, opacity 0.6.
+- Phone: selecting a shape doesn't open the bottom sheet; camera controls are one button.
+- Dragging rows works only by the handle, so swiping the list scrolls it.
+
+### Screenshots
+
+In `C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\` (a reboot or cleanup can remove them):
+`b_browser.png`, `phone_props.png`, `refshot\tablet_human.png`, `e_t7.png`, `spl.png`, `groups.png`, `g2_menu.png`,
+`i_settings.png`, `spline_sinks.png`.
+
+The tablet check cleared the tablet's crash log before it started.
+
 ### Known issues
 
 - A spline drawn across a curved surface sinks into it, leaving only the ends visible.
@@ -52,6 +81,8 @@ Nothing has been tested with that access granted or with a real synced folder.
 - Library folders can't be renamed or deleted; a rename that only changes letter case is probably refused.
 
 ## Night run (2026-12-10)
+
+Kept as history. Its "Fix first" item is fixed (dfadb13).
 
 All 14 tasks of `docs/android-night-plan.md` are built, on branch `android-spike`, local only (nothing pushed or
 merged). 49/49 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`; the S25 Ultra
