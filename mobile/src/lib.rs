@@ -841,7 +841,7 @@ impl Spike {
                     line += &format!(" (pen lift: {n} chunks in {t:.0} ms)");
                 }
                 if let Some(s) = v.selected_name() {
-                    line += &format!("; selected {s}");
+                    line += &if v.extra.is_empty() { format!("; selected {s}") } else { format!("; {s}") };
                 }
                 if let Some(h) = &v.hover {
                     line += &format!("; under pen: {h}");
