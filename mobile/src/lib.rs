@@ -55,6 +55,13 @@ pub struct Spike {
     drawn: std::time::Instant,
 }
 
+/// The interface's scale for a screen whose shorter side is `short` points at the system's own scale. A phone gets the
+/// tablet's layout drawn smaller, until it has one of its own.
+// shortcut: buttons end up about 4 mm on a phone; replace with a phone layout.
+fn ui_scale(short: f32) -> f32 {
+    if short < 600.0 { 0.65 } else { 1.0 }
+}
+
 /// The frame cap's choices ("Power" in docs/android-plan.md). A still view draws nothing whatever the cap.
 const CAPS: [u32; 3] = [30, 60, 90];
 
@@ -105,6 +112,13 @@ mod tests {
         assert_eq!(example_save_path(dir, "ToyRobot", one), dir.join("ToyRobot 2.sdf"));
         let two = |p: &std::path::Path| p == dir.join("ToyRobot.sdf") || p == dir.join("ToyRobot 2.sdf");
         assert_eq!(example_save_path(dir, "ToyRobot", two), dir.join("ToyRobot 3.sdf"));
+    }
+
+    #[test]
+    fn phones_are_scaled_down_and_tablets_are_not() {
+        // S25 Ultra sideways, Tab S7 FE.
+        assert_eq!(ui_scale(384.0), 0.65);
+        assert_eq!(ui_scale(800.0), 1.0);
     }
 
     #[test]
@@ -335,6 +349,9 @@ impl Spike {
     /// One frame of the app (apart from `eframe`, so a test can run it).
     fn frame(&mut self, ui: &mut egui::Ui, rs: Option<egui_wgpu::RenderState>) {
         let ctx = ui.ctx().clone();
+        // The screen in points shrinks as the zoom grows, so multiplied back: the answer does not depend on it.
+        let size = ctx.input(|i| i.viewport_rect().size());
+        ctx.set_zoom_factor(ui_scale(size.x.min(size.y) * ctx.zoom_factor()));
         screenshot_check(&ctx);
         soft_keyboard(&ctx, &mut self.keyboard);
         if self.tab == Tab::Input {
