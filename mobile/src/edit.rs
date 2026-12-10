@@ -592,6 +592,60 @@ mod tests {
         }
     }
 
+    /// The paths at which two JSON documents differ. Numbers compare by value (`1` is `1.0`), exactly.
+    fn differences(a: &serde_json::Value, b: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+        use serde_json::Value::{Array, Number, Object};
+        match (a, b) {
+            (Object(a), Object(b)) => {
+                for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
+                    match (a.get(key), b.get(key)) {
+                        (Some(a), Some(b)) => differences(a, b, &format!("{at}/{key}"), out),
+                        _ => out.push(format!("{at}/{key}")),
+                    }
+                }
+            }
+            (Array(a), Array(b)) if a.len() == b.len() => {
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    differences(a, b, &format!("{at}/{i}"), out);
+                }
+            }
+            (Number(a), Number(b)) if a.as_f64() == b.as_f64() => {}
+            (a, b) if a == b => {}
+            _ => out.push(at.into()),
+        }
+    }
+
+    /// Each bundled example saved without an edit is the same JSON as the original; after one move (each top-level node
+    /// in turn) only that node's position differs.
+    #[test]
+    fn examples_save_losslessly() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/lossless-test"));
+        for (name, text) in crate::viewport::EXAMPLES {
+            let original: serde_json::Value = serde_json::from_str(text).unwrap();
+            let mut doc = Doc::new(name, SdfFile::from_json(text).unwrap(), dir.join(format!("{name}.sdf")));
+            let saved = |doc: &mut Doc| {
+                doc.save().unwrap();
+                let mut out = Vec::new();
+                differences(&original, &serde_json::from_str(&std::fs::read_to_string(&doc.path).unwrap()).unwrap(), "", &mut out);
+                out
+            };
+            assert_eq!(saved(&mut doc), Vec::<String>::new(), "{name}: saved unedited");
+            let assembly = doc.file.layers[0].assembly;
+            for i in 0..doc.file.assemblies[assembly].shapes.len() {
+                doc.checkpoint();
+                assert!(doc.move_node(&r(0, &[i]), [0.1, 0.2, -0.3]));
+                let changed = saved(&mut doc);
+                let position = format!("/assemblies/{assembly}/shapes/{i}/position/");
+                assert!(!changed.is_empty() && changed.iter().all(|p| p.starts_with(&position)), "{name}, node {i} moved: {changed:?}");
+                // The long decimals an edit writes survive opening and saving again.
+                let written = doc.file.to_json();
+                assert_eq!(SdfFile::from_json(&written).unwrap().to_json(), written, "{name}, node {i}: second save");
+                assert!(doc.undo());
+                assert_eq!(saved(&mut doc), Vec::<String>::new(), "{name}: move of node {i} undone");
+            }
+        }
+    }
+
     /// Every structure operation returns the node's new path, is one undo step that gives the file back exactly, and redo
     /// gives the result again.
     #[test]
