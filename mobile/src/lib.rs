@@ -131,6 +131,76 @@ mod tests {
         }
     }
 
+    /// A finger swiping up or down over the inspector scrolls it, even when it starts on a number field, and leaves the
+    /// document alone; the same drag with the mouse (or pen), and a finger's sideways drag, change the number.
+    #[test]
+    fn a_finger_swipe_over_a_number_scrolls_and_changes_nothing() {
+        let rs = test_render_state();
+        let dir = std::env::temp_dir().join(format!("geode_swipe_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = FILES_DIR.set(dir.clone());
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Swipe", file, dir.join("Swipe.sdf")));
+        let node = panels::rows(&app.view.as_ref().unwrap().doc.file)[1].node.clone();
+        app.view.as_mut().unwrap().select_ref(&rs, node);
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut Spike, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            // Short, so the inspector has something to scroll.
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 600.0))), time: Some(time), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone()))).textures_delta.clear();
+        };
+        // A press, a drag by `by` and a release, as egui-winit sends them: a finger's with touch events as well.
+        let mut drag = |app: &mut Spike, finger: bool, from: egui::Pos2, by: egui::Vec2| {
+            let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut send = |app: &mut Spike, phase, pos, mut events: Vec<egui::Event>| {
+                if finger {
+                    events.insert(0, touch(phase, pos));
+                }
+                frame(app, events);
+            };
+            send(app, egui::TouchPhase::Start, from, vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for i in 1..=8 {
+                let at = from + by * (i as f32 / 8.0);
+                send(app, egui::TouchPhase::Move, at, vec![egui::Event::PointerMoved(at)]);
+            }
+            send(app, egui::TouchPhase::End, from + by, vec![button(from + by, false), egui::Event::PointerGone]);
+            // Past any fling.
+            for _ in 0..90 {
+                frame(app, Vec::new());
+            }
+        };
+        // The Position row's X field, where it is now.
+        let field = || {
+            let row: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("row", "Position")))).unwrap();
+            egui::pos2(row.left() + row.width() / 6.0, row.center().y)
+        };
+        // Frames to lay the panels out.
+        drag(&mut app, false, egui::pos2(800.0, 5.0), egui::Vec2::ZERO);
+        let before = app.view.as_ref().unwrap().doc.file.clone();
+        let start = field();
+        for by in [egui::vec2(0.0, -80.0), egui::vec2(15.0, -80.0)] {
+            drag(&mut app, true, field(), by);
+            let v = app.view.as_ref().unwrap();
+            assert!(v.doc.file == before && !v.doc.can_undo() && !v.doc.dirty, "a finger swipe by {by:?} changed the document");
+        }
+        assert!(field().y < start.y - 40.0, "the panel did not scroll: {start:?} to {:?}", field());
+        // Back down, to the top.
+        drag(&mut app, true, egui::pos2(start.x, 300.0), egui::vec2(0.0, 280.0));
+        assert!(app.view.as_ref().unwrap().doc.file == before, "swiping back changed the document");
+        assert!((field().y - start.y).abs() < 1.0, "the panel did not scroll back: {start:?} to {:?}", field());
+        drag(&mut app, true, field(), egui::vec2(60.0, 0.0));
+        assert!(app.view.as_ref().unwrap().doc.file != before, "a finger's sideways drag did not change the number");
+        assert!(app.view.as_mut().unwrap().doc.undo());
+        assert!(app.view.as_ref().unwrap().doc.file == before, "the drag was not one undo step");
+        drag(&mut app, false, field(), egui::vec2(0.0, -80.0));
+        assert!(app.view.as_ref().unwrap().doc.file != before, "the mouse drag did not change the number");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A press on a shape that is not selected yet selects it, which opens the inspector in the middle of the drag. The
     /// drag must go on, and after the release the meshes (colours too) must be those of a full remesh.
     #[test]

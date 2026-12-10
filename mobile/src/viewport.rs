@@ -1337,7 +1337,7 @@ impl Viewport {
 }
 
 #[cfg(target_os = "android")]
-fn touch_tool(id: u64) -> Tool {
+pub(crate) fn touch_tool(id: u64) -> Tool {
     use winit::platform::android::pen::{Tool as T, tool_of};
     match tool_of(id) {
         T::Stylus | T::Eraser => Tool::Pen,
@@ -1347,7 +1347,7 @@ fn touch_tool(id: u64) -> Tool {
 }
 
 #[cfg(not(target_os = "android"))]
-fn touch_tool(_: u64) -> Tool {
+pub(crate) fn touch_tool(_: u64) -> Tool {
     Tool::Finger
 }
 

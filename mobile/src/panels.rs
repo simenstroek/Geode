@@ -192,7 +192,14 @@ pub struct Panels {
     color_open: bool,
     /// The active layer's name being edited: (layer, text, field has focus).
     layer_name: (usize, String, bool),
+    /// The finger on the screen: its touch id, where it came down, and once it has moved far enough, whether sideways.
+    finger: Option<(u64, egui::Pos2, Option<bool>)>,
+    /// The inspector's scroll area as a drag target.
+    scroll: Option<egui::Id>,
 }
+
+/// How far a finger moves before its direction counts, in points.
+const SWIPE: f32 = 10.0;
 
 /// What the inspector's widgets did this frame: whether one is being dragged or typed into.
 #[derive(Default)]
@@ -234,7 +241,11 @@ fn row<R>(ui: &mut egui::Ui, label: &str, reset: Option<bool>, add: impl FnOnce(
             ui.add(egui::Label::new(label).truncate());
         });
         let width = (ui.available_width() - RESET - ui.spacing().item_spacing.x).max(60.0);
-        let r = ui.allocate_ui_with_layout(egui::vec2(width, FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui, width)).inner;
+        let field = ui.allocate_ui_with_layout(egui::vec2(width, FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui, width));
+        // So a test can press on a field.
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("row", label)), field.response.rect));
+        let r = field.inner;
         let reset = reset.is_some_and(|on| {
             egui_extras::install_image_loaders(ui.ctx());
             let tint = if on { ui.visuals().widgets.inactive.fg_stroke.color } else { ui.visuals().weak_text_color() };
@@ -407,6 +418,33 @@ impl Panels {
         });
     }
 
+    /// Notes where a finger came down and which way it went.
+    fn follow_finger(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            if !i.pointer.any_down() && !i.pointer.any_released() {
+                self.finger = None;
+            }
+            // A pen or mouse press is not a finger's.
+            if i.pointer.any_pressed() {
+                self.finger = None;
+            }
+            for e in &i.raw.events {
+                let egui::Event::Touch { id, phase, pos, .. } = e else { continue };
+                if *phase == egui::TouchPhase::Start {
+                    if self.finger.is_none() && crate::viewport::touch_tool(id.0) == crate::viewport::Tool::Finger {
+                        self.finger = Some((id.0, *pos, None));
+                    }
+                } else if let Some((finger, from, way @ None)) = &mut self.finger
+                    && *finger == id.0
+                    && from.distance(*pos) >= SWIPE
+                {
+                    let d = *pos - *from;
+                    *way = Some(d.x.abs() > 1.5 * d.y.abs());
+                }
+            }
+        });
+    }
+
     /// The selected node's settings, as the desktop Composer's inspector lists them. The widgets edit a copy; a change
     /// replaces the node (`set_node`), with one undo step per gesture: the first change of a drag or of typing makes
     /// it, and while a slider is dragged the viewport meshes at half resolution (`holding`).
@@ -414,10 +452,25 @@ impl Panels {
         let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
         let mut node = original.clone();
         let mut t = Track::default();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // A finger changes a value by a tap (to type it) or a sideways drag. Any other drag scrolls the panel, even one
+        // that starts on a number field or the colour picker: they would take it, so it is handed to the scroll area.
+        self.follow_finger(ui.ctx());
+        let way = self.finger.map(|f| f.2);
+        if way == Some(Some(false))
+            && let Some(scroll) = self.scroll
+            && ui.ctx().dragged_id().is_some_and(|d| d != scroll)
+        {
+            ui.ctx().set_dragged_id(scroll);
+        }
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
             node_fields(ui, &mut t, &mut node, &mut self.color_open);
         });
+        self.scroll = Some(area.id.with("area"));
+        // Until its direction shows, a finger that is down changes nothing; a scrolling one not even as it lifts.
+        if way == Some(Some(false)) || (way == Some(None) && ui.input(|i| i.pointer.any_down())) {
+            node = original.clone();
+        }
         let changed = node != original;
         if changed && !self.gesture {
             v.doc.checkpoint();
