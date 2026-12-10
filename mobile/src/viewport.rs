@@ -1281,7 +1281,11 @@ impl Viewport {
         if !self.extra.is_empty() {
             return Some(format!("{} selected", self.extra.len() + 1));
         }
-        self.doc.node(r).map(|n| if n.name.is_empty() { n.kind.clone() } else { n.name.clone() })
+        self.doc.node(r).map(|n| match (n.kind.as_str(), n.name.as_str()) {
+            ("control_point", "") => "Point".into(),
+            (kind, "") => kind.into(),
+            (_, name) => name.into(),
+        })
     }
 
     /// After undo/redo or anything else that changed the file wholesale.
