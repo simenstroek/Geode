@@ -75,3 +75,6 @@ Splitting out the shared core crate (changes the desktop app), paint editing, le
 ## Log
 - 07:33 Run started (5-hour 16%, resets 12:30 local; weekly 21%). Tablet files backed up in scratchpad/tablet_backup_day
   (ToyRobot.sdf 6bc240f1, Untitled.sdf f234e39b, bla.sdf c2419b85). Phase A started.
+- 07:55 Phase A done (dfadb13 inspector swipe, ccd2705 restart crash, 4d55d8f save on leaving never ran on Android:
+  winit patch, b06b4f8 new shapes, 444b9a6 colour picker, b09beaa group gizmo); 55/55 tests; user files unchanged.
+  Not checked: finger sideways drag and tap-to-type on tablet. 5-hour 28%. Phase B started.
