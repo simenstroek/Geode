@@ -414,6 +414,59 @@ mod tests {
     }
 
     /// A press on a shape that is not selected yet selects it and drags it, on a screen of this size.
+    /// A pen or finger held still on a shape opens its menu without moving anything; a drag does not open it. What the
+    /// menu changes is one undo step each.
+    #[test]
+    fn a_held_press_opens_the_shapes_menu() {
+        let rs = test_render_state();
+        test_files_dir();
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Snowman", file, std::env::temp_dir().join("geode_menu_never_saved.sdf")));
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |app: &mut Spike, after: f64, events: Vec<egui::Event>| {
+            time += after;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(time), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone())));
+            output.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut app, 0.02, Vec::new());
+        }
+        let rect = app.view.as_ref().unwrap().rect;
+        let at = rect.center() + egui::vec2(0.0, rect.height() * 0.2);
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let press = |pos| vec![touch(egui::TouchPhase::Start, pos), egui::Event::PointerMoved(pos), button(pos, true)];
+        let lift = |pos| vec![touch(egui::TouchPhase::End, pos), button(pos, false), egui::Event::PointerGone];
+        // A drag: no menu, however long it lasts.
+        frame(&mut app, 0.02, press(at));
+        for i in 1..=8 {
+            let p = at + egui::vec2(10.0 * i as f32, 0.0);
+            frame(&mut app, 0.2, vec![touch(egui::TouchPhase::Move, p), egui::Event::PointerMoved(p)]);
+        }
+        frame(&mut app, 0.02, lift(at + egui::vec2(80.0, 0.0)));
+        assert!(app.view.as_ref().unwrap().menu.is_none());
+        app.view.as_mut().unwrap().select_ref(&rs, None);
+        // Held still.
+        frame(&mut app, 0.02, press(at));
+        for _ in 0..6 {
+            frame(&mut app, 0.2, Vec::new());
+        }
+        frame(&mut app, 0.02, lift(at));
+        frame(&mut app, 0.02, Vec::new());
+        let v = app.view.as_mut().unwrap();
+        assert!(v.menu.is_some(), "no menu");
+        assert_eq!(v.selected_name().as_deref(), Some("Bottom"));
+        let before = v.doc.file.to_json();
+        assert!(v.change_selected(&rs, |n| n.set("mode", "sub")));
+        v.assert_same_as_full_remesh(&rs);
+        assert!(v.doc.undo());
+        v.reload(&rs);
+        assert_eq!(v.doc.file.to_json(), before);
+    }
+
     fn drag_a_shape(name: &str, screen: egui::Vec2, sheet: phone::Sheet) {
         let rs = test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_drag_{name}_{}", std::process::id()));
@@ -789,6 +842,7 @@ impl Spike {
         }
         if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             panels::place_bar(&ctx, v);
+            panels::shape_menu(&ctx, v, rs);
             if !upright {
                 panels::camera_bar(&ctx, v);
             }
@@ -887,9 +941,10 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     if ctx.cumulative_frame_nr() != 2 {
         return;
     }
-    if demo == "select" {
+    if demo == "select" || demo == "menu" {
         let at = v.rect.center();
         v.select_at(rs, at);
+        v.menu = (demo == "menu").then_some(at);
     }
     // row:N selects the tree's row N, as a tap on it does.
     if let Some(n) = demo.strip_prefix("row:").and_then(|n| n.parse::<usize>().ok()) {

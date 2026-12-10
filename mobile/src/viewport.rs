@@ -227,6 +227,8 @@ pub struct Viewport {
     /// The spline stroke being drawn, in screen points.
     stroke: Vec<egui::Pos2>,
     taps: Taps,
+    /// Where the long-pressed shape's menu is open (`panels::shape_menu`); it acts on the selection.
+    pub menu: Option<egui::Pos2>,
     /// A short note drawn over the view (what a tap did) and until when.
     flash: Option<(&'static str, f64)>,
     /// The name of the node under the hovering pen.
@@ -283,7 +285,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -735,6 +737,27 @@ impl Viewport {
         changed
     }
 
+    /// Changes every node selected (for a spline's point: its spline, which holds the operation and mirrors), as one
+    /// undo step.
+    pub fn change_selected(&mut self, rs: &egui_wgpu::RenderState, change: impl Fn(&mut crate::sdf_file::Node)) -> bool {
+        let all = self.selection();
+        if all.is_empty() {
+            return false;
+        }
+        self.doc.checkpoint();
+        self.edit_selection(rs, |doc, _| {
+            for mut r in all {
+                if doc.is_point(&r) {
+                    r.path.pop();
+                }
+                if let Some(n) = doc.node_mut(&r) {
+                    change(n);
+                }
+            }
+            true
+        })
+    }
+
     /// Triangles after a partial remesh and after meshing every chunk again on the same lattice: equal when the partial
     /// remesh missed nothing (scripted checks).
     pub fn partial_and_full(&mut self, rs: &egui_wgpu::RenderState) -> (usize, usize) {
@@ -1150,6 +1173,7 @@ impl Viewport {
         // After an undo their paths may be other nodes.
         self.extra.clear();
         self.anchor = None;
+        self.menu = None;
         self.remesh(rs);
         // By its place in the file: the field index can change (a layer hidden or shown before it).
         if let Some((_, r)) = keep {
@@ -1690,6 +1714,28 @@ impl Viewport {
                 None if dot.is_none() => self.drag = None,
                 None => {}
             }
+        }
+        // A long press (pen or finger held still; a right click) on a shape selects it and opens its menu. egui gives
+        // a held press no drag, so nothing has moved. Not on a gizmo arrow or ring, and not while placing.
+        if response.secondary_clicked() && !multi && matches!(grabbed, None | Some(Handle::Free)) && self.place.is_none() {
+            let at = response.interact_pointer_pos().unwrap_or(rect.center());
+            // The gizmo's centre is the selection's own.
+            let found = grabbed.is_some() || match self.dot_at(rect, at) {
+                Some(r) => {
+                    self.select_ref(rs, Some(r));
+                    true
+                }
+                None => match self.pick(rect, at) {
+                    Some((node, p)) => {
+                        if !self.holds(&node, p, false) {
+                            self.select(rs, Some(node));
+                        }
+                        true
+                    }
+                    None => false,
+                },
+            };
+            self.menu = found.then_some(at);
         }
         // A tap selects with any tool (fingers too; only a finger drag orbits). Not the taps of a two-finger gesture.
         if response.clicked() && !multi && grabbed.is_none() {

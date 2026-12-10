@@ -889,6 +889,64 @@ fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderS
     });
 }
 
+/// The long-pressed shape's menu: operation, mirrors, duplicate and delete. A press elsewhere closes it.
+pub fn shape_menu(ctx: &egui::Context, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    let Some(at) = v.menu else { return };
+    let Some((_, mut r)) = v.selected.clone() else {
+        v.menu = None;
+        return;
+    };
+    // A spline's point has its spline's operation and mirrors.
+    if v.doc.is_point(&r) {
+        r.path.pop();
+    }
+    let Some(node) = v.doc.node(&r) else { return };
+    let mode = node.text("mode").unwrap_or("add").to_string();
+    let mirrors = node.params.contains_key("mirror_x").then(|| ["mirror_x", "mirror_y", "mirror_z"].map(|k| (k, node.flag(k).unwrap_or(false))));
+    let title = v.selected_name().unwrap_or_default();
+    let width = 5.0 * FIELD + 4.0 * 4.0;
+    let mut close = false;
+    let shown = egui::Area::new(egui::Id::unique("shape menu")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(12.0, 12.0)).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate());
+            if let Some(id) = icon_choice(ui, width, &mode, &MODES, icons::mode_icon, Some(icons::mode_color))
+                && id != mode
+            {
+                v.change_selected(rs, |n| n.set("mode", id));
+            }
+            if let Some(mirrors) = mirrors {
+                ui.horizontal(|ui| {
+                    ui.label("Mirror");
+                    for (key, on) in mirrors {
+                        if toggle(ui, on, &key[7..].to_uppercase(), FIELD) {
+                            v.change_selected(rs, |n| {
+                                if n.params.contains_key(key) {
+                                    n.set(key, !on);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            let wide = |ui: &mut egui::Ui, icon, text| ui.add(egui::Button::image_and_text(icons::image(icon, 18.0, ui.visuals().text_color()), text).min_size(egui::vec2(width, ROW))).clicked();
+            if wide(ui, "duplicate", "Duplicate") {
+                v.duplicate_selected(rs);
+                close = true;
+            }
+            if wide(ui, "delete", "Delete") {
+                v.delete_selected(rs);
+                close = true;
+            }
+        });
+    });
+    let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
+    if close || outside {
+        v.menu = None;
+    }
+}
+
 /// While the Place tool is on, floating at the top of the view: which shape it places, and a button to turn it off.
 pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
     let Some(brush) = v.place else { return };
