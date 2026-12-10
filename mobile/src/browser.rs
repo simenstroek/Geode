@@ -811,6 +811,7 @@ mod tests {
         edit(&mut app);
         assert!(app.flush(), "no conflict after a rename");
         // The write left a picture beside it.
+        app.view.as_mut().unwrap().finish_meshing(&rs);
         app.view.as_mut().unwrap().write_thumbnail(&rs);
         let picture = image::open(thumbnail_path(&b)).unwrap();
         assert_eq!((picture.width(), picture.height()), (320, 240));

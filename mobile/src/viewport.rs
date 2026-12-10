@@ -254,9 +254,25 @@ pub struct Viewport {
     pub profile: [f64; 7],
     /// A panel slider is held: edits mesh at half resolution until it is let go (as a drag does).
     pub holding: bool,
+    job: Option<Job>,
     /// The viewport's rectangle last frame (for the Bench button, which is outside it).
     pub rect: egui::Rect,
 }
+
+/// Full-resolution chunks still to be meshed, a slice each frame: all at once is seconds at 384, and Android calls an
+/// app that does not answer for 5 s "not responding".
+struct Job {
+    left: Vec<[usize; 3]>,
+    started: std::time::Instant,
+    remeshed: usize,
+    /// The whole model (open, undo, resolution), or after a pen lift: what to report when done.
+    full: bool,
+    lift: bool,
+}
+
+/// How long a frame meshes before the app gets to answer input again, and the chunks between looks at the clock.
+const SLICE_MS: f64 = 100.0;
+const SLICE_CHUNKS: usize = 32;
 
 pub const PROFILE_STAGES: [&str; 7] = ["model", "dirty", "empty test", "samples", "nets", "colour", "tint+upload"];
 
@@ -288,7 +304,7 @@ impl Viewport {
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
-            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
+            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false, job: None,
             yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
@@ -307,7 +323,7 @@ impl Viewport {
     /// After a save: the picture the library shows, beside the file as the desktop writes it (`name.sdf.png`). Drawn
     /// off screen with the view's camera, so no panel or gizmo is in it.
     pub fn write_thumbnail(&mut self, rs: &egui_wgpu::RenderState) {
-        if !std::mem::take(&mut self.doc.written) {
+        if self.job.is_some() || !std::mem::take(&mut self.doc.written) {
             return;
         }
         let path = crate::browser::thumbnail_path(&self.doc.path);
@@ -420,33 +436,89 @@ impl Viewport {
             let all: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
             self.drop_gpu(rs, &all, false);
             self.meshes.clear();
+            self.job = None;
             self.count();
             return;
         };
         let spare = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5;
         self.lattice = Lattice::around(lo.map(|x| x - spare), hi.map(|x| x + spare), self.resolution * 2);
-        let cell = (3f64.sqrt() * self.lattice.step) as f32;
         let t = std::time::Instant::now();
-        let all = self.lattice.chunk_list();
-        let live = chunks::split_live(&self.model, &self.lattice, &all).0;
-        let samples = self.sampler.sample(&self.lattice, &live, cell);
-        self.timing[0] = ms(t);
-        let t = std::time::Instant::now();
-        let lattice = self.lattice;
-        self.meshes = self.coloured_meshes(&lattice, &live, &samples).0.into_iter().filter(|(_, m)| !m.triangles.is_empty()).collect();
-        self.timing[1] = ms(t);
-        let t = std::time::Instant::now();
+        let live = chunks::split_live(&self.model, &self.lattice, &self.lattice.chunk_list()).0;
+        self.meshes.clear();
         if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
             gpu.meshes.clear();
         }
         self.coarse.clear();
         self.drag_dirty.clear();
-        let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
-        self.upload(rs, &keys);
-        self.timing[2] = ms(t);
         self.count();
-        let [a, b, c] = self.timing;
-        crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms", self.resolution, self.chunks, self.triangles);
+        self.timing = [ms(t), 0.0, 0.0];
+        self.job = Some(Job { left: live, started: t, remeshed: 0, full: true, lift: false });
+        self.work(rs);
+    }
+
+    /// Chunks are still waiting to be meshed.
+    pub fn meshing(&self) -> Option<usize> {
+        self.job.as_ref().map(|j| j.left.len())
+    }
+
+    /// Meshes the next slice of what is waiting (nothing while a drag or a slider is held: letting go adds to it).
+    /// Returns the chunks remeshed.
+    pub fn work(&mut self, rs: &egui_wgpu::RenderState) -> usize {
+        if self.drag.is_some() || self.holding {
+            return 0;
+        }
+        let Some(mut job) = self.job.take() else { return 0 };
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        while !job.left.is_empty() && ms(t) < SLICE_MS {
+            let batch: Vec<[usize; 3]> = job.left.drain(..job.left.len().min(SLICE_CHUNKS)).collect();
+            let before = self.profile;
+            n += self.remesh_live(rs, &batch, false);
+            // The half-resolution stand-ins of a drag go as their chunks arrive.
+            self.drop_gpu(rs, &batch, true);
+            for c in &batch {
+                self.coarse.remove(c);
+            }
+            if job.full {
+                let d = |i: usize| self.profile[i] - before[i];
+                let add = [d(2) + d(3), d(4) + d(5), d(6)];
+                self.timing = [0, 1, 2].map(|i| self.timing[i] + add[i]);
+            }
+        }
+        job.remeshed += n;
+        if !job.left.is_empty() {
+            self.job = Some(job);
+            return n;
+        }
+        if job.full {
+            let [a, b, c] = self.timing;
+            crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms; done after {:.0} ms", self.resolution, self.chunks, self.triangles, ms(job.started));
+        }
+        if job.lift {
+            self.last_refine = Some((job.remeshed, ms(job.started)));
+            crate::timed!("pen lift: {} chunks, done after {:.0} ms", job.remeshed, ms(job.started));
+        }
+        if self.selected.is_some() {
+            self.set_anchor();
+        }
+        n
+    }
+
+    /// Everything that is waiting, at once (tests and scripted checks).
+    pub fn finish_meshing(&mut self, rs: &egui_wgpu::RenderState) {
+        while self.job.is_some() && self.drag.is_none() && !self.holding {
+            self.work(rs);
+        }
+    }
+
+    /// Adds chunks to what is waiting and meshes the first slice now: a small edit is done at once.
+    fn queue(&mut self, rs: &egui_wgpu::RenderState, list: Vec<[usize; 3]>, lift: bool) -> usize {
+        let job = self.job.get_or_insert_with(|| Job { left: Vec::new(), started: std::time::Instant::now(), remeshed: 0, full: false, lift: false });
+        job.lift |= lift;
+        job.left.extend(list);
+        job.left.sort();
+        job.left.dedup();
+        self.work(rs)
     }
 
     fn count(&mut self) {
@@ -496,6 +568,9 @@ impl Viewport {
     /// The visible layers' surface, as meshed on screen (at the chosen resolution), written as OBJ or PLY. Says where.
     // shortcut: on the UI thread; move it to a thread if a big model's export stalls the app.
     pub fn export(&self, dir: &std::path::Path, ply: bool) -> String {
+        if self.job.is_some() {
+            return "still meshing: export again in a moment".into();
+        }
         if self.meshes.is_empty() {
             return "nothing visible to export".into();
         }
@@ -801,6 +876,7 @@ impl Viewport {
     /// Triangles after a partial remesh and after meshing every chunk again on the same lattice: equal when the partial
     /// remesh missed nothing (scripted checks).
     pub fn partial_and_full(&mut self, rs: &egui_wgpu::RenderState) -> (usize, usize) {
+        self.finish_meshing(rs);
         let partial = self.triangles;
         let all = self.lattice.chunk_list();
         self.remesh_chunks(rs, &all, false);
@@ -810,6 +886,7 @@ impl Viewport {
     /// No drag left over, only fine chunks kept and drawn, and each exactly what meshing every chunk again gives.
     #[cfg(test)]
     pub fn assert_same_as_full_remesh(&mut self, rs: &egui_wgpu::RenderState) {
+        self.finish_meshing(rs);
         assert!(self.drag.is_none(), "the drag never ended");
         assert!(self.drag_dirty.is_empty() && self.coarse.is_empty(), "{} chunks left at half resolution", self.drag_dirty.len());
         let drawn = |rs: &egui_wgpu::RenderState| rs.renderer.read().callback_resources.get::<Gpu>().unwrap().meshes.keys().copied().collect::<HashSet<_>>();
@@ -1322,7 +1399,7 @@ impl Viewport {
             self.drop_gpu(rs, &dirty, false);
             self.last_edit = Some((n, ms(t)));
         } else {
-            let n = self.remesh_live(rs, &dirty, false);
+            let n = self.queue(rs, dirty, false);
             self.last_edit = Some((n, ms(t)));
         }
         true
@@ -1349,16 +1426,8 @@ impl Viewport {
         if self.drag_dirty.is_empty() {
             return;
         }
-        let t = std::time::Instant::now();
-        let mut dirty: Vec<[usize; 3]> = self.drag_dirty.drain().collect();
-        dirty.sort();
-        let n = self.remesh_live(rs, &dirty, false);
-        self.drop_gpu(rs, &dirty, true);
-        self.coarse.clear();
-        self.last_refine = Some((n, ms(t)));
-        if self.selected.is_some() {
-            self.set_anchor();
-        }
+        let dirty: Vec<[usize; 3]> = self.drag_dirty.drain().collect();
+        self.queue(rs, dirty, true);
     }
 
     /// The ray from the eye through a point of the viewport.
@@ -1462,8 +1531,10 @@ impl Viewport {
         let stages: Vec<String> = PROFILE_STAGES.iter().zip(self.profile).map(|(n, v)| format!("{n} {:.1}", v / 10.0)).collect();
         self.drag = None;
         self.finish_drag(rs);
+        self.finish_meshing(rs);
         if self.doc.undo() {
             self.reload(rs);
+            self.finish_meshing(rs);
         }
         Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}; {} chunks, {} triangles", chunks as f64 / 10.0, stages.join(", "), self.last_refine, self.chunks, self.triangles))
     }
@@ -1621,6 +1692,7 @@ impl Viewport {
             let coarse = self.last_edit;
             self.drag = None;
             self.finish_drag(rs);
+            self.finish_meshing(rs);
             eprintln!("demo: half resolution {coarse:?}, pen lift {:?}", self.last_refine);
             let partial = self.triangles;
             // Every chunk again on the same lattice (`remesh` would fit a new one to the moved model). Equal counts: the
@@ -1883,6 +1955,25 @@ mod tests {
 
     /// A two-finger drag moves the picture with the fingers: the old target ends up `d` points from the middle, and the
     /// view direction does not change.
+    /// Meshing put off (here by a held slider, on a big model by the frame's time running out) ends in the same mesh,
+    /// and nothing is exported or pictured half built.
+    #[test]
+    fn meshing_left_for_later_ends_in_the_whole_model() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        v.finish_meshing(&rs);
+        let whole = v.triangles;
+        v.holding = true;
+        v.remesh(&rs);
+        assert!(v.meshing().is_some_and(|left| left > 0) && v.triangles == 0);
+        assert!(v.export(std::path::Path::new("unused"), false).starts_with("still meshing"));
+        v.holding = false;
+        v.finish_meshing(&rs);
+        assert_eq!((v.meshing(), v.triangles), (None, whole));
+        v.assert_same_as_full_remesh(&rs);
+    }
+
     #[test]
     fn pan_follows_the_fingers() {
         let (yaw, pitch, distance, height, d) = (0.6, 0.3, 5.0, 800.0, egui::vec2(120.0, -45.0));

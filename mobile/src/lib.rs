@@ -251,6 +251,7 @@ mod tests {
         let picture = |app: &mut Spike| {
             let v = app.view.as_mut().unwrap();
             v.doc.written = true;
+            v.finish_meshing(&rs);
             v.write_thumbnail(&rs);
             std::fs::read(browser::thumbnail_path(&path)).unwrap()
         };
@@ -831,6 +832,9 @@ impl Spike {
                     "{}: {} chunks, {} triangles; meshed in {:.0} ms (samples {:.0}, nets {:.0}, upload {:.0})",
                     v.doc.name, v.chunks, v.triangles, v.timing.iter().sum::<f64>(), v.timing[0], v.timing[1], v.timing[2]
                 );
+                if let Some(left) = v.meshing() {
+                    line = format!("{}: meshing, {left} chunks to go", v.doc.name);
+                }
                 if let Some((n, t)) = v.last_edit {
                     line += &format!("; last move: {n} chunks in {t:.0} ms");
                 }
@@ -928,6 +932,13 @@ impl Spike {
             }
         });
         self.keep_files(&ctx, rs.as_ref());
+        // A big model is meshed over many frames; here, so it goes on whatever is on screen.
+        if let (Some(v), Some(rs)) = (&mut self.view, &rs)
+            && v.meshing().is_some()
+        {
+            v.work(rs);
+            ctx.request_repaint();
+        }
     }
 }
 
