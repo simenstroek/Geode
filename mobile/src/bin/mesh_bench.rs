@@ -76,7 +76,8 @@ fn main() {
     println!("remesh {} chunks (cpu)  {:8.1} ms", dirty.len(), ms(t));
 
     if let Some(out) = out {
-        chunks::write_obj(out.as_ref(), &meshes).unwrap();
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&out).unwrap());
+        chunks::write_obj(&mut file, &chunks::merged(meshes.iter())).unwrap();
         println!("wrote {out}");
     }
 }

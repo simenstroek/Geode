@@ -802,6 +802,16 @@ impl Spike {
                         None => Some(String::new()),
                     };
                 }
+                let export = icons::button(ui, "export", "Export", None, true).on_hover_text("Export the visible layers as a mesh");
+                egui::Popup::menu(&export).show(|ui| {
+                    for (text, ply) in [("OBJ", false), ("PLY with colours", true)] {
+                        if ui.add(egui::Button::new(text).min_size(egui::vec2(180.0, panels::ROW))).clicked() {
+                            if let Some(v) = &self.view {
+                                self.status = Some(v.export(&browser::export_dir(), ply));
+                            }
+                        }
+                    }
+                });
                 if self.browser.open {
                     return;
                 }
@@ -981,6 +991,11 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     if let Some(n) = demo.strip_prefix("row:").and_then(|n| n.parse::<usize>().ok()) {
         let pick = panels::rows(&v.doc.file).into_iter().nth(n).and_then(|r| r.node);
         v.select_ref(rs, pick);
+    }
+    if demo == "export" {
+        for ply in [false, true] {
+            eprintln!("demo export: {}", v.export(&browser::export_dir(), ply));
+        }
     }
     // hide:N taps row N's eye.
     if let Some(n) = demo.strip_prefix("hide:").and_then(|n| n.parse::<usize>().ok())

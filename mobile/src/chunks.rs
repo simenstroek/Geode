@@ -218,21 +218,77 @@ pub fn chunk_mesh(samples: &[f32], lattice: &Lattice, c: [usize; 3]) -> ChunkMes
     mesh
 }
 
-/// Every chunk's mesh as one OBJ (Y up, the file's axes).
-pub fn write_obj(path: &std::path::Path, meshes: &[ChunkMesh]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut base = 1;
+/// Every chunk's mesh as one, with the vertices chunks share along their seams merged (no normals).
+pub fn merged<'a>(meshes: impl Iterator<Item = &'a ChunkMesh>) -> ChunkMesh {
+    let mut out = ChunkMesh::default();
+    let mut index = std::collections::HashMap::new();
     for m in meshes {
-        for p in &m.positions {
-            writeln!(out, "v {} {} {}", p[0], p[1], p[2])?;
-        }
-        for t in &m.triangles {
-            writeln!(out, "f {} {} {}", t[0] + base, t[1] + base, t[2] + base)?;
-        }
-        base += m.positions.len() as u32;
+        let ids: Vec<u32> = m.positions.iter().enumerate().map(|(i, p)| {
+            // The same cell computed by two chunks can differ in the last bits.
+            *index.entry(p.map(|x| (x * 1e5).round() as i64)).or_insert_with(|| {
+                out.positions.push(*p);
+                out.colors.push(m.colors.get(i).copied().unwrap_or(u32::MAX));
+                out.positions.len() as u32 - 1
+            })
+        }).collect();
+        out.triangles.extend(m.triangles.iter().map(|t| t.map(|i| ids[i as usize])));
+    }
+    out
+}
+
+/// As OBJ (Y up, the file's axes).
+pub fn write_obj(out: &mut impl std::io::Write, m: &ChunkMesh) -> std::io::Result<()> {
+    for p in &m.positions {
+        writeln!(out, "v {} {} {}", p[0], p[1], p[2])?;
+    }
+    for t in &m.triangles {
+        writeln!(out, "f {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1)?;
     }
     Ok(())
+}
+
+/// As binary PLY with a colour per vertex.
+fn write_ply(out: &mut impl std::io::Write, m: &ChunkMesh) -> std::io::Result<()> {
+    write!(out, "ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\n", m.positions.len())?;
+    write!(out, "property uchar red\nproperty uchar green\nproperty uchar blue\nelement face {}\nproperty list uchar uint vertex_indices\nend_header\n", m.triangles.len())?;
+    for (p, c) in m.positions.iter().zip(&m.colors) {
+        for x in p {
+            out.write_all(&x.to_le_bytes())?;
+        }
+        out.write_all(&c.to_le_bytes()[..3])?;
+    }
+    for t in &m.triangles {
+        out.write_all(&[3])?;
+        for i in t {
+            out.write_all(&i.to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes `name.obj` or `name.ply` into `dir`, or `name 2`, `name 3` ...: never over a file that is there.
+pub fn export(dir: &std::path::Path, name: &str, ply: bool, mesh: &ChunkMesh) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    let ext = if ply { "ply" } else { "obj" };
+    let fail = |path: &std::path::Path, e: std::io::Error| format!("cannot export to {}: {e}", path.display());
+    std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+    let mut n = 1;
+    let (path, file) = loop {
+        let path = dir.join(if n == 1 { format!("{name}.{ext}") } else { format!("{name} {n}.{ext}") });
+        match std::fs::File::create_new(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(fail(&path, e)),
+        }
+    };
+    let mut out = std::io::BufWriter::new(file);
+    let written = if ply { write_ply(&mut out, mesh) } else { write_obj(&mut out, mesh) }.and_then(|()| out.flush());
+    if let Err(e) = written {
+        // The half-written file is ours: it was just created.
+        let _ = std::fs::remove_file(&path);
+        return Err(fail(&path, e));
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -241,6 +297,30 @@ mod tests {
 
     /// A sphere's field meshed as many chunks has the same triangles as one chunk over the whole lattice would; here: the
     /// chunked mesh is closed (every edge shared by exactly two triangles, after merging equal positions).
+    /// What is written has the mesh's vertices and faces, closed across the chunks' seams, and no file is overwritten.
+    #[test]
+    fn an_export_holds_the_mesh_and_overwrites_nothing() {
+        let model = Model::of(&SdfFile::from_json(crate::viewport::EXAMPLES[1].1).unwrap());
+        let (lo, hi) = model.bounds().unwrap();
+        let lattice = Lattice::around(lo, hi, 70);
+        let chunks: Vec<ChunkMesh> = cpu_live_chunks(&model, &lattice).into_iter().map(|c| chunk_mesh(&cpu_samples(&model, &lattice, c), &lattice, c)).collect();
+        let mesh = merged(chunks.iter());
+        assert_eq!(mesh.triangles.len(), chunks.iter().map(|m| m.triangles.len()).sum::<usize>());
+        assert!(mesh.positions.len() < chunks.iter().map(|m| m.positions.len()).sum::<usize>(), "no seam was merged");
+        let dir = std::env::temp_dir().join(format!("geode_export_{}", std::process::id()));
+        let first = export(&dir, "Snowman", false, &mesh).unwrap();
+        let text = std::fs::read_to_string(&first).unwrap();
+        let count = |start| text.lines().filter(|l: &&str| l.starts_with(start)).count();
+        assert_eq!((count("v "), count("f ")), (mesh.positions.len(), mesh.triangles.len()));
+        let second = export(&dir, "Snowman", false, &mesh).unwrap();
+        assert_eq!(second, dir.join("Snowman 2.obj"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), text);
+        let ply = std::fs::read(export(&dir, "Snowman", true, &mesh).unwrap()).unwrap();
+        let body = ply.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+        assert_eq!(ply.len() - body, mesh.positions.len() * 15 + mesh.triangles.len() * 13);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn chunked_sphere_is_closed() {
         let lattice = Lattice::around([-1.0; 3], [1.0; 3], 70);

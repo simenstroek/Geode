@@ -493,6 +493,22 @@ impl Viewport {
         (meshes, [nets, ms(t)])
     }
 
+    /// The visible layers' surface, as meshed on screen (at the chosen resolution), written as OBJ or PLY. Says where.
+    // shortcut: on the UI thread; move it to a thread if a big model's export stalls the app.
+    pub fn export(&self, dir: &std::path::Path, ply: bool) -> String {
+        if self.meshes.is_empty() {
+            return "nothing visible to export".into();
+        }
+        // In a fixed order, so the same model gives the same file.
+        let mut keys: Vec<&[usize; 3]> = self.meshes.keys().collect();
+        keys.sort();
+        let mesh = chunks::merged(keys.into_iter().map(|k| &self.meshes[k]));
+        match chunks::export(dir, &self.doc.name, ply, &mesh) {
+            Ok(path) => format!("exported {}", path.display()),
+            Err(e) => e,
+        }
+    }
+
     /// Stops drawing these chunks (their CPU meshes stay).
     fn drop_gpu(&self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) {
         if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {

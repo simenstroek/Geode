@@ -52,6 +52,11 @@ impl Spike {
                     if item(ui, "save_as", "Save as") {
                         self.save_as = Some(String::new());
                     }
+                    for (text, ply) in [("Export OBJ", false), ("Export PLY (colours)", true)] {
+                        if item(ui, "export", text) && let Some(v) = &self.view {
+                            self.status = Some(v.export(&crate::browser::export_dir(), ply));
+                        }
+                    }
                     if item(ui, "play", "Bench") {
                         self.bench(rs);
                     }

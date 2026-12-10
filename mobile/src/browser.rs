@@ -54,6 +54,12 @@ fn sdfs_in(root: &Path) -> PathBuf {
     if sub.is_dir() { sub } else { root.into() }
 }
 
+/// Where exported meshes go: the library's `Export` folder; without a library, the app's own folder.
+pub(crate) fn export_dir() -> PathBuf {
+    let root = library_root();
+    if root == files_dir() { root } else { root.join("Export") }
+}
+
 /// Where new files go.
 pub(crate) fn sdf_dir() -> PathBuf {
     sdfs_in(&library_root())
