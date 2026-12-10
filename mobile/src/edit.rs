@@ -2,7 +2,7 @@
 
 use crate::sdf_file::{Node, SdfFile};
 use crate::sdf_model::{euler_matrix, into_frame, node_frame};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Doc {
     pub name: String,
@@ -10,8 +10,42 @@ pub struct Doc {
     /// Where Save writes: the file it was opened from, else `<files dir>/<name>.sdf`.
     pub path: PathBuf,
     pub dirty: bool,
+    /// The file on disk is no longer what was opened or last saved: nothing is written until the user picks what to keep.
+    pub conflict: bool,
+    /// The content as last read or written (`to_json`), so a document only looked at is never rewritten.
+    saved: String,
+    /// The bytes at `path` then; None when there was no file.
+    disk: Option<Vec<u8>>,
+    /// When the last change was first seen by `autosave_wait`.
+    changed_at: Option<f64>,
     undo: Vec<SdfFile>,
     redo: Vec<SdfFile>,
+}
+
+/// How long after the last change the file is saved.
+pub const AUTOSAVE_S: f64 = 3.0;
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn read(path: &Path) -> Result<(SdfFile, Vec<u8>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok((SdfFile::from_json(&text)?, text.into_bytes()))
+}
+
+/// Through a temporary file and a rename, so a kill part way leaves the old file whole.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Not ending in .sdf, so the file list does not show it.
+    let temp = path.with_extension("sdf.tmp");
+    let mut f = std::fs::File::create(&temp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&temp, path)
 }
 
 /// A node in the file: the layer it is drawn by and its path in that layer's assembly tree.
@@ -22,28 +56,61 @@ pub struct NodeRef {
 }
 
 impl Doc {
+    /// A document with no file yet (a bundled example, a new one): `path` is where it will be saved, and must be free.
     pub fn new(name: &str, file: SdfFile, path: PathBuf) -> Doc {
-        Doc { name: name.into(), file, path, dirty: false, undo: Vec::new(), redo: Vec::new() }
+        let saved = file.to_json();
+        Doc { name: name.into(), file, path, dirty: false, conflict: false, saved, disk: None, changed_at: None, undo: Vec::new(), redo: Vec::new() }
+    }
+
+    pub fn open(path: &Path) -> Result<Doc, String> {
+        let (file, bytes) = read(path)?;
+        let mut doc = Doc::new(&stem(path), file, path.to_path_buf());
+        doc.disk = Some(bytes);
+        Ok(doc)
+    }
+
+    /// Something changed: to be saved, `AUTOSAVE_S` after the last such call.
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.changed_at = None;
+    }
+
+    /// Whether the content differs from what was last read or written.
+    pub fn changed(&self) -> bool {
+        self.file.to_json() != self.saved
+    }
+
+    /// Seconds until the autosave is due (0 or less: now); None when there is nothing to save, or a conflict to settle.
+    pub fn autosave_wait(&mut self, now: f64) -> Option<f64> {
+        (self.dirty && !self.conflict).then(|| *self.changed_at.get_or_insert(now) + AUTOSAVE_S - now)
+    }
+
+    /// Whether the file at `path` is still as it was opened or last saved (or still absent).
+    pub fn disk_unchanged(&self) -> bool {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => self.disk.as_ref() == Some(&bytes),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && self.disk.is_none(),
+        }
     }
 
     /// Call before a change: the state to go back to.
     pub fn checkpoint(&mut self) {
         self.undo.push(self.file.clone());
         self.redo.clear();
-        self.dirty = true;
+        self.touch();
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(previous) = self.undo.pop() else { return false };
         self.redo.push(std::mem::replace(&mut self.file, previous));
-        self.dirty = true;
+        self.touch();
         true
     }
 
     pub fn redo(&mut self) -> bool {
         let Some(next) = self.redo.pop() else { return false };
         self.undo.push(std::mem::replace(&mut self.file, next));
-        self.dirty = true;
+        self.touch();
         true
     }
 
@@ -55,12 +122,49 @@ impl Doc {
         !self.redo.is_empty()
     }
 
+    /// Writes the file, unless the one on disk changed since it was opened or last saved (`conflict`). A document whose
+    /// file already holds it is left alone.
     pub fn save(&mut self) -> Result<(), String> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !self.disk_unchanged() {
+            self.conflict = true;
+            return Err(format!("{}.sdf changed on disk: not saved", stem(&self.path)));
         }
-        std::fs::write(&self.path, self.file.to_json()).map_err(|e| format!("{}: {e}", self.path.display()))?;
-        self.dirty = false;
+        let json = self.file.to_json();
+        if self.disk.is_none() || json != self.saved {
+            write_atomic(&self.path, json.as_bytes()).map_err(|e| format!("{}: {e}", self.path.display()))?;
+            self.disk = Some(json.clone().into_bytes());
+            self.saved = json;
+        }
+        (self.dirty, self.conflict) = (false, false);
+        Ok(())
+    }
+
+    /// Saves under a new path, which must be free, and goes on editing that file.
+    pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+        if path.exists() {
+            return Err(format!("{}.sdf already exists", stem(&path)));
+        }
+        let old = (std::mem::replace(&mut self.path, path), self.disk.take(), self.conflict);
+        match self.save() {
+            Ok(()) => {
+                self.name = stem(&self.path);
+                Ok(())
+            }
+            Err(e) => {
+                (self.path, self.disk, self.conflict) = old;
+                Err(e)
+            }
+        }
+    }
+
+    /// Takes the file as it is on disk now; undo brings back what was open.
+    pub fn load_disk(&mut self) -> Result<(), String> {
+        let (file, bytes) = read(&self.path)?;
+        self.checkpoint();
+        self.saved = file.to_json();
+        self.file = file;
+        self.disk = Some(bytes);
+        (self.dirty, self.conflict) = (false, false);
         Ok(())
     }
 
@@ -244,7 +348,7 @@ impl Doc {
             Some(r) => {
                 self.undo.push(before);
                 self.redo.clear();
-                self.dirty = true;
+                self.touch();
                 Some(r)
             }
             None => {
@@ -622,6 +726,8 @@ mod tests {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/lossless-test"));
         for (name, text) in crate::viewport::EXAMPLES {
             let original: serde_json::Value = serde_json::from_str(text).unwrap();
+            // An earlier run's file is one the new document must not write over.
+            let _ = std::fs::remove_file(dir.join(format!("{name}.sdf")));
             let mut doc = Doc::new(name, SdfFile::from_json(text).unwrap(), dir.join(format!("{name}.sdf")));
             let saved = |doc: &mut Doc| {
                 doc.save().unwrap();

@@ -217,7 +217,8 @@ struct Gpu {
 impl Viewport {
     pub fn new(rs: &egui_wgpu::RenderState, doc: Doc, resolution: usize) -> Result<Viewport, String> {
         let model = Model::of(&doc.file);
-        let (lo, hi) = model.bounds().ok_or("nothing visible")?;
+        // A file with nothing visible (everything deleted, then saved) still opens.
+        let (lo, hi) = model.bounds().unwrap_or(([-1.0; 3], [1.0; 3]));
         // A shader or limit a mobile GPU rejects is shown as text instead of wgpu's panic.
         let scope = rs.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let sampler = Sampler::with_device(rs.device.clone(), rs.queue.clone(), &model);
@@ -775,7 +776,7 @@ impl Viewport {
         if !edit(&mut self.doc) {
             return false;
         }
-        self.doc.dirty = true;
+        self.doc.touch();
         self.model = Model::of(&self.doc.file);
         self.sampler.set_scene(&self.model);
         self.profile[0] += ms(t);

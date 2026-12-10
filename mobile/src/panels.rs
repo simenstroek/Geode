@@ -218,7 +218,7 @@ pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
         if let Some(n) = v.doc.node_mut(&r) {
             *n = node;
         }
-        v.doc.dirty = true;
+        v.doc.touch();
     } else {
         v.edit_selected(rs, |n| {
             *n = node;

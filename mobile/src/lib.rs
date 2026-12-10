@@ -14,6 +14,7 @@ pub mod sdf_model;
 pub mod icons;
 pub mod chunks;
 pub mod edit;
+mod files;
 pub mod gpu_sampler;
 pub mod panels;
 pub mod viewport;
@@ -31,6 +32,13 @@ pub struct Spike {
     error: Option<String>,
     /// The last save's outcome.
     status: Option<String>,
+    /// The name being typed for Save as.
+    save_as: Option<String>,
+    /// The path written down as the one to open next launch.
+    remembered: std::path::PathBuf,
+    /// When the open file was last compared with the one on disk, and whether the window had the focus.
+    disk_checked: f64,
+    focused: bool,
     resolution: usize,
     /// Kinds of input seen at least once on the Input tab.
     seen: Vec<String>,
@@ -84,12 +92,12 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 
 impl Spike {
     pub fn new(cc: &eframe::CreationContext) -> Spike {
-        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false };
+        let mut app = Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true };
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
                 Some(path) => app.open_file(rs, std::path::Path::new(&path)),
-                None => app.open_example(rs, 0),
+                None => app.open_last(rs),
             }
         }
         app
@@ -103,6 +111,9 @@ impl Spike {
         if own.exists() && sdf_file::SdfFile::load(&own).is_ok() {
             return self.open_file(rs, &own);
         }
+        if !self.flush() {
+            return;
+        }
         match sdf_file::SdfFile::from_json(json) {
             Ok(file) => self.open(rs, edit::Doc::new(name, file, example_save_path(&files_dir(), name, |p| p.exists()))),
             Err(e) => self.error = Some(e),
@@ -110,9 +121,13 @@ impl Spike {
     }
 
     fn open_file(&mut self, rs: &egui_wgpu::RenderState, path: &std::path::Path) {
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        match sdf_file::SdfFile::load(path) {
-            Ok(file) => self.open(rs, edit::Doc::new(&name, file, path.to_path_buf())),
+        if !self.flush() {
+            return;
+        }
+        match edit::Doc::open(path) {
+            Ok(doc) => self.open(rs, doc),
+            // With a file open, it stays; the message goes in the status line.
+            Err(e) if self.view.is_some() => self.status = Some(e),
             Err(e) => self.error = Some(e),
         }
     }
@@ -179,9 +194,10 @@ impl eframe::App for Spike {
                 let doc = self.view.take().unwrap().doc;
                 self.open(rs, doc);
             } else if self.view.is_none() && self.error.is_none() {
-                self.open_example(rs, 0);
+                self.open_last(rs);
             }
         }
+        let mut new_file = false;
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if icons::text_tab(ui, "view_3d", "View", self.tab == Tab::View).clicked() {
@@ -226,6 +242,9 @@ impl eframe::App for Spike {
                         }
                     }
                     ui.separator();
+                    if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
+                        new_file = true;
+                    }
                     // Unsaved changes: the icon in the accent colour.
                     let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
                     if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
@@ -233,6 +252,12 @@ impl eframe::App for Spike {
                             Ok(()) => format!("saved {}", v.doc.path.display()),
                             Err(e) => e,
                         });
+                    }
+                    if icons::button(ui, "save_as", "Save as", Some(self.save_as.is_some()), true).on_hover_text("Save under a new name").clicked() {
+                        self.save_as = match self.save_as {
+                            Some(_) => None,
+                            None => Some(String::new()),
+                        };
                     }
                     if ui.add(egui::Button::image_and_text(icons::image("play", 16.0, ui.visuals().text_color()), "Bench")).clicked() {
                         let rect = v.rect;
@@ -269,7 +294,13 @@ impl eframe::App for Spike {
                 }
                 ui.label(line);
             }
+            if self.tab == Tab::View && let Some(rs) = &rs {
+                self.file_rows(ui, rs);
+            }
         });
+        if new_file && let Some(rs) = &rs {
+            self.new_file(rs);
+        }
         if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             demo_panels(&ctx, v, rs);
             if self.tree_open {
@@ -311,6 +342,7 @@ impl eframe::App for Spike {
                 ctx.request_repaint();
             }
         });
+        self.keep_files(&ctx);
     }
 }
 
@@ -447,8 +479,7 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
         demo_edit(v, rs, |n| n.set("blend", 0.06));
         demo_edit(v, rs, |n| n.scale = n.scale.map(|s| s * 1.25));
         let (partial, full) = v.partial_and_full(rs);
-        v.doc.path = files_dir().join("NightTestPanel.sdf");
-        eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?} to {}", v.doc.save(), v.doc.path.display());
+        eprintln!("demo panel: blend and size: partial {partial}, full {full}; save {:?}", v.doc.save_as(files_dir().join("NightTestPanel.sdf")));
     }
 }
 
@@ -478,8 +509,7 @@ fn demo_tree(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
     show(v, "feet to that layer");
     v.doc.rename_layer(1, "Lower body");
     let edited = v.doc.file.clone();
-    v.doc.path = files_dir().join("NightTestTree.sdf");
-    eprintln!("demo tree: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    eprintln!("demo tree: save {:?}", v.doc.save_as(files_dir().join("NightTestTree.sdf")));
     while v.doc.undo() {}
     eprintln!("demo tree: undone to the original: {}", v.doc.file == original);
     while v.doc.redo() {}
@@ -530,8 +560,7 @@ fn demo_context(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
     v.delete_selected(rs);
     show(v, "delete the first cube");
     let edited = v.doc.file.clone();
-    v.doc.path = files_dir().join("NightTestContext.sdf");
-    eprintln!("demo context: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    eprintln!("demo context: save {:?}", v.doc.save_as(files_dir().join("NightTestContext.sdf")));
     while v.doc.undo() {}
     eprintln!("demo context: undone to the original: {}", v.doc.file == original);
     while v.doc.redo() {}
@@ -572,8 +601,7 @@ fn demo_inspector(v: &mut viewport::Viewport, rs: &egui_wgpu::RenderState) {
             eprintln!("demo inspector: {:?} {name}: partial {partial}, full {full}", v.selected_name());
         }
     }
-    v.doc.path = files_dir().join("NightTestInspector.sdf");
-    eprintln!("demo inspector: save {:?} to {}", v.doc.save(), v.doc.path.display());
+    eprintln!("demo inspector: save {:?}", v.doc.save_as(files_dir().join("NightTestInspector.sdf")));
     v.select_ref(rs, rows.get(1).and_then(|r| r.node.clone()));
 }
 
@@ -639,6 +667,10 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
     if let Some(dir) = app.external_data_path() {
         let _ = FILES_DIR.set(dir);
+    }
+    // Private to the app: the files folder may be mirrored by a sync app.
+    if let Some(dir) = app.internal_data_path() {
+        let _ = files::LAST.set(dir.join("last_file"));
     }
     let _ = ANDROID_APP.set(app.clone());
     let options = eframe::NativeOptions { android_app: Some(app), ..options() };
