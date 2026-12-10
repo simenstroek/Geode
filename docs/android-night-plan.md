@@ -202,6 +202,11 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   37/37 tests; manager looked at the screenshots. `geode --preview` is grey, so colours were compared with the file
   values. Cost: drag update about +5.5 ms (to 31-36 ms on the tablet). Open: selection orange is close to the ToyRobot
   Panel orange; colour swatch looks lighter than the surface. 5-hour 20%. Phase E started.
+- 01:51 Phase E done (5ff1180 Bench timings, a337fb2 per-chunk shape lists); 39/39 tests. Tablet at 384, ToyRobot: drag
+  129 -> 117 ms, full mesh ~2000 -> ~1500 ms; Snowman drag unchanged, full mesh -14%. **Adreno: several compute
+  dispatches in one pass lose chunks; one pass per dispatch (comment in gpu_sampler.rs), desktop tests do not catch
+  it.** Next speed lever: the fixed cost per GPU round trip. Open: Mushroom at 384 may be slow enough for an "app not
+  responding" (not measured). 5-hour 31%. Phase F started.
 
 ## Morning report
 
