@@ -198,6 +198,19 @@ mod tests {
         assert!(app.view.as_ref().unwrap().doc.file == before, "the drag was not one undo step");
         drag(&mut app, false, field(), egui::vec2(0.0, -80.0));
         assert!(app.view.as_ref().unwrap().doc.file != before, "the mouse drag did not change the number");
+        assert!(app.view.as_mut().unwrap().doc.undo());
+        app.view.as_mut().unwrap().reload(&rs);
+        // The colour picker: open it with a tap on the swatch; a swipe up over its square scrolls and picks nothing.
+        let row = |label| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("row", label))));
+        drag(&mut app, true, row("Color").unwrap().center(), egui::Vec2::ZERO);
+        assert!(app.view.as_ref().unwrap().doc.file == before, "opening the picker changed the document");
+        let square = row("Color").unwrap().center_bottom() + egui::vec2(0.0, 60.0);
+        assert!(row("RGB").is_some_and(|r| r.top() > square.y), "the picker did not open");
+        drag(&mut app, true, square, egui::vec2(0.0, -80.0));
+        assert!(app.view.as_ref().unwrap().doc.file == before, "a swipe over the picker changed the colour");
+        // The square, where the scroll left it: above the hue bar and the RGB row.
+        drag(&mut app, false, row("RGB").unwrap().center_top() - egui::vec2(0.0, 100.0), egui::vec2(40.0, 20.0));
+        assert!(app.view.as_ref().unwrap().doc.file != before, "a mouse drag on the picker changed nothing");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

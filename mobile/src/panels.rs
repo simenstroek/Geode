@@ -188,8 +188,7 @@ pub struct Panels {
     shown: Option<NodeRef>,
     /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
     gesture: bool,
-    /// The colour picker is open.
-    color_open: bool,
+    picker: Picker,
     /// The active layer's name being edited: (layer, text, field has focus).
     layer_name: (usize, String, bool),
     /// The finger on the screen: its touch id, where it came down, and once it has moved far enough, whether sideways.
@@ -464,7 +463,7 @@ impl Panels {
         }
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
-            node_fields(ui, &mut t, &mut node, &mut self.color_open);
+            node_fields(ui, &mut t, &mut node, &mut self.picker);
         });
         self.scroll = Some(area.id.with("area"));
         // Until its direction shows, a finger that is down changes nothing; a scrolling one not even as it lifts.
@@ -579,7 +578,7 @@ pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
     });
 }
 
-fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &mut bool) {
+fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut Picker) {
     let kind = node.kind.clone();
     let (is_shape, is_group) = (kind == "shape", kind == "group");
     ui.heading(match kind.as_str() {
@@ -650,7 +649,7 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
         ui.weak("Mirrored: its Z scale is stored as negative. Flip again to undo it.");
     }
     if is_shape || kind == "spline" {
-        color_rows(ui, node, color_open);
+        color_rows(ui, t, node, picker);
     }
     ui.separator();
     let mode = node.text("mode").unwrap_or("add").to_string();
@@ -757,24 +756,78 @@ fn icon_choice(ui: &mut egui::Ui, width: f32, current: &str, options: &[(&'stati
     picked
 }
 
-/// The colour: a swatch that opens a picker in the panel (big enough for a finger), as the desktop's colour button.
-fn color_rows(ui: &mut egui::Ui, node: &mut Node, open: &mut bool) {
+/// A file colour as egui shows it. File colours are display (sRGB) values, as the viewport's shader reads them, so they
+/// are not converted.
+fn display(c: [f32; 3]) -> egui::Color32 {
+    let [r, g, b] = c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// The colour picker's state: whether it is open, and the colour it last showed with its hue, saturation and value (a
+/// grey or black colour does not say what hue it came from).
+#[derive(Default)]
+struct Picker {
+    open: bool,
+    shown: ([f64; 3], [f32; 3]),
+}
+
+/// The colour: a swatch that opens a picker in the panel (big enough for a finger): saturation and value, hue, and the
+/// red, green and blue numbers. (egui's own picker takes linear colours, and its copy button has no glyph.)
+fn color_rows(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, picker: &mut Picker) {
+    use egui::ecolor::{hsv_from_rgb, rgb_from_hsv};
     let c = node.color.map(|x| x as f32);
-    let rgba = egui::Rgba::from_rgb(c[0], c[1], c[2]);
-    if row(ui, "Color", None, |ui, w| ui.add(egui::Button::new("").fill(egui::Color32::from(rgba)).min_size(egui::vec2(w, FIELD))).clicked()).0 {
-        *open = !*open;
+    if row(ui, "Color", None, |ui, w| ui.add(egui::Button::new("").fill(display(c)).min_size(egui::vec2(w, FIELD))).clicked()).0 {
+        picker.open = !picker.open;
     }
-    if *open {
-        let mut hsva = egui::ecolor::Hsva::from(rgba);
-        let changed = ui.scope(|ui| {
-            ui.spacing_mut().slider_width = ui.available_width() - 40.0;
-            egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::Opaque)
-        }).inner;
-        if changed {
-            let rgba = egui::Rgba::from(hsva);
-            node.color = [rgba[0], rgba[1], rgba[2]].map(f64::from);
+    if !picker.open {
+        return;
+    }
+    if picker.shown.0 != node.color {
+        picker.shown = (node.color, hsv_from_rgb(c).into());
+    }
+    let [mut h, mut s, mut v] = picker.shown.1;
+    let width = ui.available_width();
+    let square = gradient(ui, t, egui::vec2(width, width * 0.7), egui::vec2(s, 1.0 - v), |x, y| rgb_from_hsv((h, x, 1.0 - y)));
+    if let Some(at) = square {
+        (s, v) = (at.x, 1.0 - at.y);
+    }
+    let hue = gradient(ui, t, egui::vec2(width, FIELD), egui::vec2(h, 0.5), |x, _| rgb_from_hsv((x, 1.0, 1.0)));
+    if let Some(at) = hue {
+        h = at.x;
+    }
+    if square.is_some() || hue.is_some() {
+        node.color = rgb_from_hsv((h, s, v)).map(f64::from);
+        picker.shown = (node.color, [h, s, v]);
+    }
+    let mut bytes = node.color.map(|x| (x * 255.0).round());
+    let (changed, _) = vec3(ui, t, "RGB", &mut bytes, 1.0, None);
+    for k in (0..3).filter(|k| changed[*k]) {
+        node.color[k] = bytes[k].round().clamp(0.0, 255.0) / 255.0;
+    }
+}
+
+/// A rectangle painted by `color(x, y)` (both 0 to 1) with a ring at `mark`; returns where it is tapped or dragged.
+fn gradient(ui: &mut egui::Ui, t: &mut Track, size: egui::Vec2, mark: egui::Vec2, color: impl Fn(f32, f32) -> [f32; 3]) -> Option<egui::Vec2> {
+    const N: u32 = 24;
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let mut mesh = egui::Mesh::default();
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, y) = (i as f32 / N as f32, j as f32 / N as f32);
+            mesh.colored_vertex(rect.min + rect.size() * egui::vec2(x, y), display(color(x, y)));
+            if i < N && j < N {
+                let a = j * (N + 1) + i;
+                mesh.add_triangle(a, a + 1, a + N + 1);
+                mesh.add_triangle(a + 1, a + N + 2, a + N + 1);
+            }
         }
     }
+    ui.painter().add(mesh);
+    let at = rect.min + rect.size() * mark;
+    ui.painter().circle_stroke(at, 7.0, egui::Stroke::new(3.0, egui::Color32::BLACK));
+    ui.painter().circle_stroke(at, 7.0, egui::Stroke::new(1.5, egui::Color32::WHITE));
+    t.dragging |= r.dragged();
+    r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()).map(|p| ((p - rect.min) / rect.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0)))
 }
 
 /// Hides or shows a node (or, with `node` None, the layer): one undo step, and the model meshed again.
@@ -803,6 +856,12 @@ mod tests {
             "linear_repeats":[1,1,1],"steps":[1,1,1],"radial_repeats":1,"radius":1,"repeat_axis":"x"}}"#,
             at[0], at[1], at[2]
         )
+    }
+
+    #[test]
+    fn the_swatch_is_the_files_colour() {
+        // #598ccc in the file is #598ccc on screen, not the lighter #a0c4e7 it is as a linear colour.
+        assert_eq!(display([0.349, 0.549, 0.8]), egui::Color32::from_rgb(0x59, 0x8c, 0xcc));
     }
 
     /// Each row's `NodeRef` is what the viewport picks on that node's surface: two layers (the second placed elsewhere),
