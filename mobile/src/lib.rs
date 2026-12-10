@@ -1228,6 +1228,17 @@ fn screenshot_check(ctx: &egui::Context) {
 
 /// Vulkan (DX12 compiles the SDF shader for minutes); GLES as Android's fallback only, since probing GL crashes some
 /// desktop AMD drivers.
+/// A timing line: logcat on Android (tag geode), stderr elsewhere.
+macro_rules! timed {
+    ($($t:tt)*) => {{
+        #[cfg(target_os = "android")]
+        log::info!($($t)*);
+        #[cfg(not(target_os = "android"))]
+        eprintln!($($t)*);
+    }};
+}
+pub(crate) use timed;
+
 pub fn backends() -> eframe::wgpu::Backends {
     if cfg!(target_os = "android") { eframe::wgpu::Backends::VULKAN | eframe::wgpu::Backends::GL } else { eframe::wgpu::Backends::VULKAN }
 }

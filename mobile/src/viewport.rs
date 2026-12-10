@@ -428,9 +428,7 @@ impl Viewport {
         let cell = (3f64.sqrt() * self.lattice.step) as f32;
         let t = std::time::Instant::now();
         let all = self.lattice.chunk_list();
-        let centres = self.sampler.centres(&self.lattice, &all, 0.0);
-        let far = self.lattice.empty_beyond() as f32;
-        let live: Vec<[usize; 3]> = all.iter().zip(&centres).filter(|(_, d)| d.abs() <= far).map(|(c, _)| *c).collect();
+        let live = chunks::split_live(&self.model, &self.lattice, &all).0;
         let samples = self.sampler.sample(&self.lattice, &live, cell);
         self.timing[0] = ms(t);
         let t = std::time::Instant::now();
@@ -447,6 +445,8 @@ impl Viewport {
         self.upload(rs, &keys);
         self.timing[2] = ms(t);
         self.count();
+        let [a, b, c] = self.timing;
+        crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms", self.resolution, self.chunks, self.triangles);
     }
 
     fn count(&mut self) {
@@ -499,11 +499,15 @@ impl Viewport {
         if self.meshes.is_empty() {
             return "nothing visible to export".into();
         }
+        let t = std::time::Instant::now();
         // In a fixed order, so the same model gives the same file.
         let mut keys: Vec<&[usize; 3]> = self.meshes.keys().collect();
         keys.sort();
         let mesh = chunks::merged(keys.into_iter().map(|k| &self.meshes[k]));
-        match chunks::export(dir, &self.doc.name, ply, &mesh) {
+        let merge = ms(t);
+        let written = chunks::export(dir, &self.doc.name, ply, &mesh);
+        crate::timed!("export: merge {merge:.0} ms, total {:.0} ms, {} triangles", ms(t), mesh.triangles.len());
+        match written {
             Ok(path) => format!("exported {}", path.display()),
             Err(e) => e,
         }
@@ -1329,12 +1333,8 @@ impl Viewport {
     fn remesh_live(&mut self, rs: &egui_wgpu::RenderState, list: &[[usize; 3]], coarse: bool) -> usize {
         let lattice = if coarse { self.lattice.coarse() } else { self.lattice };
         let t = std::time::Instant::now();
-        let centres = self.sampler.centres(&lattice, list, 0.0);
+        let (live, empty) = chunks::split_live(&self.model, &lattice, list);
         self.profile[2] += ms(t);
-        let far = lattice.empty_beyond() as f32;
-        let (live, empty): (Vec<_>, Vec<_>) = list.iter().zip(&centres).partition(|(_, d)| d.abs() <= far);
-        let live: Vec<[usize; 3]> = live.into_iter().map(|(c, _)| *c).collect();
-        let empty: Vec<[usize; 3]> = empty.into_iter().map(|(c, _)| *c).collect();
         for c in &empty {
             if coarse { self.coarse.remove(c) } else { self.meshes.remove(c) };
         }
@@ -1465,7 +1465,7 @@ impl Viewport {
         if self.doc.undo() {
             self.reload(rs);
         }
-        Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}", chunks as f64 / 10.0, stages.join(", "), self.last_refine))
+        Some(format!("bench: a move {total:.1} ms, {:.1} chunks ({}); pen lift {:?}; {} chunks, {} triangles", chunks as f64 / 10.0, stages.join(", "), self.last_refine, self.chunks, self.triangles))
     }
 
     /// GEODE_MOBILE_DEMO=place: a cylinder tapped onto the shape a little left of the middle, a cube dragged out to its

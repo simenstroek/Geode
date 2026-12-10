@@ -141,8 +141,20 @@ pub fn cpu_samples(model: &Model, lattice: &Lattice, c: [usize; 3]) -> Vec<f32> 
 
 /// The chunks that may hold surface, by the value at their centres.
 pub fn cpu_live_chunks(model: &Model, lattice: &Lattice) -> Vec<[usize; 3]> {
+    split_live(model, lattice, &lattice.chunk_list()).0
+}
+
+/// `list` as (may hold surface, holds none). One point a chunk, so on the CPU: a GPU round trip costs more than the test
+/// (about 3 ms of every drag update on the Tab S7 FE, and 200 round trips for a full mesh at 384).
+pub fn split_live(model: &Model, lattice: &Lattice, list: &[[usize; 3]]) -> (Vec<[usize; 3]>, Vec<[usize; 3]>) {
     let far = lattice.empty_beyond();
-    lattice.chunk_list().into_par_iter().filter(|c| model.distance(lattice.center(*c)).abs() <= far).collect()
+    let live = |c: &[usize; 3]| model.distance(lattice.center(*c)).abs() <= far;
+    // A drag's few dozen points take less than waking the thread pool (2 ms on the tablet).
+    if list.len() < 2048 {
+        list.iter().copied().partition(live)
+    } else {
+        list.par_iter().copied().partition(live)
+    }
 }
 
 /// Surface nets over one chunk's samples. A cell vertex sits at the mean of its edge crossings; a quad is emitted for each
