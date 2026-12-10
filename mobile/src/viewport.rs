@@ -195,8 +195,10 @@ pub struct Viewport {
     /// The layer new shapes go to when nothing is selected (the selection's layer follows).
     pub active_layer: usize,
     /// Where the move gizmo sits: the middle of the selected node's visible surface. Rotate and scale sit at the node's
-    /// own origin, which they turn and size it about.
+    /// own origin, which they turn and size it about; except for a group whose origin is away from its shapes
+    /// (`off_centre`), which they turn and size about this middle.
     anchor: Option<[f64; 3]>,
+    off_centre: bool,
     pub gizmo_mode: Mode,
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
@@ -254,7 +256,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -402,7 +404,7 @@ impl Viewport {
             self.active_layer = r.layer;
         }
         self.selected = next;
-        self.anchor = self.surface_middle();
+        self.set_anchor();
         let keys: Vec<[usize; 3]> = self.meshes.keys().copied().collect();
         self.upload(rs, &keys);
     }
@@ -498,7 +500,7 @@ impl Viewport {
         let Some((field, r)) = self.selected.clone() else { return false };
         let changed = self.apply_edit(rs, field, &r, |doc| doc.node_mut(&r).is_some_and(edit));
         if changed && !self.holding {
-            self.anchor = self.surface_middle();
+            self.set_anchor();
         }
         changed
     }
@@ -569,6 +571,24 @@ impl Viewport {
         };
     }
 
+    /// Puts the gizmo's anchor in the middle of the selected node's surface, and notes whether it is a group whose
+    /// origin is outside that surface's bounds (by more than a tenth of their size): an origin among the shapes may
+    /// have been put there to turn about, one far off only gets in the way.
+    fn set_anchor(&mut self) {
+        let bounds = self.surface_bounds();
+        self.anchor = bounds.map(|(lo, hi)| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0));
+        self.off_centre = bounds.zip(self.selected.as_ref()).is_some_and(|((lo, hi), (_, r))| {
+            let spare = 0.1 * (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+            self.doc.node(r).is_some_and(|n| n.kind == "group")
+                && self.doc.node_axes(r).is_some_and(|(o, _)| (0..3).any(|a| o[a] < lo[a] - spare || o[a] > hi[a] + spare))
+        });
+    }
+
+    /// The point rotate and scale work about, when it is not the node's own origin.
+    fn pivot(&self) -> Option<[f64; 3]> {
+        self.anchor.filter(|_| self.off_centre)
+    }
+
     /// The middle (bounds centre) of the selected node's surface.
     fn surface_middle(&self) -> Option<[f64; 3]> {
         self.surface_bounds().map(|(lo, hi)| [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0))
@@ -616,8 +636,11 @@ impl Viewport {
         let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let (at, axes) = match self.gizmo_mode {
             Mode::Move => (self.anchor?, world),
-            Mode::Rotate => (self.doc.node_axes(r)?.0, world),
-            Mode::Scale => self.doc.node_axes(r)?,
+            Mode::Rotate => (self.pivot().unwrap_or(self.doc.node_axes(r)?.0), world),
+            Mode::Scale => {
+                let (origin, axes) = self.doc.node_axes(r)?;
+                (self.pivot().unwrap_or(origin), axes)
+            }
         };
         let centre = self.project(rect, at)?;
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
@@ -823,20 +846,29 @@ impl Viewport {
                 // Snapped: nothing until the whole drag's angle reaches the next step.
                 let angle = if self.snap { on_turn_grid(total) - on_turn_grid(total - pending[0]) } else { pending[0] };
                 if angle != 0.0 {
-                    self.apply_edit(rs, field, &r, |doc| doc.rotate_node(&r, axis, angle));
+                    let pivot = self.pivot();
+                    self.apply_edit(rs, field, &r, |doc| match pivot {
+                        Some(p) => doc.rotate_about(&r, axis, angle, p),
+                        None => doc.rotate_node(&r, axis, angle),
+                    });
                 }
             }
             Handle::Size(k) => {
-                let (snap, step) = (self.snap, self.snap_step);
+                let (snap, step, pivot) = (self.snap, self.snap_step, self.pivot());
                 self.apply_edit(rs, field, &r, |doc| {
-                    doc.node_mut(&r).is_some_and(|n| {
+                    let Some(was) = doc.node(&r).map(|n| n.scale[0]) else { return false };
+                    let changed = doc.node_mut(&r).is_some_and(|n| {
                         let mut scale = crate::edit::scaled(start, (k != CENTRE && n.kind != "group").then_some(k), total);
                         if snap {
                             // Only the sides the drag changes; never to nothing.
                             scale = [0, 1, 2].map(|i| if scale[i] == start[i] { start[i] } else { on_grid(scale[i].abs(), step).max(step).copysign(scale[i]) });
                         }
                         std::mem::replace(&mut n.scale, scale) != scale
-                    })
+                    });
+                    if changed && let Some(p) = pivot && let Some(now) = doc.node(&r).map(|n| n.scale[0]) {
+                        doc.grown_about(&r, now / was, p);
+                    }
+                    changed
                 });
             }
         }
@@ -978,7 +1010,7 @@ impl Viewport {
         self.coarse.clear();
         self.last_refine = Some((n, ms(t)));
         if self.selected.is_some() {
-            self.anchor = self.surface_middle();
+            self.set_anchor();
         }
     }
 
@@ -1407,6 +1439,43 @@ mod tests {
         let at = v.doc.node_axes(&r).unwrap().0;
         let out = before.distance(at);
         assert!(out > 0.0 && out < size, "its centre is {out} from the old surface");
+    }
+
+    /// A group with its origin far from its one shape: the rotate gizmo sits on the shape, and a ring drag turns the
+    /// group about it, so the shape stays put.
+    #[test]
+    fn a_far_off_groups_gizmo_is_on_its_shapes() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        v.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+        let first = crate::panels::rows(&v.doc.file)[1].node.clone().unwrap();
+        v.select_ref(&rs, Some(first));
+        assert!(v.restructure(&rs, |d, r| d.group_node(r)));
+        let (_, mut group) = v.selected.clone().unwrap();
+        if v.doc.node(&group).unwrap().kind != "group" {
+            group.path.pop();
+        }
+        v.select_ref(&rs, Some(group.clone()));
+        // The group's origin three units off, its shape where it was.
+        let n = v.doc.node_mut(&group).unwrap();
+        n.position[0] += 3.0;
+        n.children.as_mut().unwrap()[0].position[0] -= 3.0 / n.scale[0];
+        v.reload(&rs);
+        v.gizmo_mode = Mode::Rotate;
+        let (origin, middle) = (v.doc.node_axes(&group).unwrap().0, v.surface_middle().unwrap());
+        let at = v.gizmo(v.rect).unwrap().at;
+        let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart(at, middle) < 1e-6 && apart(at, origin) > 1.0, "gizmo at {at:?}, shape {middle:?}, origin {origin:?}");
+        v.begin_drag(Handle::Ring(1));
+        v.drag.as_mut().unwrap().pending[0] = 1.0;
+        v.apply_pending(&rs);
+        v.drag = None;
+        v.finish_drag(&rs);
+        let after = v.surface_middle().unwrap();
+        assert!(apart(after, middle) < 0.1, "the shape swung from {middle:?} to {after:?}");
+        assert!(apart(v.doc.node_axes(&group).unwrap().0, origin) > 1.0, "the origin did not go round the shape");
+        v.assert_same_as_full_remesh(&rs);
     }
 
     #[test]

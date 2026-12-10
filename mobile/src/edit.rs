@@ -578,6 +578,20 @@ impl Doc {
         node.rotation = euler_from_matrix(&multiply(&local, &euler_matrix(node.rotation))).map(|a| if a.abs() < 1e-12 { 0.0 } else { a });
         true
     }
+
+    /// `rotate_node` about the world point `pivot` instead of the node's origin: the origin goes round it.
+    pub fn rotate_about(&mut self, r: &NodeRef, axis: V3, angle: f64, pivot: V3) -> bool {
+        let Some((origin, _)) = self.node_axes(r) else { return false };
+        let from = [0, 1, 2].map(|k| origin[k] - pivot[k]);
+        let to = rot(&axis_angle(axis, angle), from);
+        self.rotate_node(r, axis, angle) && self.move_node(r, [0, 1, 2].map(|k| to[k] - from[k]))
+    }
+
+    /// After a group's scale has grown by `factor`: moves it so that it grew about the world point `pivot`.
+    pub fn grown_about(&mut self, r: &NodeRef, factor: f64, pivot: V3) -> bool {
+        let Some((origin, _)) = self.node_axes(r) else { return false };
+        self.move_node(r, [0, 1, 2].map(|k| (origin[k] - pivot[k]) * (factor - 1.0)))
+    }
 }
 
 /// Where the ray from `eye` along `d` meets the plane across world axis `normal` through `at`. None when it runs along
@@ -948,6 +962,32 @@ mod tests {
                 let d0 = before.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + off[k])).unwrap();
                 let d1 = after.node_distance(0, &r.path, [0, 1, 2].map(|k| c[k] + turned[k])).unwrap();
                 assert!((d0 - d1).abs() < 1e-9, "{axis:?} {off:?}: {d0} vs {d1}");
+            }
+        }
+    }
+
+    /// Turning or growing a group about a point away from its origin turns or grows its surface about that point.
+    #[test]
+    fn a_group_turns_and_grows_about_a_pivot() {
+        let group = r(0, &[1]);
+        let pivot = [1.7, 0.8, -0.4];
+        for (angle, factor) in [(0.7, 1.0), (0.0, 1.6)] {
+            let (mut doc, _) = cube_in_group();
+            let before = Model::of(&doc.file);
+            if angle != 0.0 {
+                assert!(doc.rotate_about(&group, [0.0, 1.0, 0.0], angle, pivot));
+            } else {
+                let n = doc.node_mut(&group).unwrap();
+                n.scale = n.scale.map(|s| s * factor);
+                assert!(doc.grown_about(&group, factor, pivot));
+            }
+            let after = Model::of(&doc.file);
+            let q = axis_angle([0.0, 1.0, 0.0], angle);
+            for off in PROBES {
+                let moved = rot(&q, off).map(|x| x * factor);
+                let d0 = before.node_distance(0, &group.path, [0, 1, 2].map(|k| pivot[k] + off[k])).unwrap();
+                let d1 = after.node_distance(0, &group.path, [0, 1, 2].map(|k| pivot[k] + moved[k])).unwrap();
+                assert!((d0 * factor - d1).abs() < 1e-9, "{angle} {factor} {off:?}: {d0} vs {d1}");
             }
         }
     }
