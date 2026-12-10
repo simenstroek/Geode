@@ -212,8 +212,11 @@ pub struct Viewport {
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
     pub snap_step: f64,
-    /// The add tool: the brush a pen tap places on a surface. While on, there is no gizmo.
+    /// The add tool: the brush a pen tap places on a surface, or "spline": a pen stroke draws one. While on, there is
+    /// no gizmo.
     pub place: Option<&'static str>,
+    /// The spline stroke being drawn, in screen points.
+    stroke: Vec<egui::Pos2>,
     taps: Taps,
     /// A short note drawn over the view (what a tap did) and until when.
     flash: Option<(&'static str, f64)>,
@@ -271,7 +274,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -658,6 +661,29 @@ impl Viewport {
         self.apply_edit(rs, field, &r, |doc| doc.add_on_surface(layer, node, p, normal, size).is_some());
         self.anchor = if held { Some(p) } else { self.surface_middle() };
         true
+    }
+
+    /// A pen stroke becomes a spline in the view plane, at the depth of the surface under its start (else of the view's
+    /// centre), on that surface's layer (else the active one), selected. False for a stroke too short to be one.
+    fn draw_spline(&mut self, rs: &egui_wgpu::RenderState, rect: egui::Rect, stroke: &[egui::Pos2]) -> bool {
+        let points = simplified(stroke);
+        if points.len() < 2 {
+            return false;
+        }
+        let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0));
+        let under = self.pick(rect, stroke[0]);
+        let depth = under.as_ref().map_or(f64::from(self.distance), |(_, p)| (0..3).map(|k| (p[k] - f64::from(c.eye[k])) * f64::from(c.forward[k])).sum());
+        let world: Vec<[f64; 3]> = points
+            .iter()
+            .map(|at| {
+                let x = (at.x - rect.center().x) / (rect.width() / 2.0) * c.tan * c.aspect;
+                let y = -(at.y - rect.center().y) / (rect.height() / 2.0) * c.tan;
+                [0, 1, 2].map(|k| f64::from(c.eye[k]) + f64::from(c.forward[k] + c.right[k] * x + c.up[k] * y) * depth)
+            })
+            .collect();
+        let layer = under.map_or(self.active_layer.min(self.doc.file.layers.len().saturating_sub(1)), |((f, _), _)| self.model.layer_of[f]);
+        let radius = f64::from(self.distance) * PLACED / 4.0;
+        self.structural(rs, |doc, _| doc.add_spline(layer, &world, radius).map(Some))
     }
 
     /// Copies the selected node, a little to the right in the view.
@@ -1366,6 +1392,45 @@ impl Viewport {
     }
 
     /// The Head with the rotate gizmo, seen from the front: only the ring facing the eye is shown and grabbed.
+    /// GEODE_MOBILE_DEMO=spline: a spline added, a point added, moved (at half resolution, then fine) and deleted, and
+    /// one drawn by a stroke; each compared with a full remesh; saved as NightTestSpline.sdf with a point selected.
+    pub fn demo_spline(&mut self, rs: &egui_wgpu::RenderState, path: std::path::PathBuf) {
+        let check = |v: &mut Viewport, what: &str| {
+            let (partial, full) = v.partial_and_full(rs);
+            eprintln!("demo spline {what}: partial {partial}, full {full}");
+        };
+        eprintln!("demo spline: added {}", self.add_shape(rs, "spline"));
+        eprintln!("demo spline: point {}", self.restructure(rs, |d, r| d.add_point(r)));
+        for delta in [[0.0, 0.15, 0.0], [0.05, 0.0, 0.1]] {
+            self.doc.checkpoint();
+            self.apply_move(rs, delta);
+            check(self, "move");
+        }
+        self.begin_drag(Handle::Free);
+        self.apply_move(rs, [-0.1, 0.05, 0.0]);
+        self.drag = None;
+        self.finish_drag(rs);
+        check(self, "dragged");
+        let radius = self.edit_selected(rs, |n| {
+            n.scale = n.scale.map(|s| s * 1.8);
+            true
+        });
+        check(self, &format!("radius {radius}"));
+        eprintln!("demo spline: deleted {}", self.delete_selected(rs));
+        let rect = self.rect;
+        let stroke: Vec<egui::Pos2> = (0..=60).map(|i| rect.center() + egui::vec2(i as f32 * 5.0 - 150.0, -200.0 + (i as f32 / 10.0).sin() * 70.0)).collect();
+        eprintln!("demo spline: drawn {} {:?}", self.draw_spline(rs, rect, &stroke), self.selected.as_ref().and_then(|(_, r)| self.doc.node(r)).map(|n| n.children().len()));
+        if let Some((_, mut r)) = self.selected.clone() {
+            r.path.push(1);
+            self.select_ref(rs, Some(r));
+        }
+        self.doc.checkpoint();
+        self.apply_move(rs, [0.0, 0.1, 0.0]);
+        check(self, "drawn, moved");
+        self.place = None;
+        eprintln!("demo spline: save {:?}", self.doc.save_as(path));
+    }
+
     pub fn demo_front_rotate(&mut self, rs: &egui_wgpu::RenderState) {
         let head = crate::panels::rows(&self.doc.file).into_iter().find(|r| r.label == "Head").and_then(|r| r.node);
         self.select_ref(rs, head);
@@ -1555,8 +1620,13 @@ impl Viewport {
         if response.drag_started() && !multi && let Some(handle) = grabbed {
             self.begin_drag(handle);
         }
+        // Drawing a spline: a pen (or left mouse) drag is a stroke, made into a spline when it ends. A finger orbits.
+        if response.drag_started() && editing_press && !multi && self.place == Some("spline") {
+            self.drag = None;
+            self.stroke = vec![origin.unwrap_or(rect.center())];
+        }
         // The add tool: a pen (or left mouse) press on a surface places a shape and the drag sizes it; off it, it orbits.
-        if response.drag_started() && editing_press && !multi && let Some(brush) = self.place {
+        if response.drag_started() && editing_press && !multi && let Some(brush) = self.place.filter(|b| *b != "spline") {
             self.drag = None;
             self.place_at(rs, rect, origin.unwrap_or(rect.center()), brush, true);
         }
@@ -1589,7 +1659,7 @@ impl Viewport {
         // A tap selects with any tool (fingers too; only a finger drag orbits). Not the taps of a two-finger gesture.
         if response.clicked() && !multi && grabbed.is_none() {
             let at = response.interact_pointer_pos().unwrap_or(rect.center());
-            match self.place {
+            match self.place.filter(|b| *b != "spline") {
                 Some(brush) if editing_press => {
                     self.place_at(rs, rect, at, brush, false);
                 }
@@ -1603,9 +1673,14 @@ impl Viewport {
                 },
             }
         }
+        if multi {
+            self.stroke.clear();
+        }
         if response.dragged() && !multi {
             let d = response.drag_delta();
-            if self.drag.is_some() {
+            if !self.stroke.is_empty() {
+                self.stroke.extend(response.interact_pointer_pos());
+            } else if self.drag.is_some() {
                 let to = response.interact_pointer_pos().unwrap_or(rect.center());
                 self.drag_by(rect, to - d, to);
             } else {
@@ -1616,6 +1691,10 @@ impl Viewport {
         // At most one remesh a frame: what the drag moved since the last.
         self.apply_pending(rs);
         if response.drag_stopped() {
+            let stroke = std::mem::take(&mut self.stroke);
+            if !stroke.is_empty() {
+                self.draw_spline(rs, rect, &stroke);
+            }
             self.drag = None;
         }
         // The drag ended (pen lifted, or a pinch took over): back to full resolution.
@@ -1635,6 +1714,9 @@ impl Viewport {
         let uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
         let painter = ui.painter_at(rect);
+        if self.stroke.len() > 1 {
+            painter.add(egui::Shape::line(self.stroke.clone(), egui::Stroke::new(3.0, egui::Color32::from_rgb(235, 150, 70))));
+        }
         for (r, at) in self.point_dots(rect) {
             let lit = self.is_selected(&r);
             painter.circle(at, if lit { 8.0 } else { 6.0 }, if lit { egui::Color32::from_rgb(235, 150, 70) } else { egui::Color32::WHITE }, egui::Stroke::new(2.0, egui::Color32::BLACK));
@@ -1838,6 +1920,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_becomes_a_few_points() {
+        let line: Vec<egui::Pos2> = (0..=100).map(|i| egui::pos2(i as f32 * 3.0, (i % 2) as f32)).collect();
+        assert_eq!(simplified(&line).len(), 2);
+        let corner: Vec<egui::Pos2> = (0..=50).map(|i| egui::pos2(i as f32 * 4.0, 0.0)).chain((1..=50).map(|i| egui::pos2(200.0, i as f32 * 4.0))).collect();
+        assert_eq!(simplified(&corner), vec![egui::pos2(0.0, 0.0), egui::pos2(200.0, 0.0), egui::pos2(200.0, 200.0)]);
+        let wiggle: Vec<egui::Pos2> = (0..500).map(|i| egui::pos2(i as f32, (i as f32 / 40.0).sin() * 60.0)).collect();
+        assert!((4..=16).contains(&simplified(&wiggle).len()));
+        assert!(simplified(&[egui::pos2(1.0, 1.0), egui::pos2(3.0, 2.0)]).is_empty());
+    }
+
+    #[test]
     fn taps_count_fingers() {
         let mut taps = Taps::default();
         assert_eq!(run(&mut taps, &[(1, Start, 0.0, 0.0), (2, Start, 50.0, 0.02), (1, End, 0.0, 0.1), (2, End, 50.0, 0.12)]), [2]);
@@ -2011,6 +2104,36 @@ fn upload(device: &wgpu::Device, vertices: &[[f32; 8]], triangles: &[[u32; 3]]) 
     let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
     let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(triangles), usage: wgpu::BufferUsages::INDEX });
     (v, i, triangles.len() as u32 * 3)
+}
+
+/// A stroke cut down to a few control points: Ramer-Douglas-Peucker, coarser until no more than `MOST_POINTS` are
+/// left. Empty for a stroke that goes nowhere.
+fn simplified(stroke: &[egui::Pos2]) -> Vec<egui::Pos2> {
+    const MOST_POINTS: usize = 16;
+    fn keep(s: &[egui::Pos2], within: f32, out: &mut Vec<egui::Pos2>) {
+        let (a, b) = (s[0], s[s.len() - 1]);
+        let far = (1..s.len() - 1).map(|i| (i, to_segment(s[i], a, b))).max_by(|a, b| a.1.total_cmp(&b.1));
+        match far {
+            Some((i, d)) if d > within => {
+                keep(&s[..=i], within, out);
+                keep(&s[i..], within, out);
+            }
+            _ => out.push(b),
+        }
+    }
+    let Some(&first) = stroke.first() else { return Vec::new() };
+    if stroke.iter().all(|p| p.distance(first) < PLACED_LEAST) {
+        return Vec::new();
+    }
+    let mut within = 6.0;
+    loop {
+        let mut out = vec![first];
+        keep(stroke, within, &mut out);
+        if out.len() <= MOST_POINTS {
+            return out;
+        }
+        within *= 1.4;
+    }
 }
 
 /// The camera target after dragging the view by `d` points: what was at the target's depth follows the fingers.

@@ -854,13 +854,16 @@ pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
     let width = (v.rect.width() - 24.0).max(2.0 * ROW);
     egui::Area::new(egui::Id::unique("place bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_max_width((6.0 * (ROW + ui.spacing().item_spacing.x) + 12.0).min(width));
-            ui.label("Tap a surface with the pen; drag for size");
+            ui.set_max_width((7.0 * (ROW + ui.spacing().item_spacing.x) + 12.0).min(width));
+            ui.label(if brush == "spline" { "Draw a spline with the pen" } else { "Tap a surface with the pen; drag for size" });
             ui.horizontal_wrapped(|ui| {
                 for (id, name) in BRUSHES {
                     if icon_button(ui, icons::brush_icon(id), &format!("Place {}", name.to_lowercase()), brush == id, None).on_hover_text(name).clicked() {
                         v.place = Some(id);
                     }
+                }
+                if icon_button(ui, "shape_spline", "Draw spline", brush == "spline", None).on_hover_text("Draw a spline").clicked() {
+                    v.place = Some("spline");
                 }
                 ui.separator();
                 if icon_button(ui, "close", "Stop placing", false, None).on_hover_text("Stop placing").clicked() {

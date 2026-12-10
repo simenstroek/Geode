@@ -935,6 +935,9 @@ fn demo_panels(ctx: &egui::Context, v: &mut viewport::Viewport, rs: &egui_wgpu::
     if demo == "tree" {
         demo_tree(v, rs);
     }
+    if demo == "spline" {
+        v.demo_spline(rs, files_dir().join("NightTestSpline.sdf"));
+    }
     if demo == "place" {
         v.demo_place(rs, files_dir().join("NightTestPlace.sdf"));
     }
