@@ -103,7 +103,7 @@ fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected:
     response
 }
 
-/// The most used actions, where the left thumb rests: undo, redo and snap, and under them (nearest the thumb) what the pen
+/// The most used actions, where the left thumb rests: undo, redo, snap and delete, and under them (nearest the thumb) what the pen
 /// does: move, rotate, scale or place a new shape.
 // Right-handed only; a left-handed mode mirrors this later (docs/android-plan.md).
 pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
@@ -118,7 +118,6 @@ pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderStat
             if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
                 v.reload(rs);
             }
-            ui.separator();
             let snap = sized_button(ui, THUMB, "snap", "Snap", v.snap, None).on_hover_text("Move and scale in steps, rotate in steps of 15 degrees. Hold for the grid size.");
             if snap.clicked() {
                 v.snap = !v.snap;
@@ -133,6 +132,10 @@ pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderStat
                     }
                 }
             });
+            let selected = v.selected.is_some();
+            if sized_button(ui, THUMB, "delete", "Delete", false, (!selected).then(|| ui.visuals().weak_text_color())).on_hover_text("Delete the selected shape").clicked() && selected {
+                v.delete_selected(rs);
+            }
         });
         ui.horizontal(|ui| {
             for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
@@ -461,9 +464,6 @@ fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderS
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
                     v.duplicate_selected(rs);
-                }
-                if icon_button(ui, "delete", "Delete", false, None).on_hover_text("Delete").clicked() {
-                    v.delete_selected(rs);
                 }
                 if icon_button(ui, "up", "Earlier", false, None).on_hover_text("Earlier: applied before its neighbour").clicked() {
                     v.restructure(rs, |d, r| d.reorder(r, false));
