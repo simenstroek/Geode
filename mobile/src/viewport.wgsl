@@ -68,6 +68,13 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     return vec4f(c, 1.0);
 }
 
+// For the screen-space effects (effects.wgsl): the normal as the camera sees it, and the depth.
+@fragment
+fn fs_normals(in: Out) -> @location(0) vec4f {
+    let n = normalize(in.normal);
+    return vec4f(dot(n, u.right.xyz), dot(n, u.up.xyz), -dot(n, u.forward.xyz), 1.0 / in.pos.w);
+}
+
 // The reference model: a flat blue-grey, as opaque as `tint` says.
 @fragment
 fn fs_reference(in: Out) -> @location(0) vec4f {

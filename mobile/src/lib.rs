@@ -15,6 +15,7 @@ pub mod icons;
 #[path = "../../src/composer_reference.rs"]
 pub mod composer_reference;
 // What composer_reference.rs reads meshes with.
+mod effects;
 mod mesh;
 mod meshformats;
 mod browser;

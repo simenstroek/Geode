@@ -221,6 +221,8 @@ pub struct Viewport {
     pub show_colors: bool,
     /// The lighting preset or matcap (`shading.rs`).
     pub shading: usize,
+    /// Screen-space ambient occlusion and curvature (`effects.rs`).
+    pub effects: [bool; 2],
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -291,6 +293,9 @@ struct Gpu {
     /// see-through one does not show its own insides. Each with the bind group of its layout.
     reference_passes: [(wgpu::RenderPipeline, wgpu::BindGroup); 2],
     reference: Option<(ReferenceKey, (wgpu::Buffer, wgpu::Buffer, u32))>,
+    /// Draws the meshes' normals and depths for `effects`.
+    normals: (wgpu::RenderPipeline, wgpu::BindGroup),
+    effects: crate::effects::Effects,
 }
 
 /// What the uploaded reference was made from: the mesh, its placing and its opacity.
@@ -309,7 +314,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false, job: None,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, shading: crate::files::saved_shading(), snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, shading: crate::files::saved_shading(), effects: crate::files::saved_effects(), snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -353,13 +358,14 @@ impl Viewport {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(SIZE[0] * SIZE[1] * 4), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = device.create_command_encoder(&Default::default());
         {
-            let renderer = rs.renderer.read();
-            let gpu = renderer.callback_resources.get::<Gpu>().ok_or("no renderer")?;
+            let mut renderer = rs.renderer.write();
+            let gpu = renderer.callback_resources.get_mut::<Gpu>().ok_or("no renderer")?;
             let camera = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, SIZE[0] as f32 / SIZE[1] as f32);
             let mut uniform = camera.uniform(format.is_srgb(), self.shading);
             // Without the selection colour.
             uniform[3] = 1.0;
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
+            gpu.prepare_effects(device, queue, &mut enc, SIZE, self.effects, &uniform);
             // The view's dark grey.
             let grey = if format.is_srgb() { 0.011 } else { 0.106 };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -371,6 +377,7 @@ impl Viewport {
                 multiview_mask: None,
             }).forget_lifetime();
             gpu.draw(&mut pass);
+            gpu.effects.apply(&mut pass);
         }
         enc.copy_texture_to_buffer(
             color.as_image_copy(),
@@ -1924,7 +1931,8 @@ impl Viewport {
         let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb(), self.shading);
         uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
         crate::shading::paint_sky(ui.painter(), rect, self.shading);
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
+        let size = (rect.size() * ui.ctx().pixels_per_point()).round();
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform, size: [size.x as u32, size.y as u32], effects: self.effects }));
         let painter = ui.painter_at(rect);
         if self.stroke.len() > 1 {
             painter.add(egui::Shape::line(self.stroke.clone(), egui::Stroke::new(3.0, egui::Color32::from_rgb(235, 150, 70))));
@@ -2236,6 +2244,7 @@ mod tests {
         let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
         let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
         let mut seen = Vec::new();
+        v.effects = [false; 2];
         for i in 0..crate::shading::CHOICES {
             v.shading = i;
             let picture = v.picture(&rs).unwrap();
@@ -2244,6 +2253,26 @@ mod tests {
             }
             assert!(!seen.contains(&picture), "{} looks like another", crate::shading::name(i));
             seen.push(picture);
+        }
+    }
+
+    #[test]
+    fn each_effect_changes_the_model_and_not_the_background() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 128).unwrap();
+        v.shading = 0;
+        let pictures = [[false, false], [true, false], [false, true], [true, true]].map(|on| {
+            v.effects = on;
+            let picture = v.picture(&rs).unwrap();
+            if let Some(dir) = std::env::var_os("GEODE_LOOKS") {
+                picture.save(std::path::Path::new(&dir).join(format!("effects{}{}.png", u8::from(on[0]), u8::from(on[1])))).unwrap();
+            }
+            picture
+        });
+        for with in &pictures[1..] {
+            assert!(with != &pictures[0]);
+            assert_eq!(with.get_pixel(0, 0), pictures[0].get_pixel(0, 0));
         }
     }
 
@@ -2261,12 +2290,16 @@ mod tests {
 
 struct Draw {
     uniform: [f32; 32],
+    /// The view in pixels.
+    size: [u32; 2],
+    effects: [bool; 2],
 }
 
 impl egui_wgpu::CallbackTrait for Draw {
-    fn prepare(&self, _: &wgpu::Device, queue: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, _: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
-        if let Some(gpu) = res.get::<Gpu>() {
+    fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, encoder: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
+        if let Some(gpu) = res.get_mut::<Gpu>() {
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&self.uniform));
+            gpu.prepare_effects(device, queue, encoder, self.size, self.effects, &self.uniform);
         }
         Vec::new()
     }
@@ -2274,6 +2307,7 @@ impl egui_wgpu::CallbackTrait for Draw {
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
         if let Some(gpu) = res.get::<Gpu>() {
             gpu.draw(pass);
+            gpu.effects.apply(pass);
             gpu.draw_reference(pass);
         }
     }
@@ -2356,15 +2390,25 @@ impl Camera {
     }
 }
 
+fn draw_meshes(meshes: &HashMap<([usize; 3], bool), (wgpu::Buffer, wgpu::Buffer, u32)>, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, bind: &wgpu::BindGroup) {
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind, &[]);
+    for (vertices, indices, count) in meshes.values() {
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..*count, 0, 0..1);
+    }
+}
+
 impl Gpu {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind, &[]);
-        for (vertices, indices, count) in self.meshes.values() {
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
-        }
+        draw_meshes(&self.meshes, pass, &self.pipeline, &self.bind);
+    }
+
+    /// The surface the screen-space effects read, in a pass of its own before the one they are applied in.
+    fn prepare_effects(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: [bool; 2], uniform: &[f32]) {
+        let (meshes, (pipeline, bind)) = (&self.meshes, &self.normals);
+        self.effects.prepare(device, queue, encoder, size, on, uniform, |pass| draw_meshes(meshes, pass, pipeline, bind));
     }
 
     fn draw_reference(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -2384,7 +2428,7 @@ impl Gpu {
 
     fn with(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("viewport"), source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()) });
-        let make = |entry: &str, blend: Option<wgpu::BlendState>, write_mask, depth_write, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, write_mask, depth_write, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viewport"),
             layout: None,
             vertex: wgpu::VertexState {
@@ -2414,12 +2458,14 @@ impl Gpu {
             (pipeline, bind)
         };
         use wgpu::{ColorWrites, CompareFunction};
-        let (pipeline, bind) = bound(make("fs", None, ColorWrites::ALL, true, CompareFunction::Less), true);
+        let (pipeline, bind) = bound(make("fs", format, None, ColorWrites::ALL, true, CompareFunction::Less), true);
         let reference_passes = [
-            bound(make("fs_reference", None, ColorWrites::empty(), true, CompareFunction::Less), false),
-            bound(make("fs_reference", Some(wgpu::BlendState::ALPHA_BLENDING), ColorWrites::ALL, false, CompareFunction::LessEqual), false),
+            bound(make("fs_reference", format, None, ColorWrites::empty(), true, CompareFunction::Less), false),
+            bound(make("fs_reference", format, Some(wgpu::BlendState::ALPHA_BLENDING), ColorWrites::ALL, false, CompareFunction::LessEqual), false),
         ];
-        Gpu { pipeline, uniform, bind, meshes: HashMap::new(), reference_passes, reference: None }
+        let normals = bound(make("fs_normals", crate::effects::SURFACE, None, ColorWrites::ALL, true, CompareFunction::Less), false);
+        let effects = crate::effects::Effects::new(device, format);
+        Gpu { pipeline, uniform, bind, meshes: HashMap::new(), reference_passes, reference: None, normals, effects }
     }
 }
 

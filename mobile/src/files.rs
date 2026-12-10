@@ -40,6 +40,20 @@ pub(crate) fn save_shading(name: &str) {
     let _ = std::fs::write(note, name);
 }
 
+/// Whether ambient occlusion and curvature are on; both until switched off.
+pub(crate) fn saved_effects() -> [bool; 2] {
+    let saved = std::fs::read_to_string(last_note().with_file_name("effects")).unwrap_or_default();
+    [0, 1].map(|i| saved.as_bytes().get(i) != Some(&b'0'))
+}
+
+pub(crate) fn save_effects(on: [bool; 2]) {
+    let note = last_note().with_file_name("effects");
+    if let Some(dir) = note.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(note, on.map(|b| if b { "1" } else { "0" }).concat());
+}
+
 /// The file noted down last, if it is still there and reads.
 fn last_file(note: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(std::fs::read_to_string(note).ok()?);

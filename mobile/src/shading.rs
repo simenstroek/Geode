@@ -76,7 +76,7 @@ pub fn paint_sky(painter: &egui::Painter, rect: egui::Rect, choice: usize) {
 pub fn menu(button: egui::Response, v: &mut Viewport) {
     let button = button.on_hover_text("Lighting and matcaps");
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let before = v.shading;
+        let before = (v.shading, v.effects);
         ui.label("Lighting");
         egui::Grid::new("lighting").spacing([4.0, 4.0]).show(ui, |ui| {
             for i in 0..LIGHTS.len() {
@@ -102,8 +102,20 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
                 }
             }
         });
-        if v.shading != before {
+        ui.label("Effects");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (on, text, hint) in [(0, "Occlusion", "Darkens where surfaces are close together"), (1, "Curvature", "Lights up ridges and darkens creases")] {
+                if ui.add(egui::Button::selectable(v.effects[on], text).frame_when_inactive(true).min_size(egui::vec2(96.0, ROW))).on_hover_text(hint).clicked() {
+                    v.effects[on] = !v.effects[on];
+                }
+            }
+        });
+        if v.shading != before.0 {
             crate::files::save_shading(name(v.shading));
+        }
+        if v.effects != before.1 {
+            crate::files::save_effects(v.effects);
         }
     });
 }
