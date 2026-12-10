@@ -42,6 +42,7 @@ winit = { path = "patches/winit" }
 [package.metadata.android]
 package = "no.geode.mobile"
 apk_name = "geode_mobile"
+resources = "res"
 
 [package.metadata.android.sdk]
 min_sdk_version = 28
@@ -53,5 +54,6 @@ name = "android.permission.MANAGE_EXTERNAL_STORAGE"
 
 [package.metadata.android.application]
 label = "Geode Mobile"
+icon = "@mipmap/ic_launcher"
 # Full screen: the status bar otherwise covers (and takes the taps of) the top of the window.
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"

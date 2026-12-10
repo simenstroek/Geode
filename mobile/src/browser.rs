@@ -221,7 +221,6 @@ const RESCAN_S: f32 = 2.0;
 enum Ask {
     Rename(PathBuf),
     NewFolder,
-    LibraryPath,
 }
 
 /// A folder's content as last read.
@@ -249,6 +248,8 @@ pub(crate) struct Browser {
     ask: Option<(Ask, String, bool)>,
     /// The file waiting for "Delete" to be confirmed.
     delete: Option<PathBuf>,
+    /// The folder looked at while a library folder is being picked.
+    picking: Option<PathBuf>,
     content: Option<Content>,
     textures: HashMap<PathBuf, (SystemTime, Option<egui::TextureHandle>)>,
 }
@@ -398,6 +399,76 @@ fn wide_button(ui: &mut egui::Ui, icon: &str, text: &str) -> egui::Response {
     ui.add(egui::Button::image_and_text(image, text).min_size(egui::vec2(0.0, crate::panels::ROW)))
 }
 
+fn access_button(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        if wide_button(ui, "settings", "Allow access to all files").clicked() {
+            crate::open_all_files_settings();
+        }
+        ui.label("needed to use the GeodeLibrary folder on this device. Opens Android's settings; switch it on there and come back.");
+    });
+}
+
+// ---- picking a library folder -------------------------------------------------------------------------------------
+
+/// How far up the picker goes: the device's shared storage, or without access to it the app's own folder.
+// shortcut: an SD card (/storage/XXXX-XXXX) cannot be reached, add it as a second top when someone needs it.
+fn picker_top(access: bool, own: &Path) -> PathBuf {
+    SHARED.and_then(|s| Path::new(s).parent()).filter(|_| access).unwrap_or(own).into()
+}
+
+enum Picked {
+    Nothing,
+    Cancel,
+    /// The folder shown is the one wanted.
+    Folder,
+}
+
+/// The folders in `dir`: a tap goes in, "Up" goes out, no further than `top`.
+fn folder_picker(ui: &mut egui::Ui, dir: &mut PathBuf, top: &Path, access: bool) -> Picked {
+    if !dir.starts_with(top) || !dir.is_dir() {
+        *dir = top.into();
+    }
+    let mut picked = Picked::Nothing;
+    let mut go = None;
+    ui.horizontal_wrapped(|ui| {
+        if wide_button(ui, "close", "Cancel").clicked() {
+            picked = Picked::Cancel;
+        }
+        if dir != top && wide_button(ui, "up", "Up").clicked() {
+            go = dir.parent().map(PathBuf::from);
+        }
+        if wide_button(ui, "save", "Use this folder").clicked() {
+            picked = Picked::Folder;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Library folder:");
+        ui.add(egui::Label::new(egui::RichText::new(dir.display().to_string()).monospace().strong()).wrap());
+    });
+    if !access {
+        access_button(ui);
+    }
+    ui.separator();
+    egui::ScrollArea::vertical().id_salt("folder picker").auto_shrink([false, false]).show(ui, |ui| {
+        let width = card_width(ui.available_width(), ui.spacing().item_spacing.x);
+        let folders = list(dir).0;
+        ui.horizontal_wrapped(|ui| {
+            for path in &folders {
+                if card(ui, width, None, "open", egui::Color32::from_rgb(210, 170, 80), &folder_name(path), "", false).clicked() {
+                    go = Some(path.clone());
+                }
+            }
+        });
+        if folders.is_empty() {
+            ui.weak("No folders in here.");
+        }
+    });
+    if let Some(to) = go {
+        *dir = to;
+    }
+    picked
+}
+
 impl Spike {
     pub(crate) fn toggle_browser(&mut self) {
         // What is open is saved first, so its card and picture are up to date.
@@ -407,6 +478,7 @@ impl Spike {
         self.browser.open = !self.browser.open;
         self.browser.ask = None;
         self.browser.delete = None;
+        self.browser.picking = None;
         self.browser.stale();
     }
 
@@ -420,6 +492,18 @@ impl Spike {
         let top = sdfs_in(&root);
         let app = files_dir();
         let access = crate::all_files_access();
+        if let Some(mut dir) = b.picking.take() {
+            match folder_picker(ui, &mut dir, &picker_top(access, &app), access) {
+                Picked::Nothing => b.picking = Some(dir),
+                Picked::Cancel => {}
+                Picked::Folder => {
+                    self.status = set_library(Some(&dir)).err();
+                    b.stale();
+                }
+            }
+            self.browser = b;
+            return;
+        }
         let searching = !b.filter.trim().is_empty();
         let mut act = None;
         let (mut close, mut new_file, mut answer) = (false, false, false);
@@ -456,16 +540,11 @@ impl Spike {
                 act = Some(Do::Library(Some(app.clone())));
             }
             if wide_button(ui, "open", "Other folder").clicked() {
-                act = Some(Do::Ask(Ask::LibraryPath, root.display().to_string()));
+                b.picking = Some(root.clone());
             }
         });
         if !access {
-            ui.horizontal_wrapped(|ui| {
-                if wide_button(ui, "settings", "Allow access to all files").clicked() {
-                    crate::open_all_files_settings();
-                }
-                ui.label("needed to use the GeodeLibrary folder on this device. Opens Android's settings; switch it on there and come back.");
-            });
+            access_button(ui);
         } else if let Some(shared) = SHARED
             && !Path::new(shared).is_dir()
         {
@@ -477,9 +556,8 @@ impl Spike {
                 ui.label(match ask {
                     Ask::Rename(f) => format!("Rename {} to", stem(f)),
                     Ask::NewFolder => "New folder".into(),
-                    Ask::LibraryPath => "Library folder".into(),
                 });
-                let width = if *ask == Ask::LibraryPath { 520f32 } else { 320.0 }.min(ui.available_width() - 8.0);
+                let width = 320f32.min(ui.available_width() - 8.0);
                 let field = ui.add_sized([width, crate::panels::ROW], egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER));
                 if !*focused {
                     field.request_focus();
@@ -565,16 +643,6 @@ impl Spike {
             let done = match &ask {
                 Ask::Rename(file) => self.rename_file(file, &text),
                 Ask::NewFolder => new_folder(&folder, &text).map(|p| b.folder = p),
-                Ask::LibraryPath => {
-                    let path = PathBuf::from(text.trim());
-                    if !path.is_dir() {
-                        Err(format!("{} is not a folder", path.display()))
-                    } else if !access && !path.starts_with(&app) {
-                        Err("That folder needs access to all files".into())
-                    } else {
-                        set_library(Some(&path))
-                    }
-                }
             };
             match done {
                 Ok(()) => b.ask = None,
@@ -784,6 +852,23 @@ mod tests {
         assert_eq!(choose(Some(root.clone()), Some(&shared), &own, false), own);
         assert_eq!(choose(Some(root.clone()), None, &own, true), root);
         assert_eq!(choose(Some(nowhere), Some(&shared), &own, true), shared, "a chosen folder that is gone");
+    }
+
+    #[test]
+    fn the_folder_picker_stays_under_its_top() {
+        let root = tree("picker");
+        let top = root.join("SDFs");
+        assert_eq!(picker_top(false, &top), top);
+        let ctx = egui::Context::default();
+        for (start, shown) in [(top.join("TopoTests"), top.join("TopoTests")), (root.clone(), top.clone()), (top.join("gone"), top.clone())] {
+            let mut dir = start;
+            ctx.run_ui(Default::default(), |ui| {
+                folder_picker(ui, &mut dir, &top, true);
+            })
+            .textures_delta
+            .clear();
+            assert_eq!(dir, shown);
+        }
     }
 
     /// Renaming the open file keeps editing it; deleting it opens something else and does not bring it back.
