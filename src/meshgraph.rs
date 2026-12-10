@@ -121,6 +121,11 @@ pub fn lowered_mesh(g: &Graph, base: &Path) -> Result<Graph, String> {
     lowered(g, base, -1.0)
 }
 
+/// A Quad Mesh's distance output as the Load SDF it lowers to (`Graph::lowered`): its file and layer, unfitted.
+pub fn quad_field(q: &crate::sdf_quads::QuadMeshParams) -> crate::sdf_node::LoadSdfParams {
+    crate::sdf_node::LoadSdfParams { file: q.file.clone(), layer: q.layer.clone(), fit: false, ..Default::default() }
+}
+
 /// `lowered_mesh` for a Landscape graph, whose output is a height: the density times plus `amplitude`, so positive
 /// raises the terrain.
 pub fn lowered_landscape(g: &Graph, base: &Path) -> Result<Graph, String> {
@@ -674,7 +679,7 @@ impl Runner<'_> {
             }
         }
 // A Load SDF node knows where its shape is, so it can stand in for a mesh as the place to look for the surface.
-        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.values().filter_map(|n| match &n.kind { NodeKind::LoadSdf(p) => p.field_bounds(), NodeKind::SplineTree(p) => p.field_bounds(), _ => None }).collect();
+        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.values().filter_map(|n| match &n.kind { NodeKind::LoadSdf(p) => p.field_bounds(), NodeKind::SplineTree(p) => p.field_bounds(), NodeKind::QuadMesh(q) => quad_field(q).field_bounds(), _ => None }).collect();
         objects.extend(sdf_boxes.iter().copied());
         if loaded.is_empty() && sdf_boxes.is_empty() && require_mesh {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
@@ -1898,6 +1903,35 @@ mod wire_range_tests {
         }
         assert!(walked.iter().all(|(&(a, b), &n)| n == 1 && walked.contains_key(&(b, a))));
         assert!(faces.iter().filter(|f| f.len() == 4).count() * 10 > faces.len() * 9);
+    }
+
+    /// The Quad Mesh's distance output lies where its mesh does: displacing the mesh by it barely moves a point.
+    #[test]
+    fn quad_mesh_distance_lies_on_its_mesh() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("geode-quad-distance");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf").to_string();
+        let mut g = Graph::default();
+        let quads = g.add(NodeKind::QuadMesh(crate::sdf_quads::QuadMeshParams { file, edge: 0.1, ..Default::default() }), [0.0; 2]);
+        let disp = g.add(NodeKind::Displace(crate::displace_mesh::DisplaceParams { amount: 1.0, midlevel: 0.0 }), [0.0; 2]);
+        let out = |name: &str| NodeKind::OutMesh(OutParams { folder: dir.to_string_lossy().into_owned(), name: name.into(), ..Default::default() });
+        let (direct, moved) = (g.add(out("direct"), [0.0; 2]), g.add(out("moved"), [0.0; 2]));
+        g.connect(quads, disp, 0);
+        g.connect_from(quads, 1, disp, 1);
+        g.connect(quads, direct, 0);
+        g.connect(disp, moved, 0);
+        let mut cache = MeshCache::default();
+        let mut quiet = |_: &str| {};
+        let written = Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+        let points = |name: &str| -> Vec<[f32; 3]> {
+            let path = written.iter().find(|p| p.to_string_lossy().contains(name)).unwrap();
+            std::fs::read_to_string(path).unwrap().lines().filter_map(|l| l.strip_prefix("v ")).map(|l| { let v: Vec<f32> = l.split_whitespace().map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2]] }).collect()
+        };
+        let (a, b) = (points("direct"), points("moved"));
+        assert_eq!(a.len(), b.len());
+        let worst = a.iter().zip(&b).map(|(p, q)| (0..3).map(|k| (p[k] - q[k]).abs()).fold(0.0, f32::max)).fold(0.0, f32::max);
+        assert!(worst < 0.01, "a point moved {worst}");
     }
 
     /// The Quad Mesh's own quads come out of Displace, Subdivide and Auto UVs exactly, each as four (`RawMesh::quad_id`):

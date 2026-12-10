@@ -215,6 +215,8 @@ impl NodeKind {
             NodeKind::LoadSdf(_) => 2,
             // Distance and flow.
             NodeKind::SplineTree(_) => 2,
+            // The mesh, and the file's distance (in its own units, where the mesh is).
+            NodeKind::QuadMesh(_) => 2,
             // A loaded mesh: field, mesh, position in its bounds, vertex colour.
             NodeKind::ImageSplit | NodeKind::LoadMesh(_) => 4,
             NodeKind::Erosion(e) => e.output_count(),
@@ -512,6 +514,15 @@ impl Graph {
             }
             if let Some((src, port)) = self.input_from(id, 0) {
                 g.connect_typed(src, port, copy, 0);
+            }
+        }
+        // A Quad Mesh's distance (output 1): a Load SDF of its file and layer, unfitted, so it lies where the mesh does.
+        let quad_fields: BTreeSet<NodeId> = self.edges.iter().filter(|e| e.from_port == 1 && matches!(self.nodes.get(&e.from).map(|n| &n.kind), Some(NodeKind::QuadMesh(_)))).map(|e| e.from).collect();
+        for id in quad_fields {
+            let NodeKind::QuadMesh(q) = &self.nodes[&id].kind else { continue };
+            let copy = g.add(NodeKind::LoadSdf(crate::meshgraph::quad_field(q)), [0.0; 2]);
+            for e in g.edges.iter_mut().filter(|e| e.from == id && e.from_port == 1) {
+                (e.from, e.from_port) = (copy, 0);
             }
         }
         // A Load Mesh's bounds position and vertex colour (outputs 2 and 3): a node of their own that reads the mesh.
@@ -851,14 +862,14 @@ impl Graph {
         let t = match &self.nodes[&id].kind {
             NodeKind::Float(_) | NodeKind::Vec3(_) => Const,
             NodeKind::LoadMesh(_) | NodeKind::MeshAttr { .. } => Broken("a loaded mesh does not tile".into()),
-            NodeKind::LoadSdf(_) => Broken("a loaded SDF does not tile".into()),
+            NodeKind::LoadSdf(_) | NodeKind::QuadMesh(_) => Broken("a loaded SDF does not tile".into()),
             NodeKind::SplineTree(_) => Broken("a tree does not tile".into()),
             NodeKind::ColorSelect { .. } => match input(0, memo, stack).unwrap_or(Const) {
                 Coord => Broken("a colour picked from a position does not tile".into()),
                 t => t,
             },
             NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Broken("scattered shapes do not tile".into()),
-            NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => Const,
+            NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => Const,
             // Each axis times a whole number (a default, or a Value node's) is still a coordinate.
             NodeKind::Position { scale } => {
                 let whole = (0..3).all(|p| match self.input(id, p).map(|s| &self.nodes[&s].kind) {
@@ -1083,6 +1094,9 @@ impl Graph {
         }
         if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } | NodeKind::LoadSdf(_))) {
             return PortType::Vector;
+        }
+        if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::QuadMesh(_))) {
+            return PortType::Float;
         }
         self.output_type(id)
     }
