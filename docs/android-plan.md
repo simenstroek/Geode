@@ -3,7 +3,87 @@
 A simplified Geode for Android tablets and phones: the SDF Composer only. Primary use: make SDF shapes on the move, finish
 them on desktop later. Personal tool first; iOS is a maybe.
 
-## Current state (2026-12-09)
+## Current state (2026-12-10): night run done
+
+All 14 tasks of `docs/android-night-plan.md` are built, on branch `android-spike`, local only (nothing pushed or
+merged). 49/49 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`; the S25 Ultra
+still has an older one (9423ba7). Your `ToyRobot.sdf` on the tablet is byte-identical to before the autosave work.
+
+### Try these on the tablet
+
+1. **Two fingers:** drag to pan, pinch to zoom, lift one finger mid-pinch (no jump?), two-finger tap = undo, three =
+   redo. None of this can be faked over USB.
+2. Pen: pick a shape and drag it in one stroke; then Move, Rotate and Scale on the gizmo; the plane squares; `#` snap.
+3. Place: turn it on, tap a surface with the pen, drag to size. A finger should still orbit.
+4. New, Save as, wait a few seconds, swipe the app away, reopen: same file, edit still there.
+5. Tree and inspector: add a group, reorder, move to another layer, change colour, operation, blend, repetition.
+6. Does dragging at 384 feel acceptable? And orbiting: it swung between 30 and 60 fps in faked-swipe measurements.
+
+### Done, task by task
+
+| Task | Commits | Checked | Not checked |
+|---|---|---|---|
+| 1 one edit path | c64d30f | partial = full remesh (55,788 / 63,596 triangles), tablet pen drag | |
+| 2 shape tree | e014988 | row = picked node (test), screenshots | some tree buttons not tapped on tablet |
+| 3, 8 inspector | 7a00c3c, 228c2f0, 89666b8 | scripted edits, saved, desktop `--describe` | group inspector on tablet |
+| 4 context actions | c734d1b | scripted add/duplicate/delete, `--validate` | |
+| 9 tree and layers | 2c3d992, 9423ba7 | `Doc` tests, `--validate` | 9423ba7 on tablet |
+| 5 rotate, scale | b52445e, 196f5ae | tests through groups, pen and finger drags on tablet | |
+| 10 planes, camera | 22c4cf4 | test, plane drag keeps third axis, camera buttons | two-finger pan/pinch |
+| 7 colours | ba037bd, 02bb1b8 | compared with file colours (`--preview` is grey) | dragging a paint shape live |
+| 6 lossless | 831adc3 | all six examples round-trip with no JSON difference | |
+| 11 per-chunk lists | 5ff1180, a337fb2 | meshes equal whole-scene sampling, desktop and tablet | splines, multi-layer |
+| 12 files, autosave | 86c0ffa, 9e10aa8 | tests; tablet edit, force-stop, reopen; conflict warning | "Load disk version" tap, save on focus loss |
+| 13 place on surface | 87e467c | pen tap and drag land on the surface (`--describe`) | real pen |
+| 14 idle, fps cap, snap | beb2481, d473268, 5c9e4d5 | 0 frames in 10 idle s; 30 cap holds; snapped drag | 90 cap on a 120 Hz screen |
+
+Bugs found and fixed during the night:
+- Launch opened the bundled ToyRobot with your own file's save path, so Save would have overwritten it (1edd9e3).
+- A drag that also selected its shape was dropped when the inspector opened, leaving dark lines on the model (64cff23).
+- The Samsung taskbar covered the bottom of the app (9ef759a).
+
+### Speed on the tablet
+
+- Drag update at 160: about 31-36 ms with colour (colour adds about 5.5 ms).
+- At 384 (ToyRobot): drag 117 ms (was 129), full mesh about 1.5 s (was 2.0). Snowman: drag unchanged, full mesh -14%.
+- Next lever: the fixed cost of each GPU round trip (new buffers and a blocking readback three times per update).
+- **Don't merge the compute passes in `gpu_sampler.rs`:** on the tablet's Adreno driver, several dispatches in one pass
+  silently lose chunks. Desktop tests don't catch it.
+
+### Choices made without you (change any)
+
+- Move and rotate use world axes (desktop rotates about the shape's own axes). Rings and plane squares seen edge-on hide.
+- The selected shape is drawn in the desktop's orange, which is close to ToyRobot's orange panel.
+- Autosave 3 s after the last change and on leaving the app. New writes its file immediately.
+- Camera buttons are text. Frame cap defaults to 60. Snap starts off; steps 0.05 and 15 degrees.
+- A placed shape goes at the end of the hit layer, not into the hit shape's group.
+
+### Your call
+
+- Push the branch, or keep it local a while longer?
+- The layout is getting crowded: two header rows, four rows of tree buttons, and the context bar and camera column over
+  the view. Worth a design pass before more features, and a phone layout doesn't exist yet.
+
+### Known issues
+
+- New shapes added from the context bar are large and land inside the model.
+- A finger swipe starting on an inspector number changes it instead of scrolling.
+- With the soft keyboard open, the camera buttons overlap the context bar. A stylus tap on a field opens Samsung's
+  handwriting strip.
+- The colour swatch looks lighter than the surface; the picker's copy button has a missing glyph.
+- A group whose origin is far from its children shows its rotate/scale gizmo away from the shape.
+- Mushroom at 384 may be slow enough for Android's "not responding" dialog (seen once under a diagnostic).
+- An edit made within 3 s of the app being killed can be lost if the leaving-the-app save doesn't run.
+
+### Screenshots
+
+In `C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\`:
+`C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\t_rotated_fix.png`,
+`C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\d_tablet_mushroom.png`,
+`C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\f_t12_drag.png`,
+`C:\Users\Nemi\AppData\Local\Temp\claude\s\029597678456\scratchpad\g_t13_snapped.png`.
+
+## The spike (2026-12-09)
 
 `mobile/` (its own Cargo workspace; the desktop crate is untouched) is the phase 1 + 2 spike. It shares the desktop's
 `sdf_file.rs`, `sdf_model.rs` and `composer_sdf_lib.wgsl` through `#[path]`/`include_str!` until phase 0 splits a core

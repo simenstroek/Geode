@@ -211,6 +211,8 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   The user's ToyRobot.sdf on the tablet is byte-identical to the backup (scratchpad/tablet_backup_F). Found: thin dark
   lines on the Snowman after a pen move (likely a partial-remesh miss). 5-hour 41%. Phase G started: that bug, the
   taskbar covering the bottom, then task 14.
+- 02:27 Phase G done (64cff23 lost drag, 9ef759a taskbar inset, beb2481 idle, d473268 fps cap, 5c9e4d5 snap, 9e10aa8 test);
+  49/49 tests (run by the manager too). Morning report written at the top of docs/android-plan.md. **Run finished.**
 
 ## Morning report
 
