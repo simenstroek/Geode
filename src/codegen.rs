@@ -581,6 +581,11 @@ impl Gen<'_> {
             if let Some(src) = self.g.input(id, 0) {
                 self.cone(src)?;
             }
+        } else if matches!(kind, NodeKind::SplineTree(_)) {
+            // The shape (input 1) is baked for the generator on the CPU; the shader reads only the position.
+            if let Some(src) = self.g.input(id, 0) {
+                self.topo(src, visiting, seen, order)?;
+            }
         } else if matches!(kind, NodeKind::ScatterSurface(_)) {
             // The surface and the mask are read at the copies' points: they get cone functions. The roughening is read at p.
             for port in [0, 2] {
@@ -787,9 +792,9 @@ impl Gen<'_> {
             }
             NodeKind::Math { op, .. } => {
                 let in_ty = |port| self.source(id, port).map_or(Ty::F, |(_, ty)| ty);
-                // Dot takes vectors and gives a float; everything else is a vector if any input is.
-                let opty = if *op == MathOp::Dot || in_ty(0) == Ty::V || in_ty(1) == Ty::V { Ty::V } else { Ty::F };
-                let ty = if *op == MathOp::Dot { Ty::F } else { opty };
+                // Dot, Distance and Length take vectors and give a float; everything else is a vector if any input is.
+                let opty = if op.takes_vectors() || in_ty(0) == Ty::V || in_ty(1) == Ty::V { Ty::V } else { Ty::F };
+                let ty = if op.takes_vectors() { Ty::F } else { opty };
                 let a = self.operand(id, 0, opty, &convert(&format!("P[{s}]"), Ty::F, opty));
                 let b = self.operand(id, 1, opty, &convert(&format!("P[{}]", s + 1), Ty::F, opty));
                 let k = self.operand(id, 2, Ty::F, &format!("P[{}]", s + 2));
@@ -810,6 +815,8 @@ impl Gen<'_> {
                     MathOp::InverseLerp => format!("select(({} - {a}) / ({b} - {a}), {zero}, {b} == {a})", convert(&k, Ty::F, opty)),
                     MathOp::Clamp => format!("min(max({a}, {b}), {})", convert(&k, Ty::F, opty)),
                     MathOp::Dot => format!("dot({a}, {b})"),
+                    MathOp::Distance => format!("distance({a}, {b})"),
+                    MathOp::Length => format!("length({a})"),
                     MathOp::Absolute => format!("abs({a})"),
                     MathOp::Ridge => format!("{} - abs({a})", convert("1.0", Ty::F, opty)),
                     MathOp::Floor => format!("floor({a})"),

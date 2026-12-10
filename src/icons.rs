@@ -127,6 +127,21 @@ pub fn tinted_button(ui: &mut egui::Ui, name: &str, label: &str, selected: Optio
     response
 }
 
+/// A small square icon button for list rows (the outliner): 20 x 20, no padding, so rows stay compact.
+pub fn row_button(ui: &mut egui::Ui, name: &str, label: &str, enabled: bool, color: Option<egui::Color32>) -> egui::Response {
+    egui_extras::install_image_loaders(ui.ctx());
+    let tint = if !enabled { ui.visuals().weak_text_color() } else { color.unwrap_or(ui.visuals().widgets.inactive.fg_stroke.color) };
+    let response = ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        ui.add_enabled(enabled, egui::Button::image(image(name, 14.0, tint)).min_size(egui::vec2(ROW_BUTTON, ROW_BUTTON)))
+    }).inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
+}
+
+/// Side of `row_button`.
+pub const ROW_BUTTON: f32 = 20.0;
+
 /// A menu entry with an icon, its text and an optional shortcut hint.
 /// A tab-like toggle with an icon in front of its text.
 pub fn text_tab(ui: &mut egui::Ui, name: &str, text: &str, selected: bool) -> egui::Response {

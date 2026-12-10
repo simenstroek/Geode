@@ -136,7 +136,8 @@ pub enum NodeKind {
     /// onto, and an optional displacement for the copies.
     Scatter(crate::scatter::ScatterParams),
     ScatterSurface(crate::scatter_surface::ScatterSurfaceParams),
-    /// Mesh graph: a tree of spline tubes grown from a seed (see spline_tree.rs). Input: position. Outputs: distance, flow.
+    /// Mesh graph: a tree of spline tubes grown from a seed (see spline_tree.rs). Inputs: position, and an optional shape
+    /// field the roots wrap around (baked once for the CPU generator, not read by the shader). Outputs: distance, flow.
     SplineTree(crate::spline_tree::SplineTreeParams),
     /// The surface of the input field, measured at the nearest surface point (so the values do not change along the
     /// normal): output 0 mean curvature (1 / unit, positive where convex), 1 occlusion (1 open, towards 0 in creases),
@@ -255,10 +256,10 @@ impl NodeKind {
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) => 1 + self.param_pins().len(),
             NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal => 1,
             NodeKind::Erosion(e) => e.input_count(),
-            NodeKind::Scatter(_) => 2,
+            NodeKind::Scatter(_) | NodeKind::SplineTree(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
             NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
-            NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
+            NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
             NodeKind::QuadMesh(_) => 0,
             NodeKind::Bake(s) => 2 + s.custom.len(),
             NodeKind::ImageCombine => 4,
@@ -705,7 +706,7 @@ impl Graph {
             NodeKind::LoadSdf(p) => p.color,
             NodeKind::Reroute | NodeKind::NamedReroute { .. } => self.input_is_vector(id, 0),
             NodeKind::NamedRerouteUse { name } => self.named_declaration(name).is_some_and(|d| self.input_is_vector(d, 0)),
-            NodeKind::Math { op, .. } => *op != MathOp::Dot && (0..2).any(|p| self.input_is_vector(id, p)),
+            NodeKind::Math { op, .. } => !op.takes_vectors() && (0..2).any(|p| self.input_is_vector(id, p)),
             _ => false,
         }
     }
@@ -1107,7 +1108,7 @@ impl Graph {
             NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => PortType::Image,
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
             NodeKind::Math { op, .. } if port < 2 => {
-                let vector = *op == MathOp::Dot || (0..2).any(|p| self.input_is_vector(id, p));
+                let vector = op.takes_vectors() || (0..2).any(|p| self.input_is_vector(id, p));
                 if vector { PortType::Vector } else { PortType::Float }
             }
             _ => PortType::Float,
@@ -1301,6 +1302,12 @@ fn math_range(op: MathOp, (a0, a1): Range, (b0, b1): Range, (k0, k1): Range) -> 
             // Every component lies in the range, so |dot| <= 3 * max|a| * max|b|.
             let m = 3.0 * a0.abs().max(a1.abs()) * b0.abs().max(b1.abs());
             if m.is_finite() { (-m, m) } else { UNBOUNDED }
+        }
+        // Every component of a - b (or of a) lies in the range, so the length is at most sqrt(3) times its largest magnitude.
+        MathOp::Distance | MathOp::Length => {
+            let (lo, hi) = if op == MathOp::Distance { (a0 - b1, a1 - b0) } else { (a0, a1) };
+            let m = 3f32.sqrt() * lo.abs().max(hi.abs());
+            if m.is_finite() { (0.0, m) } else { (0.0, f32::INFINITY) }
         }
         MathOp::Floor => (a0.floor(), a1.floor()),
         MathOp::Fract | MathOp::Greater => (0.0, 1.0),

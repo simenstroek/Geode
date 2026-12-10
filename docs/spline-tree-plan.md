@@ -179,3 +179,14 @@ These differ from the plan above:
   rounding, and whole cells read 0.
 - **Presets from specs.** A spec that names a `preset` gets that preset's settings for everything it leaves out
   (`agent_cli::complete`).
+
+## As built, night-1210 (2026-12-09)
+
+Added on branch `night-1210` (details in `docs/night-1210-plan.md`, "State at the end"):
+- **Shape input (port 1).** Baked on the GPU into a grid round the tree (`GridBake` in `cache.grids`, keyed by the shape cone and the box; 0.8 s for a boulder, 4.4 s for a 7-octave island), sampled on the CPU with trilinear distance and central-difference gradient. The shape is not compiled into the tree's shader; the tree and the shape stay separate outputs (union them in the graph).
+- **Roots on the shape:** follow the surface one radius off, drape (`root_drape`), split (`root_splits`), drift into grooves (`root_grooves`), bend no tighter than 4 radii, end when circling, too thin or leaving the bake; the base stands on the surface. Without a shape: the old tree, roots now end in a point.
+- **Level controls** `angle_tip` and `whorl`; 5 branch levels; `twig_radius` (default 0.005 x size): thinner twigs keep that radius to their tip, twigs shorter than 6 radii are dropped; at the segment cap every parent gets an even share; grid lists use the widest blend from each segment on (about half as long).
+- **Presets** retuned to the photo references (800-1600 segments); `tools/tree_compare.py` renders side silhouettes next to the photos.
+- **Ivy preset:** vines from starts spread along the foot of the shape, climbing (bias `climb`), `wander`, `branching`, radius and length as fractions of the size; they end at overhangs, tops, the box and each other; no shape: they creep over the ground. Flow works as for trees.
+- **Speed:** Remesh 150k, whole run: 44-50 s per tree preset (Cactus 17 s), ivy on a rock 63 s.
+- **Not done:** roots avoiding each other, curvature-biased root placement, ivy leaves, Quad Mesh on a tree, field-view frame times.

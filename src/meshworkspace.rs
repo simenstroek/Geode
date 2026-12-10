@@ -861,7 +861,7 @@ impl MeshWorkspace {
 
     /// The graph left at the last exit; it counts as unsaved unless it was read from a file unchanged.
     pub fn restore(&mut self, graph: Graph, path: Option<PathBuf>) {
-        let saved = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| Graph::from_json(&s).ok());
+        let saved = path.as_ref().and_then(|p| crate::portable::read_graph(p).ok());
         self.graph = graph;
         self.saved = saved.unwrap_or_else(|| self.graph.clone());
         self.path = path;
@@ -890,7 +890,7 @@ impl MeshWorkspace {
         match ext.as_str() {
             "meshgraph" => {
                 if self.may_discard()
-                    && let Ok(g) = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+                    && let Ok(g) = crate::portable::read_graph(&path) {
                         self.set(g, Some(path));
                     }
             }
@@ -1030,7 +1030,7 @@ impl MeshWorkspace {
                     p.embedded = text;
                 }
         }
-        let text = self.graph.to_json();
+        let text = crate::portable::save_text(&self.graph.to_json(), &path);
         crate::keep_previous_version(&path, &text);
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         self.saved = self.graph.clone();
@@ -1041,7 +1041,7 @@ impl MeshWorkspace {
 
     pub fn open(&mut self) -> Result<(), String> {
         let Some(path) = crate::library::dialog(crate::library::Kind::MeshGraph, rfd::FileDialog::new().add_filter("Mesh graph", &["meshgraph"])).pick_file() else { return Ok(()) };
-        let g = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|s| Graph::from_json(&s))?;
+        let g = crate::portable::read_graph(&path)?;
         self.set(g, Some(path));
         Ok(())
     }
@@ -1524,8 +1524,8 @@ impl crate::App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.mesh_ws.seed).prefix("seed "));
-                ui.add(egui::DragValue::new(&mut self.mesh_ws.batch_runs).range(1..=10_000).prefix("runs ")).on_hover_text("How many times Run × makes the graph");
+                ui.add(crate::numexpr::drag(&mut self.mesh_ws.seed).prefix("seed "));
+                ui.add(crate::numexpr::drag(&mut self.mesh_ws.batch_runs).range(1..=10_000).prefix("runs ")).on_hover_text("How many times Run × makes the graph");
                 egui::ComboBox::from_id_salt("batch seed mode").selected_text(match self.mesh_ws.seed_mode {
                     crate::meshexport::SeedMode::Same => "same seed",
                     crate::meshexport::SeedMode::Increment => "seed + 1 each",

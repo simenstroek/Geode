@@ -33,6 +33,7 @@ mod landscape;
 mod landscape_field;
 mod landscape_gpu;
 mod mesh_gpu;
+mod portable;
 mod polymesh;
 mod sdf_quads;
 mod symmetry;
@@ -65,6 +66,7 @@ mod shaderexport;
 mod surface;
 mod geode_file;
 mod profile;
+mod numexpr;
 mod props;
 mod toolbar;
 mod update;
@@ -503,7 +505,7 @@ impl App {
         }
         let template = template_arg.as_deref().and_then(|n| Graph::TEMPLATES.iter().find(|t| t.eq_ignore_ascii_case(n)));
         let (graph, path, status) = match graph_arg {
-            Some(p) => match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+            Some(p) => match portable::read_graph(&p) {
                 Ok(g) => (g, Some(p.clone()), format!("Opened {}", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()))),
                 Err(e) => (Graph::default_graph(), None, format!("Could not open {}: {e}", p.display())),
             },
@@ -654,7 +656,7 @@ impl App {
             app.landscape.show_map(landscape_map);
         }
         if let Some(p) = mesh_graph_arg {
-            match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+            match portable::read_graph(&p) {
                 Ok(g) => app.mesh_ws.open_graph(g, p),
                 Err(e) => app.status = format!("Could not open {}: {e}", p.display()),
             }
@@ -751,7 +753,7 @@ impl App {
                 ui.selectable_value(v, Output::Normal, "Normal");
             });
             let res_default = if s.kind == Kind::Image2d { 1024 } else { 128 };
-            row(ui, &mut s.res, res_default, |ui, v| _ = ui.add(egui::DragValue::new(v).range(1..=16384).suffix(" px").speed(4.0)).on_hover_text("Texels per tile side"));
+            row(ui, &mut s.res, res_default, |ui, v| _ = ui.add(crate::numexpr::drag(v).range(1..=16384).suffix(" px").speed(4.0)).on_hover_text("Texels per tile side"));
             if !s.is_volume() {
                 row(ui, &mut s.format, d.format, |ui, v| {
                     ui.selectable_value(v, Format::Png8, "PNG 8-bit");
@@ -986,7 +988,7 @@ impl App {
     }
 
     fn open_path(&mut self, path: std::path::PathBuf) {
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Graph::from_json(&s)) {
+        match portable::read_graph(&path) {
             Ok(g) => {
                 self.saved = g.clone();
                 self.graph = g;
@@ -1009,7 +1011,7 @@ impl App {
                 None => return,
             },
         };
-        let text = self.graph.to_json();
+        let text = portable::save_text(&self.graph.to_json(), &path);
         keep_previous_version(&path, &text);
         match std::fs::write(&path, text) {
             Ok(()) => {

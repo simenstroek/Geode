@@ -498,6 +498,27 @@ fn new_math_ops_match_reference() {
     g.connect(b, d, 1);
     g.connect(d, o, 0);
     near(eval(&gpu, &g, &at)[0], 32.0, "dot");
+    // Distance between (1, 2, 3) and (4, 6, 3) is 5; the length of (1, 2, 3) - (4, 6, 3) is too.
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Vec3([1.0, 2.0, 3.0]), [0.0; 2]);
+    let b = g.add(NodeKind::Vec3([4.0, 6.0, 3.0]), [0.0; 2]);
+    let d = g.add(NodeKind::Math { op: Distance, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
+    let o = g.add(NodeKind::OutDensity, [0.0; 2]);
+    g.connect(a, d, 0);
+    g.connect(b, d, 1);
+    g.connect(d, o, 0);
+    near(eval(&gpu, &g, &at)[0], 5.0, "distance");
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Vec3([1.0, 2.0, 3.0]), [0.0; 2]);
+    let b = g.add(NodeKind::Vec3([4.0, 6.0, 3.0]), [0.0; 2]);
+    let s = g.add(NodeKind::Math { op: Subtract, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
+    let l = g.add(NodeKind::Math { op: Length, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
+    let o = g.add(NodeKind::OutDensity, [0.0; 2]);
+    g.connect(a, s, 0);
+    g.connect(b, s, 1);
+    g.connect(s, l, 0);
+    g.connect(l, o, 0);
+    near(eval(&gpu, &g, &at)[0], 5.0, "length");
     // A vector with a float favors the vector: max((1, 2, 6), 3) = (3, 3, 6), whose average is 4
     // (taking the vector's average first would give max(3, 3) = 3).
     let mut g = Graph::default();

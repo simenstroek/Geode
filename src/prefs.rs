@@ -280,7 +280,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                 });
                 ui.end_row();
                 let label = ui.label("Starting max march steps");
-                ui.add(egui::Slider::new(&mut prefs.max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut prefs.max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
                 ui.end_row();
             });
             ui.weak("These are the values the preview starts from; changing them here also changes the open preview.");
@@ -294,7 +294,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                 });
                 ui.end_row();
                 let label = ui.label("Starting max ray steps");
-                ui.add(egui::Slider::new(&mut prefs.composer_max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut prefs.composer_max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
                 ui.end_row();
             });
             ui.weak("The Composer ray marches the whole composition every frame: Half or Quarter resolution helps most when it gets sluggish. The viewport's own quality button changes it on the spot.");
@@ -308,7 +308,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
                 });
                 ui.end_row();
                 let label = ui.label("Starting max ray steps");
-                ui.add(egui::Slider::new(&mut prefs.mesh_max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut prefs.mesh_max_steps, 32..=600).logarithmic(true)).labelled_by(label.id);
                 ui.end_row();
             });
             ui.weak("The ray-marched field beside the mesh. The mesh view itself is not affected.");
@@ -317,10 +317,10 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
             heading(ui, "SDF files");
             egui::Grid::new("prefs sdf").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let label = ui.label("Mesh resolution");
-                ui.add(egui::Slider::new(&mut prefs.sdf_mesh_resolution, 32..=400)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut prefs.sdf_mesh_resolution, 32..=400)).labelled_by(label.id);
                 ui.end_row();
                 let label = ui.label("Composer export samples");
-                ui.add(egui::Slider::new(&mut prefs.export_samples, 48..=640)).labelled_by(label.id);
+                ui.add(crate::numexpr::slider(&mut prefs.export_samples, 48..=640)).labelled_by(label.id);
                 ui.end_row();
             });
             ui.weak("Mesh resolution is the number of samples along the longest side when a .sdf file is turned into a mesh: higher is finer and slower.");
@@ -369,7 +369,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
             heading(ui, "Interface");
             egui::Grid::new("prefs style").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let label = ui.label("Interface scale");
-                let scale = ui.add(egui::Slider::new(&mut prefs.ui_scale, 0.75..=2.0));
+                let scale = ui.add(crate::numexpr::slider(&mut prefs.ui_scale, 0.75..=2.0));
                 scale.clone().labelled_by(label.id);
                 // Applied on release: rescaling under the dragged slider would move it.
                 effects.scale_committed = scale.changed() && !scale.dragged() || scale.drag_stopped();
