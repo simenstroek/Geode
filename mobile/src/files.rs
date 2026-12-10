@@ -27,6 +27,19 @@ pub(crate) fn save_caps(caps: [u32; 3]) {
     let _ = std::fs::write(note, caps.map(|c| c.to_string()).join(" "));
 }
 
+/// The lighting or matcap chosen last, by name.
+pub(crate) fn saved_shading() -> usize {
+    crate::shading::named(&std::fs::read_to_string(last_note().with_file_name("shading")).unwrap_or_default())
+}
+
+pub(crate) fn save_shading(name: &str) {
+    let note = last_note().with_file_name("shading");
+    if let Some(dir) = note.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(note, name);
+}
+
 /// The file noted down last, if it is still there and reads.
 fn last_file(note: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(std::fs::read_to_string(note).ok()?);

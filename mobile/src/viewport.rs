@@ -219,6 +219,8 @@ pub struct Viewport {
     pub local_axes: bool,
     /// Draws the file's colours; off, everything is plain grey.
     pub show_colors: bool,
+    /// The lighting preset or matcap (`shading.rs`).
+    pub shading: usize,
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -307,7 +309,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false, job: None,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, shading: crate::files::saved_shading(), snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -354,7 +356,7 @@ impl Viewport {
             let renderer = rs.renderer.read();
             let gpu = renderer.callback_resources.get::<Gpu>().ok_or("no renderer")?;
             let camera = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, SIZE[0] as f32 / SIZE[1] as f32);
-            let mut uniform = camera.uniform(format.is_srgb());
+            let mut uniform = camera.uniform(format.is_srgb(), self.shading);
             // Without the selection colour.
             uniform[3] = 1.0;
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
@@ -1919,8 +1921,9 @@ impl Viewport {
         };
         self.hover = under.as_ref().and_then(|(_, r)| self.doc.node(r)).map(|n| n.name.clone());
         self.set_hovered(rs, under);
-        let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
+        let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb(), self.shading);
         uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
+        crate::shading::paint_sky(ui.painter(), rect, self.shading);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
         let painter = ui.painter_at(rect);
         if self.stroke.len() > 1 {
@@ -2228,6 +2231,23 @@ mod tests {
     }
 
     #[test]
+    fn every_look_draws_its_own_picture() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        let mut seen = Vec::new();
+        for i in 0..crate::shading::CHOICES {
+            v.shading = i;
+            let picture = v.picture(&rs).unwrap();
+            if let Some(dir) = std::env::var_os("GEODE_LOOKS") {
+                picture.save(std::path::Path::new(&dir).join(format!("{i}.png"))).unwrap();
+            }
+            assert!(!seen.contains(&picture), "{} looks like another", crate::shading::name(i));
+            seen.push(picture);
+        }
+    }
+
+    #[test]
     fn taps_count_fingers() {
         let mut taps = Taps::default();
         assert_eq!(run(&mut taps, &[(1, Start, 0.0, 0.0), (2, Start, 50.0, 0.02), (1, End, 0.0, 0.1), (2, End, 50.0, 0.12)]), [2]);
@@ -2240,7 +2260,7 @@ mod tests {
 }
 
 struct Draw {
-    uniform: [f32; 24],
+    uniform: [f32; 32],
 }
 
 impl egui_wgpu::CallbackTrait for Draw {
@@ -2275,7 +2295,7 @@ pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh],
     }).create_view(&Default::default());
     let color = texture(format, wgpu::TextureUsages::RENDER_ATTACHMENT);
     let depth = texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-    queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&Camera::orbit(0.6, 0.3, distance, target, 1.0).uniform(true)));
+    queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&Camera::orbit(0.6, 0.3, distance, target, 1.0).uniform(true, 0)));
     let mut samples = Vec::new();
     for _ in 0..12 {
         let t = std::time::Instant::now();
@@ -2323,13 +2343,16 @@ impl Camera {
     }
 
     /// The viewport shader's uniform.
-    fn uniform(&self, srgb: bool) -> [f32; 24] {
+    fn uniform(&self, srgb: bool, shading: usize) -> [f32; 32] {
         let (e, r, u, f) = (self.eye, self.right, self.up, self.forward);
-        [
+        let camera = [
             e[0], e[1], e[2], 0.0, r[0], r[1], r[2], 0.0, u[0], u[1], u[2], 0.0, f[0], f[1], f[2], 0.0,
             1.0 / (self.tan * self.aspect), 1.0 / self.tan, self.distance * 0.02, self.distance * 10.0,
-            0.48, 0.75, 0.45, if srgb { 1.0 } else { 0.0 },
-        ]
+        ];
+        let mut out = [0.0; 32];
+        out[..20].copy_from_slice(&camera);
+        out[20..].copy_from_slice(&crate::shading::uniform(shading, srgb));
+        out
     }
 }
 
@@ -2377,7 +2400,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 96, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bound = |pipeline: wgpu::RenderPipeline| {
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
             (pipeline, bind)

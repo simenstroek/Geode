@@ -70,7 +70,9 @@ impl Spike {
                 if panels::icon_button(ui, "save", "Save", false, unsaved).clicked() {
                     self.save();
                 }
-                let Some(v) = &self.view else { return };
+                let Some(v) = &mut self.view else { return };
+                let bulb = panels::icon_button(ui, "lighting", "Render settings", false, None);
+                crate::shading::menu(bulb, v);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(&v.doc.name).strong()).truncate());
                 });

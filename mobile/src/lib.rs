@@ -26,6 +26,7 @@ pub mod panels;
 mod phone;
 mod power;
 mod reference;
+mod shading;
 pub mod viewport;
 
 #[derive(PartialEq)]
@@ -815,6 +816,10 @@ impl Spike {
                 if self.browser.open {
                     return;
                 }
+                if let Some(v) = &mut self.view {
+                    let bulb = icons::button(ui, "lighting", "Render settings", None, true);
+                    shading::menu(bulb, v);
+                }
                 ui.separator();
                 if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
                     self.tree_open = !self.tree_open;
@@ -903,7 +908,12 @@ impl Spike {
         if view && upright {
             self.phone_overlays(&ctx);
         }
-        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+        // No margin round the 3D view: the lighting's background reaches the panels.
+        let mut frame = egui::Frame::central_panel(ui.style());
+        if view {
+            frame.inner_margin = egui::Margin::ZERO;
+        }
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.tab {
             Tab::View if self.browser.open && let Some(rs) = &rs => self.browser_ui(ui, rs),
             Tab::View => match (&mut self.view, &rs) {
                 (Some(v), Some(rs)) => {

@@ -167,7 +167,7 @@ fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected:
     response
 }
 
-/// The most used actions, where the left thumb rests: undo, redo, snap and delete, and under them (nearest the thumb) what the pen
+/// The most used actions, where the left thumb rests: undo, redo, snap, duplicate and delete, and under them (nearest the thumb) what the pen
 /// does: move, rotate, scale or place a new shape.
 // Right-handed only; a left-handed mode mirrors this later (docs/android-plan.md).
 pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
@@ -183,13 +183,13 @@ pub fn thumb_row(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderStat
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-        let size = ((ui.available_width() - 8.0 * 3.0) / 9.0).min(THUMB);
+        let size = ((ui.available_width() - 9.0 * 3.0) / 10.0).min(THUMB);
         edit_buttons(ui, size, v, rs);
         tool_buttons(ui, size, v);
     });
 }
 
-/// Undo, redo, snap and delete.
+/// Undo, redo, snap, duplicate and delete.
 fn edit_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
     let faded = ui.visuals().weak_text_color();
     let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
@@ -214,6 +214,9 @@ fn edit_buttons(ui: &mut egui::Ui, size: f32, v: &mut Viewport, rs: &egui_wgpu::
         }
     });
     let selected = v.selected.is_some();
+    if sized_button(ui, size, "duplicate", "Duplicate", false, (!selected).then_some(faded)).on_hover_text("Duplicate the selected shape").clicked() && selected {
+        v.duplicate_selected(rs);
+    }
     if sized_button(ui, size, "delete", "Delete", false, (!selected).then_some(faded)).on_hover_text("Delete the selected shape").clicked() && selected {
         v.delete_selected(rs);
     }
@@ -855,9 +858,6 @@ fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderS
         ui.add_enabled_ui(has, |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
-                    v.duplicate_selected(rs);
-                }
                 if !one {
                     ui.disable();
                 }
