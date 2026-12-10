@@ -225,6 +225,8 @@ struct Content {
     filter: String,
     folders: Vec<(PathBuf, usize)>,
     files: Vec<PathBuf>,
+    /// When each file's picture was written, for those that have one (asked once a scan, not every frame).
+    pictures: HashMap<PathBuf, SystemTime>,
     /// The app folder's own files, when the library is elsewhere, and those of them the library lacks.
     own: Vec<PathBuf>,
     missing: Vec<PathBuf>,
@@ -267,15 +269,17 @@ impl Browser {
             };
             let app = files_dir();
             let (own, missing) = if root != app && self.folder == top && filter.is_empty() { (list(&app).1, not_in_library(&app, &top)) } else { Default::default() };
-            self.content = Some(Content { at: Instant::now(), root, folder: self.folder.clone(), filter, folders, files, own, missing });
+            let written = |f: &PathBuf| Some((f.clone(), std::fs::metadata(thumbnail_path(f)).ok()?.modified().ok()?));
+            let pictures = files.iter().chain(&own).filter_map(written).collect();
+            self.content = Some(Content { at: Instant::now(), root, folder: self.folder.clone(), filter, folders, files, pictures, own, missing });
         }
         self.content.as_ref().unwrap()
     }
 
     /// The picture beside `file`, if there is one and it has been read.
     fn picture(&mut self, ctx: &egui::Context, file: &Path, budget: &mut usize) -> Option<egui::TextureHandle> {
+        let written = *self.content.as_ref()?.pictures.get(file)?;
         let path = thumbnail_path(file);
-        let written = std::fs::metadata(&path).ok()?.modified().ok()?;
         if let Some((at, t)) = self.textures.get(&path)
             && *at == written
         {
@@ -429,10 +433,8 @@ impl Spike {
             ui.add(egui::Label::new(egui::RichText::new(folder.display().to_string()).monospace().strong()).wrap());
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(if root == app { "Library: this app's own folder" } else { "Library:" });
-            if root != app {
-                ui.monospace(root.display().to_string());
-            }
+            ui.label(if root == app { "Library (this app's own folder):" } else { "Library:" });
+            ui.monospace(root.display().to_string());
             if let Some(shared) = SHARED.map(Path::new)
                 && root != shared
                 && access
@@ -780,7 +782,7 @@ mod tests {
         let rs = crate::test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_open_ops_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let _ = crate::FILES_DIR.set(dir.clone());
+        crate::test_files_dir();
         let a = dir.join("OpenA.sdf");
         std::fs::write(&a, viewport::EXAMPLES[1].1).unwrap();
         let mut app = Spike::empty();
@@ -814,9 +816,7 @@ mod tests {
     #[test]
     fn a_finger_swipe_over_the_cards_scrolls_and_opens_nothing() {
         let rs = crate::test_render_state();
-        let dir = std::env::temp_dir().join(format!("geode_cards_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _ = crate::FILES_DIR.set(dir);
+        crate::test_files_dir();
         let folder = files_dir().join(format!("cards-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         for i in 0..40 {

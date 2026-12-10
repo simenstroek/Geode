@@ -91,6 +91,13 @@ fn example_save_path(dir: &std::path::Path, name: &str, taken: impl Fn(&std::pat
     (2..).map(|n| dir.join(format!("{name} {n}.sdf"))).find(|p| !taken(p)).unwrap()
 }
 
+/// The app folder for tests: one for the whole run and never removed, since tests run side by side.
+#[cfg(test)]
+fn test_files_dir() {
+    let _ = FILES_DIR.set(std::env::temp_dir().join(format!("geode_mobile_app_{}", std::process::id())));
+    std::fs::create_dir_all(files_dir()).unwrap();
+}
+
 /// A GPU without a window, for tests that need the viewport.
 #[cfg(test)]
 fn test_render_state() -> egui_wgpu::RenderState {
@@ -140,7 +147,7 @@ mod tests {
         let rs = test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_swipe_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let _ = FILES_DIR.set(dir.clone());
+        test_files_dir();
         let mut app = Spike::empty();
         let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
         app.open(&rs, edit::Doc::new("Swipe", file, dir.join("Swipe.sdf")));
@@ -223,7 +230,7 @@ mod tests {
         let rs = test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_drag_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let _ = FILES_DIR.set(dir.clone());
+        test_files_dir();
         let mut app = Spike::empty();
         let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
         app.open(&rs, edit::Doc::new("Snowman", file, dir.join("Snowman.sdf")));
