@@ -215,6 +215,8 @@ pub struct Viewport {
     /// Move and rotate along the shape's own axes, not the world's. Scale is always along its own.
     /// shortcut: snap still steps the position on the parent's grid, which can leave a tilted axis.
     pub local_axes: bool,
+    /// Draws the file's colours; off, everything is plain grey.
+    pub show_colors: bool,
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -281,7 +283,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -1744,7 +1746,8 @@ impl Viewport {
             }),
             _ => None,
         };
-        let uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
+        let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
+        uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));
         let painter = ui.painter_at(rect);
         if self.stroke.len() > 1 {

@@ -565,12 +565,12 @@ impl Spike {
         if let Some(v) = &mut self.view {
             v.write_thumbnail(rs);
         }
-        // Snap and the gizmo's axes stay as they were for the file opened next.
-        let snap = self.view.as_ref().map(|v| (v.snap, v.snap_step, v.local_axes));
+        // Snap, the gizmo's axes and the colour toggle stay as they were for the file opened next.
+        let snap = self.view.as_ref().map(|v| (v.snap, v.snap_step, v.local_axes, v.show_colors));
         match viewport::Viewport::new(rs, doc, self.resolution) {
             Ok(mut v) => {
-                if let Some((on, step, local)) = snap {
-                    (v.snap, v.snap_step, v.local_axes) = (on, step, local);
+                if let Some((on, step, local, colors)) = snap {
+                    (v.snap, v.snap_step, v.local_axes, v.show_colors) = (on, step, local, colors);
                 }
                 (self.view, self.error) = (Some(v), None);
             }

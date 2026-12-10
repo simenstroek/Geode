@@ -583,6 +583,9 @@ impl Panels {
             ui.separator();
             ui.heading("File");
             ui.add(egui::Label::new(&v.doc.name).truncate());
+            if sized_button(ui, THUMB, "paint", "Colours", v.show_colors, None).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
+                v.show_colors = !v.show_colors;
+            }
             ui.label("Resolution");
             ui.horizontal_wrapped(|ui| {
                 for res in [64, 128, 160, 256, 384] {
