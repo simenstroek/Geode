@@ -57,6 +57,14 @@ pub struct NodeRef {
     pub path: Vec<usize>,
 }
 
+/// Where on a row of the tree a dragged node was let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zone {
+    Before,
+    Inside,
+    After,
+}
+
 impl Doc {
     /// A document with no file yet (a bundled example, a new one): `path` is where it will be saved, and must be free.
     pub fn new(name: &str, file: SdfFile, path: PathBuf) -> Doc {
@@ -463,10 +471,10 @@ impl Doc {
         })
     }
 
-    /// Takes a node out of its list and writes it into `into` (layer, group path) at the end, keeping it where it is in the
-    /// scene: wrapped in a group when the two lists' frames differ. Returns its path there. `r` and `into` are read before
+    /// Takes a node out of its list and writes it into `into` (layer, group path) before what is at `at` there now (past
+    /// the last: at the end), keeping it where it is in the scene: wrapped in a group when the two lists' frames differ. Returns its path there. `r` and `into` are read before
     /// anything is removed, so `into` is a path in the file as it is now.
-    fn relocate(&mut self, r: &NodeRef, into: (usize, Vec<usize>)) -> Option<NodeRef> {
+    fn relocate(&mut self, r: &NodeRef, into: (usize, Vec<usize>), mut at: usize) -> Option<NodeRef> {
         let node = self.node(r)?.clone();
         if node.kind == "control_point" || (r.layer == into.0 && into.1.starts_with(&r.path)) {
             return None;
@@ -476,14 +484,56 @@ impl Doc {
         let node = placed(node, &compose(&inverse(&to), &from));
         // Removing the node shifts later siblings: the target path moves with them.
         let (index, parent) = (*r.path.last()?, &r.path[..r.path.len() - 1]);
+        // So does the place in the same list.
+        if into.0 == r.layer && into.1 == parent && at > index && at != usize::MAX {
+            at -= 1;
+        }
         let mut target = into.1;
         if into.0 == r.layer && target.len() >= r.path.len() && target[..parent.len()] == *parent && target[parent.len()] > index {
             target[parent.len()] -= 1;
         }
         self.list_mut(r.layer, parent)?.remove(index);
         let list = self.list_mut(into.0, &target)?;
-        list.push(node);
-        Some(NodeRef { layer: into.0, path: [target, vec![list.len() - 1]].concat() })
+        let at = at.min(list.len());
+        list.insert(at, node);
+        Some(NodeRef { layer: into.0, path: [target, vec![at]].concat() })
+    }
+
+    /// A node dragged in the tree and let go: before or after the node at `onto` in `layer`, or in the middle of it (into
+    /// a group; a shape and the dragged node go into a new group, as on desktop). `onto` None: the end of the layer. It
+    /// stays where it is in the scene. None, and no undo step, when that changes nothing or cannot be done.
+    pub fn drop_node(&mut self, from: &NodeRef, layer: usize, onto: Option<&[usize]>, zone: Zone) -> Option<NodeRef> {
+        self.atomic(|doc| {
+            let before = doc.file.clone();
+            // Layers showing the same shapes: their paths are the same nodes.
+            if from.layer != layer && doc.file.layers.get(from.layer)?.assembly == doc.file.layers.get(layer)?.assembly {
+                return None;
+            }
+            let new = match onto {
+                None => doc.relocate(from, (layer, Vec::new()), usize::MAX)?,
+                Some(onto) => {
+                    if layer == from.layer && onto.starts_with(&from.path) {
+                        return None;
+                    }
+                    let group = doc.node(&NodeRef { layer, path: onto.to_vec() })?.kind == "group";
+                    let (&index, parent) = onto.split_last()?;
+                    match zone {
+                        Zone::Inside => {
+                            if !group {
+                                let list = doc.list_mut(layer, parent)?;
+                                let mut wrap = new_group();
+                                wrap.children = Some(vec![list.get(index)?.clone()]);
+                                list[index] = wrap;
+                            }
+                            doc.relocate(from, (layer, onto.to_vec()), usize::MAX)?
+                        }
+                        Zone::Before => doc.relocate(from, (layer, parent.to_vec()), index)?,
+                        Zone::After => doc.relocate(from, (layer, parent.to_vec()), index + 1)?,
+                    }
+                }
+            };
+            (doc.file != before).then_some(new)
+        })
     }
 
     /// Moves a node into the group right before it, else right after it (as its last child), staying where it is in the scene.
@@ -493,7 +543,7 @@ impl Doc {
             let list = doc.list_mut(r.layer, parent)?;
             let is_group = |i: usize| list.get(i).is_some_and(|n| n.kind == "group");
             let group = if index > 0 && is_group(index - 1) { index - 1 } else if is_group(index + 1) { index + 1 } else { return None };
-            doc.relocate(r, (r.layer, [parent, &[group]].concat()))
+            doc.relocate(r, (r.layer, [parent, &[group]].concat()), usize::MAX)
         })
     }
 
@@ -528,7 +578,7 @@ impl Doc {
             if to == doc.file.layers.len() {
                 doc.add_layer_unrecorded();
             }
-            doc.relocate(r, (to, Vec::new()))
+            doc.relocate(r, (to, Vec::new()), usize::MAX)
         })
     }
 
@@ -900,6 +950,56 @@ mod tests {
         doc.file.layers[1].assembly = 0;
         assert!(doc.delete_layer(1));
         assert_eq!(doc.file.assemblies.len(), 2);
+    }
+
+    #[test]
+    fn dragged_rows_land_where_dropped() {
+        // Layer 0: a, g[c, d], e, h. Layer 1: f.
+        let names = |d: &Doc, layer: usize, parent: &[usize]| -> Vec<String> {
+            let mut d = Doc::new("t", d.file.clone(), PathBuf::from("t.sdf"));
+            d.list_mut(layer, parent).unwrap().iter().map(|n| n.name.clone()).collect()
+        };
+        // (from, layer, onto, zone, name at the new path, list to look at, its names)
+        type Case<'a> = (&'a [usize], usize, Option<&'a [usize]>, Zone, &'a str, (usize, &'a [usize]), &'a [&'a str]);
+        let cases: [Case; 6] = [
+            (&[0], 0, Some(&[2]), Zone::After, "a", (0, &[]), &["g", "e", "a", "h"]),
+            (&[3], 0, Some(&[0]), Zone::Before, "h", (0, &[]), &["h", "a", "g", "e"]),
+            (&[1, 1], 0, Some(&[1, 0]), Zone::Before, "d", (0, &[1]), &["d", "c"]),
+            (&[0], 0, None, Zone::After, "a", (0, &[]), &["g", "e", "h", "a"]),
+            // The same frame as the layer's: not wrapped. `a` leaves, so the group moves up.
+            (&[0], 0, Some(&[3]), Zone::Before, "a", (0, &[]), &["g", "e", "a", "h"]),
+            (&[2], 0, Some(&[0]), Zone::After, "e", (0, &[]), &["a", "e", "g", "h"]),
+        ];
+        for (from, layer, onto, zone, expect, (l, parent), list) in cases {
+            let mut doc = tree_doc();
+            let before = doc.file.clone();
+            let new = doc.drop_node(&r(0, from), layer, onto, zone).unwrap();
+            assert_eq!(name(&doc, &new), expect, "{from:?} {onto:?} {zone:?}");
+            assert_eq!(names(&doc, l, parent), list, "{from:?} {onto:?} {zone:?}");
+            assert!(doc.undo() && doc.file == before && !doc.can_undo());
+        }
+        // Into a group that comes after it, into one before it, and onto another layer: the scene stays as it was.
+        for (from, layer, onto) in [(r(0, &[0]), 0, Some(vec![1])), (r(0, &[2]), 0, Some(vec![1])), (r(0, &[2]), 1, None), (r(0, &[1, 0]), 0, None)] {
+            let mut doc = tree_doc();
+            let (before, was) = (doc.file.clone(), field(&doc));
+            let new = doc.drop_node(&from, layer, onto.as_deref(), Zone::Inside).unwrap();
+            assert_eq!(new.layer, layer);
+            same(&was, &field(&doc), "dropped");
+            assert!(doc.undo() && doc.file == before && !doc.can_undo());
+        }
+        // Onto the middle of a shape: a new group of both.
+        let mut doc = tree_doc();
+        let new = doc.drop_node(&r(0, &[0]), 0, Some(&[2]), Zone::Inside).unwrap();
+        assert_eq!(new, r(0, &[1, 1]));
+        assert_eq!(names(&doc, 0, &[1]), ["e", "a"]);
+        // Refused: onto itself, into its own group, and where it already is.
+        let mut doc = tree_doc();
+        let before = doc.file.clone();
+        assert!(doc.drop_node(&r(0, &[1]), 0, Some(&[1]), Zone::Inside).is_none());
+        assert!(doc.drop_node(&r(0, &[1]), 0, Some(&[1, 0]), Zone::Before).is_none());
+        assert!(doc.drop_node(&r(0, &[0]), 0, Some(&[1]), Zone::Before).is_none());
+        assert!(doc.drop_node(&r(0, &[3]), 0, None, Zone::After).is_none());
+        assert!(doc.file == before && !doc.can_undo());
     }
 
     /// A refused operation changes nothing and leaves no undo step.

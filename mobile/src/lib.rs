@@ -331,6 +331,50 @@ mod tests {
         }
     }
 
+    /// A finger on a row scrolls the list and changes nothing; a drag from a row's handle moves the node, one undo step.
+    #[test]
+    fn a_row_is_dragged_by_its_handle_only() {
+        let rs = test_render_state();
+        test_files_dir();
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Drag", file, std::env::temp_dir().join(format!("geode_drag_{}.sdf", std::process::id()))));
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut run = |app: &mut Spike, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(time), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone()))).textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let before = app.view.as_ref().unwrap().doc.file.clone();
+        let rows: Vec<panels::Row> = panels::rows(&before).into_iter().filter(|r| r.node.is_some()).collect();
+        let at = |what: &str, label: &str| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique((what, &label.to_string())))).unwrap();
+        let (first, third) = (rows[0].label.clone(), rows[2].label.clone());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut drag = |app: &mut Spike, from: egui::Pos2, to: egui::Pos2| {
+            run(app, vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for i in 1..=6 {
+                run(app, vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0))]);
+            }
+            // A finger lifting also takes the pointer away.
+            run(app, vec![button(to, false), egui::Event::PointerGone]);
+            run(app, Vec::new());
+        };
+        let to = at("tree row", &third).center_bottom() - egui::vec2(0.0, 3.0);
+        drag(&mut app, at("tree row", &first).center(), to);
+        let v = app.view.as_ref().unwrap();
+        assert!(v.doc.file == before && !v.doc.can_undo(), "the row itself does not drag");
+        let to = at("tree row", &third).center_bottom() - egui::vec2(0.0, 3.0);
+        drag(&mut app, at("handle", &first).center(), to);
+        let v = app.view.as_mut().unwrap();
+        assert!(v.doc.file != before, "dragged by the handle");
+        assert_eq!(v.selected_name().map(|_| ()), Some(()));
+        assert!(v.doc.undo() && v.doc.file == before && !v.doc.can_undo(), "one undo step");
+    }
+
     /// A name field tapped in the upright phone's sheet ends up in the top half, clear of the soft keyboard.
     #[test]
     fn a_name_field_stays_above_the_phones_keyboard() {

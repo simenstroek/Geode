@@ -21,6 +21,7 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "delete" => include_bytes!("../assets/ui_icons/delete.svg"),
         "delete_layer" => include_bytes!("../assets/ui_icons/delete_layer.svg"),
         "down" => include_bytes!("../assets/ui_icons/down.svg"),
+        "drag_handle" => include_bytes!("../assets/ui_icons/drag_handle.svg"),
         "duplicate" => include_bytes!("../assets/ui_icons/duplicate.svg"),
         "emboss" => include_bytes!("../assets/ui_icons/emboss.svg"),
         "eraser" => include_bytes!("../assets/ui_icons/eraser.svg"),

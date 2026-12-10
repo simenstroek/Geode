@@ -2,7 +2,7 @@
 //! tall, the inspector's controls a more compact `FIELD`.
 //! Names, icons and order follow the desktop Composer (src/composer.rs).
 
-use crate::edit::NodeRef;
+use crate::edit::{NodeRef, Zone};
 use crate::icons;
 use crate::sdf_file::{Node, SdfFile};
 use crate::viewport::{Mode, Side, Viewport};
@@ -14,6 +14,8 @@ use std::collections::HashSet;
 /// Height of a row and of each control, in points (a fingertip is about 40).
 pub const ROW: f32 = 40.0;
 const FIELD: f32 = 32.0;
+/// The drag handle at the end of a node's row.
+const HANDLE: f32 = 32.0;
 /// The collapse button before a group's row.
 const CHEVRON: f32 = 28.0;
 /// The thumb bar's buttons: the most used actions.
@@ -217,6 +219,8 @@ pub struct Panels {
     /// Groups whose children the tree leaves out. Never saved; kept by path, so a change of structure can hand a
     /// closed state to the group that takes that place.
     collapsed: HashSet<NodeRef>,
+    /// The node being dragged by its handle.
+    dragged: Option<NodeRef>,
     /// The layer "Delete layer" asks about.
     deleting: Option<usize>,
     /// An inspector gesture (a slider drag, typing into a field) has made its undo step.
@@ -378,13 +382,19 @@ impl Panels {
             self.collapsed.retain(|g| !inside(s, g));
         }
         let (mut select, mut toggle, mut fold) = (None, None, None);
+        // While a row is dragged: the row under the pointer and where on it.
+        let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|_| self.dragged.is_some());
+        let mut onto: Option<(usize, Option<NodeRef>, Zone)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let view = ui.clip_rect();
+            let pointer = pointer.filter(|p| view.contains(*p));
+            let mut last = None;
             for row in &rows {
                 if row.node.as_ref().is_some_and(|n| self.collapsed.iter().any(|g| inside(n, g))) {
                     continue;
                 }
                 // Ids by the row's node, so rows coming and going above it do not change them (a drag would be dropped).
-                ui.push_id((row.layer, row.node.as_ref().map(|n| &n.path)), |ui| ui.horizontal(|ui| {
+                let drawn = ui.push_id((row.layer, row.node.as_ref().map(|n| &n.path)), |ui| ui.horizontal(|ui| {
                     ui.add_space(row.depth.saturating_sub(1) as f32 * 16.0);
                     if row.form == Some("group_row")
                         && let Some(node) = &row.node
@@ -416,16 +426,72 @@ impl Panels {
                     let mode_icon = icons::image(icons::mode_icon(mode), 20.0, icons::mode_color(mode));
                     let form_icon = icons::image(row.form.unwrap_or("shape_sphere"), 20.0, ui.visuals().text_color());
                     let is_selected = selected.as_ref() == Some(node);
-                    let r = ui.add(egui::Button::selectable(is_selected, (mode_icon, form_icon, text, egui::Atom::grow())).min_size(egui::vec2(ui.available_width(), ROW)));
+                    let width = ui.available_width() - HANDLE - ui.spacing().item_spacing.x;
+                    let r = ui.add(egui::Button::selectable(is_selected, (mode_icon, form_icon, text, egui::Atom::grow())).truncate().min_size(egui::vec2(width, ROW)));
+                    // Only the handle drags: a drag anywhere else scrolls the list.
+                    let (rect, handle) = ui.allocate_exact_size(egui::vec2(HANDLE, ROW), egui::Sense::drag());
+                    icons::image("drag_handle", 18.0, ui.visuals().weak_text_color()).paint_at(ui, egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)));
+                    handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Drag: {}", row.label)));
+                    if handle.drag_started() {
+                        self.dragged = Some(node.clone());
+                    }
+                    #[cfg(test)]
+                    ui.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique(("handle", &row.label)), rect);
+                        d.insert_temp(egui::Id::unique(("tree row", &row.label)), r.rect);
+                    });
                     if r.clicked() {
                         select = Some(Some(node.clone()));
                     }
                     if is_selected && scroll {
                         r.scroll_to_me(Some(egui::Align::Center));
                     }
-                }));
+                }))
+                .response
+                .rect;
+                last = Some((row.layer, drawn.bottom()));
+                // A little taller than the row, so there is no gap between rows to miss.
+                if let Some(p) = pointer
+                    && p.y >= drawn.top() - 2.0
+                    && p.y < drawn.bottom() + 2.0
+                {
+                    let part = (p.y - drawn.top()) / drawn.height().max(1.0);
+                    let zone = match &row.node {
+                        None => Zone::Inside,
+                        Some(_) if part < 0.25 => Zone::Before,
+                        Some(_) if part > 0.75 => Zone::After,
+                        Some(_) => Zone::Inside,
+                    };
+                    let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(235, 150, 70));
+                    match zone {
+                        Zone::Before => _ = ui.painter().hline(drawn.x_range(), drawn.top(), stroke),
+                        Zone::After => _ = ui.painter().hline(drawn.x_range(), drawn.bottom(), stroke),
+                        Zone::Inside => _ = ui.painter().rect_stroke(drawn, 3.0, stroke, egui::StrokeKind::Inside),
+                    }
+                    onto = Some((row.layer, row.node.clone(), zone));
+                }
+            }
+            if let (Some(p), None, Some((layer, bottom))) = (pointer, &onto, last) {
+                // Under the last row: to the end.
+                if p.y > bottom {
+                    onto = Some((layer, None, Zone::After));
+                }
+            }
+            // Held near the top or bottom edge, the list scrolls.
+            if let Some(p) = pointer {
+                let by = if p.y < view.top() + ROW / 2.0 { 6.0 } else if p.y > view.bottom() - ROW / 2.0 { -6.0 } else { 0.0 };
+                if by != 0.0 {
+                    ui.scroll_with_delta_animation(egui::vec2(0.0, by), egui::style::ScrollAnimation::none());
+                    ui.ctx().request_repaint();
+                }
             }
         });
+        if !ui.input(|i| i.pointer.any_down())
+            && let Some(from) = self.dragged.take()
+            && let Some((layer, node, zone)) = onto
+        {
+            v.structural(rs, |d, _| d.drop_node(&from, layer, node.as_ref().map(|n| n.path.as_slice()), zone).map(Some));
+        }
         if let Some(node) = fold
             && !self.collapsed.remove(&node)
         {
