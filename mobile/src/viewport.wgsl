@@ -13,7 +13,7 @@ struct U {
     sun: vec4f,
     // sun colour, and its strength
     light: vec4f,
-    // x: sky light strength; w: which matcap, 0 for none
+    // x: sky light strength; y: 1 to darken by the vertices' occlusion; w: which matcap, 0 for none
     look: vec4f,
 }
 
@@ -23,7 +23,8 @@ struct Out {
     @builtin(position) pos: vec4f,
     @location(0) normal: vec3f,
     @location(1) tint: f32,
-    @location(2) color: vec3f,
+    // alpha: how open the surface is (chunk_sampler.wgsl)
+    @location(2) color: vec4f,
 }
 
 @vertex
@@ -34,7 +35,7 @@ fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) tint: f32, @loc
     out.pos = vec4f(dot(v, u.right.xyz) * u.proj.x, dot(v, u.up.xyz) * u.proj.y, (z - u.proj.z) * u.proj.w / (u.proj.w - u.proj.z), z);
     out.normal = n;
     out.tint = tint;
-    out.color = color.rgb;
+    out.color = color;
     return out;
 }
 
@@ -60,9 +61,12 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
         c = textureSampleLevel(matcaps, matcap_sampler, at, i32(u.look.w + 0.5) - 1, 0.0).rgb;
         c = mix(c, orange * (0.35 + 0.65 * max(seen.z, 0.0)), selected);
     } else {
-        let albedo = mix(pow(mix(in.color, vec3f(0.78, 0.76, 0.72), u.right.w), vec3f(2.2)), orange, selected);
+        let albedo = mix(pow(mix(in.color.rgb, vec3f(0.78, 0.76, 0.72), u.right.w), vec3f(2.2)), orange, selected);
         c = albedo * (0.85 * u.light.w * sun * u.light.rgb + 0.35 * u.look.x * sky) + vec3f(0.03 * u.look.x);
     }
+    // Squared: in linear light a plain factor hardly shows.
+    let open = mix(1.0, in.color.a * in.color.a, u.look.y);
+    c *= 0.1 + 0.9 * open;
     // egui's target is not sRGB on most devices: write gamma-encoded colour there.
     if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
     return vec4f(c, 1.0);

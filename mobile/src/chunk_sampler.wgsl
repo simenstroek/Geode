@@ -38,8 +38,9 @@ fn cs_sample(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) 
     out[chunk * per_chunk + s] = map(p);
 }
 
-// The surface colour at mesh vertices (the library's `surface_color`, as the desktop Composer draws), one invocation per
-// point; `u.counts.y` is the number of points.
+// The surface colour at mesh vertices (the library's `surface_color`, as the desktop Composer draws) and, in alpha, how
+// open the surface is there, one invocation per vertex; `points` holds each one's position and normal, `u.counts.y` is
+// their number, and `u.lo.w` how far to look for what is in the way (0: not at all).
 @group(0) @binding(5) var<storage, read> points: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> colors: array<u32>;
 
@@ -47,5 +48,26 @@ fn cs_sample(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) 
 fn cs_color(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
     let n = id.x + id.y * groups.x * 64u;
     if (n >= u.counts.y) { return; }
-    colors[n] = pack4x8unorm(vec4f(surface_color(points[n].xyz), 1.0));
+    let p = points[2u * n].xyz;
+    sdf_deep = u.counts.w == 1u;
+    var open = 1.0;
+    if (u.lo.w > 0.0) { open = openness(p, points[2u * n + 1u].xyz, u.lo.w); }
+    colors[n] = pack4x8unorm(vec4f(surface_color(p), open));
+}
+
+// Ambient occlusion from the field: at steps out along the normal the nearest surface should be the step away; where it
+// is nearer, something else is in the way. Near steps count most.
+fn openness(p: vec3f, n: vec3f, reach: f32) -> f32 {
+    // Shapes further off than that cannot change what these samples find: their bounds tests skip them.
+    sdf_cull = reach;
+    var hidden = 0.0;
+    var weight = 1.0;
+    var total = 0.0;
+    for (var i = 1; i <= 5; i++) {
+        let h = reach * f32(i) / 5.0;
+        hidden += weight * clamp((h - map(p + n * h)) / h, 0.0, 1.0);
+        total += weight;
+        weight *= 0.75;
+    }
+    return 1.0 - hidden / total;
 }

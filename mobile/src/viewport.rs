@@ -221,8 +221,8 @@ pub struct Viewport {
     pub show_colors: bool,
     /// The lighting preset or matcap (`shading.rs`).
     pub shading: usize,
-    /// Screen-space ambient occlusion and curvature (`effects.rs`).
-    pub effects: [bool; 2],
+    /// Screen-space ambient occlusion and curvature (`effects.rs`), and the occlusion baked into the vertices.
+    pub effects: [bool; 3],
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -274,6 +274,8 @@ struct Job {
     /// The whole model (open, undo, resolution), or after a pen lift: what to report when done.
     full: bool,
     lift: bool,
+    /// The chunks meshed so far.
+    done: Vec<[usize; 3]>,
 }
 
 /// How long a frame meshes before the app gets to answer input again, and the chunks between looks at the clock.
@@ -364,6 +366,7 @@ impl Viewport {
             let mut uniform = camera.uniform(format.is_srgb(), self.shading);
             // Without the selection colour.
             uniform[3] = 1.0;
+            uniform[29] = f32::from(u8::from(self.effects[2]));
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
             gpu.prepare_effects(device, queue, &mut enc, SIZE, self.effects, &uniform);
             // The view's dark grey.
@@ -463,7 +466,7 @@ impl Viewport {
         self.drag_dirty.clear();
         self.count();
         self.timing = [ms(t), 0.0, 0.0];
-        self.job = Some(Job { left: live, started: t, remeshed: 0, longest: 0.0, full: true, lift: false });
+        self.job = Some(Job { left: live, started: t, remeshed: 0, longest: 0.0, full: true, lift: false, done: Vec::new() });
         self.work(rs);
     }
 
@@ -485,6 +488,7 @@ impl Viewport {
             let batch: Vec<[usize; 3]> = job.left.drain(..job.left.len().min(SLICE_CHUNKS)).collect();
             let before = self.profile;
             n += self.remesh_live(rs, &batch, false);
+            job.done.extend_from_slice(&batch);
             // The half-resolution stand-ins of a drag go as their chunks arrive.
             self.drop_gpu(rs, &batch, true);
             for c in &batch {
@@ -506,6 +510,10 @@ impl Viewport {
             let [a, b, c] = self.timing;
             crate::timed!("full mesh at {}: {} chunks, {} triangles; samples {a:.0} ms, nets+colour {b:.0} ms, upload {c:.0} ms; done after {:.0} ms, longest slice {:.0} ms", self.resolution, self.chunks, self.triangles, ms(job.started), job.longest);
         }
+        // A full mesh has every neighbour in it already.
+        if !job.full {
+            self.recolour_around(rs, &job.done);
+        }
         if job.lift {
             self.last_refine = Some((job.remeshed, ms(job.started)));
             crate::timed!("pen lift: {} chunks, done after {:.0} ms, longest slice {:.0} ms", job.remeshed, ms(job.started), job.longest);
@@ -525,7 +533,7 @@ impl Viewport {
 
     /// Adds chunks to what is waiting and meshes the first slice now: a small edit is done at once.
     fn queue(&mut self, rs: &egui_wgpu::RenderState, list: Vec<[usize; 3]>, lift: bool) -> usize {
-        let job = self.job.get_or_insert_with(|| Job { left: Vec::new(), started: std::time::Instant::now(), remeshed: 0, longest: 0.0, full: false, lift: false });
+        let job = self.job.get_or_insert_with(|| Job { left: Vec::new(), started: std::time::Instant::now(), remeshed: 0, longest: 0.0, full: false, lift: false, done: Vec::new() });
         job.lift |= lift;
         job.left.extend(list);
         job.left.sort();
@@ -545,7 +553,9 @@ impl Viewport {
         let t = std::time::Instant::now();
         let samples = self.sampler.sample(&lattice, list, cell);
         self.profile[3] += ms(t);
-        let (meshes, [nets, colour]) = self.coloured_meshes(&lattice, list, &samples);
+        // Half-resolution stand-ins go without occlusion: they are gone when the pen lifts.
+        let reach = if coarse { 0.0 } else { self.reach() };
+        let (meshes, [nets, colour]) = self.coloured_meshes(&lattice, list, &samples, reach);
         self.profile[4] += nets;
         self.profile[5] += colour;
         let t = std::time::Instant::now();
@@ -564,17 +574,43 @@ impl Viewport {
     }
 
     /// Surface nets of these chunks' samples, then every vertex's colour in one GPU pass. Also the ms of each.
-    fn coloured_meshes(&self, lattice: &Lattice, list: &[[usize; 3]], samples: &[Vec<f32>]) -> (Vec<([usize; 3], ChunkMesh)>, [f64; 2]) {
+    fn coloured_meshes(&self, lattice: &Lattice, list: &[[usize; 3]], samples: &[Vec<f32>], reach: f32) -> (Vec<([usize; 3], ChunkMesh)>, [f64; 2]) {
         let t = std::time::Instant::now();
         let mut meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, lattice, *c))).collect();
         let nets = ms(t);
         let t = std::time::Instant::now();
-        let points: Vec<[f32; 4]> = meshes.iter().flat_map(|(_, m)| m.positions.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
-        let mut colors = self.sampler.colors(&points).into_iter();
-        for (_, m) in &mut meshes {
+        self.colour(meshes.iter_mut().map(|(_, m)| m).collect(), reach);
+        (meshes, [nets, ms(t)])
+    }
+
+    /// Every vertex's colour and occlusion, in one GPU pass.
+    fn colour(&self, meshes: Vec<&mut ChunkMesh>, reach: f32) {
+        let vertices: Vec<[[f32; 4]; 2]> = meshes.iter().flat_map(|m| m.positions.iter().zip(&m.normals).map(|(p, n)| [[p[0], p[1], p[2], 0.0], [n[0], n[1], n[2], 0.0]])).collect();
+        let mut colors = self.sampler.colors(&vertices, reach).into_iter();
+        for m in meshes {
             m.colors = colors.by_ref().take(m.positions.len()).collect();
         }
-        (meshes, [nets, ms(t)])
+    }
+
+    /// How far occlusion looks: a share of the model's size (the lattice has about `resolution` cells across it). Less
+    /// than a chunk at every resolution, so an edit only changes it in the chunks next to the edited ones.
+    fn reach(&self) -> f32 {
+        (0.08 * self.resolution as f64 * self.lattice.step) as f32
+    }
+
+    /// An edit changed these chunks: what is in the way of their neighbours' vertices changed too.
+    fn recolour_around(&mut self, rs: &egui_wgpu::RenderState, changed: &[[usize; 3]]) {
+        let changed: HashSet<[usize; 3]> = changed.iter().copied().collect();
+        let around: HashSet<[usize; 3]> = changed.iter().flat_map(|c| {
+            (0..27).filter_map(move |i| {
+                let at = [0, 1, 2].map(|a| (c[a] + i / 3usize.pow(a as u32) % 3).checked_sub(1));
+                Some([at[0]?, at[1]?, at[2]?])
+            })
+        }).filter(|c| !changed.contains(c) && self.meshes.contains_key(c)).collect();
+        let mut taken: Vec<([usize; 3], ChunkMesh)> = around.iter().filter_map(|c| self.meshes.remove_entry(c)).collect();
+        self.colour(taken.iter_mut().map(|(_, m)| m).collect(), self.reach());
+        self.meshes.extend(taken);
+        self.upload(rs, &around.into_iter().collect::<Vec<_>>());
     }
 
     /// The visible layers' surface, as meshed on screen (at the chosen resolution), written as OBJ or PLY. Says where.
@@ -1930,6 +1966,7 @@ impl Viewport {
         self.set_hovered(rs, under);
         let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb(), self.shading);
         uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
+        uniform[29] = f32::from(u8::from(self.effects[2]));
         crate::shading::paint_sky(ui.painter(), rect, self.shading);
         let size = (rect.size() * ui.ctx().pixels_per_point()).round();
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform, size: [size.x as u32, size.y as u32], effects: self.effects }));
@@ -2000,6 +2037,33 @@ mod tests {
         v.finish_meshing(&rs);
         assert_eq!((v.meshing(), v.triangles), (None, whole));
         v.assert_same_as_full_remesh(&rs);
+    }
+
+    /// A ball moved over a floor changes the floor's occlusion further out than its mesh: the chunks next to the
+    /// remeshed ones are coloured again.
+    #[test]
+    fn occlusion_follows_a_shape_into_chunks_that_are_not_remeshed() {
+        let rs = crate::test_render_state();
+        let mut floor = crate::edit::new_shape("cube");
+        floor.scale = [4.0, 0.2, 4.0];
+        let mut ball = crate::edit::new_shape("sphere");
+        (ball.position, ball.scale) = ([-1.2, 0.45, 0.0], [0.6; 3]);
+        let mut file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        file.assemblies[0].shapes = vec![floor, ball];
+        file.layers.truncate(1);
+        let layer = &mut file.layers[0];
+        (layer.assembly, layer.position, layer.rotation, layer.scale) = (0, [0.0; 3], [0.0; 3], [1.0; 3]);
+        let mut v = Viewport::new(&rs, Doc::new("Floor", file, "unused.sdf".into()), 384).unwrap();
+        v.finish_meshing(&rs);
+        v.select_ref(&rs, Some(NodeRef { layer: 0, path: vec![1] }));
+        for _ in 0..6 {
+            v.begin_drag(Handle::Axis(0));
+            v.drag.as_mut().unwrap().pending = [0.17, 0.0, 0.0];
+            v.apply_pending(&rs);
+            v.drag = None;
+            v.finish_drag(&rs);
+            v.assert_same_as_full_remesh(&rs);
+        }
     }
 
     #[test]
@@ -2244,7 +2308,7 @@ mod tests {
         let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
         let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
         let mut seen = Vec::new();
-        v.effects = [false; 2];
+        v.effects = [false; 3];
         for i in 0..crate::shading::CHOICES {
             v.shading = i;
             let picture = v.picture(&rs).unwrap();
@@ -2262,11 +2326,11 @@ mod tests {
         let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
         let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 128).unwrap();
         v.shading = 0;
-        let pictures = [[false, false], [true, false], [false, true], [true, true]].map(|on| {
+        let pictures = [[false, false, false], [true, false, false], [false, true, false], [false, false, true], [true, true, false]].map(|on| {
             v.effects = on;
             let picture = v.picture(&rs).unwrap();
             if let Some(dir) = std::env::var_os("GEODE_LOOKS") {
-                picture.save(std::path::Path::new(&dir).join(format!("effects{}{}.png", u8::from(on[0]), u8::from(on[1])))).unwrap();
+                picture.save(std::path::Path::new(&dir).join(format!("effects{}{}{}.png", u8::from(on[0]), u8::from(on[1]), u8::from(on[2])))).unwrap();
             }
             picture
         });
@@ -2292,7 +2356,7 @@ struct Draw {
     uniform: [f32; 32],
     /// The view in pixels.
     size: [u32; 2],
-    effects: [bool; 2],
+    effects: [bool; 3],
 }
 
 impl egui_wgpu::CallbackTrait for Draw {
@@ -2406,9 +2470,9 @@ impl Gpu {
     }
 
     /// The surface the screen-space effects read, in a pass of its own before the one they are applied in.
-    fn prepare_effects(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: [bool; 2], uniform: &[f32]) {
+    fn prepare_effects(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: [bool; 3], uniform: &[f32]) {
         let (meshes, (pipeline, bind)) = (&self.meshes, &self.normals);
-        self.effects.prepare(device, queue, encoder, size, on, uniform, |pass| draw_meshes(meshes, pass, pipeline, bind));
+        self.effects.prepare(device, queue, encoder, size, [on[0], on[1]], uniform, |pass| draw_meshes(meshes, pass, pipeline, bind));
     }
 
     fn draw_reference(&self, pass: &mut wgpu::RenderPass<'_>) {

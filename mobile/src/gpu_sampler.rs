@@ -85,12 +85,12 @@ impl Sampler {
         self.run(lattice, chunks, 1, [0.5 * lattice.n as f32; 3], cull)
     }
 
-    /// The surface colour at each point (RGBA8, display colours), in one pass.
-    pub fn colors(&self, points: &[[f32; 4]]) -> Vec<u32> {
-        let mut result = Vec::with_capacity(points.len());
-        // A million points a pass keeps within the 128 MB a storage binding may hold.
-        for batch in points.chunks(1 << 20) {
-            let uniform: [u32; 16] = [0, 0, 0, 0, self.op_count, batch.len() as u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    /// The surface colour at each vertex (position, normal) as RGBA8 display colours, with its occlusion in alpha, in one pass.
+    pub fn colors(&self, vertices: &[[[f32; 4]; 2]], reach: f32) -> Vec<u32> {
+        let mut result = Vec::with_capacity(vertices.len());
+        // Half a million vertices a pass keeps within the 128 MB a storage binding may hold.
+        for batch in vertices.chunks(1 << 19) {
+            let uniform: [u32; 16] = [0, 0, 0, reach.to_bits(), self.op_count, batch.len() as u32, 0, u32::from(self.deep), 0, 0, 0, 0, 0, 0, 0, 0];
             let input = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(batch), usage: wgpu::BufferUsages::STORAGE });
             result.extend(self.dispatch(&self.colorer, &[(uniform, None, batch.len())], (5, &input), 6, batch.len()));
         }
@@ -267,8 +267,32 @@ mod tests {
         let layer = &mut file.layers[0];
         (layer.assembly, layer.position, layer.rotation, layer.scale) = (0, [0.0; 3], [0.0; 3], [1.0; 3]);
         let sampler = Sampler::new(&Model::of(&file)).unwrap();
-        let colors = sampler.colors(&[[-0.5, 0.0, 0.0, 0.0], [2.5, 0.0, 0.0, 0.0], [3.5, 0.0, 0.0, 0.0]]);
+        // Positions with their normals; nothing is in the way of any of them.
+        let at = |x: f32, n: f32| [[x, 0.0, 0.0, 0.0], [n, 0.0, 0.0, 0.0]];
+        let colors = sampler.colors(&[at(-0.5, -1.0), at(2.5, -1.0), at(3.5, 1.0)], 0.2);
         assert_eq!(colors.iter().map(|c| c.to_le_bytes()).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
+    }
+
+    /// Where a ball rests on another, less light gets in than at its top; with no reach, everywhere is open.
+    #[test]
+    fn a_crease_is_more_occluded_than_an_open_top() {
+        let mut ball = crate::edit::new_shape("sphere");
+        ball.scale = [1.0; 3];
+        let mut upper = ball.clone();
+        upper.position = [0.0, 0.9, 0.0];
+        let mut file = crate::sdf_file::SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/SDFs/Snowman.sdf"))).unwrap();
+        file.assemblies[0].shapes = vec![ball, upper];
+        file.layers.truncate(1);
+        let layer = &mut file.layers[0];
+        (layer.assembly, layer.position, layer.rotation, layer.scale) = (0, [0.0; 3], [0.0; 3], [1.0; 3]);
+        let sampler = Sampler::new(&Model::of(&file)).unwrap();
+        // The seam is at half the way up, 0.45; the normal there leans half up from the lower ball's.
+        let crease = [[0.218, 0.45, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]];
+        let top = [[0.0, 1.4, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]];
+        let open = |reach| sampler.colors(&[crease, top], reach).iter().map(|c| c.to_le_bytes()[3]).collect::<Vec<_>>();
+        let seen = open(0.3);
+        assert!(seen[1] == 255 && seen[0] < 180, "{seen:?}");
+        assert_eq!(open(0.0), [255, 255]);
     }
 
     /// Meshes every chunk that may hold surface, with each chunk's own op list and with the whole scene: the same
