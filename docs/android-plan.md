@@ -9,6 +9,9 @@ All 14 tasks of `docs/android-night-plan.md` are built, on branch `android-spike
 merged). 49/49 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`; the S25 Ultra
 still has an older one (9423ba7). Your `ToyRobot.sdf` on the tablet is byte-identical to before the autosave work.
 
+**Fix first:** a finger swipe that starts on an inspector number changes the value instead of scrolling, and autosave
+writes it to your file 3 s later. Undo brings it back while the app is open.
+
 ### Try these on the tablet
 
 1. **Two fingers:** drag to pan, pinch to zoom, lift one finger mid-pinch (no jump?), two-finger tap = undo, three =
@@ -67,7 +70,6 @@ Bugs found and fixed during the night:
 ### Known issues
 
 - New shapes added from the context bar are large and land inside the model.
-- A finger swipe starting on an inspector number changes it instead of scrolling.
 - With the soft keyboard open, the camera buttons overlap the context bar. A stylus tap on a field opens Samsung's
   handwriting strip.
 - The colour swatch looks lighter than the surface; the picker's copy button has a missing glyph.
