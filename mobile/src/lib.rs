@@ -12,6 +12,7 @@ pub mod sdf_file;
 pub mod sdf_model;
 #[path = "../../src/icons.rs"]
 pub mod icons;
+mod browser;
 pub mod chunks;
 pub mod edit;
 mod files;
@@ -32,6 +33,7 @@ pub struct Spike {
     error: Option<String>,
     /// The last save's outcome.
     status: Option<String>,
+    browser: browser::Browser,
     /// The name being typed for Save as.
     save_as: Option<String>,
     /// The path written down as the one to open next launch.
@@ -71,7 +73,7 @@ fn cap_wait(cap: u32, since: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_secs_f64(1.0 / f64::from(cap)).saturating_sub(since + std::time::Duration::from_millis(5))
 }
 
-/// The folder the app opens and saves `.sdf` files in: on Android the app's own folder on shared storage
+/// The app's own folder, the library until another is chosen (browser.rs): on Android on shared storage
 /// (`Android/data/no.geode.mobile/files`, reachable over USB without a permission); on desktop `GEODE_MOBILE_FILES`, else
 /// `mobile_files` in the working directory.
 static FILES_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -291,22 +293,18 @@ mod tests {
     }
 }
 
-/// The `.sdf` files in the folder, by name.
-fn folder_files() -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(files_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "sdf")).collect();
-    files.sort();
-    files
-}
-
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
         let mut app = Spike::empty();
         app.cap = files::saved_cap();
+        refresh_access();
+        // GEODE_MOBILE_DEMO=browser (desktop): start in the file browser.
+        app.browser.open = std::env::var("GEODE_MOBILE_DEMO").is_ok_and(|d| d == "browser");
         if let Some(rs) = &cc.wgpu_render_state {
             // GEODE_MOBILE_OPEN=file.sdf (desktop): open that file instead, for scripted checks.
             match std::env::var_os("GEODE_MOBILE_OPEN") {
@@ -317,19 +315,14 @@ impl Spike {
         app
     }
 
-    /// A bundled example; the folder's own file of that name is opened instead when there is one (it may be the user's edited
-    /// copy). Save of the bundled one never targets an existing file.
+    /// A bundled example, not yet a file. Saving it never targets an existing file.
     fn open_example(&mut self, rs: &egui_wgpu::RenderState, example: usize) {
         let (name, json) = viewport::EXAMPLES[example];
-        let own = files_dir().join(format!("{name}.sdf"));
-        if own.exists() && sdf_file::SdfFile::load(&own).is_ok() {
-            return self.open_file(rs, &own);
-        }
         if !self.flush() {
             return;
         }
         match sdf_file::SdfFile::from_json(json) {
-            Ok(file) => self.open(rs, edit::Doc::new(name, file, example_save_path(&files_dir(), name, |p| p.exists()))),
+            Ok(file) => self.open(rs, edit::Doc::new(name, file, example_save_path(&browser::sdf_dir(), name, |p| p.exists()))),
             Err(e) => self.error = Some(e),
         }
     }
@@ -348,6 +341,10 @@ impl Spike {
 
     fn open(&mut self, rs: &egui_wgpu::RenderState, doc: edit::Doc) {
         self.status = None;
+        // The one being closed may have been saved just now.
+        if let Some(v) = &mut self.view {
+            v.write_thumbnail(rs);
+        }
         // Snap stays as it was for the file opened next.
         let snap = self.view.as_ref().map(|v| (v.snap, v.snap_step));
         match viewport::Viewport::new(rs, doc, self.resolution) {
@@ -461,6 +458,7 @@ impl Spike {
         // that comes and goes changes the automatic ids of the widgets after it.
         let covered = ctx.input(|i| i.safe_area_insets()).0.bottom;
         egui::Panel::bottom("system bar").exact_size(covered).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| {});
+        let mut browse = false;
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if icons::text_tab(ui, "view_3d", "View", self.tab == Tab::View).clicked() {
@@ -469,54 +467,49 @@ impl Spike {
                 if icons::text_tab(ui, "keyboard", "Input", self.tab == Tab::Input).clicked() {
                     self.tab = Tab::Input;
                 }
+                if self.tab != Tab::View || rs.is_none() {
+                    return;
+                }
                 ui.separator();
-                if self.tab == Tab::View && let Some(rs) = &rs {
-                    let open = self.view.as_ref().map(|v| v.doc.path.clone());
-                    for (i, (name, _)) in viewport::EXAMPLES.iter().enumerate() {
-                        let path = files_dir().join(format!("{name}.sdf"));
-                        // An example saved to the folder is listed as a file below.
-                        if !path.exists() && ui.selectable_label(open.as_ref() == Some(&path), *name).clicked() {
-                            self.open_example(rs, i);
-                        }
-                    }
-                    for path in folder_files() {
-                        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        if ui.selectable_label(open.as_ref() == Some(&path), name).clicked() {
-                            self.open_file(rs, &path);
-                        }
-                    }
+                browse = icons::text_tab(ui, "library", "Files", self.browser.open).on_hover_text("Open, rename and delete files").clicked();
+                let Some(v) = &mut self.view else { return };
+                ui.add(egui::Label::new(egui::RichText::new(&v.doc.name).strong()).truncate()).on_hover_text(v.doc.path.display().to_string());
+                ui.separator();
+                if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
+                    new_file = true;
+                }
+                // Unsaved changes: the icon in the accent colour.
+                let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
+                if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
+                    self.status = Some(match v.doc.save() {
+                        Ok(()) => format!("saved {}", v.doc.path.display()),
+                        Err(e) => e,
+                    });
+                }
+                if icons::button(ui, "save_as", "Save as", Some(self.save_as.is_some()), true).on_hover_text("Save under a new name").clicked() {
+                    self.save_as = match self.save_as {
+                        Some(_) => None,
+                        None => Some(String::new()),
+                    };
+                }
+                if self.browser.open {
+                    return;
+                }
+                ui.separator();
+                if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
+                    self.tree_open = !self.tree_open;
+                }
+                if let Some(rs) = &rs && ui.add(egui::Button::image_and_text(icons::image("play", 16.0, ui.visuals().text_color()), "Bench")).clicked() {
+                    let rect = v.rect;
+                    self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
+                    #[cfg(target_os = "android")]
+                    log::info!("{}", self.status.as_deref().unwrap_or(""));
                 }
             });
-            if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
-                ui.horizontal_wrapped(|ui| {
-                    if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
-                        self.tree_open = !self.tree_open;
-                    }
-                    ui.separator();
-                    if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
-                        new_file = true;
-                    }
-                    // Unsaved changes: the icon in the accent colour.
-                    let unsaved = v.doc.dirty.then(|| ui.visuals().selection.bg_fill);
-                    if icons::tinted_button(ui, "save", "Save", None, true, unsaved).on_hover_text("Save").clicked() {
-                        self.status = Some(match v.doc.save() {
-                            Ok(()) => format!("saved {}", v.doc.path.display()),
-                            Err(e) => e,
-                        });
-                    }
-                    if icons::button(ui, "save_as", "Save as", Some(self.save_as.is_some()), true).on_hover_text("Save under a new name").clicked() {
-                        self.save_as = match self.save_as {
-                            Some(_) => None,
-                            None => Some(String::new()),
-                        };
-                    }
-                    if ui.add(egui::Button::image_and_text(icons::image("play", 16.0, ui.visuals().text_color()), "Bench")).clicked() {
-                        let rect = v.rect;
-                        self.status = Some(v.bench_drag(rs, rect).unwrap_or_else(|| "bench: nothing in the middle of the view".into()));
-                        #[cfg(target_os = "android")]
-                        log::info!("{}", self.status.as_deref().unwrap_or(""));
-                    }
-                });
+            if self.tab == Tab::View && self.browser.open && let Some(s) = &self.status {
+                ui.label(s);
+            }
+            if self.tab == Tab::View && !self.browser.open && let Some(v) = &self.view {
                 let mut line = format!(
                     "{}: {} chunks, {} triangles; meshed in {:.0} ms (samples {:.0}, nets {:.0}, upload {:.0})",
                     v.doc.name, v.chunks, v.triangles, v.timing.iter().sum::<f64>(), v.timing[0], v.timing[1], v.timing[2]
@@ -542,10 +535,15 @@ impl Spike {
                 self.file_rows(ui, rs);
             }
         });
-        if new_file && let Some(rs) = &rs {
-            self.new_file(rs);
+        if browse {
+            self.toggle_browser();
         }
-        if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
+        if new_file && let Some(rs) = &rs {
+            self.new_file(rs, &browser::sdf_dir());
+            self.browser.stale();
+        }
+        let view = self.tab == Tab::View && !self.browser.open;
+        if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             demo_panels(&ctx, v, rs);
             // Both side panels resize by their edge, with a grab zone a finger can hit.
             ctx.all_styles_mut(|s| s.interaction.resize_grab_radius_side = 14.0);
@@ -562,7 +560,7 @@ impl Spike {
                 }
             });
         }
-        if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
+        if view && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             panels::place_bar(&ctx, v);
             panels::camera_bar(&ctx, v);
             // With the tree closed the thumb bar floats in the same corner.
@@ -573,6 +571,7 @@ impl Spike {
             }
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::View if self.browser.open && let Some(rs) = &rs => self.browser_ui(ui, rs),
             Tab::View => match (&mut self.view, &rs) {
                 (Some(v), Some(rs)) => v.ui(ui, rs),
                 _ => {
@@ -598,7 +597,7 @@ impl Spike {
                 ctx.request_repaint();
             }
         });
-        self.keep_files(&ctx);
+        self.keep_files(&ctx, rs.as_ref());
     }
 }
 
@@ -924,6 +923,63 @@ fn hide_system_bars() {
         });
         if let Err(e) = done {
             log::error!("full screen: {e}");
+        }
+    }));
+}
+
+/// Android's "All files access", asked when the app starts and each time it comes back. Always there on desktop.
+static ACCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(!cfg!(target_os = "android"));
+
+fn all_files_access() -> bool {
+    ACCESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(target_os = "android"))]
+fn refresh_access() {}
+
+#[cfg(not(target_os = "android"))]
+fn open_all_files_settings() {}
+
+#[cfg(target_os = "android")]
+fn refresh_access() {
+    use jni::{jni_sig, jni_str};
+    let Some(app) = ANDROID_APP.get() else { return };
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
+    let asked = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let has = env.call_static_method(jni_str!("android/os/Environment"), jni_str!("isExternalStorageManager"), jni_sig!("()Z"), &[]).and_then(|v| v.z());
+        // Before Android 11 there is no such method: the exception must not stay pending.
+        if has.is_err() {
+            env.exception_clear();
+        }
+        has
+    });
+    match asked {
+        Ok(has) => ACCESS.store(has, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => log::error!("all files access: {e}"),
+    }
+}
+
+/// The system's page with this app's "All files access" switch. Only the user flips it.
+#[cfg(target_os = "android")]
+fn open_all_files_settings() {
+    use jni::{jni_sig, jni_str, objects::JObject};
+    let Some(app) = ANDROID_APP.get().cloned() else { return };
+    app.clone().run_on_java_main_thread(Box::new(move || {
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
+        let done = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as _) };
+            let action = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+            let package = env.new_string("package:no.geode.mobile")?;
+            let uri = env.call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[(&package).into()])?.l()?;
+            let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"), &[(&action).into(), (&uri).into()])?;
+            let started = env.call_method(&activity, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()]);
+            if started.is_err() {
+                env.exception_clear();
+            }
+            started.map(|_| ())
+        });
+        if let Err(e) = done {
+            log::error!("all files access settings: {e}");
         }
     }));
 }

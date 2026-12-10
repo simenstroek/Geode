@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// Where the path of the open file is written down: set on Android; on desktop `.last` in the files folder.
 pub static LAST: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-fn last_note() -> PathBuf {
+pub(crate) fn last_note() -> PathBuf {
     LAST.get().cloned().unwrap_or_else(|| files_dir().join(".last"))
 }
 
@@ -34,14 +34,19 @@ fn last_file(note: &Path) -> Option<PathBuf> {
     SdfFile::load(&path).is_ok().then_some(path)
 }
 
-/// The file a typed name means in `dir`; names that would leave the folder or hide the file are refused.
-fn named(dir: &Path, typed: &str) -> Result<PathBuf, String> {
+/// A typed file or folder name; names that would leave the folder or hide the file are refused.
+pub(crate) fn clean_name(typed: &str) -> Result<&str, String> {
     let name = typed.trim();
     let name = name.strip_suffix(".sdf").unwrap_or(name).trim_end();
     if name.is_empty() || name.starts_with('.') || name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)) {
         return Err("Type a name, without / \\ : * ? \" < > | and not starting with a dot".into());
     }
-    Ok(dir.join(format!("{name}.sdf")))
+    Ok(name)
+}
+
+/// The file a typed name means in `dir`.
+fn named(dir: &Path, typed: &str) -> Result<PathBuf, String> {
+    Ok(dir.join(format!("{}.sdf", clean_name(typed)?)))
 }
 
 /// A new file: one layer with one sphere, the scene settings of a bundled example.
@@ -79,11 +84,11 @@ impl Spike {
         }
     }
 
-    pub(crate) fn new_file(&mut self, rs: &egui_wgpu::RenderState) {
+    pub(crate) fn new_file(&mut self, rs: &egui_wgpu::RenderState, folder: &Path) {
         if !self.flush() {
             return;
         }
-        let path = example_save_path(&files_dir(), "Untitled", |p| p.exists());
+        let path = example_save_path(folder, "Untitled", |p| p.exists());
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         match new_scene() {
             Ok(file) => {
@@ -120,7 +125,9 @@ impl Spike {
                 }
             });
             if save {
-                match named(&files_dir(), name).and_then(|path| v.doc.save_as(path)) {
+                // Beside the open file.
+                let folder = v.doc.path.parent().map_or_else(crate::browser::sdf_dir, Path::to_path_buf);
+                match named(&folder, name).and_then(|path| v.doc.save_as(path)) {
                     Ok(()) => {
                         self.status = Some(format!("saved {}", v.doc.path.display()));
                         cancel = true;
@@ -153,7 +160,8 @@ impl Spike {
             }
         }
         if copy {
-            let path = example_save_path(&files_dir(), &v.doc.name, |p| p.exists());
+            let folder = v.doc.path.parent().map_or_else(crate::browser::sdf_dir, Path::to_path_buf);
+            let path = example_save_path(&folder, &v.doc.name, |p| p.exists());
             self.status = Some(match v.doc.save_as(path) {
                 Ok(()) => format!("saved {}", v.doc.path.display()),
                 Err(e) => e,
@@ -162,11 +170,17 @@ impl Spike {
     }
 
     /// Every frame: autosaves when due (or as the app loses the focus: it may be killed in the background), looks for a
-    /// change on disk, and notes the open file for the next launch.
-    pub(crate) fn keep_files(&mut self, ctx: &egui::Context) {
+    /// change on disk, writes the picture of a file just saved, and notes the open file for the next launch.
+    pub(crate) fn keep_files(&mut self, ctx: &egui::Context, rs: Option<&egui_wgpu::RenderState>) {
         let (now, focused, down) = ctx.input(|i| (i.time, i.focused, i.pointer.any_down()));
         let (lost, regained) = (self.focused && !focused, !self.focused && focused);
         self.focused = focused;
+        if regained {
+            // Back from Android's settings, perhaps with access granted, or from a file manager.
+            crate::refresh_access();
+            self.browser.stale();
+            ctx.request_repaint();
+        }
         let Some(v) = &mut self.view else { return };
         // On coming back, and now and then while frames are drawn anyway (an idle view draws none).
         if regained || now - self.disk_checked > 2.0 {
@@ -196,6 +210,9 @@ impl Spike {
             } else if !busy {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
             }
+        }
+        if let Some(rs) = rs {
+            v.write_thumbnail(rs);
         }
         if v.doc.path != self.remembered && v.doc.path.exists() {
             let note = last_note();

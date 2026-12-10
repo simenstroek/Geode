@@ -271,6 +271,71 @@ impl Viewport {
         Ok(v)
     }
 
+    /// After a save: the picture the library shows, beside the file as the desktop writes it (`name.sdf.png`). Drawn
+    /// off screen with the view's camera, so no panel or gizmo is in it.
+    pub fn write_thumbnail(&mut self, rs: &egui_wgpu::RenderState) {
+        if !std::mem::take(&mut self.doc.written) {
+            return;
+        }
+        let path = crate::browser::thumbnail_path(&self.doc.path);
+        if let Err(e) = self.picture(rs).and_then(|p| p.save(&path).map_err(|e| e.to_string())) {
+            #[cfg(target_os = "android")]
+            log::error!("picture: {e}");
+            #[cfg(not(target_os = "android"))]
+            eprintln!("picture {}: {e}", path.display());
+        }
+    }
+
+    fn picture(&self, rs: &egui_wgpu::RenderState) -> Result<image::RgbaImage, String> {
+        // 1280 bytes a row: a multiple of the 256 a texture copy asks for.
+        const SIZE: [u32; 2] = [320, 240];
+        let (device, queue, format) = (&rs.device, &rs.queue, rs.target_format);
+        let extent = wgpu::Extent3d { width: SIZE[0], height: SIZE[1], depth_or_array_layers: 1 };
+        let texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"), size: extent, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+        });
+        let color = texture(format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let depth = texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
+        let view = color.create_view(&Default::default());
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(SIZE[0] * SIZE[1] * 4), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let renderer = rs.renderer.read();
+            let gpu = renderer.callback_resources.get::<Gpu>().ok_or("no renderer")?;
+            let camera = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, SIZE[0] as f32 / SIZE[1] as f32);
+            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&camera.uniform(format.is_srgb())));
+            // The view's dark grey.
+            let grey = if format.is_srgb() { 0.011 } else { 0.106 };
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("picture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: grey, g: grey, b: grey, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }).forget_lifetime();
+            gpu.draw(&mut pass);
+        }
+        enc.copy_texture_to_buffer(
+            color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE[0] * 4), rows_per_image: None } },
+            extent,
+        );
+        queue.submit([enc.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        let mut pixels = slice.get_mapped_range().map_err(|e| e.to_string())?.to_vec();
+        let bgr = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        for p in pixels.chunks_exact_mut(4) {
+            if bgr {
+                p.swap(0, 2);
+            }
+            p[3] = 255;
+        }
+        image::RgbaImage::from_raw(SIZE[0], SIZE[1], pixels).ok_or_else(|| "bad picture size".into())
+    }
+
     /// False after the renderer was made again (Android recreates it when the app comes back): open the file again.
     pub fn alive(rs: &egui_wgpu::RenderState) -> bool {
         rs.renderer.read().callback_resources.get::<Gpu>().is_some()

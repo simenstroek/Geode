@@ -10,6 +10,8 @@ pub struct Doc {
     /// Where Save writes: the file it was opened from, else `<files dir>/<name>.sdf`.
     pub path: PathBuf,
     pub dirty: bool,
+    /// Saved since its picture was last written.
+    pub written: bool,
     /// The file on disk is no longer what was opened or last saved: nothing is written until the user picks what to keep.
     pub conflict: bool,
     /// The content as last read or written (`to_json`), so a document only looked at is never rewritten.
@@ -59,7 +61,7 @@ impl Doc {
     /// A document with no file yet (a bundled example, a new one): `path` is where it will be saved, and must be free.
     pub fn new(name: &str, file: SdfFile, path: PathBuf) -> Doc {
         let saved = file.to_json();
-        Doc { name: name.into(), file, path, dirty: false, conflict: false, saved, disk: None, changed_at: None, undo: Vec::new(), redo: Vec::new() }
+        Doc { name: name.into(), file, path, dirty: false, written: false, conflict: false, saved, disk: None, changed_at: None, undo: Vec::new(), redo: Vec::new() }
     }
 
     pub fn open(path: &Path) -> Result<Doc, String> {
@@ -135,7 +137,7 @@ impl Doc {
             self.disk = Some(json.clone().into_bytes());
             self.saved = json;
         }
-        (self.dirty, self.conflict) = (false, false);
+        (self.dirty, self.conflict, self.written) = (false, false, true);
         Ok(())
     }
 
