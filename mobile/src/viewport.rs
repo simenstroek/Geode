@@ -108,6 +108,8 @@ const ARROW: f32 = 90.0;
 const GRAB: f32 = 32.0;
 /// `Handle::Size` of the gizmo's centre.
 const CENTRE: usize = 3;
+/// An added shape's size, as a part of the model's longest side.
+const NEW: f64 = 0.15;
 /// A tapped-in shape's size, as a part of the view's distance; a dragged one's smallest, in screen points.
 const PLACED: f64 = 1.0 / 20.0;
 const PLACED_LEAST: f32 = 16.0;
@@ -436,12 +438,23 @@ impl Viewport {
         self.structural(rs, |doc, sel| op(doc, sel?).map(Some))
     }
 
-    /// Adds a shape of `brush` (or an empty group with "group") at the middle of the view, about a sixth of the view's
-    /// distance across, next to the selected node (inside it, if it is a group) or at the end of the active layer.
+    /// Adds a shape of `brush` (or an empty group with "group") next to the selected node (inside it, if it is a group)
+    /// or at the end of the active layer: sized to the model (smaller when zoomed in), and sitting on the surface in the
+    /// middle of the view, else at the view's centre.
     pub fn add_shape(&mut self, rs: &egui_wgpu::RenderState, kind: &str) -> bool {
         let group = kind == "group";
         let node = if group { crate::edit::new_group() } else { crate::edit::new_shape(kind) };
-        let (world, size) = (self.target.map(f64::from), if group { 0.0 } else { f64::from(self.distance) / 6.0 });
+        let close = f64::from(self.distance) / 10.0;
+        let size = self.model.bounds().map_or(close, |(lo, hi)| ((0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * NEW).min(close));
+        let hit = if self.rect.is_finite() { self.hit(self.rect, self.rect.center()) } else { None };
+        let (world, size) = match hit {
+            // A group is empty: it has no size, and stays at the view's centre.
+            Some(p) if !group => {
+                let (p, normal) = self.model.surface_at(p, self.lattice.step * 0.5);
+                ([0, 1, 2].map(|k| p[k] + normal[k] * size * 0.4), size)
+            }
+            _ => (self.target.map(f64::from), if group { 0.0 } else { size }),
+        };
         let layer = self.active_layer.min(self.doc.file.layers.len().saturating_sub(1));
         self.structural(rs, |doc, sel| doc.add_near(layer, sel, node, world, size).map(Some))
     }
@@ -1378,6 +1391,24 @@ mod tests {
     /// pinch is not; a tap after a spoiled gesture still counts.
     /// With snap on, a gizmo drag moves and sizes in steps of 0.05 and turns in steps of 15 degrees, small movements
     /// adding up to a step; the meshes still match a full remesh.
+    #[test]
+    fn an_added_shape_is_small_and_sits_on_the_surface() {
+        let rs = crate::test_render_state();
+        let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
+        let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
+        v.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+        let before = Model::of(&v.doc.file);
+        let (lo, hi) = before.bounds().unwrap();
+        let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        assert!(v.add_shape(&rs, "sphere"));
+        let (_, r) = v.selected.clone().unwrap();
+        let size = v.doc.node(&r).unwrap().scale[0] * v.doc.parent_scale(&r);
+        assert!(size <= longest * 0.16, "{size} beside a model of {longest}");
+        let at = v.doc.node_axes(&r).unwrap().0;
+        let out = before.distance(at);
+        assert!(out > 0.0 && out < size, "its centre is {out} from the old surface");
+    }
+
     #[test]
     fn snapped_drags_go_in_steps() {
         let rs = crate::test_render_state();
