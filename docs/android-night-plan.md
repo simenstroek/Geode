@@ -207,6 +207,10 @@ Task 1 was done by the manager (c64d30f). The user (20:32): Opus agents use up t
   dispatches in one pass lose chunks; one pass per dispatch (comment in gpu_sampler.rs), desktop tests do not catch
   it.** Next speed lever: the fixed cost per GPU round trip. Open: Mushroom at 384 may be slow enough for an "app not
   responding" (not measured). 5-hour 31%. Phase F started.
+- 02:05 Phase F done (86c0ffa files and autosave, 87e467c Place tool); 46/46 tests; manager looked at the screenshots.
+  The user's ToyRobot.sdf on the tablet is byte-identical to the backup (scratchpad/tablet_backup_F). Found: thin dark
+  lines on the Snowman after a pen move (likely a partial-remesh miss). 5-hour 41%. Phase G started: that bug, the
+  taskbar covering the bottom, then task 14.
 
 ## Morning report
 
