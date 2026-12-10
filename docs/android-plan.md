@@ -3,7 +3,55 @@
 A simplified Geode for Android tablets and phones: the SDF Composer only. Primary use: make SDF shapes on the move, finish
 them on desktop later. Personal tool first; iOS is a maybe.
 
-## Current state (2026-12-10): night run done
+## Current state (2026-12-10): day run done
+
+Every phase of `docs/android-day-plan.md` is built, on branch `android-spike`, local only (nothing pushed or merged).
+92 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`. The phone was not
+connected, so the upright layout has only been seen at phone size on the desktop. Your three files on the tablet are
+byte-identical to this morning.
+
+### Connect your Drive library (your steps)
+
+1. Install a sync app (FolderSync or Autosync) and two-way sync Drive `GeodeLibrary` to
+   `/storage/emulated/0/GeodeLibrary`.
+2. In Geode Mobile: Files > Allow access to all files, switch it on, go back.
+3. The browser then shows `GeodeLibrary/SDFs`. "Copy 3 files into the library" moves your existing work over.
+
+Nothing has been tested with that access granted or with a real synced folder.
+
+### What changed
+
+| Phase | What | Commits |
+|---|---|---|
+| A bugs | inspector swipe scrolls, restart crash, save on leaving, new-shape size, colour picker, far-group gizmo | dfadb13, ccd2705, 4d55d8f, b06b4f8, 444b9a6, b09beaa |
+| B files | file browser with thumbnails replaces the top bar; library folder | 130be3c, eb1fd7a, 38028ee, 49327ce |
+| C phone | upright layout with a bottom sheet | 9c370bc |
+| D reference | your character built in (18k triangles); OBJ/FBX from the library's `Reference` folder | 921e5fa, 25bfea3 |
+| E outliner | collapse groups, delete layer, drag rows by a handle, select several | 0feace9, 18b2b25, 1fcf698, 17304c9, f04b3e6 |
+| F splines | add, edit, draw with the pen; duplicate now copies in place | 64dfa08, 27e7d20, cf122ef |
+| G tools | long-press menu, hover tint, OBJ/PLY export, World/Local gizmo, colours toggle, group colours | 440a80b, 0940074, 05f7275, 3ec4ae5, 0da402e, 1e20828, 62e889d, 7d53e5e |
+| H speed | longest freeze at 384 went from 3 s to 0.2 s; drags slightly faster | f7d06b5, 8ad8aa5, 2f4192b |
+| I battery | frame cap per power state, heat caps at 30; a still screen draws nothing | d2d81f8 |
+| tablet check | G, E, F features tried on the tablet and work; two status-line texts fixed | c1eecc9, e7a7153 |
+
+### Not checked
+
+- The phone: nothing from today.
+- Pen hover tint, two-finger gestures, sideways drag and tap-to-type on number fields.
+- Anything with a real synced library, including your own `Reference` folder.
+- Battery: unplugged, battery saver off, thermal back-off.
+
+### Known issues
+
+- A spline drawn across a curved surface sinks into it, leaving only the ends visible.
+- Dropping a row on the middle of a shape groups the two, as desktop does; easy to do by accident by touch.
+- Holding still for a second and then dragging opens the menu instead of dragging.
+- With Local axes and Snap both on, a move can drift off the tilted axis.
+- At 384 the model visibly builds up when opened or undone; a drag on Mushroom takes about 0.9 s per update.
+- A save on the tablet replaces the desktop's thumbnail, so sync uploads it each time.
+- Library folders can't be renamed or deleted; a rename that only changes letter case is probably refused.
+
+## Night run (2026-12-10)
 
 All 14 tasks of `docs/android-night-plan.md` are built, on branch `android-spike`, local only (nothing pushed or
 merged). 49/49 mobile tests pass. The tablet has the final build, also in `mobile/dist/geode_mobile.apk`; the S25 Ultra

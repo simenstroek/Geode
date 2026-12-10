@@ -123,3 +123,5 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
   92 tests; user files unchanged. The tablet has battery saver on while plugged in, so it runs at 30. Not checked live:
   unplugged, saver off, thermal.
 - All phases done. One more pass: try on the tablet what was only tested in code, then the report.
+- Tablet check done: all untried features work, no crashes; c1eecc9, e7a7153 (status texts). Day run finished; report at
+  the top of docs/android-plan.md.
