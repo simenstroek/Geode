@@ -102,3 +102,7 @@ with "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"; short final re
 - 08:59 Phase F done (64dfa08 points in tree/inspector, add, delete, move; 27e7d20 pen stroke); 83/83 tests; partial
   remesh equals full; --validate and --preview ok; tablet: stroke drawn, point dragged; user files unchanged. Not tried
   on tablet: add/delete point buttons, finger orbit with the draw tool on.
+- 09:00 Phase F done (64dfa08 splines, 27e7d20 draw with the pen, cf122ef duplicate in place [user asked, mid-run]);
+  83/83 tests; user files unchanged. 5-hour 71% (resets 11:30 local). Phase G split: G1 now (small: a drag on a fresh
+  duplicate must move the copy, gizmo local/world, colours toggle), G2 after the reset (long-press menu, hover
+  highlight, export mesh), then H, I, then the report.
