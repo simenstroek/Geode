@@ -1215,13 +1215,26 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32
         // which of them is joined first. Go by position instead.
         let key = |faces: &Vec<usize>| gkey(mul(faces.iter().fold([0.0; 3], |m, &i| add(m, v[triangles[i][0] as usize])), 1.0 / faces.len() as f64), size);
         order.sort_by_cached_key(|e| (key(e.1), *e.0));
-        for (&id, faces) in order {
+        // Counted by its turns, or by junctions at any angle: a border may leave another without turning.
+        let few = |patch: &[u32], faces: &[usize]| {
+            let few = |c: Option<Vec<u32>>| c.is_some_and(|c| c.len() <= 2);
+            few(layout.corner_points(patch, faces)) || few(layout.junction_points(patch, faces))
+        };
+        // Counted for every patch at once, with the patches that share a point with it: the count only changes once one
+        // of those has joined, and then it is counted again.
+        let counted: Vec<(bool, BTreeSet<u32>)> = {
+            let patch: &[u32] = patch;
+            order.par_iter().map(|(_, faces)| {
+                let near = faces.iter().flat_map(|&i| triangles[i]).flat_map(|a| layout.around(a).iter().map(|&j| patch[j])).collect();
+                (few(patch, faces), near)
+            }).collect()
+        };
+        for ((&id, faces), (few_then, near)) in order.into_iter().zip(counted) {
             if stop() {
                 return (joined, 0);
             }
-            // Counted by its turns, or by junctions at any angle: a border may leave another without turning.
-            let few = |c: Option<Vec<u32>>| c.is_some_and(|c| c.len() <= 2);
-            if !few(layout.corner_points(patch, faces)) && !few(layout.junction_points(patch, faces)) {
+            let few_now = if near.iter().any(|p| touched.contains(p)) { few(patch, faces) } else { few_then };
+            if !few_now {
                 continue;
             }
             left += 1;
@@ -1245,15 +1258,13 @@ fn dissolve(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], patch: &mut [u32
                 if whole && !speck && (face_of(faces).is_none() || face_of(faces) != face_of(&members[&n])) {
                     continue;
                 }
-                let of = HashMap::from_iter([(n, false)]);
-                let before = topology(triangles, patch, &of)[&n];
-                let mut trial = patch.to_vec();
-                faces.iter().for_each(|&i| trial[i] = n);
-                let after = topology(triangles, &trial, &of)[&n];
+                // Neither patch has changed this round (`touched`), so their members are still theirs.
+                let before = topology_of(triangles, &members[&n]);
+                let after = topology_of(triangles, &[&members[&n][..], &faces[..]].concat());
                 // An island fills the hole it sits in, so the neighbour's Euler number grows by one.
                 let island = around.get(&id).is_some_and(|a| a.len() == 1) && !bends.contains(&id);
                 if after.0 == 1 && (after.1 == before.1 || (island && after.1 == before.1 + 1)) && after.2 <= before.2 {
-                    patch.copy_from_slice(&trial);
+                    faces.iter().for_each(|&i| patch[i] = n);
                     touched.extend([id, n]);
                     round += 1;
                     break;
@@ -1654,11 +1665,15 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
     {
         let edges = edges_of(triangles);
         let layout = Layout::new(v, triangles, &edges, size);
-        for (&id, faces) in &members(patch) {
+        let members = members(patch);
+        // The corners and border of every patch, found side by side: nothing below changes `patch`.
+        let shapes: Vec<Option<(Vec<u32>, Vec<u32>)>> = {
+            let patch: &[u32] = patch;
+            members.par_iter().map(|(_, faces)| layout.corner_points(patch, faces).map(|found| (found, layout.loops(patch, faces).remove(0)))).collect()
+        };
+        for ((&id, faces), shape) in members.iter().zip(shapes) {
             // A patch with more than six junctions goes by its sharp corners alone.
-            let usable = |c: &Vec<u32>| c.len() >= 3;
-            let Some(found) = layout.corner_points(patch, faces).filter(usable) else { continue };
-            let border = layout.loops(patch, faces).remove(0);
+            let Some((found, border)) = shape.filter(|(c, _)| c.len() >= 3) else { continue };
             let (n, k) = (border.len(), found.len());
             let at: Vec<usize> = (0..n).filter(|&i| found.contains(&border[i])).collect();
             let corners: Vec<u32> = at.iter().map(|&i| border[i]).collect();
@@ -2129,7 +2144,12 @@ fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> B
     // `of` holds a few patches: a list is quicker to ask than the hash map, once per triangle.
     let ids: Vec<u32> = of.keys().copied().collect();
     patch.iter().enumerate().filter(|(_, p)| ids.contains(p)).for_each(|(i, &p)| members.entry(p).or_default().push(i));
-    members.into_iter().map(|(id, faces)| {
+    members.into_iter().map(|(id, faces)| (id, topology_of(triangles, &faces))).collect()
+}
+
+/// `topology` of one patch given as its triangles (any order): parts, Euler number, points where it touches itself.
+fn topology_of(triangles: &[[u32; 3]], faces: &[usize]) -> (usize, i64, usize) {
+    {
         let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
         let mut points: HashSet<u32> = HashSet::default();
         for (n, &i) in faces.iter().enumerate() {
@@ -2160,8 +2180,8 @@ fn topology(triangles: &[[u32; 3]], patch: &[u32], of: &HashMap<u32, bool>) -> B
         }
         let parts = (0..faces.len()).filter(|&n| find(&mut root, n) == n).count();
         let euler = points.len() as i64 - edges.len() as i64 + faces.len() as i64;
-        (id, (parts, euler, border.values().filter(|&&n| n > 2).count()))
-    }).collect()
+        (parts, euler, border.values().filter(|&&n| n > 2).count())
+    }
 }
 
 /// A split sends whole triangles to one side of its plane or the other, which leaves a saw-tooth border. This cuts the

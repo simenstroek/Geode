@@ -167,6 +167,13 @@ pub(super) fn merge_cuts(v: &[V3], triangles: &[[u32; 3]], labels: &[Label], pat
             if sides.iter().any(|side| side.len() < 2) {
                 return Err("a side of one point");
             }
+            // Four sides of a, b, c, d segments make about min(a, c) x min(b, d) quads (transition rows can make fewer): a pair
+            // estimated past the limit is not filled to find out. shortcut: an estimate, not a bound; fill it if merges go missing.
+            if let [a, b, c, d] = sides.iter().map(|x| x.len() - 1).collect::<Vec<_>>()[..]
+                && a.min(c) * b.min(d) > MOST_QUADS
+            {
+                return Err("too many quads");
+            }
             let flat = s.tile_fill && patch_bend(v, triangles, &faces) <= FLAT_ANGLE;
             let alone = fill_alone(&sides, flat, s.tris, s.project, s.normal, s.off, s.rounds.min(SETTLE), s.relax_rounds.min(2 * SETTLE));
             if alone.quads.len() > MOST_QUADS {

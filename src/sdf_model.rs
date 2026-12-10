@@ -545,6 +545,115 @@ struct Placement {
     blend: f64,
     strength: f64,
     chamfer: bool,
+    /// A lower bound of the node's own distance, when one is known (see `Bound`).
+    bound: Option<Bound>,
+}
+
+/// A ball the node's surface lies in, in its parent's frame: its distance at `p` is at least `lower(p)`. It lets
+/// `accumulate` skip a node far enough away that blending it in would give back exactly what was there before.
+/// It holds for brushes whose field is never smaller than the true distance outside their ball (`brush_bounds_hold`
+/// checks each), and an ellipsoid's, which is at least `fit` of it.
+#[derive(Clone, Copy, Debug)]
+struct Bound {
+    centre: V3,
+    radius: f64,
+    /// The smallest share of the distance the field gives (an ellipsoid's), 1 for the rest.
+    fit: f64,
+    /// How far a group's smooth unions can reach below its children's bounds.
+    slack: f64,
+}
+
+impl Bound {
+    fn lower(&self, p: V3) -> f64 {
+        let x = ((p[0] - self.centre[0]).powi(2) + (p[1] - self.centre[1]).powi(2) + (p[2] - self.centre[2]).powi(2)).sqrt() - self.radius;
+        (if x > 0.0 { x * self.fit } else { x }) - self.slack
+    }
+
+    /// The ball of a shape at `centre` (the rotation keeps lengths); a hair larger than the brush reaches, for rounding.
+    /// A repeat's copies lie within its radius (radial) or half its span (linear, per axis) of the centre. With a
+    /// mirror, see `mirrored`.
+    fn of_shape(shape: &Shape) -> Bound {
+        let brush = &shape.brush;
+        let fit = match brush {
+            Brush::Sphere { radii } => radii[0].min(radii[1]).min(radii[2]) / radii[0].max(radii[1]).max(radii[2]),
+            _ => 1.0,
+        };
+        let reach = match brush {
+            // A cone can make one end wider than the box.
+            Brush::Cube { half, taper, .. } => ((half[0] + taper.abs()).powi(2) + half[1].powi(2) + (half[2] + taper.abs()).powi(2)).sqrt(),
+            _ => brush.extent(),
+        } + match &shape.repeat {
+            Repeat::None => 0.0,
+            Repeat::Linear { steps, counts } => (0..3).map(|a| (0.5 * (counts[a] - 1.0) * steps[a]).powi(2)).sum::<f64>().sqrt(),
+            Repeat::Radial { radius, .. } => radius.abs(),
+        };
+        Bound { centre: shape.position, radius: reach, fit, slack: 0.0 }.mirrored(shape.mirror, shape.mirror_blend)
+    }
+
+    /// A ball reached through a mirror (the point folded by `smooth_abs` first): the folded point is no nearer the
+    /// centre than the point is to the centre moved onto the mirror planes, less the centre's offset from them and the
+    /// fold's rounding (a quarter of the blend at most, per axis). Also the hair for rounding.
+    fn mirrored(self, mirror: [bool; 3], blend: f64) -> Bound {
+        let mut b = self;
+        for a in (0..3).filter(|&a| mirror[a]) {
+            b.radius += b.centre[a].abs() + 0.25 * blend.max(0.0);
+            b.centre[a] = 0.0;
+        }
+        b.radius += 1e-9 * (b.radius + b.centre.iter().map(|c| c.abs()).sum::<f64>());
+        b
+    }
+
+    /// A group's ball: around its children's (each node's value is at least the smaller of its own and what came before,
+    /// less a quarter of its blend for a union), placed by the group's frame and scale. None if a child has none.
+    fn of_group(group: &Group) -> Option<Bound> {
+        let shown: Vec<&Item> = group.children.iter().filter(|c| !matches!(c, Item::Skipped)).collect();
+        let bounds: Vec<Bound> = shown.iter().map(|c| c.placement().bound).collect::<Option<_>>()?;
+        if bounds.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for b in &bounds {
+            (0..3).for_each(|k| {
+                lo[k] = lo[k].min(b.centre[k] - b.radius);
+                hi[k] = hi[k].max(b.centre[k] + b.radius);
+            });
+        }
+        let centre: V3 = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+        let radius = bounds.iter().map(|b| ((b.centre[0] - centre[0]).powi(2) + (b.centre[1] - centre[1]).powi(2) + (b.centre[2] - centre[2]).powi(2)).sqrt() + b.radius).fold(0.0, f64::max);
+        let fit = bounds.iter().map(|b| b.fit).fold(1.0, f64::min);
+        let slack = bounds.iter().map(|b| b.slack).fold(0.0, f64::max) + shown.iter().skip(1).map(|c| 0.25 * c.placement().blend.max(0.0)).sum::<f64>();
+        let s = group.scale.abs();
+        let m = &group.rotation;
+        let turned: V3 = std::array::from_fn(|i| group.position[i] + s * (m[i][0] * centre[0] + m[i][1] * centre[1] + m[i][2] * centre[2]));
+        let radius = s * radius;
+        Some(Bound { centre: turned, radius: radius + 1e-9 * (radius + turned.iter().map(|c| c.abs()).sum::<f64>()), fit, slack: s * slack })
+    }
+}
+
+impl Placement {
+    /// Whether blending in a node whose distance at `p` is at least its bound leaves `so_far` exactly as it is: far
+    /// enough outside the blend that the formulas in `combine` give back `so_far` to the bit.
+    fn leaves(&self, so_far: f64, p: V3) -> bool {
+        if matches!(self.mode, Mode::Paint | Mode::None) {
+            return true;
+        }
+        // A zero could come back as the other zero.
+        if so_far == 0.0 || !so_far.is_finite() {
+            return false;
+        }
+        let Some(bound) = &self.bound else { return false };
+        let k = self.blend.max(0.0);
+        let r = (-self.strength).max(0.0);
+        let margin = 1e-7 * (1.0 + so_far.abs() + k);
+        let least = match self.mode {
+            Mode::Add => so_far + k,
+            Mode::Emboss => so_far + k + r,
+            Mode::Sub => k - so_far,
+            Mode::Deboss => k - so_far + r,
+            _ => return false,
+        };
+        bound.lower(p) >= least + margin
+    }
 }
 
 impl Placement {
@@ -554,6 +663,7 @@ impl Placement {
             blend: node.number("blend").unwrap_or(0.0),
             strength: node.number("blend_strength").unwrap_or(0.0),
             chamfer: node.flag("chamfer").unwrap_or(false),
+            bound: None,
         }
     }
 }
@@ -889,7 +999,7 @@ enum Item {
     Skipped,
 }
 
-static SKIPPED_PLACEMENT: Placement = Placement { mode: Mode::None, blend: 0.0, strength: 0.0, chamfer: false };
+static SKIPPED_PLACEMENT: Placement = Placement { mode: Mode::None, blend: 0.0, strength: 0.0, chamfer: false, bound: None };
 
 impl Item {
     fn placement(&self) -> &Placement {
@@ -919,6 +1029,9 @@ impl Item {
 fn accumulate(items: &[Item], p: V3) -> Option<f64> {
     let mut total: Option<f64> = None;
     for item in items {
+        if total.is_some_and(|so_far| item.placement().leaves(so_far, p)) {
+            continue;
+        }
         let Some(d) = item.distance(p) else { continue };
         let placement = item.placement();
         total = Some(match total {
@@ -987,6 +1100,26 @@ fn compile_nodes(nodes: &[Node], has_unsupported: &mut bool) -> Vec<Item> {
                 *has_unsupported = true;
                 items.push(Item::Skipped);
             }
+        }
+    }
+    // Children first (`compile_nodes` of a group has set theirs), so a group's ball can be made from them.
+    for item in &mut items {
+        let bound = match &*item {
+            Item::Shape(shape) => Some(Bound::of_shape(shape)),
+            Item::Spline(spline) => {
+                let balls: Vec<(V3, f64)> = spline.segments.iter().map(segment_bound).collect();
+                let centre: V3 = std::array::from_fn(|k| balls.iter().map(|b| b.0[k]).sum::<f64>() / balls.len() as f64);
+                let radius = balls.iter().map(|b| ((b.0[0] - centre[0]).powi(2) + (b.0[1] - centre[1]).powi(2) + (b.0[2] - centre[2]).powi(2)).sqrt() + b.1).fold(0.0, f64::max);
+                Some(Bound { centre, radius, fit: 1.0, slack: 0.0 }.mirrored(spline.mirror, spline.mirror_blend))
+            }
+            Item::Group(group) => Bound::of_group(group),
+            _ => None,
+        };
+        match item {
+            Item::Shape(x) => x.placement.bound = bound,
+            Item::Spline(x) => x.placement.bound = bound,
+            Item::Group(x) => x.placement.bound = bound,
+            Item::Skipped => {}
         }
     }
     items
@@ -2319,5 +2452,169 @@ mod polygon_face_tests {
         }
         assert_eq!(hexagon.polygon_face([0.1, 0.5, 0.1]), 2);
         assert_eq!(hexagon.polygon_face([0.1, -0.5, 0.1]), 1);
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    /// Every brush's field is at least its `Bound` everywhere (inside the ball too: a subtraction is skipped there when
+    /// what came before is far outside), for random sizes and settings: what lets `accumulate` skip it.
+    #[test]
+    fn brush_bounds_hold() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..3000 {
+            let kind = ["sphere", "cube", "cylinder", "prism", "polygon"][case % 5];
+            let scale: V3 = std::array::from_fn(|_| 0.05 + 3.0 * random());
+            let text = format!(
+                r#"{{"name":"","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0,0,0],"scale":[{},{},{}],"color":[1,1,1],"brush":"{kind}","round":{},"bevel":{},"thickness":{},"cone":{},"points":{},"star":{}}}"#,
+                scale[0], scale[1], scale[2], random(), random(), if random() < 0.5 { 1.0 } else { random() }, 2.0 * random() - 1.0, 3.0 + (random() * 6.0).floor(), random()
+            );
+            let mut node: Node = serde_json::from_str(&text).unwrap();
+            // Half of them placed, turned and mirrored, as whole shapes.
+            let placed = case % 2 == 1;
+            if placed {
+                node.position = std::array::from_fn(|_| 4.0 * random() - 2.0);
+                node.rotation = std::array::from_fn(|_| 7.0 * random());
+                for a in ["x", "y", "z"] {
+                    node.params.insert(format!("mirror_{a}"), serde_json::Value::Bool(random() < 0.5));
+                }
+                node.params.insert("mirror_blend".into(), serde_json::json!(if random() < 0.5 { 0.0 } else { random() }));
+                match case % 6 {
+                    1 => {
+                        node.params.insert("repeat_mode".into(), serde_json::json!("linear"));
+                        node.params.insert("linear_repeats".into(), serde_json::json!([1.0 + (4.0 * random()).floor(), 1.0 + (3.0 * random()).floor(), 1.0 + (3.0 * random()).floor()]));
+                        node.params.insert("steps".into(), serde_json::json!([3.0 * random() - 0.5, 3.0 * random(), 3.0 * random() - 1.5]));
+                    }
+                    3 => {
+                        node.params.insert("repeat_mode".into(), serde_json::json!("radial"));
+                        node.params.insert("radial_repeats".into(), serde_json::json!(2.0 + (6.0 * random()).floor()));
+                        node.params.insert("radius".into(), serde_json::json!(3.0 * random() - 0.5));
+                        node.params.insert("repeat_axis".into(), serde_json::json!(["x", "y", "z"][(case / 6) % 3]));
+                    }
+                    _ => {}
+                }
+            }
+            let items = compile_nodes(std::slice::from_ref(&node), &mut false);
+            let Item::Shape(shape) = &items[0] else { panic!("a shape") };
+            let bound = shape.placement.bound.unwrap();
+            for k in 0..4000 {
+                // Half of them near the ball's edge, where a wrong bound would show first.
+                let reach = if k % 2 == 0 { 3.0 * bound.radius } else { 1.3 * bound.radius };
+                let p: V3 = std::array::from_fn(|a| bound.centre[a] + reach * (2.0 * random() - 1.0));
+                let (d, low) = (shape.distance(p), bound.lower(p));
+                assert!(d >= low, "{kind} {text}: field {d} under its bound {low} at {p:?}");
+            }
+        }
+    }
+
+    /// `LayerField::distance` with no node skipped: what the skipping must give to the bit.
+    fn plain(field: &LayerField, p: V3) -> Option<f64> {
+        fn items(list: &[Item], p: V3) -> Option<f64> {
+            let mut total: Option<f64> = None;
+            for item in list {
+                let d = match item {
+                    Item::Skipped => None,
+                    Item::Shape(shape) => Some(shape.distance(p)),
+                    Item::Spline(spline) => Some(spline.distance(p)),
+                    Item::Group(group) => {
+                        let local = into_frame(&group.rotation, sub(p, group.position));
+                        items(&group.children, local.map(|v| v / group.scale)).map(|d| d * group.scale.abs())
+                    }
+                };
+                let Some(d) = d else { continue };
+                let pl = item.placement();
+                total = Some(match total {
+                    None => d,
+                    Some(so_far) => combine(pl.mode, d, so_far, pl.blend, pl.strength, pl.chamfer),
+                });
+            }
+            total
+        }
+        let local = into_frame(&field.rotation, sub(p, field.position));
+        items(&field.items, [local[0] / field.scale[0], local[1] / field.scale[1], local[2] / field.scale[2]]).map(|d| d * field.scale[0].abs())
+    }
+
+    /// Every .sdf under GEODE_LIBRARY (all layers, chamfers and all) gives the very same distances with nodes skipped
+    /// as without, on a grid round each file and close to its surface.
+    #[test]
+    #[ignore = "reads the files under GEODE_LIBRARY"]
+    fn skipping_changes_no_distance_in_the_library() {
+        let root = std::env::var("GEODE_LIBRARY").expect("GEODE_LIBRARY");
+        let mut files = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(root)];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "sdf") {
+                    files.push(path);
+                }
+            }
+        }
+        let (mut checked, mut faster) = (0usize, 0.0);
+        for path in &files {
+            let Ok(file) = SdfFile::load(path) else { continue };
+            for field in layer_fields(&file) {
+                for field in [field.clone(), field.without_chamfers()] {
+                    let Some((lo, hi)) = field.world_bounds() else { continue };
+                    let n = 40;
+                    let at = |i: usize, k: usize| lo[k] + (hi[k] - lo[k]) * (i as f64 / (n - 1) as f64 * 1.4 - 0.2);
+                    let points: Vec<V3> = (0..n * n * n).map(|i| [at(i % n, 0), at(i / n % n, 1), at(i / (n * n), 2)]).collect();
+                    let started = std::time::Instant::now();
+                    let skipped: Vec<Option<f64>> = points.iter().map(|&p| field.distance(p)).collect();
+                    let quick = started.elapsed().as_secs_f64();
+                    let started = std::time::Instant::now();
+                    let all: Vec<Option<f64>> = points.iter().map(|&p| plain(&field, p)).collect();
+                    faster += started.elapsed().as_secs_f64() / quick.max(1e-9);
+                    for ((p, a), b) in points.iter().zip(&skipped).zip(&all) {
+                        assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "{} layer {}: {a:?} with skipping, {b:?} without, at {p:?}", path.display(), field.name);
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        eprintln!("SKIP {checked} layers of {} files the same; skipping {:.2}x as fast on average", files.len(), faster / checked.max(1) as f64);
+    }
+
+    /// Times the CPU distance on a file (GEODE_SDF) at grid points near its surface, as the quad mesher asks, and prints a
+    /// hash of every value so that a faster evaluator can be checked to give the very same numbers.
+    #[test]
+    #[ignore = "reads a file named by GEODE_SDF"]
+    fn distance_speed_on_a_file() {
+        let path = std::env::var("GEODE_SDF").expect("GEODE_SDF");
+        let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+        let fields: Vec<LayerField> = layer_fields(&file).into_iter().filter(|f| !f.hidden).map(|f| f.without_chamfers()).collect();
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for (a, b) in fields.iter().filter_map(LayerField::world_bounds) {
+            (0..3).for_each(|k| { lo[k] = lo[k].min(a[k]); hi[k] = hi[k].max(b[k]); });
+        }
+        let n = 120;
+        let at = |i: usize, k: usize| lo[k] + (hi[k] - lo[k]) * (i as f64 / (n - 1) as f64 * 1.2 - 0.1);
+        let all: Vec<V3> = (0..n * n * n).map(|i| [at(i % n, 0), at(i / n % n, 1), at(i / (n * n), 2)]).collect();
+        let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
+        let band = 0.03 * (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
+        let near: Vec<V3> = all.iter().copied().filter(|&p| distance(p).is_some_and(|d| d.abs() < band)).collect();
+        for (name, points) in [("near", &near), ("grid", &all)] {
+            let started = std::time::Instant::now();
+            let mut hash = 0u64;
+            for &p in points.iter() {
+                let d = distance(p).unwrap_or(f64::NAN);
+                hash = hash.rotate_left(5) ^ d.to_bits();
+            }
+            let took = started.elapsed().as_secs_f64();
+            let started = std::time::Instant::now();
+            let sum: f64 = points.iter().map(|&p| fields.iter().filter_map(|f| plain(f, p)).reduce(f64::min).unwrap_or(0.0)).sum();
+            let without = started.elapsed().as_secs_f64();
+            eprintln!("SPEED {name}: {} points, {:.0} ns each ({:.0} without skipping, {sum:.0}), hash {hash:016x}", points.len(), took * 1e9 / points.len() as f64, without * 1e9 / points.len() as f64);
+        }
     }
 }
