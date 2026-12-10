@@ -195,15 +195,15 @@ pub struct Viewport {
     /// The last full-resolution pass after a drag: chunks and ms.
     pub last_refine: Option<(usize, f64)>,
     /// Where an edit's time goes, summed since the last reset (ms): model and scene, dirty chunk list, emptiness test,
-    /// GPU samples, surface nets, tint and upload.
-    pub profile: [f64; 6],
+    /// GPU samples, surface nets, GPU vertex colours, tint and upload.
+    pub profile: [f64; 7],
     /// A panel slider is held: edits mesh at half resolution until it is let go (as a drag does).
     pub holding: bool,
     /// The viewport's rectangle last frame (for the Bench button, which is outside it).
     pub rect: egui::Rect,
 }
 
-pub const PROFILE_STAGES: [&str; 6] = ["model", "dirty", "empty test", "samples", "nets+colour", "tint+upload"];
+pub const PROFILE_STAGES: [&str; 7] = ["model", "dirty", "empty test", "samples", "nets", "colour", "tint+upload"];
 
 /// What the paint callback draws: one vertex and index buffer per chunk.
 struct Gpu {
@@ -225,7 +225,7 @@ impl Viewport {
         let target = [0, 1, 2].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
-            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 6], rect: egui::Rect::NOTHING, holding: false,
+            coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
             yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
@@ -269,7 +269,7 @@ impl Viewport {
         self.timing[0] = ms(t);
         let t = std::time::Instant::now();
         let lattice = self.lattice;
-        self.meshes = self.coloured_meshes(&lattice, &live, &samples).into_iter().filter(|(_, m)| !m.triangles.is_empty()).collect();
+        self.meshes = self.coloured_meshes(&lattice, &live, &samples).0.into_iter().filter(|(_, m)| !m.triangles.is_empty()).collect();
         self.timing[1] = ms(t);
         let t = std::time::Instant::now();
         if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
@@ -295,9 +295,9 @@ impl Viewport {
         let t = std::time::Instant::now();
         let samples = self.sampler.sample(&lattice, list, cell);
         self.profile[3] += ms(t);
-        let t = std::time::Instant::now();
-        let meshes = self.coloured_meshes(&lattice, list, &samples);
-        self.profile[4] += ms(t);
+        let (meshes, [nets, colour]) = self.coloured_meshes(&lattice, list, &samples);
+        self.profile[4] += nets;
+        self.profile[5] += colour;
         let t = std::time::Instant::now();
         self.drop_gpu(rs, list, coarse);
         let store = if coarse { &mut self.coarse } else { &mut self.meshes };
@@ -310,18 +310,21 @@ impl Viewport {
         }
         self.upload_level(rs, list, coarse);
         self.count();
-        self.profile[5] += ms(t);
+        self.profile[6] += ms(t);
     }
 
-    /// Surface nets of these chunks' samples, then every vertex's colour in one GPU pass.
-    fn coloured_meshes(&self, lattice: &Lattice, list: &[[usize; 3]], samples: &[Vec<f32>]) -> Vec<([usize; 3], ChunkMesh)> {
+    /// Surface nets of these chunks' samples, then every vertex's colour in one GPU pass. Also the ms of each.
+    fn coloured_meshes(&self, lattice: &Lattice, list: &[[usize; 3]], samples: &[Vec<f32>]) -> (Vec<([usize; 3], ChunkMesh)>, [f64; 2]) {
+        let t = std::time::Instant::now();
         let mut meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, lattice, *c))).collect();
+        let nets = ms(t);
+        let t = std::time::Instant::now();
         let points: Vec<[f32; 4]> = meshes.iter().flat_map(|(_, m)| m.positions.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
         let mut colors = self.sampler.colors(&points).into_iter();
         for (_, m) in &mut meshes {
             m.colors = colors.by_ref().take(m.positions.len()).collect();
         }
-        meshes
+        (meshes, [nets, ms(t)])
     }
 
     /// Stops drawing these chunks (their CPU meshes stay).
@@ -898,7 +901,7 @@ impl Viewport {
         let c = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, 1.0);
         let step = (self.distance * c.tan * 0.02) as f64;
         self.drag = Some(Drag::new(Handle::Free, self.distance));
-        self.profile = [0.0; 6];
+        self.profile = [0.0; 7];
         let t = std::time::Instant::now();
         let mut chunks = 0;
         for i in 0..10 {
