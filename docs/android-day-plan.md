@@ -78,3 +78,7 @@ Splitting out the shared core crate (changes the desktop app), paint editing, le
 - 07:55 Phase A done (dfadb13 inspector swipe, ccd2705 restart crash, 4d55d8f save on leaving never ran on Android:
   winit patch, b06b4f8 new shapes, 444b9a6 colour picker, b09beaa group gizmo); 55/55 tests; user files unchanged.
   Not checked: finger sideways drag and tap-to-type on tablet. 5-hour 28%. Phase B started.
+- 08:16 Phase B done (130be3c icons, eb1fd7a browser + library folder, 38028ee, 49327ce); 64/64 tests; user files
+  unchanged. User steps to connect Drive: sync app mirrors GeodeLibrary to /storage/emulated/0/GeodeLibrary, then in the
+  app Files > Allow access to all files (not granted by us; nothing with it granted is tested). Open: autosave rewrites
+  the thumbnail (sync uploads it each time); folders can't be renamed or deleted. 5-hour 40%. Phase C started.
