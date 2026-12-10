@@ -111,6 +111,8 @@ const GRAB: f32 = 32.0;
 const CENTRE: usize = 3;
 /// An added shape's size, as a part of the model's longest side.
 const NEW: f64 = 0.15;
+/// How strongly the shape under a hovering pen is tinted (the selection: 1).
+const HOVER_TINT: f32 = 0.35;
 /// How near a press must be to a control point's dot to take it (points).
 const DOT_REACH: f32 = 20.0;
 /// A tapped-in shape's size, as a part of the view's distance; a dragged one's smallest, in screen points.
@@ -233,6 +235,8 @@ pub struct Viewport {
     flash: Option<(&'static str, f64)>,
     /// The name of the node under the hovering pen.
     pub hover: Option<String>,
+    /// That node, drawn lightly tinted.
+    hovered: Option<(usize, NodeRef)>,
     tool: Tool,
     drag: Option<Drag>,
     /// The current gesture has had two fingers down: it zooms, and does not orbit or edit, until every finger is up.
@@ -285,7 +289,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, extra: Vec::new(), several: false, active_layer: 0, anchor: None, off_centre: false, gizmo_mode: Mode::Move, local_axes: false, show_colors: true, snap: false, snap_step: 0.05, place: None, stroke: Vec::new(), taps: Taps::default(), menu: None, flash: None, hover: None, hovered: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -502,19 +506,21 @@ impl Viewport {
         self.upload_level(rs, keys, false);
     }
 
-    /// Sends these chunks' meshes to the GPU, the selected node's surface tinted.
+    /// Sends these chunks' meshes to the GPU, the selected node's surface tinted, the hovered one's lightly.
     fn upload_level(&self, rs: &egui_wgpu::RenderState, keys: &[[usize; 3]], coarse: bool) {
         let (lattice, store) = if coarse { (self.lattice.coarse(), &self.coarse) } else { (self.lattice, &self.meshes) };
         let near = 0.75 * lattice.step;
         let reach = lattice.empty_beyond();
-        let selected = self.marked();
+        let hovered = self.hovered.as_ref().map(|(f, r)| (*f, r, HOVER_TINT));
+        let marked: Vec<(usize, &NodeRef, f32)> = self.marked().into_iter().map(|(f, r)| (f, r, 1.0)).chain(hovered).collect();
         let built: Vec<([usize; 3], Vec<[f32; 8]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
             let m = store.get(c)?;
             // Only chunks the selected node can reach need the per-vertex test.
-            let tinted: Vec<(usize, &NodeRef)> = selected.iter().copied().filter(|(f, r)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach)).collect();
+            let tinted: Vec<(usize, &NodeRef, f32)> = marked.iter().copied().filter(|(f, r, _)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach)).collect();
             let vertices = m.positions.iter().zip(&m.normals).zip(&m.colors).map(|((p, n), c)| {
-                let on = tinted.iter().any(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from)).is_some_and(|d| d.abs() < near));
-                let tint = if on { 1.0 } else { 0.0 };
+                // The selected come first, so theirs wins.
+                let on = tinted.iter().find(|(f, r, _)| self.model.node_distance(*f, &r.path, p.map(f64::from)).is_some_and(|d| d.abs() < near));
+                let tint = on.map_or(0.0, |t| t.2);
                 vertex(*p, *n, tint, *c)
             }).collect();
             Some((*c, vertices, m))
@@ -526,6 +532,20 @@ impl Viewport {
         }
     }
 
+
+    /// Moves the hover tint: only the chunks the old and new node reach are sent again (nothing is remeshed).
+    fn set_hovered(&mut self, rs: &egui_wgpu::RenderState, next: Option<(usize, NodeRef)>) {
+        if next == self.hovered {
+            return;
+        }
+        let old = std::mem::replace(&mut self.hovered, next);
+        let reach = self.lattice.empty_beyond();
+        let keys: Vec<[usize; 3]> = self.meshes.keys().copied().filter(|c| {
+            // A fine chunk a drag has hidden stays hidden.
+            !self.drag_dirty.contains(c) && old.iter().chain(&self.hovered).any(|(f, r)| self.model.node_distance(*f, &r.path, self.lattice.center(*c)).is_some_and(|d| d.abs() <= reach))
+        }).collect();
+        self.upload(rs, &keys);
+    }
 
     /// Selects a node (or nothing) and redraws the tint.
     fn select(&mut self, rs: &egui_wgpu::RenderState, pick: Option<(usize, Vec<usize>)>) {
@@ -1174,6 +1194,8 @@ impl Viewport {
         self.extra.clear();
         self.anchor = None;
         self.menu = None;
+        // Its path may be another node's now.
+        self.hovered = None;
         self.remesh(rs);
         // By its place in the file: the field index can change (a layer hidden or shown before it).
         if let Some((_, r)) = keep {
@@ -1785,13 +1807,13 @@ impl Viewport {
         if response.hovered() {
             self.distance /= zoom * (wheel * 0.002).exp();
         }
-        // The pen (or mouse) hovering: name what is under it.
-        self.hover = match hover_pos {
-            Some(p) if !any_down && self.tool != Tool::Finger && rect.contains(p) => self.pick(rect, p).and_then(|((f, path), _)| {
-                self.doc.node(&NodeRef { layer: self.model.layer_of[f], path }).map(|n| n.name.clone())
-            }),
+        // The pen (or mouse) hovering: name and light up what is under it.
+        let under = match hover_pos {
+            Some(p) if !any_down && self.tool != Tool::Finger && response.contains_pointer() => self.pick(rect, p).map(|((f, path), _)| (f, NodeRef { layer: self.model.layer_of[f], path })),
             _ => None,
         };
+        self.hover = under.as_ref().and_then(|(_, r)| self.doc.node(r)).map(|n| n.name.clone());
+        self.set_hovered(rs, under);
         let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb());
         uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform }));

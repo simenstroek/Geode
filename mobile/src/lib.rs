@@ -467,6 +467,37 @@ mod tests {
         assert_eq!(v.doc.file.to_json(), before);
     }
 
+    /// A pen hovering over a shape lights it without remeshing; away from it the light goes out.
+    #[test]
+    fn a_hovering_pointer_lights_the_shape_under_it() {
+        let rs = test_render_state();
+        test_files_dir();
+        let mut app = Spike::empty();
+        let file = sdf_file::SdfFile::from_json(viewport::EXAMPLES[1].1).unwrap();
+        app.open(&rs, edit::Doc::new("Snowman", file, std::env::temp_dir().join("geode_hover_never_saved.sdf")));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Spike, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone())));
+            output.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        let rect = app.view.as_ref().unwrap().rect;
+        let at = rect.center() + egui::vec2(0.0, rect.height() * 0.2);
+        let edit = app.view.as_ref().unwrap().last_edit;
+        for _ in 0..2 {
+            frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        }
+        assert_eq!(app.view.as_ref().unwrap().hover.as_deref(), Some("Bottom"));
+        for _ in 0..2 {
+            frame(&mut app, vec![egui::Event::PointerGone]);
+        }
+        let v = app.view.as_ref().unwrap();
+        assert_eq!((v.hover.as_deref(), v.last_edit, v.selected.is_none()), (None, edit, true));
+    }
+
     fn drag_a_shape(name: &str, screen: egui::Vec2, sheet: phone::Sheet) {
         let rs = test_render_state();
         let dir = std::env::temp_dir().join(format!("geode_drag_{name}_{}", std::process::id()));
