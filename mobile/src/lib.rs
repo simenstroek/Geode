@@ -234,6 +234,18 @@ impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frame(ui, frame.wgpu_render_state().cloned());
     }
+
+    /// How much of the window's bottom the system bar covers: the window reaches under it (Samsung's taskbar takes 102
+    /// pixels of the tablet), and egui-winit only tells egui about such areas on iOS.
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (Some(app), Some(screen)) = (ANDROID_APP.get(), input.screen_rect) else { return };
+        // Zero until Android has laid the window out.
+        let bottom = app.content_rect().bottom as f32 / ctx.pixels_per_point();
+        if bottom > 0.0 {
+            input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { bottom: (screen.height() - bottom).max(0.0), ..Default::default() }));
+        }
+    }
 }
 
 impl Spike {
@@ -256,6 +268,10 @@ impl Spike {
             }
         }
         let mut new_file = false;
+        // Nothing under the system bar (egui's root Ui covers the whole window). Always there, even at height 0: a panel
+        // that comes and goes changes the automatic ids of the widgets after it.
+        let covered = ctx.input(|i| i.safe_area_insets()).0.bottom;
+        egui::Panel::bottom("system bar").exact_size(covered).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| {});
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if icons::text_tab(ui, "view_3d", "View", self.tab == Tab::View).clicked() {
