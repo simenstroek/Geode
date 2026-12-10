@@ -264,6 +264,8 @@ The pen edits, fingers move the camera. No mode switching, palm rejection for fr
 
 ## Layout
 
+Later: a left-handed mode that mirrors the thumb bar (undo, redo, move, rotate, scale; today bottom left).
+
 Same widgets, arranged per device.
 
 - **Tablet:** viewport, thumb bar, tree drawer that can stay open, parameter sheet docked to the side.

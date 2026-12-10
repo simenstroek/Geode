@@ -47,6 +47,9 @@ pub struct Spike {
     panels: panels::Panels,
     /// The soft keyboard was asked to show.
     keyboard: bool,
+    /// The system bars were asked to hide, and nothing has brought them back since.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fullscreen: bool,
     /// At most this many frames a second while something moves (one of `CAPS`), and when the last one was drawn.
     cap: u32,
     drawn: std::time::Instant,
@@ -140,6 +143,7 @@ mod tests {
             frame(&mut app, Vec::new());
         }
         let rect = app.view.as_ref().unwrap().rect;
+        assert!(app.view.as_ref().unwrap().selected.is_none());
         let start = rect.center() + egui::vec2(0.0, rect.height() * 0.2);
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frame(&mut app, vec![egui::Event::PointerMoved(start), button(start, true)]);
@@ -153,6 +157,7 @@ mod tests {
         }
         let v = app.view.as_mut().unwrap();
         assert_eq!(v.selected_name().as_deref(), Some("Bottom"));
+        assert!((v.rect.center() - rect.center()).length() < 0.5 && (v.rect.size() - rect.size()).length() < 0.5, "selecting moved the view: {rect:?} to {:?}", v.rect);
         let (_, r) = v.selected.clone().unwrap();
         let moved = v.doc.node(&r).unwrap().position;
         assert!(moved[0].hypot(moved[2]) > 0.2, "the shape did not follow the pen: {moved:?}");
@@ -199,7 +204,7 @@ fn folder_files() -> Vec<std::path::PathBuf> {
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, resolution: 160, seen: Vec::new(), tree_open: true, panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
@@ -306,6 +311,15 @@ impl eframe::App for Spike {
     /// pixels of the tablet), and egui-winit only tells egui about such areas on iOS.
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Android shows the bars again after another window or the keyboard had the focus.
+        if input.focused && !self.keyboard {
+            if !self.fullscreen {
+                hide_system_bars();
+            }
+            self.fullscreen = true;
+        } else {
+            self.fullscreen = false;
+        }
         let (Some(app), Some(screen)) = (ANDROID_APP.get(), input.screen_rect) else { return };
         // Zero until Android has laid the window out.
         let bottom = app.content_rect().bottom as f32 / ctx.pixels_per_point();
@@ -370,19 +384,7 @@ impl Spike {
                     if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
                         self.tree_open = !self.tree_open;
                     }
-                    if icons::button(ui, "undo", "Undo", None, v.doc.can_undo()).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
-                        v.reload(rs);
-                    }
-                    if icons::button(ui, "redo", "Redo", None, v.doc.can_redo()).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
-                        v.reload(rs);
-                    }
                     ui.separator();
-                    for (mode, name, icon) in [(viewport::Mode::Move, "Move", "move"), (viewport::Mode::Rotate, "Rotate", "rotate"), (viewport::Mode::Scale, "Scale", "scale")] {
-                        if icons::button(ui, icon, name, Some(v.place.is_none() && v.gizmo_mode == mode), true).on_hover_text(name).clicked() {
-                            v.gizmo_mode = mode;
-                            v.place = None;
-                        }
-                    }
                     let place = egui::Button::image_and_text(icons::image("add_point", 16.0, ui.visuals().text_color()), "Place").selected(v.place.is_some()).frame_when_inactive(true);
                     if ui.add(place).on_hover_text("Add on the surface: tap with the pen, drag for the size").clicked() {
                         v.place = match v.place {
@@ -417,20 +419,6 @@ impl Spike {
                         #[cfg(target_os = "android")]
                         log::info!("{}", self.status.as_deref().unwrap_or(""));
                     }
-                    ui.separator();
-                    for res in [64, 128, 160, 256, 384] {
-                        if ui.selectable_value(&mut self.resolution, res, res.to_string()).clicked() {
-                            v.resolution = res;
-                            v.remesh(rs);
-                        }
-                    }
-                    ui.separator();
-                    ui.label("fps");
-                    for cap in CAPS {
-                        if ui.selectable_value(&mut self.cap, cap, cap.to_string()).on_hover_text("Most frames a second: fewer saves battery").clicked() {
-                            files::save_cap(cap);
-                        }
-                    }
                 });
                 let mut line = format!(
                     "{}: {} chunks, {} triangles; meshed in {:.0} ms (samples {:.0}, nets {:.0}, upload {:.0})",
@@ -462,18 +450,30 @@ impl Spike {
         }
         if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
             demo_panels(&ctx, v, rs);
+            // Both side panels resize by their edge, with a grab zone a finger can hit.
+            ctx.all_styles_mut(|s| s.interaction.resize_grab_radius_side = 14.0);
             if self.tree_open {
-                egui::Panel::left("tree").exact_size(340.0).show(ui, |ui| self.panels.tree(ui, v, rs));
+                egui::Panel::left("tree").resizable(true).default_size(270.0).size_range(230.0..=460.0).show(ui, |ui| self.panels.tree(ui, v, rs));
             }
-            if v.selected.is_some() {
-                egui::Panel::right("inspector").exact_size(380.0).show(ui, |ui| self.panels.inspector(ui, v, rs));
-            } else {
-                v.holding = false;
-            }
+            // Always there, so the view (and what is in the middle of it) stays put when the selection changes.
+            egui::Panel::right("inspector").resizable(true).default_size(290.0).size_range(280.0..=460.0).show(ui, |ui| {
+                if v.selected.is_some() {
+                    self.panels.inspector(ui, v, rs);
+                } else {
+                    v.holding = false;
+                    self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.cap);
+                }
+            });
         }
         if self.tab == Tab::View && let (Some(v), Some(rs)) = (&mut self.view, &rs) {
-            self.panels.context_bar(&ctx, v, rs);
+            panels::place_bar(&ctx, v);
             panels::camera_bar(&ctx, v);
+            // With the tree closed the thumb bar floats in the same corner.
+            if !self.tree_open && v.rect.is_finite() {
+                egui::Area::new(egui::Id::unique("floating thumb bar")).order(egui::Order::Foreground).fixed_pos(v.rect.left_bottom() + egui::vec2(8.0, -8.0)).pivot(egui::Align2::LEFT_BOTTOM).show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| panels::thumb_bar(ui, v, rs));
+                });
+            }
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View => match (&mut self.view, &rs) {
@@ -807,6 +807,29 @@ pub fn options() -> eframe::NativeOptions {
 
 #[cfg(target_os = "android")]
 static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+/// Immersive full screen: no navigation bar or taskbar (a swipe from the edge shows them for a moment). The theme
+/// only hides the status bar. The call must come from Java's UI thread.
+#[cfg(target_os = "android")]
+fn hide_system_bars() {
+    use jni::{jni_sig, jni_str, objects::JObject};
+    let Some(app) = ANDROID_APP.get().cloned() else { return };
+    app.clone().run_on_java_main_thread(Box::new(move || {
+        // View.SYSTEM_UI_FLAG_: HIDE_NAVIGATION, FULLSCREEN, LAYOUT_HIDE_NAVIGATION, LAYOUT_FULLSCREEN, IMMERSIVE_STICKY.
+        const FLAGS: i32 = 0x2 | 0x4 | 0x200 | 0x400 | 0x1000;
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as _) };
+        let done = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as _) };
+            let window = env.call_method(&activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+            let view = env.call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+            env.call_method(&view, jni_str!("setSystemUiVisibility"), jni_sig!("(I)V"), &[FLAGS.into()])?;
+            Ok(())
+        });
+        if let Err(e) = done {
+            log::error!("full screen: {e}");
+        }
+    }));
+}
 
 /// Shows Android's soft keyboard while a text field (a name, a typed number) has the focus; NativeActivity does not do it.
 #[cfg(target_os = "android")]

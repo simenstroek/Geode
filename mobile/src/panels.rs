@@ -1,15 +1,19 @@
-//! The shape tree (left drawer) and the inspector (right panel), laid out for touch: rows and controls `ROW` points tall.
+//! The shape tree (left drawer) and the inspector (right panel), laid out for touch: tree rows and buttons `ROW` points
+//! tall, the inspector's controls a more compact `FIELD`.
 //! Names, icons and order follow the desktop Composer (src/composer.rs).
 
 use crate::edit::NodeRef;
 use crate::icons;
 use crate::sdf_file::{Node, SdfFile};
-use crate::viewport::{Side, Viewport};
+use crate::viewport::{Mode, Side, Viewport};
 use eframe::egui;
 use eframe::egui_wgpu;
 
 /// Height of a row and of each control, in points (a fingertip is about 40).
 pub const ROW: f32 = 40.0;
+const FIELD: f32 = 32.0;
+/// The thumb bar's buttons: the most used actions.
+const THUMB: f32 = 44.0;
 
 pub const BRUSHES: [(&str, &str); 5] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon")];
 pub const MODES: [(&str, &str); 9] = [
@@ -86,11 +90,38 @@ fn label(node: &Node) -> String {
 
 /// A square icon button `ROW` tall.
 pub fn icon_button(ui: &mut egui::Ui, name: &str, label: &str, selected: bool, tint: Option<egui::Color32>) -> egui::Response {
+    sized_button(ui, ROW, name, label, selected, tint)
+}
+
+fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected: bool, tint: Option<egui::Color32>) -> egui::Response {
     egui_extras::install_image_loaders(ui.ctx());
     let tint = tint.unwrap_or(ui.visuals().widgets.inactive.fg_stroke.color);
-    let response = ui.add(egui::Button::image(icons::image(name, 22.0, tint)).min_size(egui::vec2(ROW, ROW)).selected(selected));
+    let response = ui.add(egui::Button::image(icons::image(name, size * 0.55, tint)).min_size(egui::vec2(size, size)).selected(selected));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response
+}
+
+/// Undo, redo and the gizmo's mode, where the left thumb rests.
+// Right-handed only; a left-handed mode mirrors this later (docs/android-plan.md).
+pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let faded = ui.visuals().weak_text_color();
+        let (undo, redo) = (v.doc.can_undo(), v.doc.can_redo());
+        if sized_button(ui, THUMB, "undo", "Undo", false, (!undo).then_some(faded)).on_hover_text("Undo (two-finger tap)").clicked() && v.doc.undo() {
+            v.reload(rs);
+        }
+        if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
+            v.reload(rs);
+        }
+        ui.separator();
+        for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
+            if sized_button(ui, THUMB, icon, name, v.place.is_none() && v.gizmo_mode == mode, None).on_hover_text(name).clicked() {
+                v.gizmo_mode = mode;
+                v.place = None;
+            }
+        }
+    });
 }
 
 /// The camera buttons, down the left side of the view.
@@ -149,22 +180,35 @@ impl Track {
 }
 
 /// Width of the inspector's label column.
-const LABEL: f32 = 96.0;
+const LABEL: f32 = 58.0;
+/// Width of a row's reset button.
+const RESET: f32 = 24.0;
+
+/// The inspector's compact look: smaller text and tighter spacing than the rest of the app.
+fn compact(ui: &mut egui::Ui) {
+    let style = ui.style_mut();
+    for (text, size) in [(egui::TextStyle::Body, 12.0), (egui::TextStyle::Button, 12.0), (egui::TextStyle::Heading, 15.0)] {
+        style.text_styles.insert(text, egui::FontId::proportional(size));
+    }
+    style.spacing.item_spacing.x = 4.0;
+    style.spacing.button_padding.x = 2.0;
+    style.spacing.interact_size = egui::vec2(24.0, FIELD);
+}
 
 /// One inspector row: the label, the field area (`add` gets its width) and, with `reset` Some(enabled), a reset button
 /// at the end. Returns `add`'s result and whether reset was tapped.
 fn row<R>(ui: &mut egui::Ui, label: &str, reset: Option<bool>, add: impl FnOnce(&mut egui::Ui, f32) -> R) -> (R, bool) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(egui::vec2(LABEL, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(LABEL, FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(LABEL);
             ui.add(egui::Label::new(label).truncate());
         });
-        let width = (ui.available_width() - ROW - ui.spacing().item_spacing.x).max(60.0);
-        let r = ui.allocate_ui_with_layout(egui::vec2(width, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui, width)).inner;
+        let width = (ui.available_width() - RESET - ui.spacing().item_spacing.x).max(60.0);
+        let r = ui.allocate_ui_with_layout(egui::vec2(width, FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui, width)).inner;
         let reset = reset.is_some_and(|on| {
             egui_extras::install_image_loaders(ui.ctx());
             let tint = if on { ui.visuals().widgets.inactive.fg_stroke.color } else { ui.visuals().weak_text_color() };
-            ui.add_enabled(on, egui::Button::image(icons::image("reset", 20.0, tint)).min_size(egui::vec2(ROW, ROW))).clicked()
+            ui.add_enabled(on, egui::Button::image(icons::image("reset", 16.0, tint)).min_size(egui::vec2(RESET, FIELD))).clicked()
         });
         (r, reset)
     })
@@ -181,14 +225,14 @@ fn drag(value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>
 }
 
 fn number(ui: &mut egui::Ui, t: &mut Track, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> bool {
-    row(ui, label, None, |ui, w| t.add(ui.add_sized([w, ROW], drag(value, speed, range)))).0
+    row(ui, label, None, |ui, w| t.add(ui.add_sized([w, FIELD], drag(value, speed, range)))).0
 }
 
 /// Three fields; returns which changed and whether reset was tapped.
 fn vec3(ui: &mut egui::Ui, t: &mut Track, label: &str, value: &mut [f64; 3], speed: f64, reset: Option<bool>) -> ([bool; 3], bool) {
     row(ui, label, reset, |ui, w| {
         let each = (w - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-        value.each_mut().map(|v| t.add(ui.add_sized([each, ROW], drag(v, speed, None))))
+        value.each_mut().map(|v| t.add(ui.add_sized([each, FIELD], drag(v, speed, None))))
     })
 }
 
@@ -202,9 +246,9 @@ fn param_number(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, key: &str, la
     changed
 }
 
-/// A toggle button `ROW` tall.
+/// A toggle button `FIELD` tall.
 fn toggle(ui: &mut egui::Ui, on: bool, text: &str, width: f32) -> bool {
-    ui.add(egui::Button::selectable(on, text).frame_when_inactive(true).min_size(egui::vec2(width, ROW))).clicked()
+    ui.add(egui::Button::selectable(on, text).frame_when_inactive(true).min_size(egui::vec2(width, FIELD))).clicked()
 }
 
 /// Replaces the selected node with `node`: one undo step is the caller's. A name changes nothing drawn and is set
@@ -228,10 +272,17 @@ pub fn set_node(v: &mut Viewport, rs: &egui_wgpu::RenderState, node: Node) {
 }
 
 impl Panels {
-    /// The tree: tap a row to select (the same selection as the viewport's), the eye to hide or show.
+    /// The tree: tap a row to select (the same selection as the viewport's), the eye to hide or show. Above it the add
+    /// buttons, down its side the organise buttons, under it the thumb bar.
     pub fn tree(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
-        self.toolbars(ui, v, rs);
-        ui.separator();
+        egui::Panel::bottom("thumb bar").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| thumb_bar(ui, v, rs));
+        egui::Panel::top("tree add").frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4))).show(ui, |ui| add_buttons(ui, v, rs));
+        egui::Panel::right("tree organise").resizable(false).exact_size(ROW + 4.0).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| organise_buttons(ui, v, rs));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.tree_rows(ui, v, rs));
+    }
+
+    fn tree_rows(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        v.active_layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
         let rows = rows(&v.doc.file);
         let selected = v.selected.as_ref().map(|(_, r)| r.clone());
         // Scroll to a selection made in the viewport.
@@ -282,40 +333,105 @@ impl Panels {
         }
     }
 
-    /// The layer name and add button, the shape buttons, and the organise buttons for the selected node.
-    fn toolbars(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
-        v.active_layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
-        let layer = v.active_layer;
-        // Active layer: its name (edited in place; applied when the field loses focus) and a button to add a layer.
-        let name = v.doc.file.layers.get(layer).map(|l| l.name.clone()).unwrap_or_default();
+    /// With nothing selected: the active layer's settings and how the scene is shown.
+    pub fn scene(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState, resolution: &mut usize, cap: &mut u32) {
+        let layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
+        let Some((name, hidden)) = v.doc.file.layers.get(layer).map(|l| (l.name.clone(), l.hidden)) else { return };
         if self.layer_name.0 != layer || (!self.layer_name.2 && self.layer_name.1 != name) {
             self.layer_name = (layer, name.clone(), false);
         }
-        ui.horizontal(|ui| {
-            if icon_button(ui, "add_layer", "Add layer", false, None).on_hover_text("Add a layer").clicked() {
-                let new = v.doc.add_layer();
-                v.structural(rs, |_, _| Some(None));
-                v.active_layer = new;
-            }
-            let edit = ui.add_sized([ui.available_width(), ROW], egui::TextEdit::singleline(&mut self.layer_name.1).align(egui::Align2::LEFT_CENTER));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            compact(ui);
+            ui.heading("Layer");
+            // Applied when the field loses focus.
+            let edit = row(ui, "Name", None, |ui, w| ui.add_sized([w, FIELD], egui::TextEdit::singleline(&mut self.layer_name.1).align(egui::Align2::LEFT_CENTER))).0;
             self.layer_name.2 = edit.has_focus();
             if edit.lost_focus() && self.layer_name.1 != name {
                 v.doc.rename_layer(layer, &self.layer_name.1.clone());
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (id, label) in BRUSHES {
-                if icon_button(ui, icons::brush_icon(id), &format!("Add {}", label.to_lowercase()), false, None).on_hover_text(format!("Add a {}", label.to_lowercase())).clicked() {
-                    v.add_shape(rs, id);
-                }
+            if row(ui, "Visible", None, |ui, w| toggle(ui, !hidden, if hidden { "Hidden" } else { "Shown" }, w)).0 {
+                toggle_hidden(v, rs, layer, None);
             }
-            if icon_button(ui, "group_row", "Add group", false, None).on_hover_text("Add an empty group").clicked() {
-                v.add_shape(rs, "group");
-            }
-        });
-        let has = v.selected.is_some();
-        ui.add_enabled_ui(has, |ui| {
+            ui.separator();
+            ui.heading("File");
+            ui.add(egui::Label::new(&v.doc.name).truncate());
+            ui.label("Resolution");
             ui.horizontal_wrapped(|ui| {
+                for res in [64, 128, 160, 256, 384] {
+                    if toggle(ui, *resolution == res, &res.to_string(), FIELD) {
+                        *resolution = res;
+                        v.resolution = res;
+                        v.remesh(rs);
+                    }
+                }
+            });
+            ui.label("Frames per second, at most");
+            ui.horizontal_wrapped(|ui| {
+                for c in crate::CAPS {
+                    if toggle(ui, *cap == c, &c.to_string(), FIELD) {
+                        *cap = c;
+                        crate::files::save_cap(c);
+                    }
+                }
+            });
+        });
+    }
+
+    /// The selected node's settings, as the desktop Composer's inspector lists them. The widgets edit a copy; a change
+    /// replaces the node (`set_node`), with one undo step per gesture: the first change of a drag or of typing makes
+    /// it, and while a slider is dragged the viewport meshes at half resolution (`holding`).
+    pub fn inspector(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+        let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
+        let mut node = original.clone();
+        let mut t = Track::default();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            compact(ui);
+            node_fields(ui, &mut t, &mut node, &mut self.color_open);
+        });
+        let changed = node != original;
+        if changed && !self.gesture {
+            v.doc.checkpoint();
+        }
+        // A gesture lasts while the pen or finger stays down (it may rest without changing anything) or a field is typed in.
+        let down = ui.input(|i| i.pointer.any_down());
+        self.gesture = (self.gesture || changed) && (t.dragging || t.focus || down);
+        v.holding = self.gesture && t.dragging;
+        if changed {
+            set_node(v, rs, node);
+        }
+    }
+}
+
+/// Add a shape, a group or a layer.
+fn add_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        // All seven on one line, however narrow the panel is.
+        let size = ((ui.available_width() - 6.0 * 3.0) / 7.0).min(ROW);
+        for (id, label) in BRUSHES {
+            if sized_button(ui, size, icons::brush_icon(id), &format!("Add {}", label.to_lowercase()), false, None).on_hover_text(format!("Add a {}", label.to_lowercase())).clicked() {
+                v.add_shape(rs, id);
+            }
+        }
+        if sized_button(ui, size, "group_row", "Add group", false, None).on_hover_text("Add an empty group").clicked() {
+            v.add_shape(rs, "group");
+        }
+        if sized_button(ui, size, "add_layer", "Add layer", false, None).on_hover_text("Add a layer").clicked() {
+            let new = v.doc.add_layer();
+            v.structural(rs, |_, _| Some(None));
+            v.active_layer = new;
+        }
+    });
+}
+
+/// What can be done with the selected node, in a column beside the tree as on desktop.
+fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
+    let has = v.selected.is_some();
+    egui::ScrollArea::vertical().id_salt("organise").show(ui, |ui| {
+        ui.add_enabled_ui(has, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
                 if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
                     v.duplicate_selected(rs);
                 }
@@ -353,95 +469,34 @@ impl Panels {
                 });
             });
         });
-    }
+    });
 }
 
-impl Panels {
-    /// Context actions floating at the top of the view: with a node selected, duplicate, delete and its operation; with
-    /// nothing selected, add a sphere, cube or cylinder at the middle of the view (selected, so the gizmo can place it).
-    pub fn context_bar(&mut self, ctx: &egui::Context, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
-        if !v.rect.is_finite() {
-            return;
-        }
-        let at = v.rect.center_top() + egui::vec2(0.0, 8.0);
-        // Wraps rather than spilling over the side panels.
-        let width = (v.rect.width() - 24.0).max(2.0 * ROW);
-        let mode = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).map(|n| n.text("mode").unwrap_or("add").to_string());
-        egui::Area::new(egui::Id::new("context bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                // The add tool on: which shape it places, and a button to turn it off.
-                if let Some(brush) = v.place {
-                    ui.set_max_width((6.0 * (ROW + ui.spacing().item_spacing.x) + 12.0).min(width));
-                    ui.label("Tap a surface with the pen; drag for size");
-                    ui.horizontal_wrapped(|ui| {
-                        for (id, name) in BRUSHES {
-                            if icon_button(ui, icons::brush_icon(id), &format!("Place {}", name.to_lowercase()), brush == id, None).on_hover_text(name).clicked() {
-                                v.place = Some(id);
-                            }
-                        }
-                        ui.separator();
-                        if icon_button(ui, "close", "Stop placing", false, None).on_hover_text("Stop placing").clicked() {
-                            v.place = None;
-                        }
-                    });
-                    return;
+/// While the Place tool is on, floating at the top of the view: which shape it places, and a button to turn it off.
+pub fn place_bar(ctx: &egui::Context, v: &mut Viewport) {
+    let Some(brush) = v.place else { return };
+    if !v.rect.is_finite() {
+        return;
+    }
+    let at = v.rect.center_top() + egui::vec2(0.0, 8.0);
+    let width = (v.rect.width() - 24.0).max(2.0 * ROW);
+    egui::Area::new(egui::Id::unique("place bar")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_max_width((6.0 * (ROW + ui.spacing().item_spacing.x) + 12.0).min(width));
+            ui.label("Tap a surface with the pen; drag for size");
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in BRUSHES {
+                    if icon_button(ui, icons::brush_icon(id), &format!("Place {}", name.to_lowercase()), brush == id, None).on_hover_text(name).clicked() {
+                        v.place = Some(id);
+                    }
                 }
-                // One row when it fits: duplicate, delete, a separator and the nine operations.
-                let wanted = if mode.is_some() { 11.0 * (ROW + ui.spacing().item_spacing.x) + 12.0 } else { 3.0 * (ROW + ui.spacing().item_spacing.x) };
-                ui.set_max_width(wanted.min(width));
-                ui.horizontal_wrapped(|ui| {
-                    let Some(mode) = mode else {
-                        for (id, name) in &BRUSHES[..3] {
-                            if icon_button(ui, icons::brush_icon(id), &format!("Add {}", name.to_lowercase()), false, None).on_hover_text(format!("Add a {}", name.to_lowercase())).clicked() {
-                                v.add_shape(rs, id);
-                            }
-                        }
-                        return;
-                    };
-                    if icon_button(ui, "duplicate", "Duplicate", false, None).on_hover_text("Duplicate").clicked() {
-                        v.duplicate_selected(rs);
-                    }
-                    if icon_button(ui, "delete", "Delete", false, None).on_hover_text("Delete").clicked() {
-                        v.delete_selected(rs);
-                    }
-                    ui.separator();
-                    for (id, label) in MODES {
-                        if icon_button(ui, icons::mode_icon(id), label, mode == id, Some(icons::mode_color(id))).on_hover_text(label).clicked() && mode != id {
-                            v.doc.checkpoint();
-                            v.edit_selected(rs, |n| {
-                                n.set("mode", id);
-                                true
-                            });
-                        }
-                    }
-                });
+                ui.separator();
+                if icon_button(ui, "close", "Stop placing", false, None).on_hover_text("Stop placing").clicked() {
+                    v.place = None;
+                }
             });
         });
-    }
-
-    /// The selected node's settings, as the desktop Composer's inspector lists them. The widgets edit a copy; a change
-    /// replaces the node (`set_node`), with one undo step per gesture: the first change of a drag or of typing makes
-    /// it, and while a slider is dragged the viewport meshes at half resolution (`holding`).
-    pub fn inspector(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
-        let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
-        let mut node = original.clone();
-        let mut t = Track::default();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = ROW;
-            node_fields(ui, &mut t, &mut node, &mut self.color_open);
-        });
-        let changed = node != original;
-        if changed && !self.gesture {
-            v.doc.checkpoint();
-        }
-        // A gesture lasts while the pen or finger stays down (it may rest without changing anything) or a field is typed in.
-        let down = ui.input(|i| i.pointer.any_down());
-        self.gesture = (self.gesture || changed) && (t.dragging || t.focus || down);
-        v.holding = self.gesture && t.dragging;
-        if changed {
-            set_node(v, rs, node);
-        }
-    }
+    });
 }
 
 fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &mut bool) {
@@ -457,10 +512,10 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
         ui.weak(format!("A {kind} is kept in the file but not edited here."));
         return;
     }
-    row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, ROW], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
+    row(ui, "Name", None, |ui, w| t.add(ui.add_sized([w, FIELD], egui::TextEdit::singleline(&mut node.name).align(egui::Align2::LEFT_CENTER))));
     if is_shape {
         let brush = node.text("brush").unwrap_or("sphere").to_string();
-        if let (Some(id), _) = row(ui, "Form", None, |ui, _| icon_choice(ui, &brush, &BRUSHES, icons::brush_icon, None)) {
+        if let (Some(id), _) = row(ui, "Form", None, |ui, w| icon_choice(ui, w, &brush, &BRUSHES, icons::brush_icon, None)) {
             node.set("brush", id);
         }
     }
@@ -485,7 +540,7 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
     let mut size = node.scale.map(f64::abs);
     let unit = size != [1.0; 3];
     let (changed, reset) = if is_group {
-        let (changed, reset) = row(ui, "Scale", Some(unit), |ui, w| t.add(ui.add_sized([w, ROW], drag(&mut size[0], 0.01, Some(0.001..=1000.0)))));
+        let (changed, reset) = row(ui, "Scale", Some(unit), |ui, w| t.add(ui.add_sized([w, FIELD], drag(&mut size[0], 0.01, Some(0.001..=1000.0)))));
         size = [size[0]; 3];
         ([changed; 3], reset)
     } else {
@@ -499,13 +554,10 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
     }
     let mirrored = node.scale.iter().filter(|s| **s < 0.0).count() % 2 == 1;
     let (flip, _) = row(ui, "Flip", None, |ui, w| {
-        egui_extras::install_image_loaders(ui.ctx());
-        let tint = ui.visuals().widgets.inactive.fg_stroke.color;
         let each = (w - 2.0 * ui.spacing().item_spacing.x) / 3.0;
         let mut flip = None;
         for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-            let b = egui::Button::image_and_text(icons::image("flip", 20.0, tint), *name).min_size(egui::vec2(each, ROW));
-            if ui.add(b).on_hover_text(format!("Flip along {name}: mirrors the shape about its position")).clicked() {
+            if ui.add(egui::Button::new(*name).min_size(egui::vec2(each, FIELD))).on_hover_text(format!("Flip along {name}: mirrors the shape about its position")).clicked() {
                 flip = Some(axis);
             }
         }
@@ -522,7 +574,7 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
     }
     ui.separator();
     let mode = node.text("mode").unwrap_or("add").to_string();
-    if let (Some(id), _) = row(ui, "Operation", None, |ui, _| icon_choice(ui, &mode, &MODES, icons::mode_icon, Some(icons::mode_color))) {
+    if let (Some(id), _) = row(ui, "Operation", None, |ui, w| icon_choice(ui, w, &mode, &MODES, icons::mode_icon, Some(icons::mode_color))) {
         node.set("mode", id);
     }
     param_number(ui, t, node, "blend", "Blend", 0.02, 0.002, Some(0.0..=10.0));
@@ -531,7 +583,7 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
     }
     if node.params.contains_key("chamfer") || is_shape {
         let on = node.flag("chamfer").unwrap_or(false);
-        if row(ui, "Blend edge", None, |ui, w| toggle(ui, on, "Chamfer", w)).0 {
+        if row(ui, "Edge", None, |ui, w| toggle(ui, on, "Chamfer", w)).0 {
             node.set("chamfer", !on);
         }
     }
@@ -603,14 +655,23 @@ fn node_fields(ui: &mut egui::Ui, t: &mut Track, node: &mut Node, color_open: &m
     }
 }
 
-/// A row of icon toggles for a choice (the desktop's `icon_choice`); returns the id picked.
-fn icon_choice(ui: &mut egui::Ui, current: &str, options: &[(&'static str, &str)], icon_of: fn(&str) -> &'static str, color_of: Option<fn(&str) -> egui::Color32>) -> Option<&'static str> {
+/// Icon toggles for a choice (the desktop's `icon_choice`), as many to a line as `width` holds; returns the id picked.
+/// Lines are counted out here: a wrapping layout in this nested `Ui` ran on and widened the panel.
+fn icon_choice(ui: &mut egui::Ui, width: f32, current: &str, options: &[(&'static str, &str)], icon_of: fn(&str) -> &'static str, color_of: Option<fn(&str) -> egui::Color32>) -> Option<&'static str> {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for (id, label) in options {
-            if icon_button(ui, icon_of(id), label, current == *id, color_of.map(|f| f(id))).on_hover_text(*label).clicked() {
-                picked = Some(*id);
-            }
+    let gap = 4.0;
+    let per_line = (((width + gap) / (FIELD + gap)) as usize).max(1);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        for line in options.chunks(per_line) {
+            ui.horizontal(|ui| {
+                for (id, label) in line {
+                    if sized_button(ui, FIELD, icon_of(id), label, current == *id, color_of.map(|f| f(id))).on_hover_text(*label).clicked() {
+                        picked = Some(*id);
+                    }
+                }
+            });
         }
     });
     picked
@@ -620,7 +681,7 @@ fn icon_choice(ui: &mut egui::Ui, current: &str, options: &[(&'static str, &str)
 fn color_rows(ui: &mut egui::Ui, node: &mut Node, open: &mut bool) {
     let c = node.color.map(|x| x as f32);
     let rgba = egui::Rgba::from_rgb(c[0], c[1], c[2]);
-    if row(ui, "Color", None, |ui, w| ui.add(egui::Button::new("").fill(egui::Color32::from(rgba)).min_size(egui::vec2(w, ROW))).clicked()).0 {
+    if row(ui, "Color", None, |ui, w| ui.add(egui::Button::new("").fill(egui::Color32::from(rgba)).min_size(egui::vec2(w, FIELD))).clicked()).0 {
         *open = !*open;
     }
     if *open {

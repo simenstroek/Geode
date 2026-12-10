@@ -802,6 +802,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "image",
+ "jni",
  "log",
  "pollster",
  "rayon",
