@@ -99,12 +99,15 @@ mod tests {
         app.open(&rs, edit::Doc::new("Snowman", file, dir.join("Snowman.sdf")));
         let ctx = egui::Context::default();
         let mut time = 0.0;
-        let mut frame = |app: &mut Spike, events: Vec<egui::Event>| {
-            time += 1.0 / 60.0;
+        // One frame `after` seconds later; returns how long the app is content to wait for the next without input.
+        let mut run = |app: &mut Spike, after: f64, events: Vec<egui::Event>| {
+            time += after;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(time), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone())));
             output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
         };
+        let mut frame = |app: &mut Spike, events| run(app, 1.0 / 60.0, events);
         for _ in 0..3 {
             frame(&mut app, Vec::new());
         }
@@ -126,6 +129,20 @@ mod tests {
         let moved = v.doc.node(&r).unwrap().position;
         assert!(moved[0].hypot(moved[2]) > 0.2, "the shape did not follow the pen: {moved:?}");
         v.assert_same_as_full_remesh(&rs);
+        // The edit is not saved yet: one repaint is scheduled for the autosave, and after it none (nothing is drawn
+        // while the view stands still).
+        // (A few frames first, for egui's own settling.)
+        let mut wait = std::time::Duration::ZERO;
+        for _ in 0..4 {
+            wait = run(&mut app, 0.2, Vec::new());
+        }
+        assert!(wait > std::time::Duration::ZERO && wait.as_secs_f64() <= edit::AUTOSAVE_S, "waiting for the autosave: {wait:?}");
+        run(&mut app, edit::AUTOSAVE_S, Vec::new());
+        assert!(dir.join("Snowman.sdf").exists(), "not autosaved");
+        for _ in 0..4 {
+            wait = run(&mut app, 0.5, Vec::new());
+        }
+        assert_eq!(wait, std::time::Duration::MAX, "an idle view asks for frames");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
