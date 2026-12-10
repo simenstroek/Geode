@@ -82,3 +82,5 @@ Splitting out the shared core crate (changes the desktop app), paint editing, le
   unchanged. User steps to connect Drive: sync app mirrors GeodeLibrary to /storage/emulated/0/GeodeLibrary, then in the
   app Files > Allow access to all files (not granted by us; nothing with it granted is tested). Open: autosave rewrites
   the thumbnail (sync uploads it each time); folders can't be renamed or deleted. 5-hour 40%. Phase C started.
+- 08:25 Phase C done (9c370bc, new mobile/src/phone.rs); 67/67 tests; tablet unchanged. **Phone not connected: not
+  installed or tried there** (install mobile/dist APK when it is back). 5-hour 47%. Phase D started.
