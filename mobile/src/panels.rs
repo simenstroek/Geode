@@ -14,6 +14,8 @@ pub const ROW: f32 = 40.0;
 const FIELD: f32 = 32.0;
 /// The thumb bar's buttons: the most used actions.
 const THUMB: f32 = 48.0;
+/// The snap grid sizes offered, in file units.
+const GRID_STEPS: [f64; 6] = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5];
 
 pub const BRUSHES: [(&str, &str); 5] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon")];
 pub const MODES: [(&str, &str); 9] = [
@@ -101,7 +103,7 @@ fn sized_button(ui: &mut egui::Ui, size: f32, name: &str, label: &str, selected:
     response
 }
 
-/// The most used actions, where the left thumb rests: undo and redo, and under them (nearest the thumb) what the pen
+/// The most used actions, where the left thumb rests: undo, redo and snap, and under them (nearest the thumb) what the pen
 /// does: move, rotate, scale or place a new shape.
 // Right-handed only; a left-handed mode mirrors this later (docs/android-plan.md).
 pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState) {
@@ -116,6 +118,21 @@ pub fn thumb_bar(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderStat
             if sized_button(ui, THUMB, "redo", "Redo", false, (!redo).then_some(faded)).on_hover_text("Redo (three-finger tap)").clicked() && v.doc.redo() {
                 v.reload(rs);
             }
+            ui.separator();
+            let snap = sized_button(ui, THUMB, "snap", "Snap", v.snap, None).on_hover_text("Move and scale in steps, rotate in steps of 15 degrees. Hold for the grid size.");
+            if snap.clicked() {
+                v.snap = !v.snap;
+            }
+            // Held (or right-clicked): the grid sizes. Picking one turns snap on.
+            egui::Popup::context_menu(&snap).show(|ui| {
+                ui.label("Grid size");
+                for step in GRID_STEPS {
+                    if ui.add(egui::Button::selectable(v.snap_step == step, step.to_string()).min_size(egui::vec2(96.0, ROW))).clicked() {
+                        v.snap_step = step;
+                        v.snap = true;
+                    }
+                }
+            });
         });
         ui.horizontal(|ui| {
             for (mode, name, icon) in [(Mode::Move, "Move", "move"), (Mode::Rotate, "Rotate", "rotate"), (Mode::Scale, "Scale", "scale")] {
@@ -457,10 +474,10 @@ fn organise_buttons(ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderS
                 if icon_button(ui, "group", "Wrap in group", false, None).on_hover_text("Wrap in a group").clicked() {
                     v.restructure(rs, |d, r| d.group_node(r));
                 }
-                if icon_button(ui, "collapsed", "Into group", false, None).on_hover_text("Move into the group beside it").clicked() {
+                if icon_button(ui, "into_group", "Into group", false, None).on_hover_text("Move into the group beside it").clicked() {
                     v.restructure(rs, |d, r| d.indent(r));
                 }
-                if icon_button(ui, "expanded", "Out of group", false, None).on_hover_text("Move out of its group").clicked() {
+                if icon_button(ui, "out_of_group", "Out of group", false, None).on_hover_text("Move out of its group").clicked() {
                     v.restructure(rs, |d, r| d.outdent(r));
                 }
                 let to = icon_button(ui, "arrange", "Move to layer", false, None).on_hover_text("Move to another layer");

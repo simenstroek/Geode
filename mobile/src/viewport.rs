@@ -118,9 +118,11 @@ const RING_GRAB: f32 = 24.0;
 /// fingertip).
 const PLANE: [f64; 2] = [0.3, 0.65];
 
-/// Snapping, as the desktop Composer's: a gizmo drag moves and sizes in steps of 0.05, and turns in steps of 15 degrees.
-fn on_grid(v: f64) -> f64 {
-    (v * 20.0).round() / 20.0
+/// Snapping, as the desktop Composer's: a gizmo drag moves and sizes in grid steps, and turns in steps of 15 degrees.
+fn on_grid(v: f64, step: f64) -> f64 {
+    // Divided by the steps per unit, so that 3 steps of 0.05 is 0.15 and not 0.15000000000000002.
+    let per = 1.0 / step;
+    (v * per).round() / per
 }
 
 fn on_turn_grid(angle: f64) -> f64 {
@@ -196,6 +198,8 @@ pub struct Viewport {
     pub gizmo_mode: Mode,
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
+    /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
+    pub snap_step: f64,
     /// The add tool: the brush a pen tap places on a surface. While on, there is no gizmo.
     pub place: Option<&'static str>,
     taps: Taps,
@@ -248,7 +252,7 @@ impl Viewport {
         let mut v = Viewport {
             doc, model, sampler, lattice: Lattice::around(lo, hi, resolution), meshes: HashMap::new(), resolution,
             coarse: HashMap::new(), drag_dirty: HashSet::new(), last_refine: None, profile: [0.0; 7], rect: egui::Rect::NOTHING, holding: false,
-            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, snap: false, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
+            yaw: 0.6, pitch: 0.3, distance: size * 2.0, target, selected: None, active_layer: 0, anchor: None, gizmo_mode: Mode::Move, snap: false, snap_step: 0.05, place: None, taps: Taps::default(), flash: None, hover: None, tool: Tool::Mouse, drag: None, pinching: false,
             triangles: 0, chunks: 0, timing: [0.0; 3], last_edit: None,
         };
         if rs.renderer.read().callback_resources.get::<Gpu>().is_none() {
@@ -810,13 +814,13 @@ impl Viewport {
                 }
             }
             Handle::Size(k) => {
-                let snap = self.snap;
+                let (snap, step) = (self.snap, self.snap_step);
                 self.apply_edit(rs, field, &r, |doc| {
                     doc.node_mut(&r).is_some_and(|n| {
                         let mut scale = crate::edit::scaled(start, (k != CENTRE && n.kind != "group").then_some(k), total);
                         if snap {
                             // Only the sides the drag changes; never to nothing.
-                            scale = [0, 1, 2].map(|i| if scale[i] == start[i] { start[i] } else { on_grid(scale[i].abs()).max(0.05).copysign(scale[i]) });
+                            scale = [0, 1, 2].map(|i| if scale[i] == start[i] { start[i] } else { on_grid(scale[i].abs(), step).max(step).copysign(scale[i]) });
                         }
                         std::mem::replace(&mut n.scale, scale) != scale
                     })
@@ -850,7 +854,7 @@ impl Viewport {
     fn apply_move(&mut self, rs: &egui_wgpu::RenderState, delta: [f64; 3]) {
         let Some((field, r)) = self.selected.clone() else { return };
         let Some(old) = self.doc.node(&r).map(|n| n.position) else { return };
-        let snap = self.snap && self.drag.is_some();
+        let (snap, step) = (self.snap && self.drag.is_some(), self.snap_step);
         // With snap, the drag adds up from where the node would be without it, or small moves would round away.
         let from = self.drag.as_ref().and_then(|d| d.free).filter(|_| snap).unwrap_or(old);
         let mut free = from;
@@ -866,7 +870,7 @@ impl Viewport {
             }
             free = n.position;
             if snap {
-                n.position = free.map(on_grid);
+                n.position = free.map(|x| on_grid(x, step));
             }
             n.position != old
         });
@@ -1400,6 +1404,9 @@ mod tests {
         assert!((turned[1].to_degrees() - 15.0).abs() < 1e-9, "{turned:?}");
         // 2.4 grown by e^0.1 is 2.652.
         assert_eq!(drag(&mut v, Handle::Size(CENTRE), &[[0.1, 0.0, 0.0]]).scale, [2.65; 3]);
+        // A coarser grid: from 0.1, 0.3 further is 0.4, the step at 0.5.
+        v.snap_step = 0.25;
+        assert_eq!(drag(&mut v, Handle::Axis(0), &[[0.3, 0.0, 0.0]]).position[0], 0.5);
         v.assert_same_as_full_remesh(&rs);
     }
 

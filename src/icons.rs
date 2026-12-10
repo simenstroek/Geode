@@ -35,6 +35,8 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "graph" => include_bytes!("../assets/ui_icons/graph.svg"),
         "group" => include_bytes!("../assets/ui_icons/group.svg"),
         "group_row" => include_bytes!("../assets/ui_icons/group_row.svg"),
+        "into_group" => include_bytes!("../assets/ui_icons/into_group.svg"),
+        "out_of_group" => include_bytes!("../assets/ui_icons/out_of_group.svg"),
         "height" => include_bytes!("../assets/ui_icons/height.svg"),
         "import_mesh" => include_bytes!("../assets/ui_icons/import_mesh.svg"),
         "info" => include_bytes!("../assets/ui_icons/info.svg"),

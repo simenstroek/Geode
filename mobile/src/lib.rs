@@ -252,10 +252,12 @@ impl Spike {
     fn open(&mut self, rs: &egui_wgpu::RenderState, doc: edit::Doc) {
         self.status = None;
         // Snap stays as it was for the file opened next.
-        let snap = self.view.as_ref().is_some_and(|v| v.snap);
+        let snap = self.view.as_ref().map(|v| (v.snap, v.snap_step));
         match viewport::Viewport::new(rs, doc, self.resolution) {
             Ok(mut v) => {
-                v.snap = snap;
+                if let Some((on, step)) = snap {
+                    (v.snap, v.snap_step) = (on, step);
+                }
                 (self.view, self.error) = (Some(v), None);
             }
             Err(e) => {
@@ -383,10 +385,6 @@ impl Spike {
                 ui.horizontal_wrapped(|ui| {
                     if icons::button(ui, "group_row", "Shapes", Some(self.tree_open), true).on_hover_text("Show or hide the shape tree").clicked() {
                         self.tree_open = !self.tree_open;
-                    }
-                    ui.separator();
-                    if icons::button(ui, "snap", "Snap", Some(v.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
-                        v.snap = !v.snap;
                     }
                     ui.separator();
                     if icons::button(ui, "new", "New", None, true).on_hover_text("New file with one sphere").clicked() {
