@@ -14,18 +14,17 @@ pub(crate) fn last_note() -> PathBuf {
     LAST.get().cloned().unwrap_or_else(|| files_dir().join(".last"))
 }
 
-/// The frame cap chosen last, kept beside the note of the last file; 60 until one is chosen.
-pub(crate) fn saved_cap() -> u32 {
-    let saved = std::fs::read_to_string(last_note().with_file_name("fps")).ok().and_then(|s| s.trim().parse().ok());
-    saved.filter(|c| crate::CAPS.contains(c)).unwrap_or(60)
+/// The frame caps chosen last, kept beside the note of the last file.
+pub(crate) fn saved_caps() -> [u32; 3] {
+    crate::power::parse_caps(&std::fs::read_to_string(last_note().with_file_name("fps")).unwrap_or_default())
 }
 
-pub(crate) fn save_cap(cap: u32) {
+pub(crate) fn save_caps(caps: [u32; 3]) {
     let note = last_note().with_file_name("fps");
     if let Some(dir) = note.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(note, cap.to_string());
+    let _ = std::fs::write(note, caps.map(|c| c.to_string()).join(" "));
 }
 
 /// The file noted down last, if it is still there and reads.
@@ -179,6 +178,7 @@ impl Spike {
         if regained {
             // Back from Android's settings, perhaps with access granted, or from a file manager.
             crate::refresh_access();
+            self.power.stale();
             self.browser.stale();
             ctx.request_repaint();
         }

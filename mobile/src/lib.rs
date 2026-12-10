@@ -24,6 +24,7 @@ mod files;
 pub mod gpu_sampler;
 pub mod panels;
 mod phone;
+mod power;
 mod reference;
 pub mod viewport;
 
@@ -62,8 +63,8 @@ pub struct Spike {
     /// The system bars were asked to hide, and nothing has brought them back since.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fullscreen: bool,
-    /// At most this many frames a second while something moves (one of `CAPS`), and when the last one was drawn.
-    cap: u32,
+    /// At most how many frames a second while something moves, and when the last one was drawn.
+    power: power::Power,
     drawn: std::time::Instant,
 }
 
@@ -73,9 +74,6 @@ pub struct Spike {
 fn ui_scale(size: egui::Vec2) -> f32 {
     if size.x.min(size.y) < 600.0 && !phone::is_upright(size) { 0.65 } else { 1.0 }
 }
-
-/// The frame cap's choices ("Power" in docs/android-plan.md). A still view draws nothing whatever the cap.
-const CAPS: [u32; 3] = [30, 60, 90];
 
 /// How long to wait before drawing, `since` after the last frame. 5 ms short of the cap's period, so a frame that comes
 /// a little early is not pushed past the display's next refresh.
@@ -149,7 +147,7 @@ mod tests {
         let ms = std::time::Duration::from_millis;
         assert_eq!(cap_wait(30, ms(10)).as_millis(), 18);
         assert_eq!(cap_wait(60, ms(0)).as_millis(), 11);
-        for cap in CAPS {
+        for cap in power::CAPS {
             assert_eq!(cap_wait(cap, ms(40)), ms(0));
         }
     }
@@ -577,12 +575,12 @@ mod tests {
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, sheet: Default::default(), panels: Default::default(), reference: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, sheet: Default::default(), panels: Default::default(), reference: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, power: Default::default(), drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
         let mut app = Spike::empty();
-        app.cap = files::saved_cap();
+        app.power.caps = files::saved_caps();
         app.reference = reference::State::saved();
         refresh_access();
         // GEODE_MOBILE_DEMO=browser (desktop): start in the file browser.
@@ -703,7 +701,8 @@ impl Spike {
 
 impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        std::thread::sleep(cap_wait(self.cap, self.drawn.elapsed()));
+        self.power.poll();
+        std::thread::sleep(cap_wait(self.power.cap(), self.drawn.elapsed()));
         self.drawn = std::time::Instant::now();
         self.frame(ui, frame.wgpu_render_state().cloned());
     }
@@ -847,6 +846,9 @@ impl Spike {
                 if let Some(h) = &v.hover {
                     line += &format!("; under pen: {h}");
                 }
+                if self.power.hot() {
+                    line += &format!("; device hot: {} fps at most", self.power.cap());
+                }
                 if let Some(s) = &self.status {
                     line += &format!("; {s}");
                 }
@@ -881,7 +883,7 @@ impl Spike {
                     self.panels.inspector(ui, v, rs);
                 } else {
                     v.holding = false;
-                    self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.cap, &mut self.reference);
+                    self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.power, &mut self.reference);
                 }
             });
         }

@@ -123,7 +123,7 @@ impl Spike {
                 Sheet::Closed => {}
                 Sheet::Shapes => self.panels.outliner(ui, v, rs),
                 Sheet::Properties if v.selected.is_some() => self.panels.inspector(ui, v, rs),
-                Sheet::Properties => self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.cap, &mut self.reference),
+                Sheet::Properties => self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.power, &mut self.reference),
             });
         });
         // No slider is shown that could still be held.

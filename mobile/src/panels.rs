@@ -587,7 +587,7 @@ impl Panels {
     }
 
     /// With nothing selected: the active layer's settings and how the scene is shown.
-    pub(crate) fn scene(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState, resolution: &mut usize, cap: &mut u32, reference: &mut crate::reference::State) {
+    pub(crate) fn scene(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState, resolution: &mut usize, power: &mut crate::power::Power, reference: &mut crate::reference::State) {
         let layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
         let Some((name, hidden)) = v.doc.file.layers.get(layer).map(|l| (l.name.clone(), l.hidden)) else { return };
         if self.layer_name.0 != layer || (!self.layer_name.2 && self.layer_name.1 != name) {
@@ -635,14 +635,20 @@ impl Panels {
                 }
             });
             ui.label("Frames per second, at most");
-            ui.horizontal_wrapped(|ui| {
-                for c in crate::CAPS {
-                    if toggle(ui, *cap == c, &c.to_string(), FIELD) {
-                        *cap = c;
-                        crate::files::save_cap(c);
+            for (state, name) in crate::power::STATES.into_iter().enumerate() {
+                ui.label(if state == power.state() { format!("{name} (now)") } else { name.into() });
+                ui.horizontal_wrapped(|ui| {
+                    for c in crate::power::CAPS {
+                        if toggle(ui, power.caps[state] == c, &c.to_string(), FIELD) {
+                            power.caps[state] = c;
+                            crate::files::save_caps(power.caps);
+                        }
                     }
-                }
-            });
+                });
+            }
+            if power.hot() {
+                ui.label(format!("The device is hot: {} at most for now", crate::power::HOT_CAP));
+            }
             // Room to scroll the last field up to the top.
             if t.typing {
                 ui.add_space(ui.clip_rect().height());
