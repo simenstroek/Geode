@@ -12,6 +12,11 @@ pub mod sdf_file;
 pub mod sdf_model;
 #[path = "../../src/icons.rs"]
 pub mod icons;
+#[path = "../../src/composer_reference.rs"]
+pub mod composer_reference;
+// What composer_reference.rs reads meshes with.
+mod mesh;
+mod meshformats;
 mod browser;
 pub mod chunks;
 pub mod edit;
@@ -19,6 +24,7 @@ mod files;
 pub mod gpu_sampler;
 pub mod panels;
 mod phone;
+mod reference;
 pub mod viewport;
 
 #[derive(PartialEq)]
@@ -50,6 +56,7 @@ pub struct Spike {
     /// The upright phone's bottom sheet.
     sheet: phone::Sheet,
     panels: panels::Panels,
+    reference: reference::State,
     /// The soft keyboard was asked to show.
     keyboard: bool,
     /// The system bars were asked to hide, and nothing has brought them back since.
@@ -230,6 +237,48 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The reference is drawn in the view only: the saved file and the library picture are the same with it shown.
+    #[test]
+    fn a_shown_reference_is_not_saved_or_pictured() {
+        let rs = test_render_state();
+        let dir = std::env::temp_dir().join(format!("geode_reference_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        test_files_dir();
+        let path = dir.join("Snowman.sdf");
+        std::fs::write(&path, viewport::EXAMPLES[1].1).unwrap();
+        let mut app = Spike::empty();
+        app.open(&rs, edit::Doc::open(&path).unwrap());
+        let picture = |app: &mut Spike| {
+            let v = app.view.as_mut().unwrap();
+            v.doc.written = true;
+            v.write_thumbnail(&rs);
+            std::fs::read(browser::thumbnail_path(&path)).unwrap()
+        };
+        let without = picture(&mut app);
+        // In front of the model, where it would be seen.
+        app.reference.settings.visible = true;
+        app.reference.settings.offset = [0.0, -2.0, 1.5];
+        let ctx = egui::Context::default();
+        for i in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(f64::from(i) * 10.0), ..Default::default() };
+            ctx.run_ui(input, |ui| app.frame(ui, Some(rs.clone()))).textures_delta.clear();
+        }
+        let shown = app.reference.shown().expect("the bundled human loads");
+        assert!(shown.mesh.triangle_count() > 1000);
+        assert!((shown.bounds().1[1] - shown.bounds().0[1] - shown.settings.height).abs() < 1e-3);
+        assert!(!app.view.as_ref().unwrap().doc.dirty);
+        assert_eq!(picture(&mut app), without, "the reference is in the library picture");
+        let v = app.view.as_mut().unwrap();
+        v.doc.checkpoint();
+        v.doc.touch();
+        v.doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), viewport::EXAMPLES[1].1);
+        // A model that cannot be read is reported, not drawn.
+        app.reference.settings.path = dir.join("missing.obj");
+        assert!(app.reference.shown().is_none() && app.reference.error().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A press on a shape that is not selected yet selects it, which opens the inspector in the middle of the drag. The
     /// drag must go on, and after the release the meshes (colours too) must be those of a full remesh.
     #[test]
@@ -396,12 +445,13 @@ mod tests {
 impl Spike {
     /// With no file open yet.
     fn empty() -> Spike {
-        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, sheet: Default::default(), panels: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
+        Spike { tab: Tab::View, log: Vec::new(), view: None, error: None, status: None, browser: Default::default(), resolution: 160, seen: Vec::new(), tree_open: true, sheet: Default::default(), panels: Default::default(), reference: Default::default(), keyboard: false, fullscreen: false, save_as: None, remembered: Default::default(), disk_checked: 0.0, focused: true, cap: 60, drawn: std::time::Instant::now() }
     }
 
     pub fn new(cc: &eframe::CreationContext) -> Spike {
         let mut app = Spike::empty();
         app.cap = files::saved_cap();
+        app.reference = reference::State::saved();
         refresh_access();
         // GEODE_MOBILE_DEMO=browser (desktop): start in the file browser.
         app.browser.open = std::env::var("GEODE_MOBILE_DEMO").is_ok_and(|d| d == "browser");
@@ -686,7 +736,7 @@ impl Spike {
                     self.panels.inspector(ui, v, rs);
                 } else {
                     v.holding = false;
-                    self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.cap);
+                    self.panels.scene(ui, v, rs, &mut self.resolution, &mut self.cap, &mut self.reference);
                 }
             });
         }
@@ -708,7 +758,10 @@ impl Spike {
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::View if self.browser.open && let Some(rs) = &rs => self.browser_ui(ui, rs),
             Tab::View => match (&mut self.view, &rs) {
-                (Some(v), Some(rs)) => v.ui(ui, rs),
+                (Some(v), Some(rs)) => {
+                    v.set_reference(rs, self.reference.shown().as_ref());
+                    v.ui(ui, rs);
+                }
                 _ => {
                     ui.label(self.error.as_deref().unwrap_or("no wgpu"));
                 }

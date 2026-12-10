@@ -11,6 +11,7 @@
 //! shape reaches.
 
 use crate::chunks::{self, ChunkMesh, Lattice, Model};
+use crate::composer_reference::Reference;
 use crate::edit::{Doc, NodeRef};
 use crate::gpu_sampler::Sampler;
 use eframe::egui;
@@ -241,7 +242,14 @@ struct Gpu {
     bind: wgpu::BindGroup,
     /// Keyed by chunk and whether it is a coarse (half-resolution) chunk.
     meshes: HashMap<([usize; 3], bool), (wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// The reference model's two passes: its depth alone, then the nearest surface blended over what is there, so a
+    /// see-through one does not show its own insides. Each with the bind group of its layout.
+    reference_passes: [(wgpu::RenderPipeline, wgpu::BindGroup); 2],
+    reference: Option<(ReferenceKey, (wgpu::Buffer, wgpu::Buffer, u32))>,
 }
+
+/// What the uploaded reference was made from: the mesh, its placing and its opacity.
+type ReferenceKey = (u64, [[f64; 4]; 3], f32);
 
 impl Viewport {
     pub fn new(rs: &egui_wgpu::RenderState, doc: Doc, resolution: usize) -> Result<Viewport, String> {
@@ -337,6 +345,34 @@ impl Viewport {
             p[3] = 255;
         }
         image::RgbaImage::from_raw(SIZE[0], SIZE[1], pixels).ok_or_else(|| "bad picture size".into())
+    }
+
+    /// The reference model to draw with the view (not in the library picture, and nothing picks it). Uploaded when it
+    /// or its placing changes, and after Android made the renderer again.
+    pub fn set_reference(&self, rs: &egui_wgpu::RenderState, reference: Option<&Reference>) {
+        let key = reference.map(|r| (r.mesh.id, r.model(), r.settings.opacity.clamp(0.05, 1.0)));
+        if rs.renderer.read().callback_resources.get::<Gpu>().is_none_or(|g| g.reference.as_ref().map(|r| r.0) == key) {
+            return;
+        }
+        let uploaded = reference.zip(key).map(|(r, key)| {
+            let (m, opacity) = (key.1, key.2);
+            let vertices: Vec<[f32; 8]> = r.mesh.vertices.iter().map(|v| {
+                let p = r.place([v[0], v[1], v[2]]).map(|x| x as f32);
+                // The matrix scales all axes alike; the shader normalises.
+                let n = [0, 1, 2].map(|k| (0..3).map(|a| m[k][a] as f32 * v[3 + a]).sum());
+                vertex(p, n, opacity, 0)
+            }).collect();
+            (key, upload(&rs.device, &vertices, bytemuck::cast_slice(&r.mesh.indices)))
+        });
+        if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
+            gpu.reference = uploaded;
+        }
+    }
+
+    /// Where a reference of this height stands just right of the model, on the same floor.
+    pub fn beside(&self, height: f64) -> Option<[f64; 3]> {
+        let (lo, hi) = self.model.bounds()?;
+        Some([hi[0] + 0.4 * height, lo[1], (lo[2] + hi[2]) / 2.0].map(|x| (x * 100.0).round() / 100.0))
     }
 
     /// False after the renderer was made again (Android recreates it when the app comes back): open the file again.
@@ -1605,6 +1641,7 @@ impl egui_wgpu::CallbackTrait for Draw {
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
         if let Some(gpu) = res.get::<Gpu>() {
             gpu.draw(pass);
+            gpu.draw_reference(pass);
         }
     }
 }
@@ -1694,13 +1731,24 @@ impl Gpu {
         }
     }
 
+    fn draw_reference(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some((_, (vertices, indices, count))) = &self.reference else { return };
+        for (pipeline, bind) in &self.reference_passes {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count, 0, 0..1);
+        }
+    }
+
     fn new(rs: &egui_wgpu::RenderState) -> Gpu {
         Gpu::with(&rs.device, rs.target_format)
     }
 
     fn with(device: &wgpu::Device, format: wgpu::TextureFormat) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("viewport"), source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()) });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make = |entry: &str, blend: Option<wgpu::BlendState>, write_mask, depth_write, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viewport"),
             layout: None,
             vertex: wgpu::VertexState {
@@ -1709,16 +1757,25 @@ impl Gpu {
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Unorm8x4] })],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask })] }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(depth_write), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 96, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
-        Gpu { pipeline, uniform, bind, meshes: HashMap::new() }
+        let bound = |pipeline: wgpu::RenderPipeline| {
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
+            (pipeline, bind)
+        };
+        use wgpu::{ColorWrites, CompareFunction};
+        let (pipeline, bind) = bound(make("fs", None, ColorWrites::ALL, true, CompareFunction::Less));
+        let reference_passes = [
+            bound(make("fs_reference", None, ColorWrites::empty(), true, CompareFunction::Less)),
+            bound(make("fs_reference", Some(wgpu::BlendState::ALPHA_BLENDING), ColorWrites::ALL, false, CompareFunction::LessEqual)),
+        ];
+        Gpu { pipeline, uniform, bind, meshes: HashMap::new(), reference_passes, reference: None }
     }
 }
 

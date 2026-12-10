@@ -45,3 +45,13 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
     return vec4f(c, 1.0);
 }
+
+// The reference model: a flat blue-grey, as opaque as `tint` says.
+@fragment
+fn fs_reference(in: Out) -> @location(0) vec4f {
+    let n = normalize(in.normal);
+    let sun = max(dot(n, u.sun.xyz), 0.0);
+    var c = vec3f(0.16, 0.27, 0.42) * (0.85 * sun + 0.5 * (0.5 + 0.5 * n.y)) + vec3f(0.03);
+    if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
+    return vec4f(c, in.tint);
+}

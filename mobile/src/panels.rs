@@ -6,6 +6,7 @@ use crate::edit::NodeRef;
 use crate::icons;
 use crate::sdf_file::{Node, SdfFile};
 use crate::viewport::{Mode, Side, Viewport};
+use crate::composer_reference::ReferenceSettings;
 use eframe::egui;
 use eframe::egui_wgpu;
 
@@ -404,13 +405,16 @@ impl Panels {
     }
 
     /// With nothing selected: the active layer's settings and how the scene is shown.
-    pub fn scene(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState, resolution: &mut usize, cap: &mut u32) {
+    pub(crate) fn scene(&mut self, ui: &mut egui::Ui, v: &mut Viewport, rs: &egui_wgpu::RenderState, resolution: &mut usize, cap: &mut u32, reference: &mut crate::reference::State) {
         let layer = v.active_layer.min(v.doc.file.layers.len().saturating_sub(1));
         let Some((name, hidden)) = v.doc.file.layers.get(layer).map(|l| (l.name.clone(), l.hidden)) else { return };
         if self.layer_name.0 != layer || (!self.layer_name.2 && self.layer_name.1 != name) {
             self.layer_name = (layer, name.clone(), false);
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let scrolling = self.finger_scrolls(ui);
+        let mut t = Track { typing: self.typing, ..Default::default() };
+        let mut placed = reference.settings.clone();
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
             ui.heading("Layer");
             // Applied when the field loses focus.
@@ -425,6 +429,9 @@ impl Panels {
             if row(ui, "Visible", None, |ui, w| toggle(ui, !hidden, if hidden { "Hidden" } else { "Shown" }, w)).0 {
                 toggle_hidden(v, rs, layer, None);
             }
+            ui.separator();
+            ui.heading("Reference");
+            reference_rows(ui, &mut t, v, reference, &mut placed);
             ui.separator();
             ui.heading("File");
             ui.add(egui::Label::new(&v.doc.name).truncate());
@@ -447,7 +454,35 @@ impl Panels {
                     }
                 }
             });
+            // Room to scroll the last field up to the top.
+            if t.typing {
+                ui.add_space(ui.clip_rect().height());
+            }
         });
+        self.scroll = Some(area.id.with("area"));
+        if !scrolling {
+            reference.set(placed);
+        }
+        // Written once the drag is over.
+        if !ui.input(|i| i.pointer.any_down()) {
+            reference.keep();
+        }
+    }
+
+    /// A finger changes a value by a tap (to type it) or a sideways drag. Any other drag scrolls the panel, even one
+    /// that starts on a number field or the colour picker: they would take it, so it is handed to the scroll area. True
+    /// when what the widgets change this frame is to be dropped.
+    fn finger_scrolls(&mut self, ui: &egui::Ui) -> bool {
+        self.follow_finger(ui.ctx());
+        let way = self.finger.map(|f| f.2);
+        if way == Some(Some(false))
+            && let Some(scroll) = self.scroll
+            && ui.ctx().dragged_id().is_some_and(|d| d != scroll)
+        {
+            ui.ctx().set_dragged_id(scroll);
+        }
+        // Until its direction shows, a finger that is down changes nothing; a scrolling one not even as it lifts.
+        way == Some(Some(false)) || (way == Some(None) && ui.input(|i| i.pointer.any_down()))
     }
 
     /// Notes where a finger came down and which way it went.
@@ -484,16 +519,7 @@ impl Panels {
         let Some(original) = v.selected.as_ref().and_then(|(_, r)| v.doc.node(r)).cloned() else { return };
         let mut node = original.clone();
         let mut t = Track { typing: self.typing, ..Default::default() };
-        // A finger changes a value by a tap (to type it) or a sideways drag. Any other drag scrolls the panel, even one
-        // that starts on a number field or the colour picker: they would take it, so it is handed to the scroll area.
-        self.follow_finger(ui.ctx());
-        let way = self.finger.map(|f| f.2);
-        if way == Some(Some(false))
-            && let Some(scroll) = self.scroll
-            && ui.ctx().dragged_id().is_some_and(|d| d != scroll)
-        {
-            ui.ctx().set_dragged_id(scroll);
-        }
+        let scrolling = self.finger_scrolls(ui);
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             compact(ui);
             node_fields(ui, &mut t, &mut node, &mut self.picker);
@@ -503,8 +529,7 @@ impl Panels {
             }
         });
         self.scroll = Some(area.id.with("area"));
-        // Until its direction shows, a finger that is down changes nothing; a scrolling one not even as it lifts.
-        if way == Some(Some(false)) || (way == Some(None) && ui.input(|i| i.pointer.any_down())) {
+        if scrolling {
             node = original.clone();
         }
         let changed = node != original;
@@ -518,6 +543,48 @@ impl Panels {
         if changed {
             set_node(v, rs, node);
         }
+    }
+}
+
+/// Which reference model is beside the composition and where; the widgets edit `s`.
+fn reference_rows(ui: &mut egui::Ui, t: &mut Track, v: &Viewport, reference: &crate::reference::State, s: &mut ReferenceSettings) {
+    use crate::reference::{library_files, name};
+    row(ui, "Model", None, |ui, w| {
+        egui::ComboBox::from_id_salt("reference model").width(w).selected_text(name(&s.path)).truncate().show_ui(ui, |ui| {
+            let mut paths = vec![std::path::PathBuf::new(), crate::meshformats::HUMAN.into()];
+            paths.extend(library_files());
+            for path in paths {
+                if ui.add(egui::Button::selectable(s.path == path, name(&path)).min_size(egui::vec2(200.0, ROW))).clicked() {
+                    // Choosing a model shows it.
+                    s.visible = !path.as_os_str().is_empty();
+                    s.path = path;
+                }
+            }
+        });
+    });
+    if s.path.as_os_str().is_empty() {
+        return;
+    }
+    if row(ui, "Visible", None, |ui, w| toggle(ui, s.visible, if s.visible { "Shown" } else { "Hidden" }, w)).0 {
+        s.visible = !s.visible;
+    }
+    if !s.visible {
+        return;
+    }
+    if let Some(e) = reference.error() {
+        ui.colored_label(ui.visuals().warn_fg_color, e);
+    }
+    number(ui, t, "Height", &mut s.height, 0.02, Some(0.05..=1000.0));
+    vec3(ui, t, "Position", &mut s.offset, 0.02, None);
+    number(ui, t, "Turn", &mut s.yaw, 1.0, Some(-180.0..=180.0));
+    let mut opacity = f64::from(s.opacity);
+    if number(ui, t, "Opacity", &mut opacity, 0.005, Some(0.1..=1.0)) {
+        s.opacity = opacity as f32;
+    }
+    if ui.add(egui::Button::new("Stand beside the model").min_size(egui::vec2(ui.available_width(), ROW))).clicked()
+        && let Some(offset) = v.beside(s.height)
+    {
+        s.offset = offset;
     }
 }
 
