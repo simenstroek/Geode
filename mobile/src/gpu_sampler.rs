@@ -13,6 +13,7 @@ pub struct Sampler {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
+    colorer: wgpu::ComputePipeline,
     shapes: wgpu::Buffer,
     ops: wgpu::Buffer,
     op_count: u32,
@@ -36,17 +37,18 @@ impl Sampler {
             label: Some("chunk sampler"),
             source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", include_str!("chunk_sampler.wgsl"), SDF_LIBRARY).into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("chunk sampler"),
+        let compute = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
             layout: None,
             module: &module,
-            entry_point: Some("cs_sample"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: None,
         });
+        let (pipeline, colorer) = (compute("cs_sample"), compute("cs_color"));
         let scene = file_scene_marked_culled(&model.fields, usize::MAX, &[]);
         let (shapes, ops, op_count, deep) = scene_buffers(&device, &scene);
-        Sampler { device, queue, pipeline, shapes, ops, op_count, deep }
+        Sampler { device, queue, pipeline, colorer, shapes, ops, op_count, deep }
     }
 
     /// The model changed (an edit): upload its scene; the pipeline stays.
@@ -71,6 +73,18 @@ impl Sampler {
         self.run(lattice, chunks, 1, [0.5 * lattice.n as f32; 3], cull)
     }
 
+    /// The surface colour at each point (RGBA8, display colours), in one pass.
+    pub fn colors(&self, points: &[[f32; 4]]) -> Vec<u32> {
+        let mut result = Vec::with_capacity(points.len());
+        // A million points a pass keeps within the 128 MB a storage binding may hold.
+        for batch in points.chunks(1 << 20) {
+            let uniform: [u32; 12] = [0, 0, 0, 0, self.op_count, batch.len() as u32, 0, 0, 0, 0, 0, 0];
+            let input = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(batch), usage: wgpu::BufferUsages::STORAGE });
+            result.extend(self.dispatch(&self.colorer, &uniform, (5, &input), 6, batch.len()));
+        }
+        result
+    }
+
     fn run(&self, lattice: &Lattice, chunks: &[[usize; 3]], side: u32, offset: [f32; 3], cull: f32) -> Vec<f32> {
         let per = (side * side * side) as usize;
         let mut result = Vec::with_capacity(per * chunks.len());
@@ -81,39 +95,44 @@ impl Sampler {
                 self.op_count, batch.len() as u32, side, self.deep as u32,
                 offset[0].to_bits(), offset[1].to_bits(), offset[2].to_bits(), cull.to_bits(),
             ];
-            let d = &self.device;
-            let ubuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&uniform), usage: wgpu::BufferUsages::UNIFORM });
-            let obuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&origins), usage: wgpu::BufferUsages::STORAGE });
-            let size = (per * batch.len() * 4) as u64;
-            let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-            let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.shapes.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.ops.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: obuf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: out.as_entire_binding() },
-                ],
-            });
-            let mut enc = d.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &bind, &[]);
-                let groups = (per * batch.len()).div_ceil(64) as u32;
-                let (x, y) = if groups <= 65535 { (groups, 1) } else { (65535, groups.div_ceil(65535)) };
-                pass.dispatch_workgroups(x, y, 1);
-            }
-            enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
-            self.queue.submit([enc.finish()]);
-            read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-            d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            result.extend_from_slice(bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()));
+            let input = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&origins), usage: wgpu::BufferUsages::STORAGE });
+            result.extend(self.dispatch(&self.pipeline, &uniform, (3, &input), 4, per * batch.len()).into_iter().map(f32::from_bits));
         }
         result
+    }
+
+    /// Runs `count` invocations over the scene with one input buffer and reads back one 32-bit value from each.
+    fn dispatch(&self, pipeline: &wgpu::ComputePipeline, uniform: &[u32; 12], input: (u32, &wgpu::Buffer), output: u32, count: usize) -> Vec<u32> {
+        let d = &self.device;
+        let ubuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(uniform), usage: wgpu::BufferUsages::UNIFORM });
+        let size = (count * 4) as u64;
+        let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.shapes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.ops.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: input.0, resource: input.1.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: output, resource: out.as_entire_binding() },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            let groups = count.div_ceil(64) as u32;
+            let (x, y) = if groups <= 65535 { (groups, 1) } else { (65535, groups.div_ceil(65535)) };
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        self.queue.submit([enc.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()).to_vec()
     }
 }
 
@@ -122,4 +141,29 @@ fn scene_buffers(device: &wgpu::Device, scene: &GpuScene) -> (wgpu::Buffer, wgpu
     let pad = |v: &Vec<[f32; 4]>| if v.is_empty() { vec![[0.0f32; 4]] } else { v.clone() };
     let make = |v: Vec<[f32; 4]>| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::STORAGE });
     (make(pad(&scene.shapes)), make(pad(&scene.ops)), scene.ops.len() as u32, scene.stack_depth() > 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each shape's surface has its own colour, and a paint shape colours the surface inside it.
+    #[test]
+    fn vertices_take_the_shapes_colours() {
+        let mut ball = crate::edit::new_shape("sphere");
+        (ball.scale, ball.color) = ([1.0; 3], [1.0, 0.0, 0.0]);
+        let mut other = ball.clone();
+        (other.position, other.color) = ([3.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut paint = ball.clone();
+        (paint.position, paint.scale, paint.color) = ([3.5, 0.0, 0.0], [0.4; 3], [0.0, 0.0, 1.0]);
+        paint.set("mode", "paint");
+        let mut file = crate::sdf_file::SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/SDFs/Snowman.sdf"))).unwrap();
+        file.assemblies[0].shapes = vec![ball, other, paint];
+        file.layers.truncate(1);
+        let layer = &mut file.layers[0];
+        (layer.assembly, layer.position, layer.rotation, layer.scale) = (0, [0.0; 3], [0.0; 3], [1.0; 3]);
+        let sampler = Sampler::new(&Model::of(&file)).unwrap();
+        let colors = sampler.colors(&[[-0.5, 0.0, 0.0, 0.0], [2.5, 0.0, 0.0, 0.0], [3.5, 0.0, 0.0, 0.0]]);
+        assert_eq!(colors.iter().map(|c| c.to_le_bytes()).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
+    }
 }

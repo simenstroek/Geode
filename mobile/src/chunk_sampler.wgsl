@@ -35,3 +35,15 @@ fn cs_sample(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) 
     sdf_deep = u.counts.w == 1u;
     out[n] = map(p);
 }
+
+// The surface colour at mesh vertices (the library's `surface_color`, as the desktop Composer draws), one invocation per
+// point; `u.counts.y` is the number of points.
+@group(0) @binding(5) var<storage, read> points: array<vec4f>;
+@group(0) @binding(6) var<storage, read_write> colors: array<u32>;
+
+@compute @workgroup_size(64)
+fn cs_color(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+    let n = id.x + id.y * groups.x * 64u;
+    if (n >= u.counts.y) { return; }
+    colors[n] = pack4x8unorm(vec4f(surface_color(points[n].xyz), 1.0));
+}

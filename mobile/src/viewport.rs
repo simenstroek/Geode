@@ -203,7 +203,7 @@ pub struct Viewport {
     pub rect: egui::Rect,
 }
 
-pub const PROFILE_STAGES: [&str; 6] = ["model", "dirty", "empty test", "samples", "nets", "tint+upload"];
+pub const PROFILE_STAGES: [&str; 6] = ["model", "dirty", "empty test", "samples", "nets+colour", "tint+upload"];
 
 /// What the paint callback draws: one vertex and index buffer per chunk.
 struct Gpu {
@@ -269,7 +269,7 @@ impl Viewport {
         self.timing[0] = ms(t);
         let t = std::time::Instant::now();
         let lattice = self.lattice;
-        self.meshes = live.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).filter(|(_, m)| !m.triangles.is_empty()).collect();
+        self.meshes = self.coloured_meshes(&lattice, &live, &samples).into_iter().filter(|(_, m)| !m.triangles.is_empty()).collect();
         self.timing[1] = ms(t);
         let t = std::time::Instant::now();
         if let Some(gpu) = rs.renderer.write().callback_resources.get_mut::<Gpu>() {
@@ -296,7 +296,7 @@ impl Viewport {
         let samples = self.sampler.sample(&lattice, list, cell);
         self.profile[3] += ms(t);
         let t = std::time::Instant::now();
-        let meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(&samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, &lattice, *c))).collect();
+        let meshes = self.coloured_meshes(&lattice, list, &samples);
         self.profile[4] += ms(t);
         let t = std::time::Instant::now();
         self.drop_gpu(rs, list, coarse);
@@ -311,6 +311,17 @@ impl Viewport {
         self.upload_level(rs, list, coarse);
         self.count();
         self.profile[5] += ms(t);
+    }
+
+    /// Surface nets of these chunks' samples, then every vertex's colour in one GPU pass.
+    fn coloured_meshes(&self, lattice: &Lattice, list: &[[usize; 3]], samples: &[Vec<f32>]) -> Vec<([usize; 3], ChunkMesh)> {
+        let mut meshes: Vec<([usize; 3], ChunkMesh)> = list.par_iter().zip(samples).map(|(c, s)| (*c, chunks::chunk_mesh(s, lattice, *c))).collect();
+        let points: Vec<[f32; 4]> = meshes.iter().flat_map(|(_, m)| m.positions.iter().map(|p| [p[0], p[1], p[2], 0.0])).collect();
+        let mut colors = self.sampler.colors(&points).into_iter();
+        for (_, m) in &mut meshes {
+            m.colors = colors.by_ref().take(m.positions.len()).collect();
+        }
+        meshes
     }
 
     /// Stops drawing these chunks (their CPU meshes stay).
@@ -332,13 +343,13 @@ impl Viewport {
         let near = 0.75 * lattice.step;
         let reach = lattice.empty_beyond();
         let selected = self.selected.as_ref();
-        let built: Vec<([usize; 3], Vec<[f32; 7]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
+        let built: Vec<([usize; 3], Vec<[f32; 8]>, &ChunkMesh)> = keys.par_iter().filter_map(|c| {
             let m = store.get(c)?;
             // Only chunks the selected node can reach need the per-vertex test.
             let tinted = selected.filter(|(f, r)| self.model.node_distance(*f, &r.path, lattice.center(*c)).is_some_and(|d| d.abs() <= reach));
-            let vertices = m.positions.iter().zip(&m.normals).map(|(p, n)| {
+            let vertices = m.positions.iter().zip(&m.normals).zip(&m.colors).map(|((p, n), c)| {
                 let tint = tinted.and_then(|(f, r)| self.model.node_distance(*f, &r.path, p.map(f64::from))).map_or(0.0, |d| if d.abs() < near { 1.0 } else { 0.0 });
-                [p[0], p[1], p[2], n[0], n[1], n[2], tint]
+                vertex(*p, *n, tint, *c)
             }).collect();
             Some((*c, vertices, m))
         }).collect();
@@ -756,6 +767,8 @@ impl Viewport {
         let before = Model::of(&self.doc.file);
         let blend_of = |doc: &Doc| doc.node(r).and_then(|n| n.number("blend")).unwrap_or(0.0).abs();
         let blend_before = blend_of(&self.doc);
+        let paints = |doc: &Doc| doc.node(r).is_some_and(|n| n.text("mode") == Some("paint"));
+        let painted_before = paints(&self.doc);
         if !edit(&mut self.doc) {
             return false;
         }
@@ -769,7 +782,9 @@ impl Viewport {
         let blend = blend_before.max(blend_of(&self.doc));
         let scale = self.model.fields.get(field).map_or(1.0, |f| f.layer_scale());
         let reach = self.lattice.radius() + (blend + self.lattice.step) * scale;
-        let near = |m: &Model, c| m.node_distance(field, &r.path, c).is_some_and(|d| d.abs() <= reach);
+        // Paint colours everything inside its brush, so there the chunks deep inside it change too.
+        let paint = painted_before || paints(&self.doc);
+        let near = |m: &Model, c| m.node_distance(field, &r.path, c).is_some_and(|d| if paint { d <= reach } else { d.abs() <= reach });
         let dirty: Vec<[usize; 3]> = self.lattice.chunk_list().into_iter().filter(|c| {
             let centre = self.lattice.center(*c);
             near(&before, centre) || near(&self.model, centre)
@@ -1233,7 +1248,8 @@ pub fn draw_ms(device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[ChunkMesh],
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut gpu = Gpu::with(device, format);
     for (i, m) in meshes.iter().enumerate().filter(|(_, m)| !m.triangles.is_empty()) {
-        let vertices: Vec<[f32; 7]> = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2], 0.0]).collect();
+        // The bench meshes without colours: grey.
+        let vertices: Vec<[f32; 8]> = m.positions.iter().zip(&m.normals).enumerate().map(|(k, (p, n))| vertex(*p, *n, 0.0, m.colors.get(k).copied().unwrap_or(0xffb8c2c7))).collect();
         gpu.meshes.insert(([i, 0, 0], false), upload(device, &vertices, &m.triangles));
     }
     let texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
@@ -1324,7 +1340,7 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 28, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32] })],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Unorm8x4] })],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
             primitive: wgpu::PrimitiveState::default(),
@@ -1339,7 +1355,12 @@ impl Gpu {
     }
 }
 
-fn upload(device: &wgpu::Device, vertices: &[[f32; 7]], triangles: &[[u32; 3]]) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+/// Position, normal, selection tint and the colour's four bytes.
+fn vertex(p: [f32; 3], n: [f32; 3], tint: f32, color: u32) -> [f32; 8] {
+    [p[0], p[1], p[2], n[0], n[1], n[2], tint, f32::from_bits(color)]
+}
+
+fn upload(device: &wgpu::Device, vertices: &[[f32; 8]], triangles: &[[u32; 3]]) -> (wgpu::Buffer, wgpu::Buffer, u32) {
     let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(vertices), usage: wgpu::BufferUsages::VERTEX });
     let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(triangles), usage: wgpu::BufferUsages::INDEX });
     (v, i, triangles.len() as u32 * 3)

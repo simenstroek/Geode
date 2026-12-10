@@ -115,6 +115,8 @@ impl Lattice {
 pub struct ChunkMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// RGBA8 per vertex, filled in after meshing (`Sampler::colors`).
+    pub colors: Vec<u32>,
     pub triangles: Vec<[u32; 3]>,
 }
 
