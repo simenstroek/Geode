@@ -241,6 +241,15 @@ impl<T: 'static> EventLoop<T> {
                         },
                         self.window_target(),
                     );
+                    // Geode patch: one more frame while there is still a window, for the app to save in. A paused app
+                    // gets no redraws and may be killed without another word.
+                    callback(
+                        event::Event::WindowEvent {
+                            window_id: window::WindowId(WindowId),
+                            event: event::WindowEvent::RedrawRequested,
+                        },
+                        self.window_target(),
+                    );
                 },
                 MainEvent::ConfigChanged { .. } => {
                     let monitor = MonitorHandle::new(self.android_app.clone());

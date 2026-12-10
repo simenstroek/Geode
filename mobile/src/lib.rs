@@ -406,7 +406,8 @@ impl eframe::App for Spike {
         self.frame(ui, frame.wgpu_render_state().cloned());
     }
 
-    /// The activity is being closed (and `android_main` ends the process): an edit still waiting for the autosave.
+    /// The window is being closed: an edit still waiting for the autosave. (Android does not say; there the frame the
+    /// patched winit draws as the focus goes saves it, in `keep_files`.)
     fn on_exit(&mut self) {
         self.flush();
     }
