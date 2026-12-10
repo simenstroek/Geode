@@ -25,7 +25,15 @@ const LIGHTS: [Light; 4] = [
 ];
 
 /// In the order viewport.wgsl's `matcap` takes them.
-const MATCAPS: [&str; 4] = ["Clay", "Wax", "Chrome", "Jade"];
+const MATCAPS: [&str; 4] = ["Clay", "Wax", "Chrome", "Normals"];
+
+/// Their spheres in the menu, drawn by the shader itself (`write_matcap_spheres` in viewport.rs).
+const SPHERES: [egui::ImageSource; 4] = [
+    egui::include_image!("../assets/matcaps/clay.png"),
+    egui::include_image!("../assets/matcaps/wax.png"),
+    egui::include_image!("../assets/matcaps/chrome.png"),
+    egui::include_image!("../assets/matcaps/normals.png"),
+];
 
 /// A choice is an index: the lights, then the matcaps.
 pub const CHOICES: usize = LIGHTS.len() + MATCAPS.len();
@@ -71,19 +79,30 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
     let button = button.on_hover_text("Lighting and matcaps");
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let before = v.shading;
-        for (title, choices) in [("Lighting", 0..LIGHTS.len()), ("Matcap", LIGHTS.len()..CHOICES)] {
-            ui.label(title);
-            egui::Grid::new(title).spacing([4.0, 4.0]).show(ui, |ui| {
-                for (n, i) in choices.enumerate() {
-                    if ui.add(egui::Button::selectable(v.shading == i, name(i)).frame_when_inactive(true).min_size(egui::vec2(96.0, ROW))).clicked() {
-                        v.shading = i;
-                    }
-                    if n % 2 == 1 {
-                        ui.end_row();
-                    }
+        ui.label("Lighting");
+        egui::Grid::new("lighting").spacing([4.0, 4.0]).show(ui, |ui| {
+            for i in 0..LIGHTS.len() {
+                if ui.add(egui::Button::selectable(v.shading == i, name(i)).frame_when_inactive(true).min_size(egui::vec2(96.0, ROW))).clicked() {
+                    v.shading = i;
                 }
-            });
-        }
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.label("Matcap");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
+            for (i, sphere) in (LIGHTS.len()..).zip(SPHERES) {
+                let image = egui::Image::new(sphere).fit_to_exact_size(egui::Vec2::splat(40.0));
+                let button = ui.add(egui::Button::image(image).selected(v.shading == i).frame_when_inactive(true));
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name(i)));
+                if button.on_hover_text(name(i)).clicked() {
+                    v.shading = i;
+                }
+            }
+        });
         if v.shading != before {
             crate::files::save_shading(name(v.shading));
         }

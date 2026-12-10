@@ -2247,6 +2247,34 @@ mod tests {
         }
     }
 
+    /// Writes the spheres the render menu shows (run after changing a matcap in viewport.wgsl).
+    #[test]
+    #[ignore = "writes assets/matcaps"]
+    fn write_matcap_spheres() {
+        let rs = crate::test_render_state();
+        let mut v = Viewport::new(&rs, Doc::new("Sphere", crate::files::new_scene().unwrap(), "unused.sdf".into()), 160).unwrap();
+        v.look(Side::Front);
+        v.frame_all();
+        std::fs::create_dir_all("assets/matcaps").unwrap();
+        // The matcaps come after the four lights.
+        for i in 4..crate::shading::CHOICES {
+            v.shading = i;
+            let picture = v.picture(&rs).unwrap();
+            let background = *picture.get_pixel(0, 0);
+            // The sphere's top and bottom give its size; the camera looks at its centre.
+            let rows: Vec<u32> = (0..picture.height()).filter(|&y| picture.get_pixel(picture.width() / 2, y) != &background).collect();
+            let side = rows[rows.len() - 1] - rows[0] + 1;
+            let mut ball = image::imageops::crop_imm(&picture, (picture.width() - side) / 2, rows[0], side, side).to_image();
+            let r = side as f32 / 2.0;
+            for (x, y, p) in ball.enumerate_pixels_mut() {
+                let d = (x as f32 + 0.5 - r).hypot(y as f32 + 0.5 - r);
+                p.0[3] = ((r - 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
+            }
+            let ball = image::imageops::resize(&ball, 96, 96, image::imageops::FilterType::Lanczos3);
+            ball.save(format!("assets/matcaps/{}.png", crate::shading::name(i).to_lowercase())).unwrap();
+        }
+    }
+
     #[test]
     fn taps_count_fingers() {
         let mut taps = Taps::default();

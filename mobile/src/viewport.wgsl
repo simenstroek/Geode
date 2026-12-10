@@ -39,7 +39,7 @@ fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) tint: f32, @loc
 }
 
 // A material and its lighting as a function of the normal alone, as seen by the camera, so the light follows the
-// view. The file's colours are not used. 1 clay, 2 wax, 3 chrome, 4 jade (shading.rs).
+// view. The file's colours are not used. 1 clay, 2 wax, 3 chrome, 4 normals (shading.rs).
 fn matcap(which: i32, n: vec3f) -> vec3f {
     let key = normalize(vec3f(-0.4, 0.6, 0.7));
     let facing = dot(n, key);
@@ -59,7 +59,8 @@ fn matcap(which: i32, n: vec3f) -> vec3f {
         let room = mix(vec3f(0.025, 0.022, 0.02), vec3f(0.5, 0.57, 0.68), smoothstep(-0.15, 0.45, r.y));
         return room * (1.0 - 0.5 * smoothstep(0.55, 1.0, r.y)) + vec3f(1.4 * pow(max(dot(r, key), 0.0), 30.0) + 0.25 * rim);
     }
-    return vec3f(0.08, 0.28, 0.17) * (0.15 + 0.95 * wrap) + vec3f(0.25, 0.6, 0.42) * rim + vec3f(0.4 * pow(half, 80.0));
+    // The normal as a colour, as a normal map stores it. Squared up to linear, so the screen shows these very values.
+    return pow(0.5 + 0.5 * n, vec3f(2.2));
 }
 
 @fragment

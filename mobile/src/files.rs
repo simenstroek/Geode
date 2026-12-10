@@ -62,7 +62,7 @@ fn named(dir: &Path, typed: &str) -> Result<PathBuf, String> {
 }
 
 /// A new file: one layer with one sphere, the scene settings of a bundled example.
-fn new_scene() -> Result<SdfFile, String> {
+pub(crate) fn new_scene() -> Result<SdfFile, String> {
     let mut file = SdfFile::from_json(crate::viewport::EXAMPLES[1].1)?;
     file.assemblies = vec![Assembly { resolution: 6, shapes: vec![crate::edit::new_shape("sphere")], extra: Default::default() }];
     file.layers.truncate(1);
