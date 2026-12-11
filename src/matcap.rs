@@ -6,12 +6,13 @@ use eframe::wgpu;
 use std::sync::OnceLock;
 
 /// Name and picture, in the order of the texture's layers; `Shading` numbers them from 1 (0: no matcap).
-pub const MATCAPS: [(&str, &[u8]); 7] = [
+pub const MATCAPS: [(&str, &[u8]); 8] = [
     ("Soft Clay", include_bytes!("../assets/matcaps/GeodeMatCap_SoftClay.png")),
     ("Red Plastic", include_bytes!("../assets/matcaps/GeodeMatCap_RedPlastic.png")),
     ("Wax", include_bytes!("../assets/matcaps/GeodeMatCap_Wax.png")),
     ("Skin", include_bytes!("../assets/matcaps/GeodeMatCap_Skin.png")),
     ("Cool Chrome", include_bytes!("../assets/matcaps/GeodeMatCap_CoolChrome.png")),
+    ("Clear Metal", include_bytes!("../assets/matcaps/GeodeMatCap_ClearMetal.png")),
     ("Ghost", include_bytes!("../assets/matcaps/GeodeMatCap_Ghost.png")),
     ("Normals", include_bytes!("../assets/matcaps/GeodeMatCap_Normals.png")),
 ];
