@@ -128,7 +128,7 @@ mod tests {
 
     /// egui's colour picker has a copy button drawn with an emoji the bundled fonts lack.
     fn harness() -> Harness<'static, crate::Preview> {
-        Harness::builder().with_size(egui::vec2(500.0, 700.0)).allow_missing_glyphs().build_ui_state(|ui, pv: &mut crate::Preview| crate::props::look_button(ui, pv), crate::Preview::default())
+        Harness::builder().with_size(egui::vec2(500.0, 700.0)).allow_missing_glyphs().build_ui_state(|ui, pv: &mut crate::Preview| crate::props::look_button(ui, pv, true), crate::Preview::default())
     }
 
     #[test]

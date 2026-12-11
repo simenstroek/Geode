@@ -87,12 +87,28 @@ struct RaySurface {
 impl RaySurface {
     fn image(&self, size: [u32; 2], shading: &crate::Shading, colour: [f32; 3]) -> egui::ColorImage {
         let sun = shading.sun();
+        // A matcap is read by the normal in the camera's frame: right and up across the view ray.
+        let matcap = shading.look[1][2].round() as usize;
+        let rd = self.rd;
+        let norm = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+            v.map(|c| c / l)
+        };
+        let right = norm([-rd[2], 0.0, rd[0]]); // rd × y
+        let up = [right[1] * rd[2] - right[2] * rd[1], right[2] * rd[0] - right[0] * rd[2], right[0] * rd[1] - right[1] * rd[0]];
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let pixels = self
             .pixels
             .iter()
             .map(|p| match p {
                 Some((n, tint)) => {
-                    let c = shading.shade(*n, self.rd, [0.0, 1.0, 0.0], sun, tint.unwrap_or(colour), tint.is_none());
+                    let c = if matcap > 0 {
+                        let m = crate::matcap::sample(matcap, dot(*n, right), dot(*n, up));
+                        // A tint (the mask being built) colours the matcap.
+                        tint.map_or(m, |t| std::array::from_fn(|i| (m[i] * t[i] / 0.6).min(1.0)))
+                    } else {
+                        shading.shade(*n, self.rd, [0.0, 1.0, 0.0], sun, tint.unwrap_or(colour), tint.is_none())
+                    };
                     egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
                 }
                 None => egui::Color32::TRANSPARENT,
@@ -1219,7 +1235,7 @@ impl crate::App {
             crate::tone::label(ui, &mesh_ws.status);
             mesh_ws.activity(ui);
         }, |ui| {
-            crate::props::look_button(ui, pv);
+            crate::props::look_button(ui, pv, true);
             crate::toolbar::quality_button(ui, &mut scale, &mut steps);
             crate::toolbar::view_button(ui, &mut view, has_uv, has_patches);
             if crate::icons::button(ui, "wireframe", "Wireframe", Some(view.wireframe), true)

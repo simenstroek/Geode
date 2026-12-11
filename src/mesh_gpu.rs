@@ -205,11 +205,21 @@ pub struct MeshGpu {
     format: wgpu::TextureFormat,
     uploaded: Option<Uploaded>,
     targets: Option<Targets>,
+    /// The matcaps (`crate::matcap`), written with the first uniforms (`write_uniforms`).
+    matcaps: (wgpu::Texture, wgpu::TextureView),
+    matcaps_written: bool,
 }
 
 impl MeshGpu {
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, uniforms: &MeshUniforms) {
+        if !std::mem::replace(&mut self.matcaps_written, true) {
+            crate::matcap::upload(queue, &self.matcaps.0);
+        }
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(uniforms));
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> MeshGpu {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh view"), source: wgpu::ShaderSource::Wgsl(include_str!("mesh_view.wgsl").into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh view"), source: wgpu::ShaderSource::Wgsl(format!("{}{}", include_str!("mesh_view.wgsl"), crate::matcap::WGSL).into()) });
         let uniform_entry = wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let map_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -219,7 +229,14 @@ impl MeshGpu {
         };
         let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh view"),
-            entries: &[uniform_entry, map_entry(1), map_entry(2), wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }],
+            entries: &[
+                uniform_entry,
+                map_entry(1),
+                map_entry(2),
+                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                crate::matcap::layout_entries(6)[0],
+                crate::matcap::layout_entries(6)[1],
+            ],
         });
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh view picture"),
@@ -323,8 +340,9 @@ impl MeshGpu {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mesh view"), size: std::mem::size_of::<MeshUniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let mesh_group = mesh_group(device, &mesh_layout, &uniforms, &sampler, None, None);
-        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, seam_pipeline, blit_pipeline, mesh_group, mesh_layout, maps: None, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+        let matcaps = crate::matcap::texture(device);
+        let mesh_group = mesh_group(device, &mesh_layout, &uniforms, &sampler, &matcaps.1, None, None);
+        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, seam_pipeline, blit_pipeline, mesh_group, mesh_layout, maps: None, blit_layout, sampler, uniforms, format, uploaded: None, targets: None, matcaps, matcaps_written: false }
     }
 
     /// The maps into textures, and the bind group that reads them, when they are not up already.
@@ -341,7 +359,7 @@ impl MeshGpu {
         // A missing map reads as white (no occlusion).
         let white = MapData { size: [1, 1], rgba: vec![255; 4] };
         let (first, second) = (texture(maps.first.as_ref().unwrap_or(&white)), texture(maps.second.as_ref().unwrap_or(&white)));
-        let group = mesh_group(device, &self.mesh_layout, &self.uniforms, &self.sampler, Some(&first), Some(&second));
+        let group = mesh_group(device, &self.mesh_layout, &self.uniforms, &self.sampler, &self.matcaps.1, Some(&first), Some(&second));
         self.maps = Some(UploadedMaps { key: maps.key, group });
     }
 
@@ -439,7 +457,7 @@ impl MeshGpu {
 }
 
 /// The uniforms, two maps (an empty pixel, for a view that reads none) and their sampler.
-fn mesh_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, sampler: &wgpu::Sampler, first: Option<&wgpu::TextureView>, second: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+fn mesh_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, sampler: &wgpu::Sampler, matcaps: &wgpu::TextureView, first: Option<&wgpu::TextureView>, second: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
     let empty = device.create_texture(&wgpu::TextureDescriptor { label: Some("mesh view no map"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] }).create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("mesh view"),
@@ -449,6 +467,8 @@ fn mesh_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(first.unwrap_or(&empty)) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second.unwrap_or(&empty)) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(matcaps) },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(sampler) },
         ],
     })
 }
@@ -488,7 +508,7 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
             gpu.upload_borders(device, &self.mesh);
         }
         gpu.resize(device, [side(self.size.x), side(self.size.y)]);
-        queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&self.uniforms));
+        gpu.write_uniforms(queue, &self.uniforms);
         gpu.draw_mesh(encoder, self.wire.is_some(), self.patches, self.islands);
         Vec::new()
     }
@@ -516,7 +536,7 @@ pub fn render_image_with(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuM
         gpu.upload_maps(device, queue, maps);
     }
     gpu.resize(device, [width, height]);
-    queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(uniforms));
+    gpu.write_uniforms(queue, uniforms);
     let row = (4 * width).div_ceil(256) * 256;
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -554,6 +574,25 @@ mod tests {
     fn uniforms(size: u32) -> MeshUniforms {
         let identity = |p: [f32; 3]| p;
         MeshUniforms::new(&identity, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, (size as f32, size as f32), &crate::Shading::default(), [0.8; 3], false)
+    }
+
+    #[test]
+    fn a_matcap_colours_the_ball_by_its_normals_as_seen() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let size = 96u32;
+        let normals = crate::matcap::named("Normals").unwrap();
+        let mut shading = crate::Shading::default();
+        shading.look[1][2] = normals as f32;
+        let identity = |p: [f32; 3]| p;
+        let u = MeshUniforms::new(&identity, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, (size as f32, size as f32), &shading, [0.8; 3], false);
+        let pixels = render_image(&gpu.device, &gpu.queue, &ball(false, 3), &u, (size, size), false);
+        let at = |x: u32, y: u32| pixels[(y * size + x) as usize];
+        // The ball's sides read the matcap's sides (display colours, as the picture has them).
+        for (x, y, sx, sy) in [(size / 2 + 30, size / 2, 0.7, 0.0), (size / 2, size / 2 - 30, 0.0, 0.7), (size / 2 - 30, size / 2, -0.7, 0.0)] {
+            let want = crate::matcap::sample(normals, sx, sy).map(|c| (c * 255.0) as i32);
+            let got = at(x, y);
+            assert!((0..3).all(|c| (got[c] as i32 - want[c]).abs() < 40), "at {x},{y}: {got:?}, want about {want:?}");
+        }
     }
 
     #[test]

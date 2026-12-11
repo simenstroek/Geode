@@ -262,11 +262,20 @@ fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
 }
 
 /// The toolbar button whose menu holds the viewport's material and lighting, which every tab's 3D view shares.
-pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview) {
+/// `matcaps`: the tab's view can show matcaps (the SDF Composer's and the Mesh graph's).
+pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool) {
     let button = crate::icons::button(ui, "lighting", "Material and lighting", None, true).on_hover_text("Material and lighting of the 3D view");
     crate::toolbar::sticky_menu(&button, |ui| {
         ui.set_min_width(300.0);
         ui.weak("Viewport only, never exported. Every tab's 3D view uses these.");
+        if matcaps {
+            ui.strong("Matcap");
+            crate::matcap::picker(ui, &mut pv.matcap);
+            if pv.matcap > 0 {
+                ui.weak("The matcap replaces the material and lighting below in the SDF Composer and Mesh graph views.");
+            }
+            ui.separator();
+        }
         ui.strong("Material");
         material_props(ui, pv);
         ui.separator();
@@ -281,6 +290,7 @@ fn lighting_props(ui: &mut egui::Ui, pv: &mut Preview) {
         for (name, preset) in Lighting::PRESETS {
             if ui.button(name).clicked() {
                 pv.lighting = preset();
+                pv.matcap = 0;
             }
         }
     });

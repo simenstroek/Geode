@@ -6,6 +6,7 @@ mod backup;
 mod bluenoise;
 mod cache;
 mod codegen;
+mod matcap;
 mod editor;
 mod export;
 mod fieldclip;
@@ -209,7 +210,7 @@ impl Default for Shading {
 
 impl Preview {
     pub(crate) fn shading(&self) -> Shading {
-        Shading { light: self.lighting.pack(), look: [[self.color[0], self.color[1], self.color[2], self.specular], [self.roughness, self.shadows as u32 as f32, 0.0, 0.0]] }
+        Shading { light: self.lighting.pack(), look: [[self.color[0], self.color[1], self.color[2], self.specular], [self.roughness, self.shadows as u32 as f32, self.matcap as f32, 0.0]] }
     }
 }
 
@@ -227,6 +228,8 @@ pub(crate) struct Preview {
     show_mask: bool,
     /// Viewport lighting (never exported).
     lighting: Lighting,
+    /// The matcap the SDF Composer and Mesh graph views use in place of the lighting and material, from 1 (0: none).
+    matcap: usize,
     /// Viewport material (never exported).
     color: [f32; 3],
     specular: f32,
@@ -254,6 +257,7 @@ impl Default for Preview {
             render_scale: 1.0,
             show_mask: false,
             lighting: Lighting::default(),
+            matcap: 0,
             color: [0.8, 0.78, 0.74],
             specular: 0.0,
             roughness: 0.5,
@@ -708,8 +712,12 @@ impl App {
         if let Some(n) = select_arg.filter(|n| app.graph.nodes.contains_key(n)) {
             app.editor.selected.insert(n);
         }
-        if let Some(p) = lighting_arg.and_then(|n| Lighting::PRESETS.iter().find(|(l, _)| l.eq_ignore_ascii_case(&n))) {
-            app.pv.lighting = (p.1)();
+        if let Some(n) = lighting_arg {
+            if let Some(p) = Lighting::PRESETS.iter().find(|(l, _)| l.eq_ignore_ascii_case(&n)) {
+                app.pv.lighting = (p.1)();
+            }
+            // A matcap's name works too (for screenshots of the views without clicking).
+            app.pv.matcap = matcap::named(&n).unwrap_or(0);
         }
         app.mesh_export_open = open_mesh_export; // for looking at the dialog without clicking
         // `--batch-out DIR --batch-file A.obj --batch-file B.obj` starts a batch right away.
@@ -1369,7 +1377,7 @@ impl App {
                     ui.separator();
                     tone::label(ui, status);
                 }, |ui| {
-                    props::look_button(ui, pv);
+                    props::look_button(ui, pv, false);
                     toolbar::quality_button(ui, &mut pv.render_scale, &mut pv.max_steps);
                 });
                 match file {

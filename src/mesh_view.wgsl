@@ -23,6 +23,9 @@ struct U {
 // The blit: the offscreen picture.
 @group(0) @binding(4) var picture: texture_2d<f32>;
 @group(0) @binding(5) var picture_sampler: sampler;
+// The matcaps (matcap.rs, which adds `matcap_colour`); u.look[1].z picks one, 0 for none.
+@group(0) @binding(6) var matcaps: texture_2d_array<f32>;
+@group(0) @binding(7) var matcap_sampler: sampler;
 
 struct MeshOut {
     @builtin(position) pos: vec4f,
@@ -126,6 +129,15 @@ fn mesh_fs(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
             n = normalize(t * m.x + b * m.y + n * m.z);
         }
         albedo = albedo * (0.25 + 0.75 * second);
+    }
+    if (u.look[1].z > 0.5) {
+        // The matcap in place of material and lighting: the view looks down -z, so the normal's x and y are as the
+        // camera sees them. The checker, the occlusion map and the stretch colours still show on it.
+        var tint = albedo / max(u.albedo.xyz, vec3f(0.01));
+        if (u.flags.y > 0.5) {
+            tint = albedo * 1.4;
+        }
+        return vec4f(clamp(matcap_colour(u.look[1].z, n.xy) * tint, vec3f(0.0), vec3f(1.0)), 1.0);
     }
     return vec4f(shade(n, vec3f(0.0, 0.0, -1.0), albedo), 1.0);
 }

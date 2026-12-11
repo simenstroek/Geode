@@ -28,6 +28,9 @@ struct U {
 // The reference model, rasterised at the same size: its colour (alpha 0 where there is none) and its distance from the eye.
 @group(0) @binding(4) var reference_color: texture_2d<f32>;
 @group(0) @binding(5) var reference_distance: texture_2d<f32>;
+// The matcaps (matcap.rs, which adds `matcap_colour`); u.look[1].z picks one, 0 for none.
+@group(0) @binding(6) var matcaps: texture_2d_array<f32>;
+@group(0) @binding(7) var matcap_sampler: sampler;
 
 var<private> reference_rgb: vec3f;
 var<private> reference_t: f32;
@@ -411,6 +414,16 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     }
     if (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t)) {
         albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
+    }
+    if (u.look[1].z > 0.5) {
+        // The matcap in place of material and lighting (display colours), darkened by the occlusion; the selection and
+        // the patch colours still show through it.
+        let seen = vec2f(dot(n, u.right.xyz), dot(n, u.up.xyz));
+        var mc = pow(matcap_colour(u.look[1].z, seen), vec3f(2.2)) * ao;
+        if (u.counts.w == 2u || (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t))) {
+            mc = mc * albedo / 0.6;
+        }
+        return vec4f(composite(min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0);
     }
     // raymarch.wgsl's shading, with the occlusion on the sky light and the rim kept.
     let rough = max(u.look[1].x, 0.05);

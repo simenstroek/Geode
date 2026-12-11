@@ -3084,7 +3084,7 @@ impl Composer {
             ui.separator();
             self.status_ui(ui);
         }, |ui| {
-            crate::props::look_button(ui, pv);
+            crate::props::look_button(ui, pv, true);
             crate::toolbar::quality_button(ui, &mut scale, &mut steps);
         });
         (self.render_scale, self.max_steps) = (scale, steps);

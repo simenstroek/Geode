@@ -165,6 +165,9 @@ struct Buffers {
     shapes: wgpu::Buffer,
     ops: wgpu::Buffer,
     points: wgpu::Buffer,
+    /// The matcaps (`crate::matcap`), written on the first render.
+    matcaps: (wgpu::Texture, wgpu::TextureView),
+    matcaps_written: std::sync::atomic::AtomicBool,
 }
 
 pub struct ComposerGpu {
@@ -191,7 +194,8 @@ impl ComposerGpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("composer view"),
             source: wgpu::ShaderSource::Wgsl(format!("{}
-{}", include_str!("composer_view.wgsl"), SDF_LIBRARY).into()),
+{}
+{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::matcap::WGSL).into()),
         });
         let entry = |binding: u32, ty, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -216,6 +220,8 @@ impl ComposerGpu {
                 entry(3, wgpu::BufferBindingType::Storage { read_only: false }, wgpu::ShaderStages::COMPUTE),
                 texture_entry(4),
                 texture_entry(5),
+                crate::matcap::layout_entries(6)[0],
+                crate::matcap::layout_entries(6)[1],
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -250,6 +256,8 @@ impl ComposerGpu {
             shapes: buffer("composer shapes", (MAX_SHAPES * GPU_SHAPE_STRIDE * 16) as u64, wgpu::BufferUsages::STORAGE),
             ops: buffer("composer ops", (MAX_OPS * 16) as u64, wgpu::BufferUsages::STORAGE),
             points: buffer("composer test points", (MAX_TEST_POINTS * 16) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
+            matcaps: crate::matcap::texture(device),
+            matcaps_written: Default::default(),
         };
 
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer blit"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_blit.wgsl").into()) });
@@ -375,6 +383,8 @@ impl ComposerGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: buffers.points.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&reference_color) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&reference_distance) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&buffers.matcaps.1) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         });
         let blit_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -490,6 +500,9 @@ impl ComposerGpu {
     }
 
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        if !self.buffers.matcaps_written.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::matcap::upload(queue, &self.buffers.matcaps.0);
+        }
         queue.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(uniforms));
     }
 
@@ -613,7 +626,8 @@ mod tests {
     #[test]
     fn the_view_shader_validates() {
         let src = format!("{}
-{}", include_str!("composer_view.wgsl"), SDF_LIBRARY);
+{}
+{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::matcap::WGSL);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
