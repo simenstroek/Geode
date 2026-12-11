@@ -7,3 +7,6 @@ __pycache__/
 
 # Tree reference photos (downloaded, licences in docs/tree-refs.md)
 docs/tree-refs/
+
+# Full-size matcap renders; the app bundles the 512 px copies next to it.
+assets/matcaps/1024/

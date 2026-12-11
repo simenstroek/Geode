@@ -50,12 +50,6 @@ derivative works thereof, in binary and source code form.
 (full text in `assets/icons/LICENSE-APACHE-2.0.txt`). Their fill colour was changed so egui can tint them. The icons were
 fetched from Iconify (https://iconify.design); each folder's `LICENSE.txt` says which set it came from.
 
-## Matcaps
-
-`assets/matcaps` holds four 256 px matcaps from https://github.com/nidorx/matcaps. That collection carries no licence and
-says the images were gathered from ZBrush sites, their original authors unknown; `assets/matcaps/SOURCE.md` names each one.
-They are shown in the 3D views only, never written into exported files.
-
 ## Fonts
 
 egui's default fonts are compiled into the program through the `epaint_default_fonts` crate: Ubuntu-Light (Ubuntu Font

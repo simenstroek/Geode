@@ -1,4 +1,4 @@
-//! Matcaps for the 3D views (the mobile app's four): a material and its lighting as the picture of a lit sphere, looked
+//! Matcaps for the 3D views (the same as the mobile app's): a material and its lighting as the picture of a lit sphere, looked
 //! up by the normal as the camera sees it, so the light turns with the view. Viewport only, never exported.
 //! `assets/matcaps/SOURCE.md` says where the pictures come from.
 
@@ -6,15 +6,18 @@ use eframe::wgpu;
 use std::sync::OnceLock;
 
 /// Name and picture, in the order of the texture's layers; `Shading` numbers them from 1 (0: no matcap).
-pub const MATCAPS: [(&str, &[u8]); 4] = [
-    ("Steel", include_bytes!("../assets/matcaps/steel.png")),
-    ("Porcelain", include_bytes!("../assets/matcaps/porcelain.png")),
-    ("Normals", include_bytes!("../assets/matcaps/normals.png")),
-    ("Stone", include_bytes!("../assets/matcaps/stone.png")),
+pub const MATCAPS: [(&str, &[u8]); 7] = [
+    ("Soft Clay", include_bytes!("../assets/matcaps/GeodeMatCap_SoftClay.png")),
+    ("Red Plastic", include_bytes!("../assets/matcaps/GeodeMatCap_RedPlastic.png")),
+    ("Wax", include_bytes!("../assets/matcaps/GeodeMatCap_Wax.png")),
+    ("Skin", include_bytes!("../assets/matcaps/GeodeMatCap_Skin.png")),
+    ("Cool Chrome", include_bytes!("../assets/matcaps/GeodeMatCap_CoolChrome.png")),
+    ("Ghost", include_bytes!("../assets/matcaps/GeodeMatCap_Ghost.png")),
+    ("Normals", include_bytes!("../assets/matcaps/GeodeMatCap_Normals.png")),
 ];
 
 /// The pictures' side, in pixels.
-pub const SIZE: u32 = 256;
+pub const SIZE: u32 = 512;
 
 /// Each picture as RGBA, `SIZE` square (display colours, as the files have them).
 fn pixels() -> &'static [Vec<u8>] {
@@ -109,7 +112,7 @@ fn matcap_colour(number: f32, seen: vec2f) -> vec3f {
 pub fn picker(ui: &mut eframe::egui::Ui, chosen: &mut usize) {
     use eframe::egui;
     egui_extras::install_image_loaders(ui.ctx());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if ui.add(egui::Button::selectable(*chosen == 0, "Off").min_size(egui::vec2(40.0, 40.0))).on_hover_text("Lit by the lighting below").clicked() {
             *chosen = 0;
@@ -134,7 +137,7 @@ mod tests {
     #[test]
     fn matcaps_decode_and_are_read_by_the_normal() {
         assert!(pixels().iter().all(|p| p.len() == (SIZE * SIZE * 4) as usize));
-        assert_eq!(named("porcelain"), Some(2));
+        assert_eq!(named("red plastic"), Some(2));
         assert_eq!(named("gone"), None);
         // The Normals matcap: a normal pointing right is redder than one pointing left, one pointing up greener than down.
         let n = named("Normals").unwrap();
