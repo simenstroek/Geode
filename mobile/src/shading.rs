@@ -26,12 +26,13 @@ const LIGHTS: [Light; 4] = [
 
 /// Name and picture (assets/matcaps/SOURCE.md says where from): a lit sphere filling a 512px square. In the order of
 /// the texture layers viewport.wgsl reads.
-pub const MATCAPS: [(&str, &[u8]); 7] = [
+pub const MATCAPS: [(&str, &[u8]); 8] = [
     ("Soft Clay", include_bytes!("../assets/matcaps/GeodeMatCap_SoftClay.png")),
     ("Red Plastic", include_bytes!("../assets/matcaps/GeodeMatCap_RedPlastic.png")),
     ("Wax", include_bytes!("../assets/matcaps/GeodeMatCap_Wax.png")),
     ("Skin", include_bytes!("../assets/matcaps/GeodeMatCap_Skin.png")),
     ("Cool Chrome", include_bytes!("../assets/matcaps/GeodeMatCap_CoolChrome.png")),
+    ("Clear Metal", include_bytes!("../assets/matcaps/GeodeMatCap_ClearMetal.png")),
     ("Ghost", include_bytes!("../assets/matcaps/GeodeMatCap_Ghost.png")),
     ("Normals", include_bytes!("../assets/matcaps/GeodeMatCap_Normals.png")),
 ];
