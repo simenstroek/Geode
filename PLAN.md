@@ -116,3 +116,12 @@ crash the lock is free, and the next start offers the newest crashed backup (Res
 - Dual contouring, an environment map, a nicer terrain preview, a live preview of a mesh graph's field.
 - Not checked by hand in the running app (tests and screenshots only): unsaved-changes prompts, Ctrl+S, O and N, preferences
   and interface scale, file drops, dropping a wire on a Separate node.
+- **Neck cuts for ragged patches (to pick up later; `GEODE_NECK`, `src/quadfield/patches/neck.rs`, off by default).** Idea:
+  judge a patch by its border against its area (P²/4πA) instead of its corner count, and cut ragged patches at their
+  narrowest neck. On the finished patches the ratio does flag trouble (the top 20% by ratio held 85% of TopoChallenge's bad
+  quads, 58% StoneLantern, 48% Boat01; `GEODE_PATCH_SHAPE=file.csv` logs it per patch). But as a replacement for the
+  axis-plane split, on 2026-12-11 (bad quads, TopoChallenge / StoneLantern / Boat01): today 1.6 / 1.6 / 10.4%, split off
+  2.2 / 1.5 / 9.9%, necks at ratio 2.5 (27 / 71 / 18 cuts) 2.2 / 1.7 / 10.5%, at ratio 3 or 4 no cuts at all: at the cut
+  stage the wide ragged patches sit at 2.5 to 3 and everything more ragged is a thin sliver. Open: measure after folding and
+  merging rather than before, tell thin from ragged by mean width, and why the axis split helps TopoChallenge but not the
+  other two.

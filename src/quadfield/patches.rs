@@ -6,6 +6,7 @@ use crate::sdf_file::SdfFile;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod merge;
+mod neck;
 mod prov;
 mod rings;
 
@@ -2586,6 +2587,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         if faces.len() < 100 || layout.corners(&patch, &faces).is_some_and(|c| (3..=6).contains(&c)) {
             continue;
         }
+        // With neck cuts the planes only part what is no disk or has too few corners; the shape decides the rest.
+        if neck::on() && layout.corners(&patch, &faces).is_some_and(|c| c >= 3) {
+            continue;
+        }
         // A flat patch of seven corners or more goes whole to the searched filler, which cuts it itself when it cannot
         // take it (`Quads::cut`).
         if o.tile_fill && !stage_off("whole7") && layout.corners(&patch, &faces).is_some_and(|c| c >= 7) && flat_patch(&v, &triangles, &faces) {
@@ -2659,6 +2664,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     }
     note(&format!("  {} of {} split borders straightened", planes.len() - ragged, planes.len()));
     lap("to straighten the split borders");
+    if neck::on() {
+        let normal = |p: V3| unit(gradient(&distance, p, size * 1e-2));
+        neck::neck_cuts(&mut v, &mut triangles, &mut labels, &mut patch, size, target, &normal, &on_surface, note);
+        lap("to cut patches at their necks");
+    }
     prov::mirror("split", &v, &triangles, &labels, &patch, size, None, note);
     if o.strips && !stage_off("strips") {
         strips(&mut v, &mut triangles, &mut labels, &mut patch, size, &on_surface, note);
@@ -3074,6 +3084,54 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     note(&format!("  before relaxing the patches: {}", stats(&quads)));
     let relaxed = if o.relax_rounds > 0 { quads.relax_patches(&pinned, o.relax_rounds, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p)) } else { 0 };
     lap("to relax the inside of the patches");
+    // GEODE_PATCH_SHAPE=file.csv: each patch's shape (area, border length, P²/4πA, corners, turning beyond a full turn)
+    // beside how it filled, to see whether the shape tells the patches that fill badly.
+    if let Ok(path) = std::env::var("GEODE_PATCH_SHAPE") {
+        let mut rows = vec!["patch,sides,quads,area,perimeter,ratio,turning,bad,deviation,way".to_string()];
+        for (i, shape) in fill_shapes.iter().enumerate() {
+            let Some(&(first, end, way)) = quads.spans.get(i) else { continue };
+            let mut ring: Vec<V3> = Vec::new();
+            for &(a, back) in shape.iter().flatten() {
+                let mut run: Vec<V3> = quads.arcs[a].iter().map(|&j| quads.positions[j as usize]).collect();
+                if back {
+                    run.reverse();
+                }
+                run.pop();
+                ring.extend(run);
+            }
+            let n = ring.len();
+            if n < 3 {
+                continue;
+            }
+            let perimeter: f64 = (0..n).map(|k| len(sub(ring[(k + 1) % n], ring[k]))).sum();
+            let turning: f64 = (0..n).map(|k| {
+                let (a, b) = (sub(ring[k], ring[(k + n - 1) % n]), sub(ring[(k + 1) % n], ring[k]));
+                dot(unit(a), unit(b)).clamp(-1.0, 1.0).acos()
+            }).sum::<f64>().to_degrees() - 360.0;
+            let mut area = 0.0;
+            let (mut bad, mut deviation) = (0usize, 0.0);
+            for f in &quads.quads[first..end] {
+                let c = f.map(|j| quads.positions[j as usize]);
+                area += 0.5 * (len(cross(sub(c[1], c[0]), sub(c[2], c[0]))) + len(cross(sub(c[2], c[0]), sub(c[3], c[0]))));
+                let angles = [0, 1, 2, 3].map(|k| dot(unit(sub(c[(k + 1) % 4], c[k])), unit(sub(c[(k + 3) % 4], c[k]))).clamp(-1.0, 1.0).acos().to_degrees());
+                bad += angles.iter().any(|&x| !(30.0..=150.0).contains(&x)) as usize;
+                deviation += angles.iter().map(|x| (x - 90.0).abs()).sum::<f64>() / 4.0;
+            }
+            for (t, tri) in quads.triangles.iter().enumerate() {
+                if quads.triangle_patch.get(t) == Some(&i) {
+                    let c = tri.map(|j| quads.positions[j as usize]);
+                    area += 0.5 * len(cross(sub(c[1], c[0]), sub(c[2], c[0])));
+                }
+            }
+            let count = end - first;
+            let ratio = perimeter * perimeter / (4.0 * std::f64::consts::PI * area.max(1e-12));
+            rows.push(format!("{},{},{count},{area:.6},{perimeter:.6},{ratio:.3},{turning:.1},{bad},{:.2},{}", ids.get(i).copied().unwrap_or(u32::MAX), shape.len(), deviation / count.max(1) as f64, way.map_or(-1, |w| w as i64)));
+        }
+        if let Err(e) = std::fs::write(&path, rows.join("
+")) {
+            note(&format!("  could not write {path}: {e}"));
+        }
+    }
     note(&format!("  relaxed the inside of every patch in {relaxed} rounds: {}", stats(&quads)));
     // The relaxation above leaves squarer quads and straighter lines than straightening does, which only runs without it.
     let moves = quads.straighten(&pinned, if o.relax_rounds > 0 { 0 } else { 100 }, &|p| unit(gradient(&distance, p, target * 1e-3)), &|p| distance(p).map_or(0.0, f64::abs) / target, &|p| super::set_patch(p));
@@ -3272,7 +3330,8 @@ pub fn shape_patches_file_mirrored(file: &SdfFile, edge: f64, layer: &str, strip
     // Only the timings of the stages reach the log; the pipeline's other notes are for the tests.
     let timings = std::sync::Mutex::new(Vec::<String>::new());
     let note = |line: &str| {
-        if line.contains("took:") {
+        // GEODE_NOTES=1: every note, for comparing layouts.
+        if line.contains("took:") || std::env::var_os("GEODE_NOTES").is_some() {
             timings.lock().unwrap().push(line.to_string());
         }
     };
