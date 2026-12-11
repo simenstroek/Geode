@@ -145,4 +145,23 @@ mod tests {
         let (right, left, up, down) = (sample(n, 0.9, 0.0), sample(n, -0.9, 0.0), sample(n, 0.0, 0.9), sample(n, 0.0, -0.9));
         assert!(right[0] > left[0] + 0.3 && up[1] > down[1] + 0.3, "{right:?} {left:?} {up:?} {down:?}");
     }
+
+    /// The menu's buttons show the PNGs through egui's loaders (without its "image" feature they were red dots).
+    #[test]
+    fn the_picker_can_load_its_pictures() {
+        let ctx = eframe::egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let (name, png) = MATCAPS[0];
+        let uri = format!("bytes://matcap-{name}.png");
+        ctx.include_bytes(uri.clone(), png);
+        let mut result = ctx.try_load_image(&uri, Default::default());
+        for _ in 0..200 {
+            if !matches!(result, Ok(eframe::egui::load::ImagePoll::Pending { .. })) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            result = ctx.try_load_image(&uri, Default::default());
+        }
+        assert!(matches!(result, Ok(eframe::egui::load::ImagePoll::Ready { .. })), "{:?}", result.err());
+    }
 }
