@@ -11,18 +11,25 @@ struct U {
     light: array<vec4f, 4>,   // Lighting::pack: [sun direction, strength], [sun colour, ambient], sky top, sky bottom
     look: array<vec4f, 2>,    // Material: [colour, specular], [roughness, ...]
     albedo: vec4f,
-    flags: vec4f,     // x: 1 for the checker pattern, y: 1 to colour by stretch, z: checker cells to a unit of UV
+    flags: vec4f,     // x: 1 for the checker pattern, y: 1 to colour by stretch, z: checker cells to a unit of UV,
+                      // w: the maps: 0 none, 1 normal map and occlusion (green down), 2 the same with green up, 3 unlit
 }
 
 @group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var picture: texture_2d<f32>;
-@group(0) @binding(2) var picture_sampler: sampler;
+// The mesh pass: the maps (see `MapLook`).
+@group(0) @binding(1) var first_map: texture_2d<f32>;
+@group(0) @binding(2) var second_map: texture_2d<f32>;
+@group(0) @binding(3) var map_sampler: sampler;
+// The blit: the offscreen picture.
+@group(0) @binding(4) var picture: texture_2d<f32>;
+@group(0) @binding(5) var picture_sampler: sampler;
 
 struct MeshOut {
     @builtin(position) pos: vec4f,
     @location(0) normal: vec3f,
     @location(1) uv: vec2f,
     @location(2) stretch: f32,
+    @location(3) at: vec3f,
 }
 
 @vertex
@@ -35,6 +42,7 @@ fn mesh_vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
     out.normal = nv;
     out.uv = uv;
     out.stretch = stretch;
+    out.at = v;
     return out;
 }
 
@@ -77,6 +85,15 @@ fn stretch_colour(s: f32) -> vec3f {
 // Faces turned away show dark red, which also exposes inside-out or folded triangles. Premultiplied, opaque.
 @fragment
 fn mesh_fs(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    // Read before any branch (derivatives need every pixel of the quad). The maps' pictures have V down.
+    let st = vec2f(in.uv.x, 1.0 - in.uv.y);
+    let first = textureSample(first_map, map_sampler, st).rgb;
+    let second = textureSample(second_map, map_sampler, st).r;
+    // The tangent frame from how position and texture coordinates change across the pixel, as the baker makes it.
+    let dp1 = dpdx(in.at);
+    let dp2 = dpdy(in.at);
+    let duv1 = dpdx(st);
+    let duv2 = dpdy(st);
     if (!front) {
         return vec4f(110.0 / 255.0, 25.0 / 255.0, 25.0 / 255.0, 1.0);
     }
@@ -88,7 +105,29 @@ fn mesh_fs(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
         let cell = floor(in.uv * u.flags.z);
         albedo = albedo * mix(0.3, 1.0, f32((i32(cell.x) + i32(cell.y)) & 1));
     }
-    return vec4f(shade(normalize(in.normal), vec3f(0.0, 0.0, -1.0), albedo), 1.0);
+    var n = normalize(in.normal);
+    if (u.flags.w > 2.5) {
+        return vec4f(first, 1.0);
+    }
+    if (u.flags.w > 0.5) {
+        let det = duv1.x * duv2.y - duv1.y * duv2.x;
+        if (abs(det) > 1e-20) {
+            let tangent = (dp1 * duv2.y - dp2 * duv1.y) / det;
+            let bitangent = (dp2 * duv1.x - dp1 * duv2.x) / det;
+            let t = normalize(tangent - n * dot(tangent, n));
+            var b = cross(n, t);
+            if (dot(b, bitangent) < 0.0) {
+                b = -b;
+            }
+            var m = first * 2.0 - 1.0;
+            if (u.flags.w > 1.5) {
+                m.y = -m.y;
+            }
+            n = normalize(t * m.x + b * m.y + n * m.z);
+        }
+        albedo = albedo * (0.25 + 0.75 * second);
+    }
+    return vec4f(shade(n, vec3f(0.0, 0.0, -1.0), albedo), 1.0);
 }
 
 // Edges over the surface: pulled a little toward the camera so the surface does not swallow them.

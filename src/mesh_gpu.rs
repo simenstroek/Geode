@@ -60,6 +60,38 @@ impl MeshUniforms {
         self.flags = [checkers.is_some() as u32 as f32, stretch as u32 as f32, checkers.unwrap_or(1.0), 0.0];
         self
     }
+
+    /// The surface drawn with the `MeshCallback::maps`.
+    pub fn with_maps(mut self, look: MapLook) -> MeshUniforms {
+        self.flags[3] = match look {
+            MapLook::Lit { green_up: false } => 1.0,
+            MapLook::Lit { green_up: true } => 2.0,
+            MapLook::Unlit => 3.0,
+        };
+        self
+    }
+}
+
+/// How the view uses its maps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapLook {
+    /// Lit, with the first map as a tangent-space normal map (green down unless `green_up`) and the second as occlusion.
+    Lit { green_up: bool },
+    /// The first map's colours as they are.
+    Unlit,
+}
+
+/// A baked map as the GPU takes it: RGBA bytes.
+pub struct MapData {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+}
+
+/// The maps a view draws with (a normal map and occlusion, or one map unlit); `key` changes when they do.
+pub struct GpuMaps {
+    pub key: u64,
+    pub first: Option<MapData>,
+    pub second: Option<MapData>,
 }
 
 /// The mesh as the GPU takes it: interleaved position and normal floats, and the triangles' corner indices.
@@ -138,6 +170,12 @@ struct Targets {
     blit_group: wgpu::BindGroup,
 }
 
+/// The maps on the GPU and the bind group that holds them with the uniforms.
+struct UploadedMaps {
+    key: u64,
+    group: wgpu::BindGroup,
+}
+
 struct Uploaded {
     key: u64,
     vertices: wgpu::Buffer,
@@ -159,6 +197,8 @@ pub struct MeshGpu {
     seam_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     mesh_group: wgpu::BindGroup,
+    mesh_layout: wgpu::BindGroupLayout,
+    maps: Option<UploadedMaps>,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
@@ -171,18 +211,27 @@ impl MeshGpu {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> MeshGpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh view"), source: wgpu::ShaderSource::Wgsl(include_str!("mesh_view.wgsl").into()) });
         let uniform_entry = wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
-        let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesh view"), entries: &[uniform_entry] });
+        let map_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh view"),
+            entries: &[uniform_entry, map_entry(1), map_entry(2), wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }],
+        });
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh view picture"),
             entries: &[
                 uniform_entry,
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
         let pipeline_layout = |label: &str, layout: &wgpu::BindGroupLayout| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
@@ -273,9 +322,27 @@ impl MeshGpu {
             cache: None,
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mesh view"), size: std::mem::size_of::<MeshUniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mesh_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("mesh view"), layout: &mesh_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }] });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, seam_pipeline, blit_pipeline, mesh_group, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+        let mesh_group = mesh_group(device, &mesh_layout, &uniforms, &sampler, None, None);
+        MeshGpu { mesh_pipeline, wire_pipeline, marked_pipeline, seam_pipeline, blit_pipeline, mesh_group, mesh_layout, maps: None, blit_layout, sampler, uniforms, format, uploaded: None, targets: None }
+    }
+
+    /// The maps into textures, and the bind group that reads them, when they are not up already.
+    fn upload_maps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, maps: &GpuMaps) {
+        if self.maps.as_ref().is_some_and(|m| m.key == maps.key) {
+            return;
+        }
+        let texture = |map: &MapData| {
+            let size = wgpu::Extent3d { width: map.size[0], height: map.size[1], depth_or_array_layers: 1 };
+            let t = device.create_texture(&wgpu::TextureDescriptor { label: Some("mesh view map"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+            queue.write_texture(t.as_image_copy(), &map.rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * map.size[0]), rows_per_image: None }, size);
+            t.create_view(&Default::default())
+        };
+        // A missing map reads as white (no occlusion).
+        let white = MapData { size: [1, 1], rgba: vec![255; 4] };
+        let (first, second) = (texture(maps.first.as_ref().unwrap_or(&white)), texture(maps.second.as_ref().unwrap_or(&white)));
+        let group = mesh_group(device, &self.mesh_layout, &self.uniforms, &self.sampler, Some(&first), Some(&second));
+        self.maps = Some(UploadedMaps { key: maps.key, group });
     }
 
     fn upload(&mut self, device: &wgpu::Device, mesh: &GpuMesh) {
@@ -325,8 +392,8 @@ impl MeshGpu {
             layout: &self.blit_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&picture_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&picture_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
         self.targets = Some(Targets { size, picture, picture_view, depth_view, blit_group });
@@ -344,7 +411,7 @@ impl MeshGpu {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.mesh_pipeline);
-        pass.set_bind_group(0, &self.mesh_group, &[]);
+        pass.set_bind_group(0, self.maps.as_ref().map_or(&self.mesh_group, |m| &m.group), &[]);
         pass.set_vertex_buffer(0, uploaded.vertices.slice(..));
         pass.set_index_buffer(uploaded.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..uploaded.count, 0, 0..1);
@@ -371,6 +438,21 @@ impl MeshGpu {
     }
 }
 
+/// The uniforms, two maps (an empty pixel, for a view that reads none) and their sampler.
+fn mesh_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, sampler: &wgpu::Sampler, first: Option<&wgpu::TextureView>, second: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    let empty = device.create_texture(&wgpu::TextureDescriptor { label: Some("mesh view no map"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] }).create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mesh view"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(first.unwrap_or(&empty)) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second.unwrap_or(&empty)) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
 /// The view's paint callback: the camera, and the mesh (uploaded only when its key changes).
 pub struct MeshCallback {
     pub uniforms: MeshUniforms,
@@ -383,6 +465,8 @@ pub struct MeshCallback {
     /// Draw the borders between patches (blue) and between UV islands (red).
     pub patches: bool,
     pub islands: bool,
+    /// The maps the surface reads, for `MeshUniforms::with_maps`.
+    pub maps: Option<Arc<GpuMaps>>,
 }
 
 impl egui_wgpu::CallbackTrait for MeshCallback {
@@ -392,6 +476,10 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
         }
         let gpu: &mut MeshGpu = resources.get_mut().expect("just inserted");
         gpu.upload(device, &self.mesh);
+        match &self.maps {
+            Some(maps) => gpu.upload_maps(device, queue, maps),
+            None => gpu.maps = None,
+        }
         if let Some(quads) = self.wire {
             gpu.upload_lines(device, &self.mesh, quads);
         }
@@ -415,15 +503,18 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
 /// Renders the mesh into a `width` x `height` RGBA picture over a transparent background (for tests).
 #[cfg(test)]
 pub fn render_image(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, size: (u32, u32), wire: bool) -> Vec<[u8; 4]> {
-    render_image_with(device, queue, mesh, uniforms, size, wire, false, false)
+    render_image_with(device, queue, mesh, uniforms, size, wire, false, false, None)
 }
 
 /// `render_image` with the borders between patches and between UV islands too.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn render_image_with(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32), wire: bool, patches: bool, islands: bool) -> Vec<[u8; 4]> {
+pub fn render_image_with(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &GpuMesh, uniforms: &MeshUniforms, (width, height): (u32, u32), wire: bool, patches: bool, islands: bool, maps: Option<&GpuMaps>) -> Vec<[u8; 4]> {
     let mut gpu = MeshGpu::new(device, PICTURE_FORMAT);
     gpu.upload(device, mesh);
+    if let Some(maps) = maps {
+        gpu.upload_maps(device, queue, maps);
+    }
     gpu.resize(device, [width, height]);
     queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(uniforms));
     let row = (4 * width).div_ceil(256) * 256;
@@ -529,7 +620,7 @@ mod tests {
         let size = 96u32;
         let mesh = uv_square(1.0);
         mesh.set_borders(&[(0, 1)], &[(1, 2)]);
-        let draw = |patches, islands| render_image_with(&gpu.device, &gpu.queue, &mesh, &uniforms(size), (size, size), false, patches, islands);
+        let draw = |patches, islands| render_image_with(&gpu.device, &gpu.queue, &mesh, &uniforms(size), (size, size), false, patches, islands, None);
         let blue = |p: &[u8; 4]| p[3] == 255 && p[2] > 200 && p[0] < 60;
         let red = |p: &[u8; 4]| p[3] == 255 && p[0] > 200 && p[1] < 60 && p[2] < 60;
         let none = draw(false, false);
@@ -538,6 +629,32 @@ mod tests {
         assert!(patches.iter().filter(|p| blue(p)).count() > 50 && patches.iter().filter(|p| red(p)).count() == 0);
         let islands = draw(false, true);
         assert!(islands.iter().filter(|p| red(p)).count() > 50 && islands.iter().filter(|p| blue(p)).count() == 0);
+    }
+
+    #[test]
+    fn baked_maps_colour_tilt_and_darken_the_surface() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let size = 96u32;
+        let one = |rgb: [u8; 3]| Some(MapData { size: [1, 1], rgba: vec![rgb[0], rgb[1], rgb[2], 255] });
+        let draw = |maps: GpuMaps, look: MapLook| {
+            let pixels = render_image_with(&gpu.device, &gpu.queue, &uv_square(1.0), &uniforms(size).with_maps(look), (size, size), false, false, false, Some(&maps));
+            pixels[(size * size / 2 + size / 2) as usize]
+        };
+        // Unlit: the map's colour as it is.
+        assert_eq!(draw(GpuMaps { key: 1, first: one([200, 40, 10]), second: None }, MapLook::Unlit), [200, 40, 10, 255]);
+        // Lit: a flat normal map and no occlusion look like no maps; a tilted normal and occlusion change that.
+        let lit = MapLook::Lit { green_up: false };
+        let flat = draw(GpuMaps { key: 2, first: one([128, 128, 255]), second: None }, lit);
+        let plain = render_image(&gpu.device, &gpu.queue, &uv_square(1.0), &uniforms(size), (size, size), false)[(size * size / 2 + size / 2) as usize];
+        assert!((0..3).all(|c| (flat[c] as i32 - plain[c] as i32).abs() <= 2), "{flat:?} {plain:?}");
+        let tilted = draw(GpuMaps { key: 3, first: one([230, 128, 180]), second: None }, lit);
+        assert!((tilted[0] as i32 - flat[0] as i32).abs() > 10, "{tilted:?} {flat:?}");
+        let dark = draw(GpuMaps { key: 4, first: one([128, 128, 255]), second: one([0, 0, 0]) }, lit);
+        assert!((dark[0] as u32) < flat[0] as u32 * 3 / 4, "{dark:?} {flat:?}");
+        // The wireframe draws over the maps.
+        let maps = GpuMaps { key: 5, first: one([200, 40, 10]), second: None };
+        let wired = render_image_with(&gpu.device, &gpu.queue, &uv_square(1.0), &uniforms(size).with_maps(MapLook::Unlit), (size, size), true, false, false, Some(&maps));
+        assert!(wired.iter().filter(|p| p[3] == 255 && p[0] < 20).count() > 100 && wired.iter().filter(|p| p[0] == 200).count() > 100);
     }
 
     #[test]

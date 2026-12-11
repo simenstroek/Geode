@@ -121,6 +121,13 @@ pub fn lowered_mesh(g: &Graph, base: &Path) -> Result<Graph, String> {
     lowered(g, base, -1.0)
 }
 
+/// The field the field view shows when no node is previewed: what a Remesh node meshes, else the field a Bake or Displace
+/// node reads (a Quad Mesh graph has no Remesh).
+pub fn view_source(graph: &Graph) -> Option<(NodeId, usize)> {
+    let fed = |kinds: fn(&NodeKind) -> bool, port: usize| graph.nodes.iter().filter(|(_, n)| !n.muted && kinds(&n.kind)).find_map(|(id, _)| graph.input_from(*id, port));
+    fed(|k| matches!(k, NodeKind::Remesh { .. }), 0).or_else(|| fed(|k| matches!(k, NodeKind::Bake(_)), 1)).or_else(|| fed(|k| matches!(k, NodeKind::Displace(_)), 1))
+}
+
 /// A Quad Mesh's distance output as the Load SDF it lowers to (`Graph::lowered`): its file and layer, unfitted.
 pub fn quad_field(q: &crate::sdf_quads::QuadMeshParams) -> crate::sdf_node::LoadSdfParams {
     crate::sdf_node::LoadSdfParams { file: q.file.clone(), layer: q.layer.clone(), fit: false, ..Default::default() }
@@ -917,15 +924,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// being built), when there is one.
     pub fn view(&mut self, graph: &Graph, shown: Option<NodeId>, tint: Option<NodeId>) -> Result<FieldView, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
-        let Some(out) = graph.nodes.iter().find(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_))).map(|(id, _)| *id) else { return Err("the graph has no Mesh output node".into()) };
-        let mut at = graph.input_from(out, 0).ok_or("the Mesh output has nothing connected")?.0;
-        for _ in 0..graph.nodes.len() {
-            if matches!(graph.nodes[&at].kind, NodeKind::Remesh { .. }) {
-                break;
-            }
-            at = graph.input_from(at, 0).ok_or("the chain before the Mesh output has no Remesh node")?.0;
-        }
-        let mut src = graph.input_from(at, 0).ok_or("the Remesh node has nothing connected")?;
+        let mut src = match view_source(graph) {
+            Some(src) => src,
+            None => (shown.ok_or("no field to show: preview a field node, or wire one into Remesh, Bake or Displace")?, 0),
+        };
         let mut fields: Fields = BTreeMap::new();
         // The bounds a mesher needs can be many times the shape's size (copies scattered on a surface), which would draw it
         // small and coarse here, so the view frames and caches what is there. A terrain keeps its own box.

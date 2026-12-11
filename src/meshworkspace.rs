@@ -112,7 +112,6 @@ struct RayWorker {
 }
 
 /// The most triangles the software textured view rasterizes; bigger meshes are shown shaded on the GPU.
-const TEXTURED_TRIANGLES: usize = 150_000;
 
 /// The most vertex data the GPU view takes (a buffer of 256 MiB is the usual limit).
 const MAX_GPU_MESH_BYTES: usize = 250 * 1024 * 1024;
@@ -429,8 +428,8 @@ pub struct MeshWorkspace {
     checker_tex: Option<egui::TextureHandle>,
     /// The mesh view's surface: 0 baked normal and occlusion lit (default), 1 smooth grey, 2 and up map k - 2 unlit.
     surface: usize,
-    surface_tex: Option<egui::TextureHandle>,
-    surface_key: Option<(i32, i32, i32, usize, usize, bool, crate::Shading)>,
+    /// The maps the GPU view has for `surface`, made again when the surface or the run changes.
+    surface_maps: Option<(usize, crate::mesh_gpu::MapLook, Arc<crate::mesh_gpu::GpuMaps>)>,
     ray: Option<RayWorker>,
     wire_worker: Option<WireWorker>,
     /// The field view's last surface and the look its picture was lit with.
@@ -524,7 +523,7 @@ struct Preview {
     island: Vec<u32>,
     /// Smooth vertex normals (area weighted), for shading.
     normals: Vec<[f32; 3]>,
-    /// The baked maps of the run (RGB, at most 1024 px) for the textured views, and whether the normal map has green up.
+    /// The baked maps of the run (RGB, at most 2048 px) for the textured views, and whether the normal map has green up.
     maps: Vec<MapImage>,
     green_up: bool,
     /// What the GPU view draws.
@@ -557,24 +556,14 @@ struct MapImage {
 impl MapImage {
     fn load(path: &std::path::Path) -> Option<MapImage> {
         let img = image::open(path).ok()?;
-        let img = if img.width().max(img.height()) > 1024 { img.thumbnail(1024, 1024) } else { img }.to_rgb8();
+        let img = if img.width().max(img.height()) > 2048 { img.thumbnail(2048, 2048) } else { img }.to_rgb8();
         let stem = path.file_stem()?.to_string_lossy().into_owned();
         Some(MapImage { name: stem, size: [img.width() as usize, img.height() as usize], rgb: img.into_raw() })
     }
 
-    /// Bilinear sample at (u, v) with v down, wrapping outside 0 to 1, as 0 to 1 floats.
-    fn sample(&self, u: f32, v: f32) -> [f32; 3] {
-        let (w, h) = (self.size[0], self.size[1]);
-        let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let px = |i: f32, j: f32| {
-            let (i, j) = ((i as i64).clamp(0, w as i64 - 1) as usize, (j as i64).clamp(0, h as i64 - 1) as usize);
-            let at = (j * w + i) * 3;
-            [self.rgb[at] as f32, self.rgb[at + 1] as f32, self.rgb[at + 2] as f32]
-        };
-        let (a, b, c, d) = (px(x0, y0), px(x0 + 1.0, y0), px(x0, y0 + 1.0), px(x0 + 1.0, y0 + 1.0));
-        std::array::from_fn(|k| ((a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy) / 255.0)
+    /// As the GPU takes it.
+    fn data(&self) -> crate::mesh_gpu::MapData {
+        crate::mesh_gpu::MapData { size: [self.size[0] as u32, self.size[1] as u32], rgba: self.rgb.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect() }
     }
 
     fn is(&self, what: &str) -> bool {
@@ -719,107 +708,20 @@ impl Preview {
         painter.rect_stroke(square, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Outside);
     }
 
-    /// The mesh as a picture of `size` pixels, rasterized in software with the baked maps: `surface` 0 lights the
-    /// normal map and multiplies the occlusion map, 2 and up show map `surface - 2` as it is, without light (1 is the
-    /// smooth grey view, which is not drawn here).
-    /// None when there is nothing to texture (no UVs or maps).
-    /// Lit with `shading` (the material colour `colour`), as the other tabs' views are, without shadows.
-    #[allow(clippy::too_many_arguments)]
-    fn render(&self, size: usize, yaw: f32, pitch: f32, zoom: f32, surface: usize, z_up: bool, shading: &crate::Shading, colour: [f32; 3]) -> Option<egui::ColorImage> {
-        if self.uvs.is_empty() || self.maps.is_empty() || size < 8 {
+    /// The maps the GPU view draws `surface` with: 0 lights the normal map and multiplies the occlusion map, 2 and up show
+    /// map `surface - 2` as it is, without light (1 is the smooth grey view). None without UVs or maps.
+    fn gpu_maps(&self, surface: usize, key: u64) -> Option<(crate::mesh_gpu::MapLook, crate::mesh_gpu::GpuMaps)> {
+        use crate::mesh_gpu::{GpuMaps, MapLook};
+        if self.uvs.is_empty() || self.maps.is_empty() || surface == 1 {
             return None;
         }
-        let normal_map = self.maps.iter().find(|m| m.is("normal"));
-        let occlusion = self.maps.iter().find(|m| m.is("occlusion"));
-        let unlit = surface.checked_sub(2).and_then(|k| self.maps.get(k));
-        let turn = turn(yaw, pitch);
-        let view = |p: [f32; 3]| turn(view_space(p, z_up));
-        // The sun and the sky's up stay put in the world while the view turns.
-        let (sun, up) = (turn(shading.sun()), turn([0.0, 1.0, 0.0]));
-        let v: Vec<[f32; 3]> = self.positions.iter().map(|p| view(*p)).collect();
-        let vn: Vec<[f32; 3]> = self.normals.iter().map(|n| view(*n)).collect();
-        let scale = 0.45 * size as f32 * zoom;
-        let c = size as f32 / 2.0;
-        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-        let unit = |a: [f32; 3]| {
-            let l = dot(a, a).sqrt().max(1e-20);
-            [a[0] / l, a[1] / l, a[2] / l]
-        };
-        let mut depth = vec![f32::MIN; size * size];
-        let mut pixels = vec![egui::Color32::TRANSPARENT; size * size];
-        for (t, tri) in self.triangles.iter().enumerate() {
-            let p = tri.map(|k| v[k as usize]);
-            let s = p.map(|q| [c + q[0] * scale, c - q[1] * scale]);
-            let area = (s[1][0] - s[0][0]) * (s[2][1] - s[0][1]) - (s[2][0] - s[0][0]) * (s[1][1] - s[0][1]);
-            if area.abs() < 1e-9 {
-                continue;
-            }
-            let face = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
-            let back = face[2] < 0.0;
-            // Per-triangle tangent frame from the texture coordinates (v down, as the baker's tangents are).
-            let uv = self.uvs[t].map(|q| [q[0], 1.0 - q[1]]);
-            let (e1, e2) = (sub(p[1], p[0]), sub(p[2], p[0]));
-            let (du1, dv1, du2, dv2) = (uv[1][0] - uv[0][0], uv[1][1] - uv[0][1], uv[2][0] - uv[0][0], uv[2][1] - uv[0][1]);
-            let det = du1 * dv2 - du2 * dv1;
-            let (tangent, bitangent) = if det.abs() > 1e-12 {
-                let f = 1.0 / det;
-                (std::array::from_fn(|a| f * (dv2 * e1[a] - dv1 * e2[a])), std::array::from_fn(|a| f * (-du2 * e1[a] + du1 * e2[a])))
-            } else {
-                ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
-            };
-            let (min_x, max_x) = (s.iter().map(|q| q[0]).fold(f32::MAX, f32::min).floor().max(0.0) as usize, (s.iter().map(|q| q[0]).fold(f32::MIN, f32::max).ceil().max(0.0) as usize).min(size));
-            let (min_y, max_y) = (s.iter().map(|q| q[1]).fold(f32::MAX, f32::min).floor().max(0.0) as usize, (s.iter().map(|q| q[1]).fold(f32::MIN, f32::max).ceil().max(0.0) as usize).min(size));
-            for y in min_y..max_y {
-                for x in min_x..max_x {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let b1 = ((px - s[0][0]) * (s[2][1] - s[0][1]) - (s[2][0] - s[0][0]) * (py - s[0][1])) / area;
-                    let b2 = ((s[1][0] - s[0][0]) * (py - s[0][1]) - (px - s[0][0]) * (s[1][1] - s[0][1])) / area;
-                    let b0 = 1.0 - b1 - b2;
-                    if b0 < 0.0 || b1 < 0.0 || b2 < 0.0 {
-                        continue;
-                    }
-                    let z = b0 * p[0][2] + b1 * p[1][2] + b2 * p[2][2];
-                    if z <= depth[y * size + x] {
-                        continue;
-                    }
-                    depth[y * size + x] = z;
-                    let colour = if back {
-                        [0.43, 0.1, 0.1]
-                    } else {
-                        let w = [b0, b1, b2];
-                        let (tu, tv) = (b0 * uv[0][0] + b1 * uv[1][0] + b2 * uv[2][0], b0 * uv[0][1] + b1 * uv[1][1] + b2 * uv[2][1]);
-                        if let Some(m) = unlit {
-                            m.sample(tu, tv)
-                        } else {
-                            let n_low = unit(std::array::from_fn(|a| w[0] * vn[tri[0] as usize][a] + w[1] * vn[tri[1] as usize][a] + w[2] * vn[tri[2] as usize][a]));
-                            let n = match normal_map {
-                                Some(m) => {
-                                    let tx = m.sample(tu, tv);
-                                    let (x, mut y, zz) = (2.0 * tx[0] - 1.0, 2.0 * tx[1] - 1.0, 2.0 * tx[2] - 1.0);
-                                    if self.green_up {
-                                        y = -y;
-                                    }
-                                    let tt = unit(sub(tangent, std::array::from_fn(|a| n_low[a] * dot(tangent, n_low))));
-                                    let bb = {
-                                        let b = cross(n_low, tt);
-                                        if dot(b, bitangent) < 0.0 { [-b[0], -b[1], -b[2]] } else { b }
-                                    };
-                                    unit(std::array::from_fn(|a| tt[a] * x + bb[a] * y + n_low[a] * zz))
-                                }
-                                None => n_low,
-                            };
-                            let ao = occlusion.map_or(1.0, |m| m.sample(tu, tv)[0]);
-                            let k = 0.25 + 0.75 * ao;
-                            shading.shade(n, [0.0, 0.0, -1.0], up, sun, colour.map(|c| c * k), true)
-                        }
-                    };
-                    pixels[y * size + x] = egui::Color32::from_rgb((colour[0].clamp(0.0, 1.0) * 255.0) as u8, (colour[1].clamp(0.0, 1.0) * 255.0) as u8, (colour[2].clamp(0.0, 1.0) * 255.0) as u8);
-                }
-            }
+        if let Some(k) = surface.checked_sub(2) {
+            return Some((MapLook::Unlit, GpuMaps { key, first: Some(self.maps.get(k)?.data()), second: None }));
         }
-        Some(egui::ColorImage { size: [size, size], source_size: egui::vec2(size as f32, size as f32), pixels })
+        // No normal map: a flat one.
+        let flat = crate::mesh_gpu::MapData { size: [1, 1], rgba: vec![128, 128, 255, 255] };
+        let normal = self.maps.iter().find(|m| m.is("normal")).map_or(flat, MapImage::data);
+        Some((MapLook::Lit { green_up: self.green_up }, GpuMaps { key, first: Some(normal), second: self.maps.iter().find(|m| m.is("occlusion")).map(MapImage::data) }))
     }
 }
 
@@ -831,7 +733,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, view: ViewOptions::default(), checker_tex: None, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_tex: None, surface_key: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, view: ViewOptions::default(), checker_tex: None, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_maps: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -1392,7 +1294,7 @@ impl crate::App {
                     };
                     self.mesh_ws.map_files = files.iter().filter(|f| f.extension().is_some_and(|e| e == "png")).take(8).cloned().collect();
                     self.mesh_ws.surface = 0;
-                    self.mesh_ws.surface_key = None;
+                    self.mesh_ws.surface_maps = None;
                     self.mesh_ws.map_tex = None;
                     self.mesh_ws.map_index = 0;
                     if let Some(p) = &mut self.mesh_ws.preview {
@@ -1538,7 +1440,7 @@ impl crate::App {
                 });
             });
             self.mesh_ws.udim.window(ui.ctx());
-            ui.checkbox(&mut self.mesh_ws.field_view, "Field view (ray marched, beside the mesh)").on_hover_text("Draws the field of the first Remesh directly on the GPU, without making a mesh: it follows the graph as you edit it and turns with the mesh view.");
+            ui.checkbox(&mut self.mesh_ws.field_view, "Field view (ray marched, beside the mesh)").on_hover_text("Draws a field directly on the GPU, without making a mesh: the previewed node, else what a Remesh, Bake or Displace node reads: it follows the graph as you edit it and turns with the mesh view.");
             ui.checkbox(&mut self.mesh_ws.auto_preview, "Preview again after changes").on_hover_text("A second after the graph, or the noise graph open in the Noise tab, stops changing, the mesh of the step with its eye switched on (the first Remesh without one) is made again.");
             if let Some(job) = &self.mesh_ws.job {
                 let p = job.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
@@ -1653,29 +1555,7 @@ impl crate::App {
             } else {
                 shading.paint_sky(&painter, rect);
             }
-            // The maps the run wrote, in a strip along the bottom.
-            let mut view_rect = rect;
-            if !self.mesh_ws.thumbnails.is_empty() {
-                let strip = 120.0;
-                view_rect.max.y -= strip;
-                let mut x = rect.left() + 8.0;
-                for (name, tex) in &self.mesh_ws.thumbnails {
-                    let img = egui::Rect::from_min_size(egui::pos2(x, rect.bottom() - strip + 4.0), egui::vec2(96.0, 96.0));
-                    painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                    let hit = ui.interact(img, ui.scope_id().with(("map thumbnail", x as i32)), egui::Sense::click()).on_hover_text("Click to look at this map full size");
-                    let k = ((x - rect.left() - 8.0) / 104.0).round() as usize;
-                    if hit.clicked() {
-                        self.mesh_ws.map_index = k.min(self.mesh_ws.map_files.len().saturating_sub(1));
-                        self.mesh_ws.show_map = true;
-                        self.mesh_ws.show_uv = false;
-                    }
-                    if map_view && k == self.mesh_ws.map_index {
-                        painter.rect_stroke(img.expand(2.0), 0.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(120, 190, 255)), egui::StrokeKind::Outside);
-                    }
-                    painter.text(img.left_bottom() + egui::vec2(0.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(10.0), egui::Color32::from_gray(170));
-                    x += 104.0;
-                }
-            }
+            let view_rect = rect;
             // The selected map at full size, loaded on first use.
             if map_view {
                 let i = self.mesh_ws.map_index.min(self.mesh_ws.map_files.len() - 1);
@@ -1699,9 +1579,9 @@ impl crate::App {
                 }
             }
             // The ray-marched field, to the left of the software view.
-            // The field view draws the field before a Remesh node: a graph without one (a Quad Mesh node reads its file itself) has none.
-            let has_remesh = self.mesh_ws.graph.nodes.values().any(|n| matches!(n.kind, NodeKind::Remesh { .. }));
-            let show_field = self.mesh_ws.field_view && has_remesh && !map_view && !self.mesh_ws.show_uv;
+            // The field view draws the field a Remesh, Bake or Displace node reads, or the node previewed (`view_source`).
+            let has_field = crate::meshgraph::view_source(&self.mesh_ws.graph).is_some() || self.mesh_ws.editor.preview.is_some();
+            let show_field = self.mesh_ws.field_view && has_field && !map_view && !self.mesh_ws.show_uv;
             let mut view_rect = view_rect;
             if show_field {
                 let halves = view_rect.width() / 2.0;
@@ -1808,20 +1688,14 @@ impl crate::App {
                         p.paint_uv(&painter, view_rect, self.mesh_ws.view.stretch, checkers);
                     } else {
                         let ws = &mut self.mesh_ws;
-                        let side = (view_rect.width().min(view_rect.height()) as usize).clamp(64, 800);
-                        let textured = !ws.view.wireframe && !ws.view.checkers && !ws.view.stretch && !ws.view.uv_borders && ws.surface != 1 && !p.maps.is_empty() && !p.uvs.is_empty() && p.triangles.len() <= TEXTURED_TRIANGLES;
-                        let key = (((ws.yaw * 100.0) as i32), ((ws.pitch * 100.0) as i32), ((ws.zoom * 100.0) as i32), ws.surface, side, z_up, shading);
-                        if textured {
-                            if (ws.surface_key != Some(key) || ws.surface_tex.is_none())
-                                && let Some(img) = p.render(side, ws.yaw, ws.pitch, ws.zoom, ws.surface, z_up, &shading, self.pv.color) {
-                                    ws.surface_tex = Some(ctx.load_texture("mesh surface", img, egui::TextureOptions::LINEAR));
-                                    ws.surface_key = Some(key);
-                                }
-                            if let Some(tex) = &ws.surface_tex {
-                                let img = egui::Rect::from_center_size(view_rect.center(), egui::vec2(side as f32, side as f32));
-                                painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                            }
-                        } else if p.gpu.vertices.len() * 4 > MAX_GPU_MESH_BYTES {
+                        // The baked maps on the surface, unless the checkers or the stretch colours are asked for.
+                        if ws.surface_maps.as_ref().is_none_or(|m| m.0 != ws.surface) {
+                            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                            let key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            ws.surface_maps = p.gpu_maps(ws.surface, key).map(|(look, maps)| (ws.surface, look, Arc::new(maps)));
+                        }
+                        let maps = ws.surface_maps.as_ref().filter(|_| !ws.view.checkers && !ws.view.stretch).map(|m| (m.1, m.2.clone()));
+                        if p.gpu.vertices.len() * 4 > MAX_GPU_MESH_BYTES {
                             painter.text(view_rect.center(), egui::Align2::CENTER_CENTER, format!("{} triangles: too many to show here", p.triangles.len()), egui::FontId::proportional(14.0), egui::Color32::GRAY);
                         } else {
                             let turned = turn(ws.yaw, ws.pitch);
@@ -1831,8 +1705,11 @@ impl crate::App {
                             let quads = ws.graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::QuadMesh(_)) || matches!(&n.kind, NodeKind::OutMesh(o) if o.quads));
                             let wire = ws.view.wireframe.then_some(quads);
                             let has_uv = !p.uvs.is_empty();
-                            let uniforms = uniforms.with_surface((ws.view.checkers && has_uv).then_some(ws.view.checker_size), ws.view.stretch && has_uv);
-                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, patches: ws.view.patch_borders && p.has_patches, islands: ws.view.uv_borders && has_uv, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size() }));
+                            let mut uniforms = uniforms.with_surface((ws.view.checkers && has_uv).then_some(ws.view.checker_size), ws.view.stretch && has_uv);
+                            if let Some((look, _)) = &maps {
+                                uniforms = uniforms.with_maps(*look);
+                            }
+                            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, patches: ws.view.patch_borders && p.has_patches, islands: ws.view.uv_borders && has_uv, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size(), maps: maps.map(|m| m.1) }));
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };
@@ -1843,6 +1720,27 @@ impl crate::App {
             self.mesh_ws.preview = preview;
             if !map_view && !self.mesh_ws.show_uv {
                 draw_view_axes(&painter, view_rect, self.mesh_ws.yaw, self.mesh_ws.pitch, z_up);
+            }
+            // The maps the run wrote, along the bottom over the view.
+            if !self.mesh_ws.thumbnails.is_empty() {
+                let strip = 120.0;
+                let mut x = rect.left() + 8.0;
+                for (name, tex) in &self.mesh_ws.thumbnails {
+                    let img = egui::Rect::from_min_size(egui::pos2(x, rect.bottom() - strip + 4.0), egui::vec2(96.0, 96.0));
+                    painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    let hit = ui.interact(img, ui.scope_id().with(("map thumbnail", x as i32)), egui::Sense::click()).on_hover_text("Click to look at this map full size");
+                    let k = ((x - rect.left() - 8.0) / 104.0).round() as usize;
+                    if hit.clicked() {
+                        self.mesh_ws.map_index = k.min(self.mesh_ws.map_files.len().saturating_sub(1));
+                        self.mesh_ws.show_map = true;
+                        self.mesh_ws.show_uv = false;
+                    }
+                    if map_view && k == self.mesh_ws.map_index {
+                        painter.rect_stroke(img.expand(2.0), 0.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(120, 190, 255)), egui::StrokeKind::Outside);
+                    }
+                    painter.text(img.left_bottom() + egui::vec2(0.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(10.0), egui::Color32::from_gray(170));
+                    x += 104.0;
+                }
             }
             let has_maps = !self.mesh_ws.map_files.is_empty();
             let has_uv = self.mesh_ws.preview.as_ref().is_some_and(|p| !p.uvs.is_empty());
@@ -1940,7 +1838,7 @@ mod tests {
             ("checkers", base.with_surface(Some(16.0), false), true, true),
             ("stretch", base.with_surface(None, true), false, true),
         ] {
-            let pixels = crate::mesh_gpu::render_image_with(&gpu.device, &gpu.queue, &shown.gpu, &uniforms, (size, size), false, patches, islands);
+            let pixels = crate::mesh_gpu::render_image_with(&gpu.device, &gpu.queue, &shown.gpu, &uniforms, (size, size), false, patches, islands, None);
             let flat: Vec<u8> = pixels.iter().flat_map(|p| *p).collect();
             image::save_buffer(std::path::Path::new(&folder).join(format!("{name}.png")), &flat, size, size, image::ColorType::Rgba8).unwrap();
         }
@@ -2033,16 +1931,20 @@ mod unlit_tests {
     use super::*;
 
     #[test]
-    fn each_unlit_view_shows_its_own_map() {
+    fn each_surface_gets_its_own_maps() {
         let positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
         let mut p = Preview::from_raw(&crate::surface::RawMesh { positions, normals: vec![[0.0, 0.0, 1.0]; 3], triangles: vec![[0, 1, 2]], ..Default::default() }, "triangle");
         p.uvs = vec![[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]];
-        let map = |rgb: [u8; 3]| MapImage { name: "packed".into(), size: [1, 1], rgb: rgb.to_vec() };
-        p.maps = vec![map([200, 40, 10]), map([10, 40, 200])];
-        let shading = crate::Preview::default().shading();
-        for (surface, want) in [(2, [200, 40, 10]), (3, [10, 40, 200])] {
-            let c = p.render(32, 0.0, 0.0, 1.0, surface, false, &shading, [1.0; 3]).unwrap().pixels[16 * 32 + 16];
-            assert_eq!([c.r(), c.g(), c.b()], want, "surface {surface}");
-        }
+        let map = |name: &str, rgb: [u8; 3]| MapImage { name: name.into(), size: [1, 1], rgb: rgb.to_vec() };
+        p.maps = vec![map("out_ambient_occlusion", [200, 40, 10]), map("out_normal_base", [10, 40, 200])];
+        let first = |p: &Preview, surface| p.gpu_maps(surface, 0).map(|(look, m)| (look, m.first.unwrap().rgba, m.second.map(|s| s.rgba)));
+        use crate::mesh_gpu::MapLook;
+        assert_eq!(first(&p, 2), Some((MapLook::Unlit, vec![200, 40, 10, 255], None)));
+        assert_eq!(first(&p, 3), Some((MapLook::Unlit, vec![10, 40, 200, 255], None)));
+        assert_eq!(first(&p, 0), Some((MapLook::Lit { green_up: false }, vec![10, 40, 200, 255], Some(vec![200, 40, 10, 255]))));
+        assert!(first(&p, 1).is_none());
+        // Without a normal map the lit view gets a flat one.
+        p.maps.remove(1);
+        assert_eq!(first(&p, 0).unwrap().1, vec![128, 128, 255, 255]);
     }
 }
