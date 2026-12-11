@@ -2535,7 +2535,7 @@ impl Gpu {
 
 /// The matcap pictures as the layers of one texture.
 fn matcap_textures(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
-    const SIDE: u32 = 256;
+    const SIDE: u32 = 512;
     let mut pixels = Vec::new();
     for (name, png) in crate::shading::MATCAPS {
         let picture = image::load_from_memory(png).expect(name).to_rgba8();

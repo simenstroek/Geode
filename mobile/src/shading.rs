@@ -24,13 +24,16 @@ const LIGHTS: [Light; 4] = [
     Light { name: "Night", azimuth: 200.0, elevation: 35.0, sun: 0.45, sun_color: [0.55, 0.65, 1.0], ambient: 0.5, sky_top: [0.02, 0.03, 0.07], sky_bottom: [0.01, 0.01, 0.03] },
 ];
 
-/// Name and picture (assets/matcaps/SOURCE.md says where from): a lit sphere filling a 256px square. In the order of
+/// Name and picture (assets/matcaps/SOURCE.md says where from): a lit sphere filling a 512px square. In the order of
 /// the texture layers viewport.wgsl reads.
-pub const MATCAPS: [(&str, &[u8]); 4] = [
-    ("Steel", include_bytes!("../assets/matcaps/steel.png")),
-    ("Porcelain", include_bytes!("../assets/matcaps/porcelain.png")),
-    ("Normals", include_bytes!("../assets/matcaps/normals.png")),
-    ("Stone", include_bytes!("../assets/matcaps/stone.png")),
+pub const MATCAPS: [(&str, &[u8]); 7] = [
+    ("Soft Clay", include_bytes!("../assets/matcaps/GeodeMatCap_SoftClay.png")),
+    ("Red Plastic", include_bytes!("../assets/matcaps/GeodeMatCap_RedPlastic.png")),
+    ("Wax", include_bytes!("../assets/matcaps/GeodeMatCap_Wax.png")),
+    ("Skin", include_bytes!("../assets/matcaps/GeodeMatCap_Skin.png")),
+    ("Cool Chrome", include_bytes!("../assets/matcaps/GeodeMatCap_CoolChrome.png")),
+    ("Ghost", include_bytes!("../assets/matcaps/GeodeMatCap_Ghost.png")),
+    ("Normals", include_bytes!("../assets/matcaps/GeodeMatCap_Normals.png")),
 ];
 
 /// A choice is an index: the lights, then the matcaps.
@@ -89,7 +92,7 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
             }
         });
         ui.label("Matcap");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
             for (i, (matcap, png)) in (LIGHTS.len()..).zip(MATCAPS) {
