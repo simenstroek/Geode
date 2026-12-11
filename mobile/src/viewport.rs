@@ -221,8 +221,8 @@ pub struct Viewport {
     pub show_colors: bool,
     /// The lighting preset or matcap (`shading.rs`).
     pub shading: usize,
-    /// Screen-space ambient occlusion and curvature (`effects.rs`), and the occlusion baked into the vertices.
-    pub effects: [bool; 3],
+    /// Occlusion (baked into the vertices) and curvature (`effects.rs`).
+    pub effects: [bool; 2],
     /// Gizmo drags go in steps (`on_grid`, `on_turn_grid`).
     pub snap: bool,
     /// The snap grid size for moving and sizing, in file units (0.05 on desktop).
@@ -366,9 +366,9 @@ impl Viewport {
             let mut uniform = camera.uniform(format.is_srgb(), self.shading);
             // Without the selection colour.
             uniform[3] = 1.0;
-            uniform[29] = f32::from(u8::from(self.effects[2]));
+            uniform[29] = f32::from(u8::from(self.effects[0]));
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
-            gpu.prepare_effects(device, queue, &mut enc, SIZE, self.effects, &uniform);
+            gpu.prepare_effects(device, &mut enc, SIZE, self.effects[1]);
             // The view's dark grey.
             let grey = if format.is_srgb() { 0.011 } else { 0.106 };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1966,10 +1966,10 @@ impl Viewport {
         self.set_hovered(rs, under);
         let mut uniform = Camera::orbit(self.yaw, self.pitch, self.distance, self.target, rect.width() / rect.height().max(1.0)).uniform(rs.target_format.is_srgb(), self.shading);
         uniform[7] = if self.show_colors { 0.0 } else { 1.0 };
-        uniform[29] = f32::from(u8::from(self.effects[2]));
+        uniform[29] = f32::from(u8::from(self.effects[0]));
         crate::shading::paint_sky(ui.painter(), rect, self.shading);
         let size = (rect.size() * ui.ctx().pixels_per_point()).round();
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform, size: [size.x as u32, size.y as u32], effects: self.effects }));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw { uniform, size: [size.x as u32, size.y as u32], curvature: self.effects[1] }));
         let painter = ui.painter_at(rect);
         if self.stroke.len() > 1 {
             painter.add(egui::Shape::line(self.stroke.clone(), egui::Stroke::new(3.0, egui::Color32::from_rgb(235, 150, 70))));
@@ -2308,7 +2308,7 @@ mod tests {
         let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
         let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 64).unwrap();
         let mut seen = Vec::new();
-        v.effects = [false; 3];
+        v.effects = [false; 2];
         for i in 0..crate::shading::CHOICES {
             v.shading = i;
             let picture = v.picture(&rs).unwrap();
@@ -2326,11 +2326,11 @@ mod tests {
         let file = crate::sdf_file::SdfFile::from_json(EXAMPLES[1].1).unwrap();
         let mut v = Viewport::new(&rs, Doc::new("Snowman", file, "unused.sdf".into()), 128).unwrap();
         v.shading = 0;
-        let pictures = [[false, false, false], [true, false, false], [false, true, false], [false, false, true], [true, true, false]].map(|on| {
+        let pictures = [[false, false], [true, false], [false, true], [true, true]].map(|on| {
             v.effects = on;
             let picture = v.picture(&rs).unwrap();
             if let Some(dir) = std::env::var_os("GEODE_LOOKS") {
-                picture.save(std::path::Path::new(&dir).join(format!("effects{}{}{}.png", u8::from(on[0]), u8::from(on[1]), u8::from(on[2])))).unwrap();
+                picture.save(std::path::Path::new(&dir).join(format!("effects{}{}.png", u8::from(on[0]), u8::from(on[1])))).unwrap();
             }
             picture
         });
@@ -2356,14 +2356,14 @@ struct Draw {
     uniform: [f32; 32],
     /// The view in pixels.
     size: [u32; 2],
-    effects: [bool; 3],
+    curvature: bool,
 }
 
 impl egui_wgpu::CallbackTrait for Draw {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, encoder: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         if let Some(gpu) = res.get_mut::<Gpu>() {
             queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&self.uniform));
-            gpu.prepare_effects(device, queue, encoder, self.size, self.effects, &self.uniform);
+            gpu.prepare_effects(device, encoder, self.size, self.curvature);
         }
         Vec::new()
     }
@@ -2470,9 +2470,9 @@ impl Gpu {
     }
 
     /// The surface the screen-space effects read, in a pass of its own before the one they are applied in.
-    fn prepare_effects(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: [bool; 3], uniform: &[f32]) {
+    fn prepare_effects(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: bool) {
         let (meshes, (pipeline, bind)) = (&self.meshes, &self.normals);
-        self.effects.prepare(device, queue, encoder, size, [on[0], on[1]], uniform, |pass| draw_meshes(meshes, pass, pipeline, bind));
+        self.effects.prepare(device, encoder, size, on, |pass| draw_meshes(meshes, pass, pipeline, bind));
     }
 
     fn draw_reference(&self, pass: &mut wgpu::RenderPass<'_>) {

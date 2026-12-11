@@ -107,7 +107,7 @@ pub fn menu(button: egui::Response, v: &mut Viewport) {
         ui.spacing_mut().interact_size.y = ROW;
         ui.spacing_mut().icon_width = 22.0;
         ui.spacing_mut().icon_width_inner = 12.0;
-        for (on, text, hint) in [(0, "Occlusion (screen)", "Darkens where surfaces are close together, from the picture"), (2, "Occlusion (baked)", "Darkens where surfaces are close together, from the shapes"), (1, "Curvature", "Lights up ridges and darkens creases")] {
+        for (on, text, hint) in [(0, "Occlusion", "Darkens where surfaces are close together"), (1, "Curvature", "Lights up ridges and darkens creases")] {
             ui.checkbox(&mut v.effects[on], text).on_hover_text(hint);
         }
         if v.shading != before.0 {

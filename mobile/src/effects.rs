@@ -1,23 +1,16 @@
-//! Ambient occlusion and curvature in screen space (effects.wgsl). egui's own pass cannot be read from, so the
-//! meshes are drawn once more beforehand into a texture of normals and depths, and one triangle in egui's pass then
-//! darkens and lightens what was drawn there. That texture and the occlusion worked out from it are half the view's
-//! size: at full size the tablet took three times as long over a frame.
+//! Curvature in screen space (effects.wgsl). egui's own pass cannot be read from, so the meshes are drawn once more
+//! beforehand into a texture of normals and depths, and one triangle in egui's pass then darkens and lightens what
+//! was drawn there. That texture is half the view's size, to save time. (Occlusion is baked into the vertices:
+//! chunk_sampler.wgsl.)
 
 use crate::viewport::DEPTH;
 use eframe::egui_wgpu::wgpu;
 
 /// What viewport.wgsl's `fs_normals` draws into.
-// 32 bits a channel: with 16 the depth steps showed as a weave of false occlusion on flat faces.
 pub const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-
-/// How much each pixel is occluded.
-const OCCLUSION: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 pub struct Effects {
     pipeline: wgpu::RenderPipeline,
-    occlusion_pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    params: wgpu::Buffer,
     target: Option<Target>,
     /// This frame's `prepare` drew the surface, so `apply` has something to read.
     ready: bool,
@@ -28,9 +21,6 @@ struct Target {
     size: [u32; 2],
     surface: wgpu::TextureView,
     depth: wgpu::TextureView,
-    occlusion: wgpu::TextureView,
-    /// For the occlusion pass, and for the final one.
-    occlusion_bind: wgpu::BindGroup,
     bind: wgpu::BindGroup,
 }
 
@@ -43,31 +33,27 @@ impl Effects {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
-        let make = |entry: &str, target: wgpu::ColorTargetState, depth_stencil| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // Only where the model is in front of the triangle.
+        let on_model = wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("effects"),
             layout: None,
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(target)] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil,
+            depth_stencil: Some(on_model),
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
-        // Only where the model is in front of the triangle.
-        let on_model = wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() };
-        let pipeline = make("fs", wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL }, Some(on_model));
-        let occlusion_pipeline = make("fs_occlusion", OCCLUSION.into(), None);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let params = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Effects { pipeline, occlusion_pipeline, sampler, params, target: None, ready: false }
+        Effects { pipeline, target: None, ready: false }
     }
 
-    /// Records the pass that draws the surface, for a view `size` pixels big. `on`: occlusion, curvature; with both
-    /// off nothing is drawn. `scene`: the viewport shader's uniform. `draw` draws the meshes with `fs_normals`.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: [bool; 2], scene: &[f32], draw: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
-        self.ready = on[0] || on[1];
-        if !self.ready {
+    /// Records the pass that draws the surface, for a view `size` pixels big; nothing is drawn unless `on`.
+    /// `draw` draws the meshes with `fs_normals`.
+    pub fn prepare(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], on: bool, draw: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        self.ready = on;
+        if !on {
             // The textures are the size of the screen: not kept while unused.
             self.target = None;
             return;
@@ -80,20 +66,9 @@ impl Effects {
             };
             let surface = texture(SURFACE, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
             let depth = texture(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-            let occlusion = texture(OCCLUSION, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-            let entries = [
-                wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&surface) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&occlusion) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ];
-            let bind = |pipeline: &wgpu::RenderPipeline, entries| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries });
-            let (occlusion_bind, bind) = (bind(&self.occlusion_pipeline, &entries[..2]), bind(&self.pipeline, &entries));
-            self.target = Some(Target { size, surface, depth, occlusion, occlusion_bind, bind });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&surface) }] });
+            self.target = Some(Target { size, surface, depth, bind });
         }
-        // The camera's scale, and a reach in proportion to its distance (`scene[18]` is the near plane, 0.02 of it).
-        let params: [f32; 8] = [scene[16], scene[17], f32::from(on[0]), f32::from(on[1]), scene[18] * 4.0, 0.0, 0.0, 0.0];
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let target = self.target.as_ref().unwrap();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("surface"),
@@ -104,20 +79,6 @@ impl Effects {
             multiview_mask: None,
         });
         draw(&mut pass);
-        drop(pass);
-        if on[0] {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("occlusion"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target.occlusion, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.occlusion_pipeline);
-            pass.set_bind_group(0, &target.occlusion_bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
     }
 
     /// Over the meshes just drawn, in a viewport of the size given to `prepare`.

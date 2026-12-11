@@ -66,7 +66,7 @@ fn fs(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     }
     // Squared: in linear light a plain factor hardly shows.
     let open = mix(1.0, in.color.a * in.color.a, u.look.y);
-    c *= 0.1 + 0.9 * open;
+    c *= 0.4 + 0.6 * open;
     // egui's target is not sRGB on most devices: write gamma-encoded colour there.
     if (u.sun.w < 0.5) { c = pow(c, vec3f(1.0 / 2.2)); }
     return vec4f(c, 1.0);

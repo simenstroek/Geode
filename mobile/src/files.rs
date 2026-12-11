@@ -40,14 +40,14 @@ pub(crate) fn save_shading(name: &str) {
     let _ = std::fs::write(note, name);
 }
 
-/// Whether screen-space occlusion, curvature and baked occlusion are on; all until switched off.
-pub(crate) fn saved_effects() -> [bool; 3] {
-    let saved = std::fs::read_to_string(last_note().with_file_name("effects")).unwrap_or_default();
-    [0, 1, 2].map(|i| saved.as_bytes().get(i) != Some(&b'0'))
+/// Whether occlusion and curvature are on; both until switched off.
+pub(crate) fn saved_effects() -> [bool; 2] {
+    let saved = std::fs::read_to_string(last_note().with_file_name("shade_effects")).unwrap_or_default();
+    [0, 1].map(|i| saved.as_bytes().get(i) != Some(&b'0'))
 }
 
-pub(crate) fn save_effects(on: [bool; 3]) {
-    let note = last_note().with_file_name("effects");
+pub(crate) fn save_effects(on: [bool; 2]) {
+    let note = last_note().with_file_name("shade_effects");
     if let Some(dir) = note.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
