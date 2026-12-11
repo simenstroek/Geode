@@ -628,20 +628,27 @@ impl MeshSdf {
     }
 
     #[cfg(test)]
-    /// Distance at `p`: trilinear between texel centres, and beyond the grid the nearest texel plus
-    /// the distance to it. The shaders do the same, so a CPU check matches the GPU.
+    /// Distance at `p`: a cubic B-spline over the texel centres, and beyond the grid the nearest texel plus
+    /// the distance to it. The shaders do the same (`mesh_sdf_at`), so a CPU check matches the GPU.
     pub fn sample(&self, p: V3) -> f32 {
         let dims = self.dims.map(|d| d as f32);
         let g: V3 = std::array::from_fn(|a| (p[a] - self.origin[a]) / self.voxel - 0.5);
         let gc: V3 = std::array::from_fn(|a| g[a].clamp(0.0, dims[a] - 1.0));
-        let i0: [usize; 3] = std::array::from_fn(|a| gc[a].floor() as usize);
-        let f: V3 = std::array::from_fn(|a| gc[a] - i0[a] as f32);
-        let i1: [usize; 3] = std::array::from_fn(|a| (i0[a] + 1).min(self.dims[a] as usize - 1));
-        let at = |x: usize, y: usize, z: usize| self.data[(z * self.dims[1] as usize + y) * self.dims[0] as usize + x];
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let x = |y: usize, z: usize| lerp(at(i0[0], y, z), at(i1[0], y, z), f[0]);
-        let y = |z: usize| lerp(x(i0[1], z), x(i1[1], z), f[1]);
-        let v = lerp(y(i0[2]), y(i1[2]), f[2]);
+        let i0: [i64; 3] = std::array::from_fn(|a| gc[a].floor() as i64);
+        let w: [[f32; 4]; 3] = std::array::from_fn(|a| {
+            let f = gc[a] - i0[a] as f32;
+            let g = 1.0 - f;
+            [g * g * g / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0, f * f * f / 6.0]
+        });
+        let idx = |a: usize, k: usize| (i0[a] + k as i64 - 1).clamp(0, self.dims[a] as i64 - 1) as usize;
+        let mut v = 0.0;
+        for c in 0..4 {
+            for b in 0..4 {
+                for a in 0..4 {
+                    v += w[0][a] * w[1][b] * w[2][c] * self.data[(idx(2, c) * self.dims[1] as usize + idx(1, b)) * self.dims[0] as usize + idx(0, a)];
+                }
+            }
+        }
         let beyond = length(std::array::from_fn(|a| g[a] - gc[a])) * self.voxel;
         v + beyond
     }

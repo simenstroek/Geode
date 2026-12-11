@@ -410,6 +410,41 @@ pub fn mesh_cacheable(g: &Graph, id: NodeId) -> Result<(), String> {
     Ok(())
 }
 
+/// Blurs a grid (x fastest) in place with a Gaussian of `sigma` cells along each axis in turn; past the edges the
+/// edge values carry on.
+fn gaussian_blur(values: &mut [f32], dims: [usize; 3], sigma: f32) {
+    use rayon::prelude::*;
+    if sigma < 0.05 {
+        return;
+    }
+    let reach = (3.0 * sigma).ceil() as i64;
+    let kernel: Vec<f32> = (-reach..=reach).map(|k| (-0.5 * (k as f32 / sigma).powi(2)).exp()).collect();
+    let total: f32 = kernel.iter().sum();
+    let kernel: Vec<f32> = kernel.iter().map(|w| w / total).collect();
+    let [nx, ny, nz] = dims;
+    let stride = [1, nx, nx * ny];
+    for axis in 0..3 {
+        let (n, s) = (dims[axis], stride[axis]);
+        let src = values.to_vec();
+        // Each line along the axis starts at a point with 0 on that axis.
+        let starts: Vec<usize> = (0..nx * ny * nz).filter(|&i| (i / s) % n == 0).collect();
+        let lines: Vec<(usize, Vec<f32>)> = starts
+            .into_par_iter()
+            .map(|start| {
+                let line: Vec<f32> = (0..n as i64)
+                    .map(|i| kernel.iter().enumerate().map(|(k, w)| w * src[start + (i + k as i64 - reach).clamp(0, n as i64 - 1) as usize * s]).sum())
+                    .collect();
+                (start, line)
+            })
+            .collect();
+        for (start, line) in lines {
+            for (i, v) in line.into_iter().enumerate() {
+                values[start + i * s] = v;
+            }
+        }
+    }
+}
+
 /// Set by the Mesh tab's Cancel button; a run stops before its next node. One run at a time, so one flag will do.
 pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -692,11 +727,11 @@ impl Runner<'_> {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
         }
         let compile_started = std::time::Instant::now();
-        let grid_nodes: std::collections::BTreeSet<NodeId> = if cached {
-            original.nodes.iter().filter(|(id, n)| n.cache.is_some() && !n.muted && g.nodes.contains_key(id) && mesh_cacheable(original, **id).is_ok()).map(|(id, _)| *id).collect()
-        } else {
-            Default::default()
-        };
+        // Blur nodes always read a grid (their input blurred on it); cached nodes only in the field view.
+        let mut grid_nodes: std::collections::BTreeSet<NodeId> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::Blur { .. })).map(|(id, _)| *id).collect();
+        if cached {
+            grid_nodes.extend(original.nodes.iter().filter(|(id, n)| n.cache.is_some() && !n.muted && g.nodes.contains_key(id) && mesh_cacheable(original, **id).is_ok()).map(|(id, _)| *id));
+        }
         let mut ev = MeshEvaluator::new_graph_cached(&mut self.cache.shaders, self.device, self.queue, &g, self.seed, graph_meshes, !live, &grid_nodes)?;
         // Scatter on Surface: the copies are placed once here, so the shader looks them up instead of stepping onto the
         // surface for every sample. The surface and the mask get evaluators of their own.
@@ -830,6 +865,31 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         // Room for the edits after the cache to move the surface, which the reach does not count.
         let view_pad = reach + 0.05 * (0..3).map(|a| view_hi[a] - view_lo[a]).fold(0.0, f32::max);
         for (id, header) in ev.grids.clone() {
+            if let NodeKind::Blur { radius } = g.nodes[&id].kind {
+                // Unwired, its grid stays unbaked: it reads as far from any surface.
+                let Some(src) = g.input_from(id, 0) else { continue };
+                if lo == hi {
+                    return Err("Blur needs a Load Mesh or Load SDF in its field, to know where to blur".into());
+                }
+                let radius = radius.max(0.0);
+                let key = self.cone_key(lowered, id, 3);
+                if !self.cache.grids.get(&key).is_some_and(|g| seen.is_none() || g.suits(view_lo, view_hi, view_pad)) {
+                    let started = std::time::Instant::now();
+                    let real = self.field(original, lowered, src, false, false, false)?;
+                    // Three standard deviations of room, so the box's edge does not show in the blur.
+                    let (origin, cell, dims, pts) = grid_box(view_lo, view_hi, CACHE_POINTS, view_pad + 3.0 * radius);
+                    let mut values = real.ev.distances(d, &pts);
+                    gaussian_blur(&mut values, dims, radius / cell);
+                    (self.log)(&format!("Blur: node {id} blurred on a {}x{}x{} grid in {:.1} s", dims[0], dims[1], dims[2], started.elapsed().as_secs_f32()));
+                    self.cache.grids.insert(key, std::sync::Arc::new(GridBake { origin, cell, dims, values }));
+                }
+                self.cache.grids_used.insert(key);
+                let b = self.cache.grids[&key].clone();
+                if !ev.bake_grid(header, b.origin, b.cell, b.dims, &b.values) {
+                    return Err("Blur: its grid does not fit in the shader's parameters (with the other grids)".into());
+                }
+                continue;
+            }
             // The node's resolution: n³ points (0, Auto: as many as a Surface Measure's).
             let points = match original.nodes.get(&id).and_then(|n| n.cache) {
                 Some(n) if n > 0 => (n as f32).powi(3),
@@ -1807,6 +1867,28 @@ mod tag_tests {
     }
 
     #[test]
+    fn gaussian_blur_keeps_ramps_and_spreads_a_spike() {
+        let dims = [9, 7, 5];
+        let n = dims[0] * dims[1] * dims[2];
+        // A ramp along x stays a ramp away from the ends (a symmetric kernel averages a line to its middle).
+        let mut ramp: Vec<f32> = (0..n).map(|i| (i % dims[0]) as f32).collect();
+        gaussian_blur(&mut ramp, dims, 1.0);
+        for i in 0..n {
+            let x = i % dims[0];
+            if (3..6).contains(&x) {
+                assert!((ramp[i] - x as f32).abs() < 1e-4, "ramp at {i}: {}", ramp[i]);
+            }
+        }
+        // A spike in the middle spreads out and keeps its total, the same way along every axis.
+        let mut spike = vec![0.0; n];
+        let mid = (2 * dims[1] + 3) * dims[0] + 4;
+        spike[mid] = 1.0;
+        gaussian_blur(&mut spike, dims, 0.8);
+        assert!((spike.iter().sum::<f32>() - 1.0).abs() < 0.02);
+        assert!(spike[mid] < 0.2 && (spike[mid + 1] - spike[mid + dims[0]]).abs() < 1e-6 && (spike[mid + 1] - spike[mid + dims[0] * dims[1]]).abs() < 1e-6);
+    }
+
+    #[test]
     fn the_timestamp_has_the_documented_shape() {
         let t = timestamp_now();
         assert_eq!(t.len(), 15, "{t}");
@@ -1841,6 +1923,48 @@ pub(crate) mod mask_tests {
         g.connect_from(split, component, remesh, 0);
         g.connect(remesh, out, 0);
         g
+    }
+
+    #[test]
+    fn blur_rounds_a_cube_and_leaves_its_faces() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return eprintln!("no GPU adapter: skipped") };
+        let dir = std::env::temp_dir().join("geode-blur");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cube = crate::mesh::shapes::split_cube();
+        let mut obj = String::new();
+        for p in &cube.positions {
+            obj += &format!("v {} {} {}
+", p[0], p[1], p[2]);
+        }
+        for t in &cube.triangles {
+            obj += &format!("f {} {} {}
+", t[0] + 1, t[1] + 1, t[2] + 1);
+        }
+        std::fs::write(dir.join("cube.obj"), obj).unwrap();
+        let graph = |radius: Option<f32>| {
+            let mut g = Graph::default();
+            let mesh = g.add(NodeKind::LoadMesh(LoadMeshParams { path: "cube.obj".into(), resolution: 96, ..Default::default() }), [0.0; 2]);
+            let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
+            let out = g.add(NodeKind::OutMesh(Default::default()), [0.0; 2]);
+            match radius {
+                Some(radius) => {
+                    let blur = g.add(NodeKind::Blur { radius }, [0.0; 2]);
+                    g.connect(mesh, blur, 0);
+                    g.connect(blur, remesh, 0);
+                }
+                None => g.connect(mesh, remesh, 0),
+            }
+            g.connect(remesh, out, 0);
+            g
+        };
+        // A face's middle, just off it, and a corner.
+        let pts = [[1.0, 0.0, 0.0], [1.2, 0.1, -0.1], [1.0, 1.0, 1.0]];
+        let sharp = field_at(&gpu, &graph(None), &dir, &pts);
+        let soft = field_at(&gpu, &graph(Some(0.15)), &dir, &pts);
+        assert!(sharp[0].abs() < 0.03 && sharp[2].abs() < 0.05, "the cube as loaded: {sharp:?}");
+        // A plane blurred is the same plane; the corner is cut off, so it is outside the blurred cube.
+        assert!(soft[0].abs() < 0.03 && (soft[1] - 0.2).abs() < 0.03, "the faces stay: {soft:?}");
+        assert!(soft[2] > 0.08, "the corner rounds off: {soft:?}");
     }
 
     #[test]

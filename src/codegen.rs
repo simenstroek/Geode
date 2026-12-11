@@ -177,15 +177,18 @@ fn grid_wgsl(name: &str, h: usize, comps: usize, empty: &str) -> String {
     let at = u32(P[{h}u]);
     let g = (p - vec3f(P[{h1}u], P[{h2}u], P[{h3}u])) / P[{h4}u];
     let gc = clamp(g, vec3f(0.0), vec3f(n - 1));
-    let i = min(vec3i(floor(gc)), n - 2);
+    let i = vec3i(floor(gc));
     let f = gc - vec3f(i);
+    // A cubic B-spline over the 4x4x4 points around: smooth, where trilinear shows the cells.
+    let wx = bspline_weights(f.x);
+    let wy = bspline_weights(f.y);
+    let wz = bspline_weights(f.z);
     var v = {ty}(0.0);
-    for (var k = 0; k < 8; k++) {{
-        let b = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-        let w = mix(1.0 - f, f, vec3f(b));
-        let c = i + b;
+    for (var k = 0; k < 64; k++) {{
+        let b = vec3i(k & 3, (k >> 2) & 3, (k >> 4) & 3);
+        let c = clamp(i + b - vec3i(1), vec3i(0), n - 1);
         let j = at + {comps}u * u32((c.z * n.y + c.y) * n.x + c.x);
-        v += w.x * w.y * w.z * {read};
+        v += wx[b.x] * wy[b.y] * wz[b.z] * {read};
     }}
     return v{outside};
 }}
@@ -901,6 +904,8 @@ impl Gen<'_> {
                 }
                 None => (Ty::F, "0.0".into()),
             },
+            // Not baked on a grid (outside a mesh graph's run): the input as it is.
+            NodeKind::Blur { .. } => (Ty::F, self.operand(id, 0, Ty::F, "0.0")),
             NodeKind::Normal { flip } => {
                 let sign = if *flip { "-" } else { "" };
                 match self.g.input_from(id, 0) {

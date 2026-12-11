@@ -369,21 +369,41 @@ fn grid_dist(q: vec3f, n_in: vec3f, corners: bool, cubic: bool) -> f32 {
 
 // ---- Mesh distance grid ----------------------------------------------------------------
 
-// Distance to a baked mesh (meshsdf.rs): trilinear between texel centres, and beyond the grid the
-// nearest texel plus the distance to it. `origin` is the grid's min corner and `voxel` a texel's size.
-// Takes the texture as an argument so the preview and the export can bind it in different places.
+// Cubic B-spline weights for the four texels around a point a fraction `f` past the second.
+fn bspline_weights(f: f32) -> vec4f {
+    let g = 1.0 - f;
+    return vec4f(g * g * g, 4.0 - 6.0 * f * f + 3.0 * f * f * f, 1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f, f * f * f) / 6.0;
+}
+
+// Distance to a baked mesh (meshsdf.rs): a cubic B-spline over the texel centres (smooth normals, where trilinear
+// shows the grid's cells), and beyond the grid the nearest texel plus the distance to it. `origin` is the grid's
+// min corner and `voxel` a texel's size. Takes the texture as an argument so the preview and the export can bind it
+// in different places.
 fn mesh_sdf_at(t: texture_3d<f32>, p: vec3f, origin: vec3f, voxel: f32) -> f32 {
     let dims = vec3i(textureDimensions(t));
     let g = (p - origin) / voxel - 0.5;
     let gc = clamp(g, vec3f(0.0), vec3f(dims) - vec3f(1.0));
     let i0 = vec3i(floor(gc));
     let f = gc - vec3f(i0);
-    let i1 = min(i0 + vec3i(1), dims - vec3i(1));
-    let c00 = mix(textureLoad(t, vec3i(i0.x, i0.y, i0.z), 0).x, textureLoad(t, vec3i(i1.x, i0.y, i0.z), 0).x, f.x);
-    let c10 = mix(textureLoad(t, vec3i(i0.x, i1.y, i0.z), 0).x, textureLoad(t, vec3i(i1.x, i1.y, i0.z), 0).x, f.x);
-    let c01 = mix(textureLoad(t, vec3i(i0.x, i0.y, i1.z), 0).x, textureLoad(t, vec3i(i1.x, i0.y, i1.z), 0).x, f.x);
-    let c11 = mix(textureLoad(t, vec3i(i0.x, i1.y, i1.z), 0).x, textureLoad(t, vec3i(i1.x, i1.y, i1.z), 0).x, f.x);
-    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + length(g - gc) * voxel;
+    let wx = bspline_weights(f.x);
+    let wy = bspline_weights(f.y);
+    let wz = bspline_weights(f.z);
+    let hi = dims - vec3i(1);
+    var v = 0.0;
+    for (var c = 0; c < 4; c++) {
+        let z = clamp(i0.z + c - 1, 0, hi.z);
+        var vz = 0.0;
+        for (var b = 0; b < 4; b++) {
+            let y = clamp(i0.y + b - 1, 0, hi.y);
+            var vy = 0.0;
+            for (var a = 0; a < 4; a++) {
+                vy += wx[a] * textureLoad(t, vec3i(clamp(i0.x + a - 1, 0, hi.x), y, z), 0).x;
+            }
+            vz += wy[b] * vy;
+        }
+        v += wz[c] * vz;
+    }
+    return v + length(g - gc) * voxel;
 }
 
 // The vertex colour stored next to the distance (a mesh with colours uploads an RGBA grid: distance, r, g, b),

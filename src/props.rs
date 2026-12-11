@@ -574,6 +574,10 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             param_row(ui, "soft", "soft edge", "How far beyond either end the output takes to fall from 1 to 0, in the input's units: 0 is a hard edge.", soft, 0.1, |ui, v| _ = fill(ui, crate::numexpr::drag(v).update_while_editing(false).speed(0.005).range(0.0f32..=1.0e6f32)));
             ui.weak("1 where the input is from..to, falling smoothly to 0 over the soft edge beyond either end. Heights are in the height setting's units (1 = the full height), slopes in degrees, maps 0 to 1.");
         }
+        NodeKind::Blur { radius } => {
+            param_row(ui, "radius", "radius", "How far the blur reaches, in field units (the Gaussian's standard deviation): edges round off by about this much.", radius, 0.05, |ui, v| _ = fill(ui, crate::numexpr::drag_at_least(v, 0.0).update_while_editing(false).range(0.0f32..=1e6f32).speed(0.005)));
+            ui.weak("Softens the input field: wire a Load Mesh in for rounded edges, or a mask for soft borders. The input is baked on a grid over the field's box (as a node cache is) and blurred there, so detail finer than the grid is lost.");
+        }
         NodeKind::Terrace { steps, sharpness } => {
             param_row(ui, "steps", "steps", "Terraces per unit of the input: for a height, per full height setting.", steps, 8.0, |ui, v| _ = fill(ui, crate::numexpr::drag_at_least(v, 0.5).update_while_editing(false).range(0.5f32..=500.0f32).speed(0.1)));
             param_row(ui, "sharpness", "sharpness", "How sharp the risers between the terraces are: 1 gives gentle steps; 10 is nearly a staircase.", sharpness, 4.0, |ui, v| _ = fill(ui, crate::numexpr::drag_at_least(v, 1.0).update_while_editing(false).range(1.0f32..=50.0f32).speed(0.1)));

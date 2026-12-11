@@ -151,6 +151,10 @@ pub enum NodeKind {
         #[serde(default)]
         radius: f32,
     },
+    /// Mesh graph: its input field blurred (a Gaussian with `radius` field units as its standard deviation). The input
+    /// is baked on a grid over the field's box and blurred there, so any radius costs the same; detail finer than the
+    /// grid's cells is lost. Elsewhere (no grid) it passes its input through.
+    Blur { radius: f32 },
     /// Internal, made by `Graph::lowered`: output `attr` of the Load Mesh wired to input 0 (2: the position in its bounds,
     /// 0 to 1; 3: its vertex colour), read at the nearest point of its surface.
     MeshAttr { attr: u32 },
@@ -260,7 +264,7 @@ impl NodeKind {
             NodeKind::Erosion(e) => e.input_count(),
             NodeKind::Scatter(_) | NodeKind::SplineTree(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
-            NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
+            NodeKind::SurfaceMeasure { .. } | NodeKind::Blur { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
             NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
             NodeKind::QuadMesh(_) => 0,
             NodeKind::Bake(s) => 2 + s.custom.len(),
@@ -886,7 +890,7 @@ impl Graph {
             NodeKind::Stamp(_) => Broken("a stamp does not tile".into()),
             NodeKind::TerrainLayer { .. } => Broken("a terrain layer does not tile".into()),
             // Measured on the input's surface: it tiles when the input does.
-            NodeKind::Slope { .. } | NodeKind::SurfaceMeasure { .. } => match input(0, memo, stack).unwrap_or(Const) {
+            NodeKind::Slope { .. } | NodeKind::SurfaceMeasure { .. } | NodeKind::Blur { .. } => match input(0, memo, stack).unwrap_or(Const) {
                 Coord => Const, // the slope of a linear position map is constant
                 t => t,
             },
@@ -1179,7 +1183,8 @@ impl Graph {
             NodeKind::Vec3(v) => (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max)),
             NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::SurfaceMeasure { .. } | NodeKind::MeshAttr { .. } | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => UNBOUNDED,
             NodeKind::ColorSelect { .. } => (0.0, 1.0),
-            NodeKind::Separate => match self.input(id, 0) {
+            // A blur averages its input, so it stays within the input's range.
+            NodeKind::Separate | NodeKind::Blur { .. } => match self.input(id, 0) {
                 Some(src) => self.range_of(src, stack),
                 None => (0.0, 0.0),
             },
