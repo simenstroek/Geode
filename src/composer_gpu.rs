@@ -560,7 +560,8 @@ impl ComposerGpu {
         // Only the camera changed (and no reference model, whose distances the frame before does not keep): a quarter
         // frame. Anything else draws every pixel.
         let history = key(&uniforms.without_camera());
-        let quarter = reference.is_none() && self.history.as_ref() == Some(&history);
+        // A library thumbnail is a screenshot of this frame: never a filled-in one.
+        let quarter = reference.is_none() && !crate::library::capturing() && self.history.as_ref() == Some(&history);
         self.drawn = Some(drawn);
         self.history = Some(history);
         if quarter {
