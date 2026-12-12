@@ -54,6 +54,38 @@ impl ReferenceMesh {
     }
 }
 
+/// Which of the mesh's axes points up (scanned people are mostly +Y, Blender and Unreal exports +Z).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpAxis {
+    #[default]
+    PlusY,
+    MinusY,
+    PlusZ,
+    MinusZ,
+    PlusX,
+    MinusX,
+}
+
+impl UpAxis {
+    pub const ALL: [UpAxis; 6] = [UpAxis::PlusY, UpAxis::MinusY, UpAxis::PlusZ, UpAxis::MinusZ, UpAxis::PlusX, UpAxis::MinusX];
+
+    pub fn label(self) -> &'static str {
+        ["+Y", "-Y", "+Z", "-Z", "+X", "-X"][self as usize]
+    }
+
+    /// The turn (rows of a rotation) that brings this axis to +Y.
+    fn rows(self) -> [[f64; 3]; 3] {
+        match self {
+            UpAxis::PlusY => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            UpAxis::MinusY => [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+            UpAxis::PlusZ => [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+            UpAxis::MinusZ => [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+            UpAxis::PlusX => [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            UpAxis::MinusX => [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+}
+
 /// How the reference is placed and drawn. Saved with the app's session, not in the `.sdf` file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,8 +94,13 @@ pub struct ReferenceSettings {
     pub visible: bool,
     /// 1 hides what is behind the reference; less shows the composition through it.
     pub opacity: f32,
-    /// The model's height (its y extent) in the composer's units.
+    /// Scaled so it stands `height` tall (a person); else its own units times `scale` (a prop in cm is 0.01).
+    pub fit_height: bool,
+    /// The model's height (its extent up) in the composer's units, when `fit_height`.
     pub height: f64,
+    /// Composer units per unit of the mesh, when not `fit_height`.
+    pub scale: f64,
+    pub up: UpAxis,
     /// Where the middle of the model's feet is.
     pub offset: [f64; 3],
     /// Turn about the vertical axis, in degrees.
@@ -72,7 +109,7 @@ pub struct ReferenceSettings {
 
 impl Default for ReferenceSettings {
     fn default() -> Self {
-        ReferenceSettings { path: PathBuf::new(), visible: true, opacity: 1.0, height: 1.8, offset: [0.0; 3], yaw: 0.0 }
+        ReferenceSettings { path: PathBuf::new(), visible: true, opacity: 1.0, fit_height: true, height: 1.8, scale: 1.0, up: UpAxis::PlusY, offset: [0.0; 3], yaw: 0.0 }
     }
 }
 
@@ -82,8 +119,8 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// The mesh point `p` as the composer sees it: the model is scaled to its height, stood on its feet at the origin
-    /// (the middle of its bounding box in x and z), turned, and moved by the offset.
+    /// The mesh point `p` as the composer sees it: the model is turned to stand up, scaled (to its height or by its
+    /// scale), stood on its feet at the origin (the middle of its bounding box across), turned, and moved by the offset.
     pub fn place(&self, p: V3) -> [f64; 3] {
         let m = self.model();
         [0, 1, 2].map(|r| m[r][0] * p[0] as f64 + m[r][1] * p[1] as f64 + m[r][2] * p[2] as f64 + m[r][3])
@@ -92,18 +129,27 @@ impl Reference {
     /// The model matrix, three rows of a 3x4 matrix.
     pub fn model(&self) -> [[f64; 4]; 3] {
         let (lo, hi) = (self.mesh.lo, self.mesh.hi);
-        let extent = (hi[1] - lo[1]).max(1e-6) as f64;
-        let scale = self.settings.height.max(1e-3) / extent;
-        let base = [(lo[0] + hi[0]) as f64 * 0.5, lo[1] as f64, (lo[2] + hi[2]) as f64 * 0.5];
+        let up = self.settings.up.rows();
+        // The mesh's box stood up (the turn only swaps and flips axes, so its corners give the new box).
+        let (mut ulo, mut uhi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for corner in 0..8 {
+            let p = [0, 1, 2].map(|k| if corner >> k & 1 == 0 { lo[k] } else { hi[k] } as f64);
+            for r in 0..3 {
+                let v = (0..3).map(|k| up[r][k] * p[k]).sum::<f64>();
+                (ulo[r], uhi[r]) = (ulo[r].min(v), uhi[r].max(v));
+            }
+        }
+        let scale = if self.settings.fit_height { self.settings.height.max(1e-3) / (uhi[1] - ulo[1]).max(1e-6) } else { self.settings.scale.max(1e-9) };
+        let base = [(ulo[0] + uhi[0]) * 0.5, ulo[1], (ulo[2] + uhi[2]) * 0.5];
         let (s, c) = self.settings.yaw.to_radians().sin_cos();
         // Rotation about y: x' = c x + s z, z' = -s x + c z.
-        let rows = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+        let yaw = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
         let mut out = [[0.0; 4]; 3];
         for r in 0..3 {
             for k in 0..3 {
-                out[r][k] = rows[r][k] * scale;
+                out[r][k] = (0..3).map(|j| yaw[r][j] * up[j][k]).sum::<f64>() * scale;
             }
-            out[r][3] = self.settings.offset[r] - (0..3).map(|k| out[r][k] * base[k]).sum::<f64>();
+            out[r][3] = self.settings.offset[r] - (0..3).map(|j| yaw[r][j] * base[j]).sum::<f64>() * scale;
         }
         out
     }
@@ -152,6 +198,27 @@ mod tests {
         // The box was 40 wide and 20 deep: a quarter turn swaps them.
         let scale = 1.8 / 200.0;
         assert!((hi[0] - lo[0] - 20.0 * scale).abs() < 1e-9 && (hi[2] - lo[2] - 40.0 * scale).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_z_up_model_in_centimetres_stands_up_at_its_scale() {
+        let mut reference = tall_box();
+        // The box is 40 (x) by 200 (y) by 20 (z); read with z up it is 20 tall and 200 deep.
+        reference.settings.up = UpAxis::PlusZ;
+        reference.settings.fit_height = false;
+        reference.settings.scale = 0.01;
+        let (lo, hi) = reference.bounds();
+        let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+        assert!((size[0] - 0.4).abs() < 1e-9 && (size[1] - 0.2).abs() < 1e-9 && (size[2] - 2.0).abs() < 1e-9, "{size:?}");
+        assert!(lo[1].abs() < 1e-9 && (lo[0] + hi[0]).abs() < 1e-9 && (lo[2] + hi[2]).abs() < 1e-9, "{lo:?} {hi:?}");
+        // Every axis turned up keeps the model the right way round (no mirror) and on the floor.
+        for up in UpAxis::ALL {
+            reference.settings.up = up;
+            let m = reference.model();
+            let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+            assert!(det > 0.0, "{up:?}");
+            assert!(reference.bounds().0[1].abs() < 1e-9, "{up:?}");
+        }
     }
 
     #[test]

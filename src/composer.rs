@@ -2562,8 +2562,35 @@ impl Composer {
                 let label = ui.label("Opacity");
                 ui.add(crate::numexpr::slider(&mut reference.settings.opacity, 0.05..=1.0)).labelled_by(label.id);
                 ui.end_row();
-                let label = ui.label("Height");
-                ui.add(crate::numexpr::drag(&mut reference.settings.height).range(0.05..=200.0).speed(0.01)).labelled_by(label.id);
+                let label = ui.label("Up");
+                egui::ComboBox::from_id_salt("reference up").selected_text(reference.settings.up.label()).show_ui(ui, |ui| {
+                    for up in crate::composer_reference::UpAxis::ALL {
+                        ui.selectable_value(&mut reference.settings.up, up, up.label());
+                    }
+                })
+                .response
+                .on_hover_text("The mesh's axis that points up: +Y for most scans and characters, +Z for Blender and Unreal exports")
+                .labelled_by(label.id);
+                ui.end_row();
+                ui.label("Size");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut reference.settings.fit_height, true, "Fit height").on_hover_text("Scaled to stand this tall (a person)");
+                    ui.selectable_value(&mut reference.settings.fit_height, false, "Scale").on_hover_text("The mesh's own units times a factor (a model in cm: 0.01)");
+                });
+                ui.end_row();
+                if reference.settings.fit_height {
+                    let label = ui.label("Height");
+                    ui.add(crate::numexpr::drag(&mut reference.settings.height).range(0.05..=200.0).speed(0.01)).labelled_by(label.id);
+                } else {
+                    let label = ui.label("Scale");
+                    ui.horizontal(|ui| {
+                        let speed = reference.settings.scale * 0.005;
+                        ui.add(crate::numexpr::drag(&mut reference.settings.scale).range(1e-6..=1e6).speed(speed)).labelled_by(label.id);
+                        for (factor, text) in [(0.01, "0.01"), (1.0, "1"), (100.0, "100")] {
+                            ui.selectable_value(&mut reference.settings.scale, factor, text);
+                        }
+                    });
+                }
                 ui.end_row();
                 ui.label("Feet at");
                 ui.horizontal(|ui| {
