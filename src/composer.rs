@@ -2763,13 +2763,14 @@ impl Composer {
             let look = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                bytemuck::bytes_of(&uniforms).hash(&mut h);
+                // Without the camera: an orbit fills in over a few quarter frames (composer_gpu.rs) instead of halving the resolution.
+                bytemuck::bytes_of(&uniforms.without_camera()).hash(&mut h);
                 self.scene_serial.hash(&mut h);
                 h.finish()
             };
             let scale = ctx.pixels_per_point() * crate::view::drag_scale(&ctx, self.render_scale, self.fast_drag, look, &mut self.last_look);
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
-            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference }));
+            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference, repaint: ctx.clone() }));
         } else {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "This composition is larger than the viewport can draw", egui::FontId::proportional(15.0), crate::tone::WARNING);
         }

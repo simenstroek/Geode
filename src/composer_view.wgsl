@@ -19,8 +19,11 @@ struct U {
     // [sky top], [sky bottom]; [colour, specular], [roughness, soft shadows, 0, 0]. Colours are linear.
     lighting: array<vec4f, 4>,
     look: array<vec4f, 2>,
-    // The picture's size in pixels, then how far apart a first-pass tile's rays get per unit along them, 0.
+    // The picture's size in pixels, how far apart a first-pass tile's rays get per unit along them, and which pixel of
+    // each 2x2 square a quarter frame marches (0 to 3: x, then y).
     frame: vec4f,
+    // The camera of the frame before (for fs_resolve): eye, forward, right (w: aspect * tan(fov / 2)), up (w: tan(fov / 2)).
+    previous: array<vec4f, 4>,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -36,6 +39,21 @@ struct U {
 // Where each tile's rays may start (fs_coarse), 1e30 where they all miss.
 @group(0) @binding(8) var coarse: texture_2d<f32>;
 const TILE: f32 = 8.0;
+// The frame before (colour, and distance along its rays, 1e30 for the background) and a quarter frame's marched pixels.
+@group(0) @binding(9) var previous_color: texture_2d<f32>;
+@group(0) @binding(10) var previous_distance: texture_2d<f32>;
+@group(0) @binding(11) var quarter_color: texture_2d<f32>;
+@group(0) @binding(12) var quarter_distance: texture_2d<f32>;
+
+// A pixel: its colour, then the distance along its ray (1e30: the background) and how many frames ago it was marched.
+struct Shaded {
+    @location(0) color: vec4f,
+    @location(1) distance: vec2f,
+}
+
+fn marched(color: vec4f, t: f32) -> Shaded {
+    return Shaded(color, vec2f(t, 0.0));
+}
 
 var<private> reference_rgb: vec3f;
 var<private> reference_t: f32;
@@ -373,23 +391,132 @@ fn fs_coarse(in: VsOut) -> @location(0) vec4f {
     return vec4f(t);
 }
 
+// The background at a pixel row.
+fn background_at(y: f32) -> vec3f {
+    return pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 1.0 - y / u.frame.y), vec3f(1.0 / 2.2));
+}
+
+// Every pixel marched.
 @fragment
-fn fs(in: VsOut) -> @location(0) vec4f {
+fn fs(in: VsOut) -> Shaded {
+    return shade(in.pos.xy);
+}
+
+// A quarter frame: one pixel of each 2x2 square, frame.w says which.
+@fragment
+fn fs_quarter(in: VsOut) -> Shaded {
+    let k = u32(u.frame.w);
+    let pixel = floor(in.pos.xy) * 2.0 + vec2f(f32(k & 1u), f32(k >> 1u)) + 0.5;
+    if (pixel.x >= u.frame.x || pixel.y >= u.frame.y) { return marched(vec4f(0.0), 1e30); }
+    return shade(pixel);
+}
+
+// Where a point was in the frame before, in its pixels (x < 0: behind its camera), and how far from its eye.
+fn previous_pixel(point: vec3f) -> vec3f {
+    let v = point - u.previous[0].xyz;
+    let z = dot(v, u.previous[1].xyz);
+    if (z <= 1e-6) { return vec3f(-1.0, -1.0, 0.0); }
+    let ndc = vec2f(dot(v, u.previous[2].xyz) / (z * u.previous[2].w), dot(v, u.previous[3].xyz) / (z * u.previous[3].w));
+    return vec3f((ndc.x + 1.0) * 0.5 * u.frame.x, (1.0 - ndc.y) * 0.5 * u.frame.y, length(v));
+}
+
+// The full picture after a quarter frame: its marched pixels as they are, the others from the frame before. For those,
+// each nearby marched pixel's distance is tried as this pixel's: the point it gives is looked up in the frame before,
+// which is taken when it saw a surface that far from its eye there (a surface continues smoothly into this pixel, or
+// this pixel sees the same surface as the frame before did). Where none agrees (a surface uncovered by the move), the
+// marched pixel of its own square stands in, so a moving view is a little coarse along such edges until it stops.
+@fragment
+fn fs_resolve(in: VsOut) -> Shaded {
+    let pixel = vec2i(in.pos.xy);
+    let square = pixel / 2;
+    let k = u32(u.frame.w);
+    let own = textureLoad(quarter_color, square, 0);
+    let own_t = textureLoad(quarter_distance, square, 0).r;
+    if (all(vec2u(pixel & vec2i(1)) == vec2u(k & 1u, k >> 1u))) { return marched(own, own_t); }
+    if (textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
+        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+    }
+    let direction = view_ray(in.pos.xy);
+    let quarter_size = vec2i(textureDimensions(quarter_distance));
+    let pixel_size = 2.0 * u.params.y / u.frame.y;
+    var best = 1e30;
+    var any_surface = false;
+    // Between the four marched pixels around this one, 1 / distance is linear across a flat surface: the best guess on
+    // a surface seen at a slant, where each of them alone is too near or too far.
+    let offset = vec2f(f32(k & 1u), f32(k >> 1u));
+    let g = (in.pos.xy - 0.5 - offset) * 0.5;
+    let g0 = vec2i(floor(g));
+    let f = g - floor(g);
+    var corners = vec4f(0.0);
+    for (var c = 0; c < 4; c++) {
+        corners[c] = textureLoad(quarter_distance, clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1), 0).r;
+    }
+    var between = 1e30;
+    // How much the distance changes across a pixel here: the frame before is looked up at its nearest pixel, up to half
+    // a pixel off, which on a surface seen at a slant is that much nearer or further. At most 5% (an edge between two
+    // surfaces is not a slope).
+    var slope = 0.0;
+    if (all(corners < vec4f(1e29))) {
+        let inverse = 1.0 / corners;
+        between = 1.0 / mix(mix(inverse.x, inverse.y, f.x), mix(inverse.z, inverse.w, f.x), f.y);
+        slope = min(max(max(corners.x, corners.y), max(corners.z, corners.w)) - min(min(corners.x, corners.y), min(corners.z, corners.w)), 0.05 * between) * 0.5;
+    }
+    // Where no guess agrees, the four marched pixels around this one blended stand in (on one surface), else the marched
+    // pixel of this square, at the best guess of this pixel's distance (written for the next frame to compare with).
+    var found = marched(own, own_t);
+    if (between < 1e29) {
+        var c = array<vec4f, 4>();
+        for (var i = 0; i < 4; i++) {
+            c[i] = textureLoad(quarter_color, clamp(g0 + vec2i(i & 1, i >> 1), vec2i(0), quarter_size - 1), 0);
+        }
+        found = marched(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), between);
+    }
+    // The eleven guesses: that, the nine nearest marched pixels', then what the frame before saw at this pixel (exact
+    // while the view stands still). A pixel of the frame before is taken only if it was marched at most two frames
+    // before that: each frame marches every pixel within four, so standing still that is every pixel, and moving, a copy
+    // of a copy (half a pixel off each time) does not go on drifting.
+    for (var i = 0; i < 11; i++) {
+        var t = textureLoad(previous_distance, pixel, 0).r;
+        if (i == 0) { t = between; }
+        if (i > 0 && i < 10) { t = textureLoad(quarter_distance, clamp(square + vec2i((i - 1) % 3 - 1, (i - 1) / 3 - 1), vec2i(0), quarter_size - 1), 0).r; }
+        if (t >= 1e29) { continue; }
+        any_surface = true;
+        let before = previous_pixel(u.eye.xyz + direction * t);
+        if (before.x < 0.0 || before.y < 0.0 || before.x >= u.frame.x || before.y >= u.frame.y) { continue; }
+        let seen = textureLoad(previous_distance, vec2i(before.xy), 0).rg;
+        let off = abs(seen.x - before.z);
+        if (seen.y < 2.5 && off < before.z * (0.01 + 3.0 * pixel_size) + slope && off < best) {
+            best = off;
+            found = Shaded(textureLoad(previous_color, vec2i(before.xy), 0), vec2f(t, seen.y + 1.0));
+        }
+    }
+    if (best < 1e29) { return found; }
+    // No surface agrees: the background, if the frame before saw it in this direction.
+    let far = previous_pixel(u.eye.xyz + direction * 1e6);
+    if (far.x >= 0.0 && far.y >= 0.0 && far.x < u.frame.x && far.y < u.frame.y && textureLoad(previous_distance, vec2i(far.xy), 0).r >= 1e29) {
+        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+    }
+    if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    return found;
+}
+
+// The colour at a pixel (its middle, in pixels from the top left) and how far along its ray the surface is.
+fn shade(at: vec2f) -> Shaded {
     reference_t = 1e30;
     if (u.settings.z > 0.5) {
-        let pixel = vec2i(in.pos.xy);
+        let pixel = vec2i(at);
         let c = textureLoad(reference_color, pixel, 0);
         if (c.a > 0.5) {
             reference_rgb = c.rgb;
             reference_t = textureLoad(reference_distance, pixel, 0).r;
         }
     }
-    let direction = view_ray(in.pos.xy);
+    let direction = view_ray(at);
     let origin = u.eye.xyz;
-    let background = pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 0.5 - in.pos.y / u.frame.y + 0.5), vec3f(1.0 / 2.2));
+    let background = background_at(at.y);
     let span = box_span(origin, direction, 0.0);
-    let start = textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r;
-    if (span.x > span.y || start >= 1e29) { return vec4f(composite(background, 1e30), 1.0); }
+    let start = textureLoad(coarse, vec2i(at / TILE), 0).r;
+    if (span.x > span.y || start >= 1e29) { return marched(vec4f(composite(background, 1e30), 1.0), 1e30); }
     let near_t = max(span.x, start);
     let far_t = span.y;
     // A reference that hides everything behind it ends the march at its surface.
@@ -410,7 +537,7 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         if (t > far) { break; }
     }
     if (!hit) {
-        return vec4f(composite(background, 1e30), 1.0);
+        return marched(vec4f(composite(background, 1e30), 1.0), 1e30);
     }
     let p = origin + direction * t;
     // The taps below reach up to a tenth of the scene from the surface; the margin covers that, so they see true distances.
@@ -468,7 +595,7 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         if (u.counts.w == 2u || (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t))) {
             mc = mc * albedo / 0.6;
         }
-        return vec4f(composite(min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0);
+        return marched(vec4f(composite(min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0), t);
     }
     // raymarch.wgsl's shading, with the occlusion on the sky light and the rim kept.
     let rough = max(u.look[1].x, 0.05);
@@ -478,5 +605,5 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     let env = mix(u.lighting[3].xyz, u.lighting[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.lighting[1].w;
     let sky = (0.5 + 0.5 * n.y) * ao;
     let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough) * ao;
-    return vec4f(composite(min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0);
+    return marched(vec4f(composite(min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0), t);
 }
