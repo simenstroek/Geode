@@ -35,6 +35,9 @@ pub struct Uniforms {
     /// The viewport look (`crate::Shading`): sun, sky and material.
     lighting: [[f32; 4]; 4],
     look: [[f32; 4]; 2],
+    /// Set by `render`: the picture's size in pixels, then how far apart (per unit of distance along a ray) the rays of
+    /// one first-pass tile get, 0.
+    frame: [f32; 4],
 }
 
 fn light_direction(forward: [f64; 3], right: [f64; 3], up: [f64; 3]) -> [f32; 4] {
@@ -101,6 +104,7 @@ impl Uniforms {
             settings: [DEFAULT_STEPS as f32, 1.0, 0.0, if diagonal > 0.0 { 0.0025 * diagonal + 0.0008 } else { 0.0 }],
             lighting: crate::Lighting::default().pack(),
             look: [[0.8, 0.78, 0.74, 0.0], [0.5, 0.0, 0.0, 0.0]],
+            frame: [0.0; 4],
         }
     }
 }
@@ -144,6 +148,9 @@ pub struct ReferenceDraw {
 const REFERENCE_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const REFERENCE_DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const REFERENCE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const COARSE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The first pass's square of pixels per ray (`TILE` in composer_view.wgsl).
+const TILE: u32 = 8;
 
 /// The off-screen pictures of one frame size: the composition, and the reference model's colour and distance.
 struct Targets {
@@ -156,6 +163,9 @@ struct Targets {
     reference_distance: wgpu::TextureView,
     reference_depth: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    coarse: wgpu::TextureView,
+    /// `bind_group` with a stand-in for `coarse`, which the first pass writes.
+    coarse_group: wgpu::BindGroup,
     blit_group: wgpu::BindGroup,
 }
 
@@ -173,6 +183,9 @@ struct Buffers {
 pub struct ComposerGpu {
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    /// The first pass: one ray per `TILE` square of pixels, as wide as the square, marched to where the square's rays may
+    /// first meet a surface (or found to miss), so each pixel's own ray starts there.
+    coarse_pipeline: wgpu::RenderPipeline,
     #[cfg_attr(not(test), allow(dead_code))]
     evaluate: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
@@ -224,6 +237,8 @@ impl ComposerGpu {
                 texture_entry(5),
                 crate::matcap::layout_entries(6)[0],
                 crate::matcap::layout_entries(6)[1],
+                // The first pass's start distances (a 1x1 stand-in while the first pass writes them).
+                texture_entry(8),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -236,6 +251,17 @@ impl ComposerGpu {
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let coarse_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("composer first pass"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_coarse"), compilation_options: Default::default(), targets: &[Some(COARSE_FORMAT.into())] }),
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
@@ -340,6 +366,7 @@ impl ComposerGpu {
         ComposerGpu {
             format,
             pipeline,
+            coarse_pipeline,
             evaluate,
             layout,
             buffers,
@@ -376,8 +403,10 @@ impl ComposerGpu {
         let reference_color = view(&texture("composer reference colour", reference_size, REFERENCE_COLOR_FORMAT));
         let reference_distance = view(&texture("composer reference distance", reference_size, REFERENCE_DISTANCE_FORMAT));
         let reference_depth = view(&texture("composer reference depth", reference_size, REFERENCE_DEPTH_FORMAT));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composer view"),
+        let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
+        let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
+        let group = |label: &str, coarse: &wgpu::TextureView| device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
             layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: buffers.uniforms.as_entire_binding() },
@@ -388,14 +417,17 @@ impl ComposerGpu {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&reference_distance) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&buffers.matcaps.1) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(coarse) },
             ],
         });
+        let bind_group = group("composer view", &coarse);
+        let coarse_group = group("composer first pass", &stand_in);
         let blit_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composer blit"),
             layout: blit_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) }],
         });
-        Targets { size, with_reference, scene_texture, scene, reference_color, reference_distance, reference_depth, bind_group, blit_group }
+        Targets { size, with_reference, scene_texture, scene, reference_color, reference_distance, reference_depth, bind_group, coarse, coarse_group, blit_group }
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_reference: bool) {
@@ -437,6 +469,9 @@ impl ComposerGpu {
         let size = size.map(|s| s.clamp(1, limit));
         self.ensure_targets(device, size, reference.is_some());
         let mut uniforms = uniforms;
+        // A tile's rays are at most its half diagonal (0.71 of its side, rounded up) of pixels from its middle one, and a
+        // pixel spans 2 tan(fov / 2) / height per unit along the ray at the middle of the view (less towards the edges).
+        uniforms.frame = [size[0] as f32, size[1] as f32, 0.75 * TILE as f32 * 2.0 * uniforms.params[1] / size[1] as f32, 0.0];
         uniforms.settings[1] = reference.map_or(1.0, |r| r.opacity.clamp(0.0, 1.0));
         uniforms.settings[2] = if reference.is_some() { 1.0 } else { 0.0 };
         // egui repaints for hovers, tooltips and timers: an unchanged view keeps its picture instead of marching again.
@@ -478,6 +513,18 @@ impl ComposerGpu {
                 pass.draw_indexed(0..*count, 0, 0..1);
             }
         }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("composer first pass"),
+            color_attachments: &[Some(clear_attachment(&self.targets.coarse, wgpu::Color::BLACK))],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.coarse_pipeline);
+        pass.set_bind_group(0, &self.targets.coarse_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("composer picture"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

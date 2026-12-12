@@ -19,6 +19,8 @@ struct U {
     // [sky top], [sky bottom]; [colour, specular], [roughness, soft shadows, 0, 0]. Colours are linear.
     lighting: array<vec4f, 4>,
     look: array<vec4f, 2>,
+    // The picture's size in pixels, then how far apart a first-pass tile's rays get per unit along them, 0.
+    frame: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -31,6 +33,9 @@ struct U {
 // The matcaps (matcap.rs, which adds `matcap_colour`); u.look[1].z picks one, 0 for none.
 @group(0) @binding(6) var matcaps: texture_2d_array<f32>;
 @group(0) @binding(7) var matcap_sampler: sampler;
+// Where each tile's rays may start (fs_coarse), 1e30 where they all miss.
+@group(0) @binding(8) var coarse: texture_2d<f32>;
+const TILE: f32 = 8.0;
 
 var<private> reference_rgb: vec3f;
 var<private> reference_t: f32;
@@ -325,6 +330,49 @@ fn patch_color(p: vec3f) -> vec3f {
     return 0.15 + 0.8 * vec3f(f32(h >> 24u), f32((h >> 16u) & 255u), f32((h >> 8u) & 255u)) / 255.0;
 }
 
+// The view ray through a point of the picture, in pixels from its top left.
+fn view_ray(pixel: vec2f) -> vec3f {
+    let ndc = vec2f(pixel.x / u.frame.x * 2.0 - 1.0, 1.0 - pixel.y / u.frame.y * 2.0);
+    let hs = u.params.y;
+    return normalize(u.forward.xyz + u.right.xyz * (ndc.x * hs * u.params.x) + u.up.xyz * (ndc.y * hs));
+}
+
+// Where a ray enters and leaves the scene's box grown by `grow` (entry past exit: it misses).
+fn box_span(origin: vec3f, direction: vec3f, grow: f32) -> vec2f {
+    let inverse = 1.0 / select(direction, vec3f(1e-9), abs(direction) < vec3f(1e-9));
+    let t0 = (u.box_lo.xyz - grow - origin) * inverse;
+    let t1 = (u.box_hi.xyz + grow - origin) * inverse;
+    let near_t = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0));
+    let far_t = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+    return vec2f(near_t, far_t);
+}
+
+// The first pass: one ray per TILE square through its middle, standing for all the square's rays, which stay within
+// `cone` = frame.z * t of it. Where the field's distance is more than that, every one of them is clear by the
+// difference, so the march steps by it; it stops where a surface may be that close, and that distance is where the
+// square's own rays start. The box is grown by the widest the cone gets in it, so a ray of the square that enters the
+// box is never before this one's start. 1e30: they all miss.
+@fragment
+fn fs_coarse(in: VsOut) -> @location(0) vec4f {
+    let origin = u.eye.xyz;
+    let direction = view_ray(in.pos.xy * TILE);
+    let reach = length(origin - 0.5 * (u.box_lo.xyz + u.box_hi.xyz)) + 0.5 * length(u.box_hi.xyz - u.box_lo.xyz);
+    let span = box_span(origin, direction, u.frame.z * reach);
+    if (span.x > span.y) { return vec4f(1e30); }
+    let far = min(u.params.z, span.y);
+    var t = span.x;
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
+    let steps = i32(u.settings.x);
+    for (var i = 0; i < steps; i++) {
+        let clear = map(origin + direction * t) * 0.85 - u.frame.z * t;
+        if (clear < 0.0004 * (1.0 + t)) { return vec4f(t); }
+        t += clear;
+        if (t > far) { return vec4f(1e30); }
+    }
+    return vec4f(t);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
     reference_t = 1e30;
@@ -336,17 +384,14 @@ fn fs(in: VsOut) -> @location(0) vec4f {
             reference_t = textureLoad(reference_distance, pixel, 0).r;
         }
     }
-    let ndc = vec2f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let hs = u.params.y;
-    let direction = normalize(u.forward.xyz + u.right.xyz * (ndc.x * hs * u.params.x) + u.up.xyz * (ndc.y * hs));
+    let direction = view_ray(in.pos.xy);
     let origin = u.eye.xyz;
-    let background = pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, ndc.y * 0.5 + 0.5), vec3f(1.0 / 2.2));
-    let inverse = 1.0 / select(direction, vec3f(1e-9), abs(direction) < vec3f(1e-9));
-    let t0 = (u.box_lo.xyz - origin) * inverse;
-    let t1 = (u.box_hi.xyz - origin) * inverse;
-    let near_t = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0));
-    let far_t = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
-    if (near_t > far_t) { return vec4f(composite(background, 1e30), 1.0); }
+    let background = pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 0.5 - in.pos.y / u.frame.y + 0.5), vec3f(1.0 / 2.2));
+    let span = box_span(origin, direction, 0.0);
+    let start = textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r;
+    if (span.x > span.y || start >= 1e29) { return vec4f(composite(background, 1e30), 1.0); }
+    let near_t = max(span.x, start);
+    let far_t = span.y;
     // A reference that hides everything behind it ends the march at its surface.
     var far = min(u.params.z, far_t);
     if (u.settings.y > 0.999) { far = min(far, reference_t); }
