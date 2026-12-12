@@ -187,6 +187,8 @@ pub struct ComposerGpu {
     reference_uniforms: wgpu::Buffer,
     reference_group: wgpu::BindGroup,
     reference_buffers: Option<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// What the picture in `targets` was drawn from (uniforms, scene version, size, reference): the same again reuses it.
+    drawn: Option<Vec<u8>>,
 }
 
 impl ComposerGpu {
@@ -350,6 +352,7 @@ impl ComposerGpu {
             reference_uniforms,
             reference_group,
             reference_buffers: None,
+            drawn: None,
         }
     }
 
@@ -436,6 +439,18 @@ impl ComposerGpu {
         let mut uniforms = uniforms;
         uniforms.settings[1] = reference.map_or(1.0, |r| r.opacity.clamp(0.0, 1.0));
         uniforms.settings[2] = if reference.is_some() { 1.0 } else { 0.0 };
+        // egui repaints for hovers, tooltips and timers: an unchanged view keeps its picture instead of marching again.
+        let mut key = bytemuck::bytes_of(&uniforms).to_vec();
+        key.extend(version.to_le_bytes());
+        key.extend(bytemuck::cast_slice(&size));
+        if let Some(r) = reference {
+            key.extend(r.mesh.id.to_le_bytes());
+            key.extend(bytemuck::bytes_of(&r.uniforms));
+        }
+        if self.drawn.as_ref() == Some(&key) {
+            return;
+        }
+        self.drawn = Some(key);
         self.write_uniforms(queue, &uniforms);
         if let Some(reference) = reference {
             self.upload_reference(device, queue, &reference.mesh);
@@ -762,17 +777,23 @@ mod file_tests {
             let Some((lo, hi)) = camera_from.unwrap_or(&scene).bounds else { return Vec::new() };
             let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.8, target };
+            // GEODE_DIST: the camera's distance in scene sizes (0.9: close up).
+            let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
             let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_colors(true);
             let mut samples = Vec::new();
             version += 1;
+            // Twenty frames to a sample: one frame each, waited for, varied by up to 2x.
             for _ in 0..12 {
                 let t = std::time::Instant::now();
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, [1000, 1000]);
-                gpu.queue.submit([encoder.finish()]);
+                for _ in 0..20 {
+                    view.drawn = None;
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, [1000, 1000]);
+                    gpu.queue.submit([encoder.finish()]);
+                }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                samples.push(t.elapsed().as_secs_f32() * 1e3);
+                samples.push(t.elapsed().as_secs_f32() * 1e3 / 20.0);
             }
             let (_, picture) = view.read_picture(&gpu.device, &gpu.queue);
             samples.drain(..3);
@@ -782,6 +803,12 @@ mod file_tests {
         };
         eprintln!("{} layers", all.len());
         let whole = file_scene(&all, None);
+        if let Ok(out) = std::env::var("GEODE_QUICK") {
+            // Only the scene as the app draws it, its picture saved to the path given.
+            let picture = time("all layers", &all, None, true);
+            image::RgbaImage::from_raw(1000, 1000, picture).unwrap().save(out).unwrap();
+            return;
+        }
         let plain = time("all layers", &all, None, false);
         let culled = time("all layers", &all, None, true);
         let differing = plain.iter().zip(&culled).filter(|(a, b)| a != b).count();
