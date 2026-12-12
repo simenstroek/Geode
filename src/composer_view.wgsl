@@ -25,6 +25,8 @@ struct U {
     frame: vec4f,
     // The camera of the frame before (for fs_resolve): eye, forward, right (w: aspect * tan(fov / 2)), up (w: tan(fov / 2)).
     previous: array<vec4f, 4>,
+    // x: 1 when the layer mesh targets hold layers drawn as meshes (composer_layers.wgsl)
+    meshes: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -47,6 +49,12 @@ const TILE: f32 = 8.0;
 @group(0) @binding(12) var quarter_distance: texture_2d<f32>;
 
 // A pixel: its colour, then the distance along its ray (1e30: the background) and how many frames ago it was marched.
+// Layers drawn as meshes: the colour of their shapes (display colours), the normal, the distance from the eye (1e30
+// where there is none), at each pixel. They are shaded here like the marched surface.
+@group(0) @binding(13) var layer_color: texture_2d<f32>;
+@group(0) @binding(14) var layer_normal: texture_2d<f32>;
+@group(0) @binding(15) var layer_distance: texture_2d<f32>;
+
 struct Shaded {
     @location(0) color: vec4f,
     @location(1) distance: vec2f,
@@ -515,36 +523,53 @@ fn shade(at: vec2f) -> Shaded {
     let direction = view_ray(at);
     let origin = u.eye.xyz;
     let background = background_at(at.y);
+    // A layer mesh in front ends the march there, and stands where it finds nothing.
+    var mesh_t = 1e30;
+    if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, vec2i(at), 0).r; }
     let span = box_span(origin, direction, 0.0);
     let start = textureLoad(coarse, vec2i(at / TILE), 0).r;
-    if (span.x > span.y || start >= 1e29) { return marched(vec4f(composite(background, 1e30), 1.0), 1e30); }
-    let near_t = max(span.x, start);
-    let far_t = span.y;
-    // A reference that hides everything behind it ends the march at its surface.
-    var far = min(u.params.z, far_t);
-    if (u.settings.y > 0.999) { far = min(far, reference_t); }
-    var t = near_t;
-    var hit = false;
-    sdf_cull = cull_margin(1.0);
-    sdf_deep = u.box_lo.w > 0.5;
-    let steps = i32(u.settings.x);
-    for (var i = 0; i < steps; i++) {
-        let d = map(origin + direction * t);
-        if (d < 0.0004 * (1.0 + t)) {
-            hit = true;
-            break;
+    // One call of `surface` (each call site is a copy of it, and copies cost the whole shader registers).
+    var t = mesh_t;
+    var on_mesh = mesh_t < 1e29;
+    if (span.x <= span.y && start < 1e29) {
+        // A reference that hides everything behind it ends the march at its surface.
+        var far = min(min(u.params.z, span.y), mesh_t);
+        if (u.settings.y > 0.999) { far = min(far, reference_t); }
+        var m = max(span.x, start);
+        sdf_cull = cull_margin(1.0);
+        sdf_deep = u.box_lo.w > 0.5;
+        let steps = i32(u.settings.x);
+        for (var i = 0; i < steps; i++) {
+            let d = map(origin + direction * m);
+            if (d < 0.0004 * (1.0 + m)) {
+                t = m;
+                on_mesh = false;
+                break;
+            }
+            m += max(d * 0.85, 0.0002);
+            if (m > far) { break; }
         }
-        t += max(d * 0.85, 0.0002);
-        if (t > far) { break; }
     }
-    if (!hit) {
+    if (t >= 1e29) {
         return marched(vec4f(composite(background, 1e30), 1.0), 1e30);
     }
-    let p = origin + direction * t;
+    return surface(at, direction, t, on_mesh);
+}
+
+// The colour of the surface `t` along the ray through pixel `at`: the marched shapes', or (`on_mesh`) a layer mesh's,
+// whose normal and colour come from the layer targets (no selection or patch colours: it is not the layer edited).
+fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
+    let p = u.eye.xyz + direction * t;
     // Culling with the march's margin is exact (a skipped node is further away than what it is joined to), so the
     // normal and occlusion taps keep it; the colour's blend weights take the wider one (surface_color).
     sdf_cull = cull_margin(1.0);
-    let gradient = gradient_at(p, t);
+    sdf_deep = u.box_lo.w > 0.5;
+    var gradient = vec3f(0.0, 1.0, 0.0);
+    if (on_mesh) {
+        gradient = textureLoad(layer_normal, vec2i(at), 0).xyz;
+    } else {
+        gradient = gradient_at(p, t);
+    }
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;
     let diffuse = max(dot(n, sun), 0.0);
@@ -578,16 +603,20 @@ fn shade(at: vec2f) -> Shaded {
     }
     // File colours are display colours; the material colour is linear, as in the Noise graph.
     var albedo = u.look[0].xyz;
-    if (u.counts.w == 1u) {
+    let shapes_colored = u.counts.w == 1u || (on_mesh && u.counts.w == 2u);
+    if (on_mesh && shapes_colored) {
+        albedo = pow(textureLoad(layer_color, vec2i(at), 0).rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
+    } else if (u.counts.w == 1u) {
         sdf_cull = cull_margin(40.0);
         // The Material colour tints the file's colours (the default material colour leaves them as they are);
         // before, it was only used with the colours off, so picking one did nothing.
         albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
     }
-    if (u.counts.w == 2u) {
+    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t);
+    if (!on_mesh && u.counts.w == 2u) {
         albedo = pow(patch_color(p), vec3f(2.2));
     }
-    if (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t)) {
+    if (selected) {
         albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
     }
     if (u.look[1].z > 0.5) {
@@ -595,7 +624,7 @@ fn shade(at: vec2f) -> Shaded {
         // the patch colours still show through it.
         let seen = vec2f(dot(n, u.right.xyz), dot(n, u.up.xyz));
         var mc = pow(matcap_colour(u.look[1].z, seen), vec3f(2.2)) * ao;
-        if (u.counts.w == 2u || (u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t))) {
+        if ((!on_mesh && u.counts.w == 2u) || selected) {
             mc = mc * albedo / 0.6;
         }
         return marched(vec4f(composite(min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0), t);

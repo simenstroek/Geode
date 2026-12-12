@@ -1176,6 +1176,12 @@ impl LayerField {
         accumulate_owner(&self.items, p).map(|(_, path)| path)
     }
 
+    /// `owner` at `p` in the file's own coordinates (the layer's placement applied, as `distance` does).
+    pub fn owner_in_file(&self, p: V3) -> Option<Vec<usize>> {
+        let local = into_frame(&self.rotation, sub(p, self.position));
+        self.owner([local[0] / self.scale[0], local[1] / self.scale[1], local[2] / self.scale[2]])
+    }
+
     /// The distance of one node alone (its subtree, for a group) at `p` in the assembly's frame, group frames along
     /// `path` applied. `path` indexes the file's tree; `None` for a hidden or unsupported node.
     pub fn node_distance(&self, path: &[usize], p: V3) -> Option<f64> {

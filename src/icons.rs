@@ -49,6 +49,8 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "masks" => include_bytes!("../assets/ui_icons/masks.svg"),
         "material" => include_bytes!("../assets/ui_icons/material.svg"),
         "mesh" => include_bytes!("../assets/ui_icons/mesh.svg"),
+        "mesh_layer" => include_bytes!("../assets/ui_icons/mesh_layer.svg"),
+        "mesh_layer_off" => include_bytes!("../assets/ui_icons/mesh_layer_off.svg"),
         "mesh_graph" => include_bytes!("../assets/ui_icons/mesh_graph.svg"),
         "move" => include_bytes!("../assets/ui_icons/move.svg"),
         "new" => include_bytes!("../assets/ui_icons/new.svg"),

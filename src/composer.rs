@@ -1,7 +1,7 @@
 //! The SDF Composer tab: build a shape from SDF primitives the way SDF Modeler does, and save it as a `.sdf` file that
 //! the Noise graph and the Mesh graph can load. The document is an `SdfFile`, so what Geode does not edit is kept.
 
-use crate::composer_gpu::{DEFAULT_STEPS, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
+use crate::composer_gpu::{DEFAULT_STEPS, LayerDraw, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
 use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
 use crate::composer_render::{Camera, pick};
 use crate::keymap::{Action as Key, pressed};
@@ -140,6 +140,14 @@ fn node_at<'a>(nodes: &'a [Node], path: &[usize]) -> Option<&'a Node> {
     let (first, rest) = path.split_first()?;
     let node = nodes.get(*first)?;
     if rest.is_empty() { Some(node) } else { node_at(node.children(), rest) }
+}
+
+/// A layer's mesh (`composer_layer_mesh`): what it was built from, the mesh, and a newer one being built.
+#[derive(Default)]
+struct LayerMeshEntry {
+    key: u64,
+    mesh: Option<Arc<crate::composer_layer_mesh::LayerMesh>>,
+    job: Option<(u64, std::sync::mpsc::Receiver<Result<crate::composer_layer_mesh::LayerMesh, String>>)>,
 }
 
 fn node_at_mut<'a>(nodes: &'a mut [Node], path: &[usize]) -> Option<&'a mut Node> {
@@ -473,7 +481,14 @@ pub struct Composer {
     fields: Option<Arc<Vec<LayerField>>>,
     /// Further selected nodes, in the order they were added; `selection` is the first one and holds the gizmo.
     also: Vec<Vec<usize>>,
-    scene_cache: Option<((u64, Vec<Vec<usize>>, usize), Arc<GpuScene>)>,
+    scene_cache: Option<((u64, Vec<Vec<usize>>, usize, Vec<usize>), Arc<GpuScene>)>,
+    /// Per layer: drawn as a mesh while it is not the one edited (the grid icon in its row). For this session only.
+    mesh_layers: Vec<bool>,
+    /// The meshes of those layers, by layer index.
+    layer_meshes: std::collections::HashMap<usize, LayerMeshEntry>,
+    layer_mesh_serial: u64,
+    /// `layer_mesh_key` of every layer, and the document version they are of.
+    layer_keys: (u64, Vec<u64>),
     scene_serial: u64,
     frame_pending: bool,
     drag: Option<Drag>,
@@ -529,6 +544,10 @@ impl Default for Composer {
             fields: None,
             also: Vec::new(),
             scene_cache: None,
+            mesh_layers: Vec::new(),
+            layer_meshes: Default::default(),
+            layer_mesh_serial: 0,
+            layer_keys: (u64::MAX, Vec::new()),
             scene_serial: 0,
             frame_pending: true,
             drag: None,
@@ -574,6 +593,8 @@ impl Composer {
     }
 
     fn replace_document(&mut self, file: SdfFile, path: Option<PathBuf>) {
+        self.mesh_layers.clear();
+        self.layer_meshes.clear();
         self.last_committed = file.clone();
         self.file = file;
         self.path = path;
@@ -1274,6 +1295,11 @@ impl Composer {
             return;
         }
         let removed = self.file.layers.remove(self.layer);
+        if self.layer < self.mesh_layers.len() {
+            self.mesh_layers.remove(self.layer);
+        }
+        // Built for layer numbers that have moved: built again.
+        self.layer_meshes.clear();
         if !self.file.layers.iter().any(|l| l.assembly == removed.assembly) {
             self.file.assemblies.remove(removed.assembly);
             for layer in &mut self.file.layers {
@@ -1296,15 +1322,104 @@ impl Composer {
         self.fields.clone().unwrap()
     }
 
-    /// The shape tree flattened for the GPU, rebuilt when the document or the selection changed.
+    /// What a layer's mesh is built from (its placement and its assembly's tree), hashed once per document version.
+    fn layer_mesh_key(&self, layer: usize) -> u64 {
+        self.layer_keys.1.get(layer).copied().unwrap_or(0)
+    }
+
+    fn refresh_layer_keys(&mut self) {
+        use std::hash::{Hash, Hasher};
+        if self.layer_keys.0 == self.version {
+            return;
+        }
+        let keys = self.file.layers.iter().map(|l| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_string(l).unwrap_or_default().hash(&mut h);
+            self.file.assemblies.get(l.assembly).map(|a| serde_json::to_string(a).unwrap_or_default()).hash(&mut h);
+            h.finish()
+        });
+        self.layer_keys = (self.version, keys.collect());
+    }
+
+    /// The layers that should be drawn as meshes now: switched to it, shown, and not the one edited.
+    fn mesh_wanted(&self, layer: usize) -> bool {
+        self.mesh_layers.get(layer).copied().unwrap_or(false) && layer != self.layer && self.file.layers.get(layer).is_some_and(|l| !l.hidden)
+    }
+
+    /// Starts building the meshes the layers drawn as meshes need, and takes in those that are done. A layer is marched
+    /// until its mesh (of what it is now) is ready.
+    fn update_layer_meshes(&mut self, ctx: &egui::Context) {
+        self.refresh_layer_keys();
+        let mut done = false;
+        for entry in self.layer_meshes.values_mut() {
+            if let Some((key, receiver)) = &entry.job {
+                match receiver.try_recv() {
+                    Ok(Ok(mesh)) => {
+                        (entry.key, entry.mesh, entry.job) = (*key, Some(Arc::new(mesh)), None);
+                        done = true;
+                    }
+                    Ok(Err(e)) => {
+                        self.status = format!("No mesh for a layer: {e}");
+                        entry.job = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => entry.job = None,
+                }
+            }
+        }
+        if done {
+            ctx.request_repaint();
+        }
+        self.layer_meshes.retain(|&layer, _| layer < self.file.layers.len() && self.mesh_layers.get(layer).copied().unwrap_or(false));
+        let fields = self.fields();
+        for layer in 0..self.file.layers.len() {
+            if !self.mesh_wanted(layer) {
+                continue;
+            }
+            let key = self.layer_mesh_key(layer);
+            let entry = self.layer_meshes.entry(layer).or_default();
+            if (entry.mesh.is_some() && entry.key == key) || entry.job.as_ref().is_some_and(|(k, _)| *k == key) {
+                continue;
+            }
+            let (Some(field), Some(shapes)) = (fields.get(layer).cloned(), self.file.assemblies.get(self.file.layers[layer].assembly).map(|a| a.shapes.clone())) else { continue };
+            self.layer_mesh_serial += 1;
+            let id = self.layer_mesh_serial;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(crate::composer_layer_mesh::build(&field, &shapes, crate::composer_layer_mesh::SAMPLES, id, &|| false));
+                ctx.request_repaint();
+            });
+            entry.job = Some((key, receiver));
+        }
+    }
+
+    /// The layers drawn as meshes this frame (their meshes are of what they are now), in layer order.
+    fn meshed_layers(&self) -> Vec<usize> {
+        (0..self.file.layers.len())
+            .filter(|&layer| self.mesh_wanted(layer) && self.layer_meshes.get(&layer).is_some_and(|e| e.mesh.is_some() && e.key == self.layer_mesh_key(layer)))
+            .collect()
+    }
+
+    /// The shape tree flattened for the GPU, rebuilt when the document or the selection changed. Layers drawn as meshes
+    /// are left out of it.
     fn scene(&mut self) -> Arc<GpuScene> {
-        let key = (self.version, self.selected_paths(), self.layer);
+        let key = (self.version, self.selected_paths(), self.layer, self.meshed_layers());
         if let Some((cached, scene)) = &self.scene_cache
             && *cached == key
         {
             return scene.clone();
         }
-        let fields = self.fields();
+        let mut fields = self.fields();
+        if !key.3.is_empty() {
+            let mut marched = (*fields).clone();
+            for &layer in &key.3 {
+                if let Some(f) = marched.get_mut(layer) {
+                    f.hidden = true;
+                }
+            }
+            fields = Arc::new(marched);
+        }
         let mut scene = file_scene_marked_culled(&fields, self.layer, &key.1);
         if scene.ops.len() > crate::composer_gpu::MAX_OPS {
             // The bounds tests do not fit: draw without them.
@@ -2320,6 +2435,20 @@ impl Composer {
                                 text = text.weak();
                             }
                             let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
+                            let meshed = self.mesh_layers.get(i).copied().unwrap_or(false);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let (icon, hint) = if meshed {
+                                    ("mesh_layer", "Drawn as a mesh while another layer is being edited (faster; as fine as the mesh). Click to always ray march it.")
+                                } else {
+                                    ("mesh_layer_off", "Ray marched. Click to draw it as a mesh while another layer is being edited: faster, as fine as the mesh, built when you switch away from it.")
+                                };
+                                if crate::icons::button(ui, icon, &format!("Mesh when not edited: {}", self.file.layers[i].name), Some(meshed), true).on_hover_text(hint).clicked() {
+                                    if self.mesh_layers.len() <= i {
+                                        self.mesh_layers.resize(i + 1, false);
+                                    }
+                                    self.mesh_layers[i] = !meshed;
+                                }
+                            });
                             if response.double_clicked() {
                                 self.renaming = Some((target, layer.name.clone()));
                                 actions.push(Action::SwitchLayer(i));
@@ -2637,6 +2766,7 @@ impl Composer {
         let response = ui.interact(rect, ui.scope_id().with("composer view"), egui::Sense::click_and_drag());
         let ctx = ui.ctx().clone();
         let size = rect.size();
+        self.update_layer_meshes(&ctx);
         let scene = self.scene();
         let reference_bounds = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| r.bounds());
         let frame_bounds = match (scene.bounds, reference_bounds) {
@@ -2791,6 +2921,9 @@ impl Composer {
             let aspect = size.x / size.y.max(1.0);
             let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion);
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
+            let meshes: Vec<_> = self.meshed_layers().iter().filter_map(|l| self.layer_meshes.get(l).and_then(|e| e.mesh.clone())).collect();
+            let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+            let layers = (!meshes.is_empty()).then(|| LayerDraw { meshes, uniforms: ReferenceUniforms::new(&self.camera, aspect, identity) });
             let look = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2801,7 +2934,7 @@ impl Composer {
             };
             let scale = ctx.pixels_per_point() * crate::view::drag_scale(&ctx, self.render_scale, self.fast_drag, look, &mut self.last_look);
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
-            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference, repaint: ctx.clone() }));
+            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference, layers, repaint: ctx.clone() }));
         } else {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "This composition is larger than the viewport can draw", egui::FontId::proportional(15.0), crate::tone::WARNING);
         }
@@ -3521,7 +3654,7 @@ mod reference_tests {
         let draw = reference.map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&c.camera, aspect, r.model()), opacity: r.settings.opacity });
         let mut view = crate::composer_gpu::ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), [SIZE, SIZE]);
+        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), None, [SIZE, SIZE]);
         gpu.queue.submit([encoder.finish()]);
         let (_, pixels) = view.read_picture(&gpu.device, &gpu.queue);
         let at = |x: u32, y: u32| {

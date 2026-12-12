@@ -76,6 +76,7 @@ mod library;
 mod prefs;
 mod icons;
 mod composer_gpu;
+mod composer_layer_mesh;
 mod composer_reference;
 mod keymap;
 use keymap::{Action, pressed};

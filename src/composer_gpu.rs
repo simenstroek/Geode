@@ -40,6 +40,8 @@ pub struct Uniforms {
     frame: [f32; 4],
     /// Set by `render` for a quarter frame: the camera of the frame before (`previous` in composer_view.wgsl).
     previous: [[f32; 4]; 4],
+    /// Set by `render`: 1 when layers drawn as meshes are in the layer targets, then 0, 0, 0.
+    meshes: [f32; 4],
 }
 
 fn light_direction(forward: [f64; 3], right: [f64; 3], up: [f64; 3]) -> [f32; 4] {
@@ -123,6 +125,7 @@ impl Uniforms {
             look: [[0.8, 0.78, 0.74, 0.0], [0.5, 0.0, 0.0, 0.0]],
             frame: [0.0; 4],
             previous: [[0.0; 4]; 4],
+            meshes: [0.0; 4],
         }
     }
 }
@@ -156,6 +159,13 @@ impl ReferenceUniforms {
     }
 }
 
+/// The layers drawn as meshes this frame (`composer_layer_mesh`), and the camera (an identity model: the meshes are in
+/// the file's coordinates).
+pub struct LayerDraw {
+    pub meshes: Vec<Arc<crate::composer_layer_mesh::LayerMesh>>,
+    pub uniforms: ReferenceUniforms,
+}
+
 /// A reference model to draw this frame.
 pub struct ReferenceDraw {
     pub mesh: Arc<ReferenceMesh>,
@@ -167,6 +177,9 @@ const REFERENCE_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Un
 const REFERENCE_DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const REFERENCE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const COARSE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The layer meshes' targets: colour, normal (and distance from the eye, as the reference's).
+const LAYER_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const LAYER_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Distance along the ray, then how many frames ago the pixel was marched.
 const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The first pass's square of pixels per ray (`TILE` in composer_view.wgsl).
@@ -184,6 +197,9 @@ struct Targets {
     reference_color: wgpu::TextureView,
     reference_distance: wgpu::TextureView,
     reference_depth: wgpu::TextureView,
+    with_layers: bool,
+    /// The layer meshes' colour, normal, distance and depth (1x1 without layer meshes).
+    layers: [wgpu::TextureView; 4],
     coarse: wgpu::TextureView,
     /// Bind groups: for the first pass (a stand-in for `coarse`, which it writes); for drawing into `pictures[i]` (the
     /// other one is the frame before); for the resolve pass into `pictures[i]`; and showing `pictures[i]`.
@@ -228,6 +244,11 @@ pub struct ComposerGpu {
     reference_uniforms: wgpu::Buffer,
     reference_group: wgpu::BindGroup,
     reference_buffers: Option<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
+    layers_pipeline: wgpu::RenderPipeline,
+    layers_uniforms: wgpu::Buffer,
+    layers_group: wgpu::BindGroup,
+    /// The layer meshes on the GPU: mesh id, vertices, indices, index count.
+    layer_buffers: Vec<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
     /// What the picture in `targets` was drawn from (uniforms, scene version, size, reference): the same again reuses it.
     drawn: Option<Vec<u8>>,
     /// The same without the camera: while it stays the same, a camera move takes quarter frames.
@@ -282,6 +303,10 @@ impl ComposerGpu {
                 texture_entry(10),
                 texture_entry(11),
                 texture_entry(12),
+                // The layers drawn as meshes: colour, normal, distance (composer_layers.wgsl).
+                texture_entry(13),
+                texture_entry(14),
+                texture_entry(15),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -411,7 +436,47 @@ impl ComposerGpu {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: reference_uniforms.as_entire_binding() }],
         });
 
-        let targets = Self::make_targets(device, format, &layout, &blit_layout, &sampler, &buffers, [1, 1], false);
+        let layers_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer layers"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_layers.wgsl").into()) });
+        let layer_attributes = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 24, shader_location: 2 },
+        ];
+        let layers_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("composer layers"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer layers"), bind_group_layouts: &[Some(&reference_layout)], immediate_size: 0 })),
+            vertex: wgpu::VertexState {
+                module: &layers_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &layer_attributes })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &layers_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(LAYER_COLOR_FORMAT.into()), Some(LAYER_NORMAL_FORMAT.into()), Some(REFERENCE_DISTANCE_FORMAT.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: REFERENCE_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let layers_uniforms = buffer("composer layers uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
+        let layers_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("composer layers"),
+            layout: &reference_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: layers_uniforms.as_entire_binding() }],
+        });
+
+        let targets = Self::make_targets(device, format, &layout, &blit_layout, &sampler, &buffers, [1, 1], false, false);
         ComposerGpu {
             format,
             pipeline,
@@ -430,6 +495,10 @@ impl ComposerGpu {
             reference_uniforms,
             reference_group,
             reference_buffers: None,
+            layers_pipeline,
+            layers_uniforms,
+            layers_group,
+            layer_buffers: Vec::new(),
             drawn: None,
             history: None,
             current: 0,
@@ -439,7 +508,7 @@ impl ComposerGpu {
         }
     }
 
-    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, blit_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_reference: bool) -> Targets {
+    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, blit_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_reference: bool, with_layers: bool) -> Targets {
         let texture = |label: &str, size: [u32; 2], format: wgpu::TextureFormat| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -465,6 +534,13 @@ impl ComposerGpu {
         let reference_color = view(&texture("composer reference colour", reference_size, REFERENCE_COLOR_FORMAT));
         let reference_distance = view(&texture("composer reference distance", reference_size, REFERENCE_DISTANCE_FORMAT));
         let reference_depth = view(&texture("composer reference depth", reference_size, REFERENCE_DEPTH_FORMAT));
+        let layers_size = if with_layers { size } else { [1, 1] };
+        let layers = [
+            view(&texture("composer layers colour", layers_size, LAYER_COLOR_FORMAT)),
+            view(&texture("composer layers normal", layers_size, LAYER_NORMAL_FORMAT)),
+            view(&texture("composer layers distance", layers_size, REFERENCE_DISTANCE_FORMAT)),
+            view(&texture("composer layers depth", layers_size, REFERENCE_DEPTH_FORMAT)),
+        ];
         let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
         let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
         // A pass may not read what it writes: each group leaves those out (stand-ins in their place).
@@ -486,6 +562,9 @@ impl ComposerGpu {
                     wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&before.2) },
                     wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(quarter.0) },
                     wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(quarter.1) },
+                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&layers[0]) },
+                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers[1]) },
+                    wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&layers[2]) },
                 ],
             })
         };
@@ -499,14 +578,14 @@ impl ComposerGpu {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pictures[i].1) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) }],
             })
         });
-        Targets { size, with_reference, pictures, quarter, reference_color, reference_distance, reference_depth, coarse, coarse_group, groups, resolve_groups, blit_groups }
+        Targets { size, with_reference, pictures, quarter, reference_color, reference_distance, reference_depth, with_layers, layers, coarse, coarse_group, groups, resolve_groups, blit_groups }
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_reference: bool) {
-        if self.targets.size == size && self.targets.with_reference == with_reference {
+    fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_reference: bool, with_layers: bool) {
+        if self.targets.size == size && self.targets.with_reference == with_reference && self.targets.with_layers == with_layers {
             return;
         }
-        self.targets = Self::make_targets(device, self.format, &self.layout, &self.blit_layout, &self.sampler, &self.buffers, size, with_reference);
+        self.targets = Self::make_targets(device, self.format, &self.layout, &self.blit_layout, &self.sampler, &self.buffers, size, with_reference, with_layers);
     }
 
     fn upload_reference(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &ReferenceMesh) {
@@ -532,21 +611,41 @@ impl ComposerGpu {
         self.reference_buffers = Some((mesh.id, vertices, indices, mesh.indices.len() as u32));
     }
 
+    /// Keeps the layer meshes on the GPU: these, in this order (uploading new ones, dropping the rest).
+    fn upload_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, meshes: &[Arc<crate::composer_layer_mesh::LayerMesh>]) {
+        let mut kept = std::mem::take(&mut self.layer_buffers);
+        for mesh in meshes {
+            if let Some(i) = kept.iter().position(|(id, ..)| *id == mesh.id) {
+                self.layer_buffers.push(kept.swap_remove(i));
+                continue;
+            }
+            let vertices = device.create_buffer(&wgpu::BufferDescriptor { label: Some("composer layer vertices"), size: (mesh.vertices.len() * 36).max(36) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let indices = device.create_buffer(&wgpu::BufferDescriptor { label: Some("composer layer indices"), size: (mesh.indices.len() * 4).max(4) as u64, usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            if !mesh.indices.is_empty() {
+                queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&mesh.vertices));
+                queue.write_buffer(&indices, 0, bytemuck::cast_slice(&mesh.indices));
+            }
+            self.layer_buffers.push((mesh.id, vertices, indices, mesh.indices.len() as u32));
+        }
+    }
+
     /// Draws one frame into the off-screen picture: the reference model first (colour and distance), then the
     /// composition, which reads them. `size` is in pixels of the picture, which `paint` stretches over the viewport.
     #[allow(clippy::too_many_arguments)]
     /// Returns whether it wants another frame (the camera has moved and not every pixel is marched from where it is yet).
-    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, scene: &GpuScene, version: u64, uniforms: Uniforms, reference: Option<&ReferenceDraw>, size: [u32; 2]) -> bool {
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, scene: &GpuScene, version: u64, uniforms: Uniforms, reference: Option<&ReferenceDraw>, layers: Option<&LayerDraw>, size: [u32; 2]) -> bool {
         self.upload(queue, scene, version);
         let limit = device.limits().max_texture_dimension_2d;
         let size = size.map(|s| s.clamp(1, limit));
-        self.ensure_targets(device, size, reference.is_some());
+        let layers = layers.filter(|l| !l.meshes.is_empty());
+        self.ensure_targets(device, size, reference.is_some(), layers.is_some());
         let mut uniforms = uniforms;
         // A tile's rays are at most its half diagonal (0.71 of its side, rounded up) of pixels from its middle one, and a
         // pixel spans 2 tan(fov / 2) / height per unit along the ray at the middle of the view (less towards the edges).
         uniforms.frame = [size[0] as f32, size[1] as f32, 0.75 * TILE as f32 * 2.0 * uniforms.params[1] / size[1] as f32, 0.0];
         uniforms.settings[1] = reference.map_or(1.0, |r| r.opacity.clamp(0.0, 1.0));
         uniforms.settings[2] = if reference.is_some() { 1.0 } else { 0.0 };
+        uniforms.meshes[0] = if layers.is_some() { 1.0 } else { 0.0 };
         // egui repaints for hovers, tooltips and timers: an unchanged view keeps its picture instead of marching again,
         // once every pixel has been marched from where the camera stands.
         let key = |uniforms: &Uniforms| {
@@ -556,6 +655,9 @@ impl ComposerGpu {
             if let Some(r) = reference {
                 key.extend(r.mesh.id.to_le_bytes());
                 key.extend(bytemuck::bytes_of(&r.uniforms));
+            }
+            for mesh in layers.iter().flat_map(|l| &l.meshes) {
+                key.extend(mesh.id.to_le_bytes());
             }
             key
         };
@@ -604,6 +706,34 @@ impl ComposerGpu {
                 });
                 pass.set_pipeline(&self.reference_pipeline);
                 pass.set_bind_group(0, &self.reference_group, &[]);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+            }
+        }
+        if let Some(layers) = layers {
+            self.upload_layers(device, queue, &layers.meshes);
+            queue.write_buffer(&self.layers_uniforms, 0, bytemuck::bytes_of(&layers.uniforms));
+            let t = &self.targets.layers;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer layers"),
+                color_attachments: &[
+                    Some(clear_attachment(&t[0], wgpu::Color::TRANSPARENT)),
+                    Some(clear_attachment(&t[1], wgpu::Color::TRANSPARENT)),
+                    Some(clear_attachment(&t[2], wgpu::Color { r: 1e30, g: 0.0, b: 0.0, a: 0.0 })),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t[3],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.layers_pipeline);
+            pass.set_bind_group(0, &self.layers_group, &[]);
+            for (_, vertices, indices, count) in &self.layer_buffers {
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, 0..1);
@@ -754,6 +884,7 @@ pub struct ViewCallback {
     /// The size of the picture to render, in pixels (the viewport's, times the render resolution).
     pub pixels: [u32; 2],
     pub reference: Option<ReferenceDraw>,
+    pub layers: Option<LayerDraw>,
     /// Asked for another frame while a moved view is still being filled in.
     pub repaint: egui::Context,
 }
@@ -771,7 +902,7 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
             resources.insert(ComposerGpu::new(device, self.format));
         }
         let gpu: &mut ComposerGpu = resources.get_mut().unwrap();
-        if gpu.render(device, queue, encoder, &self.scene, self.version, self.uniforms, self.reference.as_ref(), self.pixels) {
+        if gpu.render(device, queue, encoder, &self.scene, self.version, self.uniforms, self.reference.as_ref(), self.layers.as_ref(), self.pixels) {
             self.repaint.request_repaint();
         }
         Vec::new()
@@ -896,7 +1027,7 @@ mod file_tests {
         let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.8, target };
         let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_patches(true);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, [1200, 1200]);
+        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [1200, 1200]);
         gpu.queue.submit([encoder.finish()]);
         let ([w, h], pixels) = view.read_picture(&gpu.device, &gpu.queue);
         image::RgbaImage::from_raw(w, h, pixels).unwrap().save(out).unwrap();
@@ -914,7 +1045,7 @@ mod file_tests {
         let at = |yaw: f64| Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target }, 1.0, &scene, false).with_colors(true);
         let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, [301, 257]);
+            let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [301, 257]);
             gpu.queue.submit([encoder.finish()]);
             (more, view.read_picture(&gpu.device, &gpu.queue).1)
         };
@@ -938,6 +1069,100 @@ mod file_tests {
         assert!(!frame(&mut view, at(0.53)).0, "nothing changed: the picture is kept");
         // Another colour mode is another scene: every pixel at once.
         assert!(!frame(&mut view, at(0.6).with_colors(false)).0);
+    }
+
+    /// Frame time with each layer of a file (GEODE_SDF) drawn as a mesh in turn, the rest marched, against all marched:
+    /// `cargo test --release bench_meshed_layers -- --ignored --nocapture` (GEODE_DIST as for bench_composer_view).
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_meshed_layers() {
+        let path = std::env::var("GEODE_SDF").unwrap_or_else(|_| "H:/My Drive/GeodeLibrary/SDFs/Vehicles/G2_Exp01.sdf".into());
+        let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+        let fields = layer_fields(&file);
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let all = file_scene_marked_culled(&fields, usize::MAX, &[]);
+        let (lo, hi) = all.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let time = |label: &str, scene: &GpuScene, layers: Option<&LayerDraw>| {
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let mut uniforms = Uniforms::new(&camera, 1.0, scene, false).with_colors(true);
+            (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
+            uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
+            let mut samples = Vec::new();
+            for _ in 0..12 {
+                let t = std::time::Instant::now();
+                for _ in 0..20 {
+                    (view.drawn, view.history) = (None, None);
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, scene, 1, uniforms, None, layers, [1000, 1000]);
+                    gpu.queue.submit([encoder.finish()]);
+                }
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                samples.push(t.elapsed().as_secs_f32() * 1e3 / 20.0);
+            }
+            samples.drain(..3);
+            samples.sort_by(f32::total_cmp);
+            eprintln!("{label:40} {:7.2} ms/frame (1000x1000, median of 9)", samples[samples.len() / 2]);
+            if let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+                let picture = view.read_picture(&gpu.device, &gpu.queue).1;
+                image::RgbaImage::from_raw(1000, 1000, picture).unwrap().save(format!("{dir}/{}.png", label.replace(' ', "_"))).unwrap();
+            }
+        };
+        time("all marched", &all, None);
+        for (m, field) in fields.iter().enumerate() {
+            let t = std::time::Instant::now();
+            let mesh = crate::composer_layer_mesh::build(field, &file.assemblies[file.layers[m].assembly].shapes, crate::composer_layer_mesh::SAMPLES, 1, &|| false).unwrap();
+            eprintln!("{} meshed in {:.2} s: {} triangles", field.name, t.elapsed().as_secs_f32(), mesh.indices.len() / 3);
+            let mut marched = fields.clone();
+            marched[m].hidden = true;
+            let layers = LayerDraw { meshes: vec![Arc::new(mesh)], uniforms: ReferenceUniforms::new(&camera, 1.0, identity) };
+            time(&format!("{} as a mesh", field.name), &file_scene_marked_culled(&marched, usize::MAX, &[]), Some(&layers));
+        }
+    }
+
+    /// A layer drawn as a mesh (left out of the marched scene, rasterised into the layer targets) looks like the same
+    /// layer marched: two balls in two layers, the second meshed.
+    #[test]
+    fn a_layer_drawn_as_a_mesh_looks_like_it_marched() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let ball = |x: f64, color: &str| format!(r#"{{"resolution":5,"shapes":[{{"name":"","hidden":false,"type":"shape","position":[{x},0,0],"rotation":[0,0,0],"scale":[1,1,1],"color":{color},"mode":"add","chamfer":false,"blend":0,"blend_strength":0,"mirror_x":false,"mirror_y":false,"mirror_z":false,"mirror_blend":0,"brush":"sphere","bevel":0,"round":0,"thickness":1,"cone":0,"star":0,"points":6,"repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}]}}"#);
+        let json = format!(r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{},{}],"layers":[
+            {{"name":"A","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}},
+            {{"name":"B","assembly":1,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#, ball(-1.2, "[0.9,0.3,0.2]"), ball(1.2, "[0.2,0.4,0.9]"));
+        let file = SdfFile::from_json(&json).unwrap();
+        let fields = layer_fields(&file);
+        let all = file_scene_marked_culled(&fields, 0, &[]);
+        let mut marched = fields.clone();
+        marched[1].hidden = true;
+        let part = file_scene_marked_culled(&marched, 0, &[]);
+        let camera = crate::composer_render::Camera { yaw: 0.4, pitch: 0.3, distance: 4.0, target: [0.0; 3] };
+        let mesh = crate::composer_layer_mesh::build(&fields[1], &file.assemblies[1].shapes, 300, 7, &|| false).unwrap();
+        let layers = LayerDraw { meshes: vec![Arc::new(mesh)], uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]) };
+        let picture = |scene: &GpuScene, layers: Option<&LayerDraw>| {
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            // The camera's box is the whole file's, as the app frames it.
+            let mut uniforms = Uniforms::new(&camera, 1.0, scene, false).with_colors(true);
+            (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
+            uniforms.box_lo[3] = 0.0;
+            view.render(&gpu.device, &gpu.queue, &mut encoder, scene, 1, uniforms, None, layers, [240, 240]);
+            gpu.queue.submit([encoder.finish()]);
+            view.read_picture(&gpu.device, &gpu.queue).1
+        };
+        let (whole, meshed, without) = (picture(&all, None), picture(&part, Some(&layers)), picture(&part, None));
+        if let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+            for (name, p) in [("whole", &whole), ("meshed", &meshed), ("without", &without)] {
+                image::RgbaImage::from_raw(240, 240, p.clone()).unwrap().save(format!("{dir}/layer_{name}.png")).unwrap();
+            }
+        }
+        let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+        let missing = differ(&whole, &without);
+        assert!(missing > 3000, "the second ball covers a good part of the picture: {missing}");
+        assert!(differ(&whole, &meshed) < missing / 50, "meshed: {} of the {missing} pixels it covers are off", differ(&whole, &meshed));
     }
 
     /// Frame time of the viewport on a file (GEODE_SDF, default the outfit) with all layers, then each of the first few
@@ -982,7 +1207,7 @@ mod file_tests {
                 for _ in 0..20 {
                     (view.drawn, view.history) = (None, None);
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, [1000, 1000]);
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, None, [1000, 1000]);
                     gpu.queue.submit([encoder.finish()]);
                 }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1014,7 +1239,7 @@ mod file_tests {
                     yaw += 0.002;
                     let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * distance, target };
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, Uniforms::new(&camera, 1.0, &scene, false).with_colors(true), None, [1000, 1000]);
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, Uniforms::new(&camera, 1.0, &scene, false).with_colors(true), None, None, [1000, 1000]);
                     gpu.queue.submit([encoder.finish()]);
                 }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
