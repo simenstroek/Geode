@@ -2563,13 +2563,14 @@ impl Composer {
                 ui.add(crate::numexpr::slider(&mut reference.settings.opacity, 0.05..=1.0)).labelled_by(label.id);
                 ui.end_row();
                 let label = ui.label("Up");
-                egui::ComboBox::from_id_salt("reference up").selected_text(reference.settings.up.label()).show_ui(ui, |ui| {
+                // Buttons, not a drop-down: the drop-down's list opens outside this menu, so a click on it closed the menu.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     for up in crate::composer_reference::UpAxis::ALL {
-                        ui.selectable_value(&mut reference.settings.up, up, up.label());
+                        ui.selectable_value(&mut reference.settings.up, up, up.label()).on_hover_text("The mesh's axis that points up: +Y for most scans and characters, +Z for Blender and Unreal exports");
                     }
                 })
                 .response
-                .on_hover_text("The mesh's axis that points up: +Y for most scans and characters, +Z for Blender and Unreal exports")
                 .labelled_by(label.id);
                 ui.end_row();
                 ui.label("Size");
