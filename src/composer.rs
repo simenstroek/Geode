@@ -491,6 +491,8 @@ pub struct Composer {
     last_look: u64,
     /// The most steps a ray of the viewport may take.
     max_steps: u32,
+    /// Ambient occlusion in the viewport (the quality menu).
+    occlusion: bool,
     /// The viewport's material and lighting (the app's, shared with the other tabs), as of this frame.
     shading: crate::Shading,
     /// The model drawn beside the composition to model on top of; not part of the document.
@@ -538,6 +540,7 @@ impl Default for Composer {
             fast_drag: true,
             last_look: 0,
             max_steps: DEFAULT_STEPS,
+            occlusion: true,
             shading: crate::Shading::default(),
             reference: None,
             reference_load: None,
@@ -2786,7 +2789,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading);
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion);
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let look = {
                 use std::hash::{Hash, Hasher};
@@ -3062,7 +3065,7 @@ impl Composer {
 
     /// The tab's button bar (drawn by the app above the library drawer, like every tab's).
     pub fn toolbar(&mut self, ui: &mut egui::Ui, pv: &mut crate::Preview) {
-        let (mut scale, mut steps) = (self.render_scale, self.max_steps);
+        let (mut scale, mut steps, mut occlusion) = (self.render_scale, self.max_steps, self.occlusion);
         crate::toolbar::bar(ui, "composer toolbar", |ui| {
             match crate::toolbar::file_buttons(ui, "composition") {
                 Some(crate::toolbar::FileAction::New) => self.request(Pending::New),
@@ -3114,9 +3117,9 @@ impl Composer {
             self.status_ui(ui);
         }, |ui| {
             crate::props::look_button(ui, pv, true);
-            crate::toolbar::quality_button(ui, &mut scale, &mut steps);
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some(&mut occlusion));
         });
-        (self.render_scale, self.max_steps) = (scale, steps);
+        (self.render_scale, self.max_steps, self.occlusion) = (scale, steps, occlusion);
     }
 
     /// The file name and the last thing the composer did, at the end of its button bar.

@@ -258,12 +258,12 @@ pub fn reload(path: &str) {
 
 // ---- the shader text ---------------------------------------------------------------------------------------------
 
-/// The names the library defines (functions and constants) plus the three it expects from its host.
+/// The names the library defines (functions, constants, structs) plus the three it expects from its host.
 fn library_names() -> BTreeSet<String> {
     let mut names: BTreeSet<String> = ["shapes", "ops", "sdf_op_count"].iter().map(|s| s.to_string()).collect();
     for line in SDF_LIBRARY.lines() {
         let line = line.trim_start();
-        let rest = line.strip_prefix("fn ").or_else(|| line.strip_prefix("const ")).or_else(|| line.strip_prefix("var<private> "));
+        let rest = line.strip_prefix("fn ").or_else(|| line.strip_prefix("const ")).or_else(|| line.strip_prefix("var<private> ")).or_else(|| line.strip_prefix("struct "));
         if let Some(rest) = rest {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             if !name.is_empty() {

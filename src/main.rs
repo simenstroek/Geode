@@ -1378,7 +1378,7 @@ impl App {
                     tone::label(ui, status);
                 }, |ui| {
                     props::look_button(ui, pv, false);
-                    toolbar::quality_button(ui, &mut pv.render_scale, &mut pv.max_steps);
+                    toolbar::quality_button(ui, &mut pv.render_scale, &mut pv.max_steps, None);
                 });
                 match file {
                     Some(toolbar::FileAction::New) => self.request(Pending::New),

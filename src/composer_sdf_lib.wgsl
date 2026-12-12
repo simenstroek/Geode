@@ -361,7 +361,19 @@ fn map_deep(p: vec3f) -> f32 {
 
 // The colour of the surface at a point. The operation list is walked like `map` does, with a colour next to every
 // distance: an operation takes the colour of whichever operand the combined distance is closest to (so a cut shows the
-// colour of the shape that cut it), and paint colours what is inside its brush.
+// colour of the shape that cut it), and paint colours what is inside its brush. Bounds tests skip far nodes as in `map`
+// (with the shading's wide `sdf_cull`, a skipped node's weight in the blend is too small to see). The stacks stay
+// arrays: kept in registers like `map`'s, they made the whole view shader about twice as slow (register pressure).
+// The colour an operation leaves, from its operands' distances and colours and the combined distance.
+fn combined_color(mode: u32, soft: f32, a: f32, b: f32, d: f32, ca: vec3f, cb: vec3f) -> vec3f {
+    if (mode == 9u) { return cb; }
+    if (mode == 3u) { return mix(cb, ca, clamp(0.5 - 0.5 * a / max(soft, 0.01), 0.0, 1.0)); }
+    let da = select(a, -a, mode == 1u);
+    let wa = 1.0 / ((d - da) * (d - da) + 1e-6);
+    let wb = 1.0 / ((d - b) * (d - b) + 1e-6);
+    return (ca * wa + cb * wb) / (wa + wb);
+}
+
 fn surface_color(p: vec3f) -> vec3f {
     let count = sdf_op_count();
     var stack: array<f32, 32>;
@@ -371,7 +383,7 @@ fn surface_color(p: vec3f) -> vec3f {
         let op = ops[i];
         let kind = u32(op.x);
         if (kind == 4u) {
-            i += 2u;
+            if (box_distance(i, p) > abs(stack[top - 1]) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
         } else if (kind == 0u) {
             let index = u32(op.y);
             stack[top] = shape_distance(index, p);
@@ -382,23 +394,11 @@ fn surface_color(p: vec3f) -> vec3f {
         } else {
             let a = stack[top - 1];
             let b = stack[top - 2];
-            let ca = colors[top - 1];
-            let cb = colors[top - 2];
+            let d = combine(u32(op.y), a, b, op.z, op.w, kind == 2u);
+            let c = combined_color(u32(op.y), op.z, a, b, d, colors[top - 1], colors[top - 2]);
             top--;
-            let mode = u32(op.y);
-            let d = combine(mode, a, b, op.z, op.w, kind == 2u);
             stack[top - 1] = d;
-            if (mode == 9u) {
-                colors[top - 1] = cb;
-            } else if (mode == 3u) {
-                let soft = max(op.z, 0.01);
-                colors[top - 1] = mix(cb, ca, clamp(0.5 - 0.5 * a / soft, 0.0, 1.0));
-            } else {
-                let da = select(a, -a, mode == 1u);
-                let wa = 1.0 / ((d - da) * (d - da) + 1e-6);
-                let wb = 1.0 / ((d - b) * (d - b) + 1e-6);
-                colors[top - 1] = (ca * wa + cb * wb) / (wa + wb);
-            }
+            colors[top - 1] = c;
         }
     }
     return colors[0];

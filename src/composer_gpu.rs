@@ -81,6 +81,12 @@ impl Uniforms {
         out
     }
 
+    /// Whether the surface is darkened by ambient occlusion (on unless switched off).
+    pub fn with_occlusion(mut self, on: bool) -> Uniforms {
+        self.box_hi[3] = if on { 1.0 } else { 0.0 };
+        self
+    }
+
     /// The most steps a ray may take before it counts as a miss.
     pub fn with_steps(mut self, steps: u32) -> Uniforms {
         self.settings[0] = steps as f32;
@@ -104,7 +110,8 @@ impl Uniforms {
         Uniforms {
             // The fourth value says the stack is deeper than the registers `map` keeps it in.
             box_lo: [box_lo[0], box_lo[1], box_lo[2], if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 }],
-            box_hi: [box_hi[0], box_hi[1], box_hi[2], 0.0],
+            // The fourth value: 1 for ambient occlusion (`with_occlusion`).
+            box_hi: [box_hi[0], box_hi[1], box_hi[2], 1.0],
             eye: f(eye),
             forward: f(forward),
             right: f(right),

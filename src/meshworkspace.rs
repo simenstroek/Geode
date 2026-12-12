@@ -1236,7 +1236,7 @@ impl crate::App {
             mesh_ws.activity(ui);
         }, |ui| {
             crate::props::look_button(ui, pv, true);
-            crate::toolbar::quality_button(ui, &mut scale, &mut steps);
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps, None);
             crate::toolbar::view_button(ui, &mut view, has_uv, has_patches);
             if crate::icons::button(ui, "wireframe", "Wireframe", Some(view.wireframe), true)
                 .on_hover_text("Wireframe: the mesh's edges over it, in grey shading. A graph with a Quad Mesh node or quad output shows quads without their diagonals. More view options (borders, stretch, checkers) are in the button beside it.")

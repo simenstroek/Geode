@@ -10,7 +10,8 @@ struct U {
     params: vec4f,
     // operation count, shape count, test point count, 0
     counts: vec4u,
-    // the box around the drawn shapes: rays that miss it are not marched
+    // the box around the drawn shapes: rays that miss it are not marched (box_lo.w: 1 for a stack deeper than the
+    // registers; box_hi.w: 1 for ambient occlusion)
     box_lo: vec4f,
     box_hi: vec4f,
     // march step limit, reference opacity, reference drawn (0 or 1), 0
@@ -540,8 +541,9 @@ fn shade(at: vec2f) -> Shaded {
         return marched(vec4f(composite(background, 1e30), 1.0), 1e30);
     }
     let p = origin + direction * t;
-    // The taps below reach up to a tenth of the scene from the surface; the margin covers that, so they see true distances.
-    sdf_cull = cull_margin(40.0);
+    // Culling with the march's margin is exact (a skipped node is further away than what it is joined to), so the
+    // normal and occlusion taps keep it; the colour's blend weights take the wider one (surface_color).
+    sdf_cull = cull_margin(1.0);
     let gradient = gradient_at(p, t);
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;
@@ -554,7 +556,7 @@ fn shade(at: vec2f) -> Shaded {
     let slope = clamp(length(gradient), 0.05, 2.0);
     var occlusion = 0.0;
     var weight = 1.0;
-    for (var i = 1; i <= 5; i++) {
+    for (var i = 1; i <= select(0, 5, u.box_hi.w > 0.5); i++) {
         let h = reach * f32(i) / 5.0;
         occlusion += max(slope * h - map(p + n * h), 0.0) / (slope * reach) * weight;
         weight *= 0.75;
@@ -577,6 +579,7 @@ fn shade(at: vec2f) -> Shaded {
     // File colours are display colours; the material colour is linear, as in the Noise graph.
     var albedo = u.look[0].xyz;
     if (u.counts.w == 1u) {
+        sdf_cull = cull_margin(40.0);
         // The Material colour tints the file's colours (the default material colour leaves them as they are);
         // before, it was only used with the colours off, so picking one did nothing.
         albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
