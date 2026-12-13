@@ -203,9 +203,11 @@ const TILE: u32 = 8;
 struct Targets {
     size: [u32; 2],
     /// Colour texture, its view and the distance view, for frames drawn in turn.
-    pictures: [(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView); 2],
+    pictures: [(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::Texture); 2],
     quarter: (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView),
     gbuffer: [wgpu::TextureView; 2],
+    /// The G-buffer's distance target (fs_refine reads a copy of the picture's distances from it).
+    gbuffer_texture: wgpu::Texture,
     with_raster: bool,
     /// The raster targets' colour, normal, distance and depth (1x1 with nothing rasterised).
     layers: [wgpu::TextureView; 4],
@@ -217,6 +219,7 @@ struct Targets {
     /// The lighting pass into `pictures[i]`, reading the G-buffer.
     light_groups: [wgpu::BindGroup; 2],
     resolve_groups: [wgpu::BindGroup; 2],
+    refine_groups: [wgpu::BindGroup; 2],
     blit_groups: [wgpu::BindGroup; 2],
     /// The screen-space effects over `pictures[i]`: the occlusion and the same blurred (half size), and the passes:
     /// occlusion, blur, composite.
@@ -245,6 +248,8 @@ pub struct ComposerGpu {
     /// Its march and lighting passes (the march into the G-buffer's top left quarter).
     quarter_pipeline: (wgpu::RenderPipeline, wgpu::RenderPipeline),
     resolve_pipeline: wgpu::RenderPipeline,
+    /// After the resolve: rims and creases it took from the frame before, with the field's own normal.
+    refine_pipeline: wgpu::RenderPipeline,
     /// The first pass: one ray per `TILE` square of pixels, as wide as the square, marched to where the square's rays may
     /// first meet a surface (or found to miss), so each pixel's own ray starts there.
     coarse_pipeline: wgpu::RenderPipeline,
@@ -373,6 +378,18 @@ impl ComposerGpu {
         let light_pipeline = picture("composer lighting", "fs_light");
         let quarter_pipeline = (march("composer quarter march", "fs_march_quarter"), picture("composer quarter lighting", "fs_light_quarter"));
         let resolve_pipeline = picture("composer resolve", "fs_resolve");
+        // Writes colour and distance (it reads the surfaces in place).
+        let refine_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("composer refine"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_refine"), compilation_options: Default::default(), targets: &[Some(format.into()), Some(DISTANCE_FORMAT.into())] }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let coarse_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("composer first pass"),
             layout: Some(&pipeline_layout),
@@ -523,6 +540,7 @@ impl ComposerGpu {
             light_pipeline,
             quarter_pipeline,
             resolve_pipeline,
+            refine_pipeline,
             coarse_pipeline,
             evaluate,
             layout,
@@ -564,20 +582,22 @@ impl ComposerGpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
         };
         let view = |texture: &wgpu::Texture| texture.create_view(&Default::default());
         let picture = |label: &str| {
             let color = texture(label, size, format);
-            let (color_view, distance, surface) = (view(&color), view(&texture(label, size, DISTANCE_FORMAT)), view(&texture(label, size, SURFACE_FORMAT)));
-            (color, color_view, distance, surface)
+            let distance_texture = texture(label, size, DISTANCE_FORMAT);
+            let (color_view, distance, surface) = (view(&color), view(&distance_texture), view(&texture(label, size, SURFACE_FORMAT)));
+            (color, color_view, distance, surface, distance_texture)
         };
         let pictures = [picture("composer picture A"), picture("composer picture B")];
         let half = size.map(|s| s.div_ceil(2));
         let quarter = (view(&texture("composer quarter frame", half, format)), view(&texture("composer quarter distance", half, DISTANCE_FORMAT)), view(&texture("composer quarter surface", half, SURFACE_FORMAT)));
-        let gbuffer = GBUFFER_FORMATS.map(|f| view(&texture("composer g-buffer", size, f)));
+        let gbuffer_texture = texture("composer g-buffer", size, GBUFFER_FORMATS[0]);
+        let gbuffer = [view(&gbuffer_texture), view(&texture("composer g-buffer flags", size, GBUFFER_FORMATS[1]))];
         let raster_size = if with_raster { size } else { [1, 1] };
         let layers = [
             view(&texture("composer raster colour", raster_size, RASTER_FORMATS[0])),
@@ -588,7 +608,7 @@ impl ComposerGpu {
         let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
         let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
         // A pass may not read what it writes: each group leaves those out (stand-ins in their place).
-        let group = |label: &str, coarse: &wgpu::TextureView, before: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView), quarter: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), gbuffer: [&wgpu::TextureView; 2]| {
+        let group = |label: &str, coarse: &wgpu::TextureView, before: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::Texture), quarter: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), gbuffer: [&wgpu::TextureView; 2]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout,
@@ -620,6 +640,7 @@ impl ComposerGpu {
         let groups = [0, 1].map(|i| group("composer view", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &surface_stand_in), no_gbuffer));
         let light_groups = [0, 1].map(|i| group("composer lighting", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &surface_stand_in), [&gbuffer[0], &gbuffer[1]]));
         let resolve_groups = [0, 1].map(|i| group("composer resolve", &coarse, &pictures[1 - i], (&quarter.0, &quarter.1, &quarter.2), no_gbuffer));
+        let refine_groups = [0, 1].map(|i| group("composer refine", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &pictures[i].3), [&gbuffer[0], &gbuffer[1]]));
         let blit_groups = [0, 1].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("composer blit"),
@@ -641,7 +662,7 @@ impl ComposerGpu {
             })
         };
         let post_groups = [0, 1].map(|i| [post_group(i, &occlusion_stand_in), post_group(i, &occlusion[0]), post_group(i, &occlusion[1])]);
-        Targets { size, pictures, quarter, gbuffer, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, blit_groups, occlusion, post_groups }
+        Targets { size, pictures, quarter, gbuffer, gbuffer_texture, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, refine_groups, blit_groups, occlusion, post_groups }
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_raster: bool) {
@@ -848,6 +869,21 @@ impl ComposerGpu {
             march(encoder, &self.quarter_pipeline.0, size.map(|s| s.div_ceil(2)));
             draw(encoder, "composer quarter lighting", [&t.quarter.0, &t.quarter.1, &t.quarter.2], &self.quarter_pipeline.1, &t.light_groups[next]);
             draw(encoder, "composer resolve", into, &self.resolve_pipeline, &t.resolve_groups[next]);
+            // Rims and creases again with the field's normal: from a copy of the resolved distances (a pass may not read
+            // what it writes).
+            encoder.copy_texture_to_texture(t.pictures[next].4.as_image_copy(), t.gbuffer_texture.as_image_copy(), wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
+            let load = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer refine"),
+                color_attachments: &[load(into[0]), load(into[1])],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.refine_pipeline);
+            pass.set_bind_group(0, &t.refine_groups[next], &[]);
+            pass.draw(0..3, 0..1);
         } else {
             march(encoder, &self.march_pipeline, size);
             draw(encoder, "composer lighting", into, &self.light_pipeline, &t.light_groups[next]);

@@ -487,6 +487,11 @@ fn fs_light_quarter(in: VsOut) -> Shaded {
     return light_at(vec2i(in.pos.xy), pixel);
 }
 
+// How unevenly the normals of the four marched pixels around a pixel may turn (|n00 - n10 - n01 + n11|) for it to take
+// their mix: beyond, a rim or crease, fs_refine takes the field's normal. 0.3 flags ~2.5% of the picture at G2_Exp01
+// close up, 0.1 ~5% for little more gain (night-1214 log).
+const SPREAD: f32 = 0.3;
+
 // Where a point was in the frame before, in its pixels (x < 0: behind its camera), and how far from its eye.
 fn previous_pixel(point: vec3f) -> vec3f {
     let v = point - u.previous[0].xyz;
@@ -502,6 +507,31 @@ fn previous_pixel(point: vec3f) -> vec3f {
 // this pixel sees the same surface as the frame before did) and this pixel's ray does meet a surface there; it is lit
 // for the view now. A layer mesh or the reference where no shape is in front is lit from the raster targets. Where none does (along edges, or a surface uncovered by the move), a nearby marched pixel stands
 // in, so a moving view is a little coarse along such edges until it stops.
+// The rims and creases fs_resolve took from the frame before (surface.a ±2: where the surface turns fast between the
+// marched pixels around them), with the field's own normal (four taps: in fs_resolve they would slow every pixel by a
+// fifth through its registers), lit again. The picture's distances are a copy (in the G-buffer's distance target), its
+// surfaces read in place (`quarter_surface`); other pixels are left as they are.
+@fragment
+fn fs_refine(in: VsOut) -> Refined {
+    let pixel = vec2i(in.pos.xy);
+    let surface = textureLoad(quarter_surface, pixel, 0);
+    if (abs(surface.a) < 1.5) { discard; }
+    let d = textureLoad(gbuffer_geometry, pixel, 0);
+    let t = d.x;
+    let direction = view_ray(in.pos.xy);
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
+    let gradient = gradient_at(u.eye.xyz + direction * t, t);
+    if (dot(gradient, gradient) <= 0.0) { discard; }
+    let n = normalize(gradient);
+    return Refined(vec4f(light(direction, n, surface.rgb, d.y / 0.4, surface.a < 0.0), 1.0), vec4f(t, d.y, octahedral(n)));
+}
+
+struct Refined {
+    @location(0) color: vec4f,
+    @location(1) distance: vec4f,
+}
+
 @fragment
 fn fs_resolve(in: VsOut) -> Shaded {
     let pixel = vec2i(in.pos.xy);
@@ -575,12 +605,25 @@ fn fs_resolve(in: VsOut) -> Shaded {
         // before's, copied on from pixel to pixel, lags the move by up to half a pixel each time); the frame before's
         // where none is (an edge), or where the frame before saw this very point (the view stands still).
         var sum = vec3f(0.0);
+        // n00 - n10 - n01 + n11: 0 where the normal turns evenly between them (a mix is right), large on a rim.
+        var twist = vec3f(0.0);
+        var count = 0;
         for (var c = 0; c < 4; c++) {
             let corner = textureLoad(quarter_distance, clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1), 0);
             let w = mix(1.0 - f, f, vec2f(f32(c & 1), f32(c >> 1)));
-            if (abs(corner.x - t) < near) { sum += (w.x * w.y + 1e-3) * from_octahedral(corner.zw); }
+            if (abs(corner.x - t) < near) {
+                let n = from_octahedral(corner.zw);
+                sum += (w.x * w.y + 1e-3) * n;
+                twist += select(-n, n, c == 0 || c == 3);
+                count++;
+            }
         }
-        if (shift > 0.05 && dot(sum, sum) > 1e-8) { found.distance = vec4f(found.distance.xy, octahedral(normalize(sum))); }
+        found.surface.a = sign(found.surface.a);
+        if (shift > 0.05 && dot(sum, sum) > 1e-8) {
+            found.distance = vec4f(found.distance.xy, octahedral(normalize(sum)));
+            // The surface turns fast between them, or this is an edge: fs_refine takes the field's own normal.
+            if (length(twist) > SPREAD) { found.surface.a = 2.0 * sign(found.surface.a); }
+        }
         // Lit for the view as it is now: a matcap, highlights and the rim turn with the view, and a copy of the frame
         // before's colour would not match the marched pixels next to it.
         let surface = found.surface;
