@@ -180,3 +180,57 @@ All phases after 0 own the same files (`composer_gpu.rs`, `composer_view.wgsl`, 
 - 06:10 Phase 5, TAA while orbiting (ca6a5b3). fs_taa (composer_post.wgsl), its own pass after SSAO/curvature on quarter frames whose camera moved: this frame's finished colour (copied to a scratch texture: the pass writes the picture), the frame before's shown colour at the point this pixel's distance gives (background: at the far distance, i.e. its direction) in the frame before's camera, clamped to the min/max of the 3x3 around this pixel now, mixed 0.75 history / 0.25 new. Not over a see-through reference (its colour is not in the distances), not on the frames that fill in a still view (so it is exact after 4, then the averaging smooths it). No jitter in quarter frames: the orbit's own motion moves the samples. History fetch: bilinear blurred fine creases a little more each frame; Catmull-Rom from 5 bilinear taps keeps them (kept). Under the same "Smooth edges" switch (one setting: averaging when still, TAA while moving). Orbit cost (G2 1000x1000, curv 0.25): 6.08 -> 6.13 ms at 0.9, 3.26 -> 3.32 at 1.8 (whole unchanged 10.36 / 4.62). Numbers per 300k px (>8 / >24 / mean), step 0.02: against the 4x4 supersampled view (AO off): lit off 2771/1007/0.253, bilinear TAA 3100/1087/0.318, Catmull-Rom 2898/1103/0.292; chrome off 4307/1273/0.294, on 5183/881/0.405; step 0.002 lit off 2175/662, bilinear 2227/794, Catmull-Rom 2158/836. orbit_error against 1-sample whole frames (curv 0.25) rises as expected from smoother edges: lit 3420/1072 -> 4276/1436, chrome 4010/1373 -> 6778/1456. Mixed numbers; by eye (p5/taa_zoom_fast2.png, taa_zoom_chrome*.png) the ragged, speckled silhouettes of mid-orbit frames are gone, no ghosting seen at 0.02 rad/frame, interior a touch softer than a whole frame. Kept on. Left: when the orbit stops, the 3 fill-in quarter frames are shown without TAA (a brief return of stair steps before the averaging smooths them, ~3 + 7 frames); jittered quarter frames (true AA in motion) not tried.
 - 06:10 Phase 5 together: all on by default (Smooth edges on; drags upsampled when "Halve the 3D views' resolution while dragging" is on, its default). Orbit 6.13 / 3.32 ms, whole 10.37 / 4.63, drag frames 5.80 / 3.36 (were half-size 4.86 / 2.97, blurry). Sheet target/scratch/p5/sheet.png (4x zooms): still (phase 4 | averaged | 4x4), mid-orbit lit (phase 4 | bilinear TAA | Catmull-Rom TAA | 4x4), mid-orbit chrome (phase 4 | TAA | whole), drag 0.9 and 1.8 (whole | upsampled | 750 px | 500 px). Thumbnails: capturing takes no quarter/upsampled frame and starts no averaging (unchanged path: a whole frame). Tests: composer_gpu 11, composer 79, sdf_node 14, toolbar 4 pass (new: a_dragged_scene_fills_in_from_a_quarter_frame; an_orbit_fills_in now also checks the averaging ends and keeps the picture).
 - 06:16 Phase 5 fixes (40f04d6). (1) Upsampled drag frames were slower than the half-size drag they replace (5.80 / 3.36 against 4.86 / 2.97): the copy + fs_refine after fs_upsample was most of it; skipped on upsampled frames (rims a little softer, p5/up3_zoom_09.png, up3_zoom_18.png; the quarter frames after the drag make them exact). Now 5.19 / 3.08 against 4.86 / 2.99 (+0.3 / +0.1 ms; not measured: the half-size path reallocated every target at each drag start and stop and drew a whole frame at release). Kept as the drag path for its sharpness; if +0.3 ms at 0.9 is too much, the old path is `scale * 0.5` in composer.rs's `drag_scale` call with `fast: false`. (2) Stopping an orbit turned edges ragged and speckled for 2 frames (the fill-in quarter frames had no TAA) before the exact frame and the averaging (p5/stop_sheet.png). TAA now runs on every quarter frame with Smooth edges on (still camera: the frame before in place, no ghosts; distances and surfaces stay exact): p5/stop_sheet2.png shows no speckled frames. an_orbit_fills_in checks exactness after 4 with smoothing off and, with it on, the smoothed first frame, the averaging's end and the kept picture. Final (G2 1000x1000, curv 0.25, 0.9 / 1.8): whole 10.39 / 4.68, orbit 6.19 / 3.34 (6.08-6.23 across runs at 0.9; phase 4 6.00-6.11), drag 5.19 / 3.08. Tests on HEAD: composer_gpu 11, composer 79, sdf_node 14, toolbar 4 pass. Sheet target/scratch/p5/sheet.png regenerated with these drag numbers. The app was not run: composer.rs's `fast` from `drag_scale` and the menu switch are covered by tests only.
+- 06:17 Manager: phase 5 checked (sheet p5: TAA clears orbit speckle, still frames averaged, drags upsampled). Phase G (Sonnet) started.
+
+## State at the end
+Branch `night-1214`, from `main` at 83ccf0c. Nothing pushed, merged or released. Phase G ran on HEAD (exe `target/release/geode.exe`).
+
+### What landed
+- **0 Baseline** (ff6b0a4): timings and pictures in `target/scratch/baseline`.
+- **1 G-buffer** (1ab79ca, b171161): the march writes distance + gradient + mesh flag; a separate lighting pass colours, shadows and lights. Split c (march + gradient, then colour + shadow + lighting) was the fastest of three; first pass capped at 32 steps.
+- **2 Raster passes** (0de496d, f22cb17): layer meshes and an opaque reference rasterise together into raster targets (colour, normal, distance, depth); the march ends at their distance; the lighting pass lights them like shapes. `composer_layers.wgsl` folded into `composer_reference.wgsl`. Deviation: raster targets are the meshes' G-buffer (not merged into the march's), because quarter frames march a quarter-size G-buffer.
+- **3 SSAO + curvature** (052b105, 89b4d70): `composer_post.wgsl`, screen-space occlusion (half size, depth-aware blur) for shapes, meshes and the reference; replaces the field occlusion; screen-space curvature ported from the mobile app.
+- **4 Temporal on the G-buffer** (1554ee5, e8c6049, dcd3e60, ea42425, 4278422, 91236e9): orbit frames reproject at any age with normals from marched neighbours (combed stripes gone), quarter frames stay on with a reference model, `fs_refine` re-lights rims with the field's normal, see-through reference lit like the opaque one.
+- **5 Jitter/TAA, upsampling** (2764ca0, da40521, 6cfef1f, ca6a5b3, 40f04d6): a still picture averages 8 jittered frames; TAA on quarter frames (Catmull-Rom history, 3x3 clamp); drag frames march a quarter and `fs_upsample` instead of halving the resolution.
+- Log commits: b3af359 (plan), 640c4f2, c3b2886, 5f48a9b, 702ea08, d9d702e, 2cba9fb, 28f5af7, ba3c374; tests/benches: c7c84e1 (night_pictures).
+
+### Before / after (G2_Exp01 copy, 1000x1000, release, ms per frame, median of 9)
+| | baseline 0.9 | now 0.9 | baseline 1.8 | now 1.8 |
+|---|---|---|---|---|
+| whole frame | 13.45 | 10.41 | 5.75 | 4.68 |
+| orbit (quarter frames) | 6.32 | 6.15 | 3.41 | 3.33 |
+| all layers marched (meshed bench) | 12.94 | 10.42 | 5.92 | 4.68 |
+| Wheels as a mesh | 5.07 | 3.85 | 2.83 | 2.39 |
+| Body as a mesh | 3.16 | 2.55 | 1.35 | 1.09 |
+
+`orbit_error` per 300000 px, off by >8 / >24 (now includes SSAO, curvature 0.25, TAA, so it is not like for like; edges are smoother but differ from the 1-sample picture):
+| | baseline | now |
+|---|---|---|
+| lit (matcap 0) | 3775 / 1441 | 3356 / 1332 |
+| chrome (matcap 5) | 5464 / 2074 | 5970 / 1302 |
+
+Also (phase logs): drag frames 5.19 / 3.08 ms (old half-size drag 4.86 / 2.99, blurry); an opaque reference ball no longer forces whole frames while orbiting (6.2 / 4.3 ms vs a whole frame each time); shadows cost ~5 ms at 0.9.
+
+### New settings and defaults
+- "Ambient occlusion" in the quality menu now switches SSAO (default on as before).
+- "Curvature" checkbox + amount slider, default on, 0.25 (`CURVATURE`).
+- "Smooth edges" (averaging when still, TAA while moving), default on.
+- Drag upsampling follows the existing "Halve the 3D views' resolution while dragging" pref (default on): `ComposerGpu::fast`. The old half-size path is `scale * 0.5` in composer.rs's `drag_scale` call with `fast: false`.
+- The new switches (curvature, amount, smooth edges) are not saved between sessions, like the occlusion switch; no saved-settings change.
+
+### What was checked and how
+- Tests (each filter run separately, HEAD): composer_gpu 11 passed, composer 79, sdf_node 14, toolbar 4; none failed.
+- Benches above on HEAD (`bench_composer_view` quick, `bench_meshed_layers` at 0.9 and 1.8, `orbit_error`); logs and pictures in `target/scratch/g`.
+- Pictures: `target/scratch/g/sheet.png` (baseline | now: still lit, chrome, mid-orbit lit, Wheels meshed, Mug + reference, 4x zooms of edges). Per phase sheets in `target/scratch/p1..p5`.
+- App screenshot, no clicks: `target/scratch/g/app.png` (G2_Exp01 opened in the Composer, still view; `app.ron` restored and verified by hash). The quality menu cannot be opened by launch flags, so the menu and its three switches were not checked in the app. The drag path (`fast` from `drag_scale`) is covered by tests only.
+- Nothing was ever clicked or dragged in the app.
+
+### What is left
+- A see-through reference gets no SSAO, curvature or TAA (drawn forward after them).
+- Meshed layers cast no shadows (field shadows hold only the marched layers); they receive SSAO.
+- Drag frames have 2 px silhouette steps (fs_upsample), rims a little soft until the quarter frames after the drag fill in.
+- Ragged trailing silhouettes (1-2 px) in raw orbit frames; hidden by TAA, gone when the view stops. A short capped march for stand-in pixels was not tried.
+- Field shadows cost ~5 ms at 0.9 (default off).
+- fs_refine costs ~0.8 ms of the 6 ms orbit at 0.9 (raise its spread threshold or drop it if 6 ms is a hard line).
+- The new switches are not saved.
+- Library thumbnails take a whole frame without averaging (so no smoothed edges in thumbnails).

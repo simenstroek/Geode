@@ -1,6 +1,43 @@
 //! The SDF Composer's GPU viewport: the flattened shape tree (`sdf_model::GpuScene`) goes into two storage buffers and
-//! `composer_view.wgsl` interprets it, so changing a value never rebuilds a pipeline. The picture is drawn straight into
-//! egui's pass for the viewport's rectangle.
+//! `composer_view.wgsl` interprets it, so changing a value never rebuilds a pipeline. The finished picture is drawn
+//! straight into egui's pass for the viewport's rectangle (`paint`: a blit of `pictures[current]`).
+//!
+//! # How the view draws a frame (`ComposerGpu::render`)
+//!
+//! Targets: two `pictures` (colour; distance = Rgba32F: distance along the ray, 0.4 x shadow, octahedral normal; surface
+//! = Rgba16F: albedo/tint, alpha the tint/patch flag, +-2 for "re-light with the field's normal"), drawn in turn so the
+//! one not being drawn is "the frame before"; a G-buffer (Rgba32F distance + gradient, R8 mesh flag) the march writes
+//! and the lighting pass reads; a half-size `quarter` set (colour, distance, surface); raster targets (colour, normal,
+//! distance, depth) for meshes; a coarse target (one R32F start distance per 8 px tile); two half-size occlusion targets.
+//!
+//! Passes, in order (skipped ones in brackets):
+//! 1. [raster] Layers drawn as meshes and an opaque reference model rasterise into the raster targets with a depth test
+//!    (`composer_reference.wgsl`). A see-through reference only clears them here (its depth pass comes later).
+//! 2. First pass (`fs_coarse`): one ray per tile, stopped after a step cap at a safe start; the march begins there.
+//! 3. March (`fs_march`; `fs_march_quarter` into the G-buffer's top-left quarter): marches to the field or the raster
+//!    distance and writes distance and gradient plus the mesh flag. Lighting (`fs_light`, `fs_light_quarter`): reads the
+//!    G-buffer (and the raster targets for mesh pixels), computes colour, field shadows and `light()` (lighting or
+//!    matcap) into the picture's colour/distance/surface. Colour and shading stay out of the march shader on purpose
+//!    (registers decide its speed).
+//! 4. [quarter frames] `fs_resolve`: every pixel takes the frame before reprojected through its distance (agreement and
+//!    on-surface checks), else the quarter frame's marched pixel, else a neighbour; re-lit for the current view.
+//!    `fs_refine` (after a copy of the distances into the G-buffer) re-lights rim/crease pixels with the field's normal.
+//! 5. [ambient occlusion or curvature] `composer_post.wgsl` on the finished picture: `fs_occlusion` and `fs_blur` (half
+//!    size, from the picture's distance + normal: SSAO for marched shapes, meshes and the reference alike) and
+//!    `fs_composite` (depth-aware upsample of the occlusion x screen-space curvature, blended into the colour).
+//! 6. [quarter frames, Smooth edges on, no see-through reference] `fs_taa`: the frame before's colour at the reprojected
+//!    point, clamped to the 3x3 around, mixed into this frame's colour (distances and surfaces stay exact).
+//! 7. [see-through reference] Drawn forward over the picture: a depth pass, then `fs_forward` lit by the view's own
+//!    `light` where it is nearer than the picture's distance. No SSAO, curvature or TAA on it.
+//! 8. [still] `composer average`: the picture's colour blended with the jittered whole frame at 1 / n.
+//!
+//! Paths: *still* - the first change draws a whole frame (1, 2, 3, 5, 7); an unchanged view returns early. *Orbit* - only
+//! the camera changed (same `history` key): a quarter frame (1, 2, 3 quarter, 4, 5, 6, 7) marching a quarter of the
+//! pixels in turn, exact after 4 frames, then up to 7 jittered whole frames are averaged (8; `SAMPLES`, Smooth edges) and
+//! the picture is kept. *Drag* (`fast`, the scene changes every frame, so there is no frame before): the quarter march
+//! and lighting, then `fs_upsample` at full size instead of the resolve, no `fs_refine`; the quarter frames after the drag
+//! make it exact. *Smoothing* - Smooth edges: averaging when still, TAA while moving. A library thumbnail (`capturing`)
+//! always takes a whole frame and starts no averaging.
 
 use crate::composer_reference::ReferenceMesh;
 use crate::composer_render::{Camera, FIELD_OF_VIEW};
