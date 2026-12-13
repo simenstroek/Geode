@@ -1,0 +1,153 @@
+# Unattended run plan: deferred Composer renderer (written 2026-12-13, branch `night-1214` from `main` at 83ccf0c)
+
+The SDF Composer viewport (`src/composer_gpu.rs`, `src/composer_view.wgsl`, `src/composer_layers.wgsl`,
+`src/composer_reference.wgsl`) shades inside the ray march: lighting, matcap, colours, selection, occlusion and shadows
+are all in the march's fragment shader. Raster passes (the reference model, layers drawn as meshes) write their own
+targets, and the march composites them. This run splits it into a G-buffer and a lighting pass.
+
+## The user's goals (2026-12-13)
+- Deferred rendering: normal, depth, base colour written by the march and by the raster passes; shading afterwards.
+- One place for shading and post effects, not one per render path.
+- Easier to combine the ray march and raster passes; occlusion (SSAO) and shading after the geometry.
+- **This is a modelling app, not a game engine.** The goal is a good-looking, fast view, not matching today's pictures.
+  Accuracy of occlusion does not matter: if SSAO is cheaper (likely), it replaces the field occlusion for everything.
+- A curvature pass (the mobile app has one).
+- With time left before the user is back: jitter / TAA and upsampling (render below full resolution, reconstruct).
+
+## What we know going in (measured this week, G2_Exp01 close up, 1000x1000)
+- Whole frame 12.9 ms, orbiting (quarter frames) 6.4 ms, ambient occlusion off saves about 1.5 ms.
+- **Register pressure decides speed.** Every extra copy of the shading code in the march shader slowed *the whole
+  shader*: three call sites of `surface()` made frames 2x slower (31.8 ms), a register-stack colour pass 2x slower. A
+  march shader that only finds the hit should be faster than today's. This is the first thing to measure.
+- Marching scattered pixels (edge fallback in `fs_resolve`) costs more than a whole frame (20 ms): a few marching pixels
+  hold up every pixel the GPU runs with them.
+- Orbit edges are still ragged mid-move (`orbit_error`: ~1,440 pixels per 300k off by more than 24 with lighting).
+- Layers drawn as meshes get no occlusion or shadows from each other, and cast none on marched layers (the field
+  `map()` only holds the marched layers).
+- Quarter frames are switched off while a reference model shows (the frame before does not keep its distances).
+- Benches: `bench_composer_view` (GEODE_QUICK, GEODE_DIST=0.9), `bench_meshed_layers`, `orbit_error` (GEODE_MATCAP,
+  GEODE_STEP), all `--ignored --nocapture`, in `composer_gpu.rs`.
+
+## Assumptions
+- Pictures may change; judge them by eye (sharp, clean edges, no dither, readable form), side by side with today's.
+- The field occlusion goes if SSAO looks fine and is cheaper; field shadows stay only if they are worth their cost
+  (measure; the user may switch shadows off anyway).
+- The mobile app (`android-spike`) is not changed (read its curvature only). The Noise graph field view
+  (`raymarch.wgsl`) and the mesh view are not touched.
+- No new dependencies.
+
+## Phases
+| | Work | Model | Depends on |
+|---|---|---|---|
+| 0 | Baseline: timings and a few pictures of today's renderer | Sonnet | - |
+| 1 | G-buffer march + lighting pass | Opus | 0 |
+| 2 | Raster passes into the G-buffer | Opus | 1 |
+| 3 | SSAO for everything, curvature pass | Opus | 2 |
+| 4 | Temporal sampling on the G-buffer | Opus | 3 |
+| 5 | With time left: jitter / TAA and upsampling | Opus | 4 |
+| G | Final check, app screenshots, write-up | Sonnet | all, or when the user is back |
+
+All phases after 0 own the same files (`composer_gpu.rs`, `composer_view.wgsl`, `composer_layers.wgsl`,
+`composer_reference.wgsl`, the view parts of `composer.rs`, `toolbar.rs` for the menu): **one Opus agent at a time.**
+
+### 0. Baseline (Sonnet; owns `target/scratch/baseline/`)
+- Timings into the log: `bench_composer_view` quick and `bench_meshed_layers` at GEODE_DIST 0.9 and 1.8, `orbit_error`
+  with GEODE_MATCAP 0 and 5 (G2_Exp01, copied from the read-only library into scratch).
+- A handful of pictures of today's view to compare by eye later (not a pixel test): G2_Exp01 with lighting, with the
+  chrome matcap, with one layer meshed; an orbit frame mid-move; Mug with the reference model. Short job.
+
+### 1. G-buffer march + lighting pass (Opus)
+- The march pass writes the G-buffer instead of a colour: distance along the ray (R32Float), normal (octahedral, or
+  Rgba16Float), albedo (Rgba8Unorm or Rgba16Float), and flags (selected, tinted under a matcap, patch). Exact
+  formats are the agent's call; measure bandwidth vs a fatter pass.
+- Where the field taps go (gradient, occlusion, shadows, `surface_color`): **measure at least two splits** and keep the
+  faster:
+  a. march + gradient + colour in pass 1; occlusion + shadow + lighting in pass 2 (`map()` in the lighting pass);
+  b. march only (distance) in pass 1; normal, colour, occlusion, shadow, lighting in pass 2.
+  Write both timings in the log. The aim: whole frame below 12.9 ms. If neither is faster, keep the one that is no
+  slower and say so. (Occlusion moves to SSAO in phase 3: do not spend time keeping the field occlusion fast.)
+- Lighting pass: one full-screen pass, `light()` as today (matcap, rim, specular, environment, background, selection
+  tint, reference composite for now).
+- The coarse first pass, `drawn`/`history` picture reuse, thumbnails (`library::capturing`) keep working.
+- Tests: composer_gpu, composer, sdf_node (update tests that pin exact pixels where the change is intended). Pictures
+  side by side with the baseline: no visible regressions.
+
+### 2. Raster passes into the G-buffer (Opus)
+- Layer meshes and the opaque reference model draw into the same G-buffer with a depth test, before the march; the march
+  ends at the raster depth (as `far` does today). One lighting path for all of them; `composer_layers.wgsl` and the
+  reference's own colour targets go away.
+- A see-through reference (opacity < 1): drawn forward over the lit picture with a depth test against the G-buffer's
+  distance (deferred cannot blend it).
+- Tests as above, pictures by eye; `bench_meshed_layers` not slower.
+
+### 3. SSAO for everything, curvature pass (Opus)
+- **SSAO** from the G-buffer distance and normals, for marched shapes, meshed layers and the reference alike (half
+  resolution + a depth-aware blur is fine). Tuned to read well on G2_Exp01 and Mug, not to be physically right. If it is
+  cheaper than the field occlusion and looks fine, the field occlusion is removed; the quality menu's "Ambient
+  occlusion" switch then switches SSAO. Timing before/after in the log.
+- **Field shadows:** measure their cost; keep them (on the switch they have) unless they no longer fit; meshed layers
+  still do not cast them (write it down).
+- **Curvature:** port the mobile app's screen-space curvature (`.claude/worktrees/android-spike/mobile/src/effects.wgsl`
+  + `effects.rs`, read only; it lightens ridges and darkens creases from G-buffer normals and depth, not across depth
+  steps, fading at silhouettes). A switch in the quality menu (or the lighting settings, whichever fits) with an amount;
+  default on at a modest amount if it looks good on the test files. Works with lighting and with matcaps.
+- Saved settings load (serde defaults). Comparison sheet: baseline vs SSAO vs SSAO + curvature, sent to the user.
+
+### 4. Temporal sampling on the G-buffer (Opus)
+- Quarter frames march a quarter of the G-buffer; the resolve reprojects G-buffer pixels (distance, normal, albedo,
+  shadow) with the same agreement and on-surface checks as today; the lighting, SSAO and curvature passes then run on
+  every pixel for the current view (re-lighting for free).
+- Raster layers and the reference draw every pixel every frame, so **quarter frames stay on with a reference model**.
+- Edge pixels (no guess holds): beat today's furthest-neighbour fallback without marching per pixel, e.g. a
+  half-resolution march of edge tiles only, or depth-aware upsampling from the quarter frame. Keep only what looks
+  cleaner mid-orbit without orbiting above 7 ms. Write each attempt and its numbers in the log.
+- Tests: `an_orbit_fills_in_to_the_whole_picture`, the meshed-layer orbit check (loosen pixel limits only where the
+  picture is better by eye). Orbit pictures side by side with the baseline's.
+
+### 5. With time left: jitter / TAA and upsampling (Opus)
+- **Upsampling:** march the G-buffer below full resolution (e.g. 0.5-0.75 per side) and reconstruct full resolution
+  with depth- and normal-aware upsampling, lighting at full resolution from the upsampled G-buffer; raster layers stay
+  full resolution. Compare against the existing "render scale" setting at the same cost.
+- **Jitter / TAA:** sub-pixel jitter per frame, accumulate with reprojection and neighbourhood clamping, while still and
+  while orbiting; it can replace or join the quarter-frame scheme. Aim: smooth edges when still, no ghosting or smear
+  while orbiting.
+- Each tried on its own, then together; keep what looks better at the same or lower frame time, behind a setting if it
+  is a matter of taste. Timings and sheets (still and mid-orbit, zoomed edges) in the log and sent to the user.
+
+### G. Final (Sonnet)
+- One exe from HEAD (`cargo build --release`). Tests: composer_gpu, composer, sdf_node, toolbar.
+- Benches at 0.9 and 1.8 and `orbit_error`; a table before/after in "State at the end"; a final sheet of pictures
+  (baseline vs now: still, chrome matcap, mid-orbit, meshed layers, reference).
+- App screenshots with `tools/screenshot.ps1` (G2_Exp01, no clicks): a still frame; and the menu if it can be opened
+  with launch flags. Back up `app.ron` first.
+- A short "how the Composer view draws a frame" section at the top of `composer_gpu.rs` (passes, targets, who writes
+  what), replacing stale comments.
+
+## Manager rules (survive compaction; follow them all run)
+- The manager runs agents, checks each report against this plan and the pictures (look at them), sends unfinished work
+  back (SendMessage), starts the next phase. **Never ask the user anything, never stop early, never set a timer that waits
+  for a clock time** (usage pauses excepted). The run ends when every phase is done or recorded as failed after two honest
+  attempts. No wrap-up until the run is done.
+- The user monitors remotely: send comparison sheets and before/after pictures into the session
+  (SendUserFile) as they come in, with a one-line caption and the timings.
+- Judge pictures by eye (look at them), not by pixel counts against today's. A phase that makes frames slower than the
+  baseline is not done: the agent measures where the time went and fixes it or
+  reports why it cannot. A phase that fails twice is reverted to its last good commit and recorded; later phases build
+  on what passed.
+- Usage: check `get_usage` about every 30 minutes while agents run. At about 85% of the 5-hour window, tell the agent to
+  commit what passed and pause, then sleep (background) until `resetsAt` and resume it. Same at the weekly limit.
+- Every background run: an estimate and a timed check at most 2x it. Kill **by PID** only processes you started; never
+  kill geode.exe by name.
+- One build folder (`E:\_Noiser\target`), no `CARGO_TARGET_DIR`, no worktrees, no copies of the repo built into target.
+  Each agent commits only its own files (`git add <paths>`); never `.claude/worktrees/`.
+- Phase G runs when phase 5 is done or when the user is back, whichever comes first.
+- Tests: only the area's (`composer_gpu`, `composer`, `sdf_node`, `toolbar`), never the full suite; run each filter
+  separately.
+- Commits on `night-1214`, messages end `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **No push, no merge, no
+  release.** Never commit `E:\_NoiserML\opentopo.key`. The SDF library (`H:/My Drive/GeodeLibrary`) is read-only: copy
+  files into `target/scratch/`. Tile Garden is off limits.
+- Shell: no PowerShell 5.1 `Set-Content`/`Out-File` for source files (they mangle UTF-8).
+- `%APPDATA%\Geode\data\app.ron`: back it up right before each app or headless launch and restore it right after that
+  run ends; skip the launch if geode is running.
+
+## Log
