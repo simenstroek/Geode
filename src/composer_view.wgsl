@@ -635,9 +635,22 @@ fn fs_resolve(in: VsOut) -> Shaded {
         found.color = vec4f(lit, 1.0);
         return found;
     }
-    // A layer mesh or the opaque reference: lit from the raster targets, which hold every pixel every frame.
+    // A layer mesh or the opaque reference: lit from the raster targets, which hold every pixel every frame (`colour`'s
+    // mesh colours, without its interpreter code), its shadow the frame before's where that saw it (not traced again:
+    // with shadows on, tracing them every orbit frame made orbiting slower than whole frames).
     if (mesh_t < 1e29) {
-        return lit_surface(in.pos.xy, direction, mesh_t, textureLoad(layer_normal, pixel, 0).xyz, true);
+        let raster = textureLoad(layer_color, pixel, 0);
+        var albedo = u.look[0].xyz;
+        let reference = raster.a < 0.75;
+        if (reference) {
+            albedo = pow(raster.rgb, vec3f(2.2));
+        } else if (u.counts.w == 1u || u.counts.w == 2u) {
+            albedo = pow(raster.rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
+        }
+        var shadow = 1.0;
+        if (best < 1e29 && abs(t - mesh_t) < near) { shadow = found.distance.y / 0.4; }
+        let n = normalize(textureLoad(layer_normal, pixel, 0).xyz);
+        return Shaded(vec4f(light(direction, n, albedo, shadow, reference), 1.0), vec4f(mesh_t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(albedo, select(1.0, -1.0, reference)));
     }
     // No surface near this pixel: the background.
     if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
