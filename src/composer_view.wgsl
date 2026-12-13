@@ -641,18 +641,9 @@ fn fs_resolve(in: VsOut) -> Shaded {
     // mesh colours, without its interpreter code), its shadow the frame before's where that saw it (not traced again:
     // with shadows on, tracing them every orbit frame made orbiting slower than whole frames).
     if (mesh_t < 1e29) {
-        let raster = textureLoad(layer_color, pixel, 0);
-        var albedo = u.look[0].xyz;
-        let reference = raster.a < 0.75;
-        if (reference) {
-            albedo = pow(raster.rgb, vec3f(2.2));
-        } else if (u.counts.w == 1u || u.counts.w == 2u) {
-            albedo = pow(raster.rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
-        }
         var shadow = 1.0;
         if (best < 1e29 && abs(t - mesh_t) < near) { shadow = found.distance.y / 0.4; }
-        let n = normalize(textureLoad(layer_normal, pixel, 0).xyz);
-        return Shaded(vec4f(light(direction, n, albedo, shadow, reference), 1.0), vec4f(mesh_t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(albedo, select(1.0, -1.0, reference)));
+        return raster_lit(pixel, direction, mesh_t, shadow);
     }
     // No surface near this pixel: the background.
     if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
@@ -668,6 +659,109 @@ fn fs_resolve(in: VsOut) -> Shaded {
     let far_distance = textureLoad(quarter_distance, far, 0);
     if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
     return Shaded(textureLoad(quarter_color, far, 0), far_distance, textureLoad(quarter_surface, far, 0));
+}
+
+// A layer mesh's or the opaque reference's pixel lit from the raster targets (`colour`'s mesh colours, without its
+// interpreter code), with a shadow known from elsewhere (1: none).
+fn raster_lit(pixel: vec2i, direction: vec3f, mesh_t: f32, shadow: f32) -> Shaded {
+    let raster = textureLoad(layer_color, pixel, 0);
+    var albedo = u.look[0].xyz;
+    let reference = raster.a < 0.75;
+    if (reference) {
+        albedo = pow(raster.rgb, vec3f(2.2));
+    } else if (u.counts.w == 1u || u.counts.w == 2u) {
+        albedo = pow(raster.rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
+    }
+    let n = normalize(textureLoad(layer_normal, pixel, 0).xyz);
+    return Shaded(vec4f(light(direction, n, albedo, shadow, reference), 1.0), vec4f(mesh_t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(albedo, select(1.0, -1.0, reference)));
+}
+
+// How near (in pixels) to the nearest marched pixel's surface an edge pixel's ray must pass to show it (fs_upsample).
+const UPSAMPLE_EDGE: f32 = 0.5;
+
+// A whole picture from a quarter frame alone (no frame before: the scene changed, as while a slider or the gizmo is
+// dragged): each pixel the quarter frame did not march takes, of the 1 / distance mix of the four marched pixels around
+// it, the nearest of them and the furthest, the first that this pixel's ray meets (one field tap); the normal mixed from
+// those of the four on that surface, the colour and shadow of the nearest of them; lit for its own ray. Where none
+// holds (an edge the ray passes), the furthest stands in. Rims and edges are marked for fs_refine.
+@fragment
+fn fs_upsample(in: VsOut) -> Shaded {
+    let pixel = vec2i(in.pos.xy);
+    let square = pixel / 2;
+    let k = u32(u.frame.w);
+    if (all(vec2u(pixel & vec2i(1)) == vec2u(k & 1u, k >> 1u))) { return Shaded(textureLoad(quarter_color, square, 0), textureLoad(quarter_distance, square, 0), textureLoad(quarter_surface, square, 0)); }
+    var mesh_t = 1e30;
+    if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
+    if (mesh_t >= 1e29 && textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
+        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+    }
+    let direction = view_ray(in.pos.xy);
+    let quarter_size = vec2i(textureDimensions(quarter_distance));
+    let pixel_size = 2.0 * u.params.y / u.frame.y;
+    let offset = vec2f(f32(k & 1u), f32(k >> 1u));
+    let g = (in.pos.xy - 0.5 - offset) * 0.5;
+    let g0 = vec2i(floor(g));
+    let f = g - floor(g);
+    var corners = vec4f(0.0);
+    var nearest = 0;
+    var furthest = 0;
+    for (var c = 0; c < 4; c++) {
+        corners[c] = textureLoad(quarter_distance, clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1), 0).r;
+        if (corners[c] < corners[nearest]) { nearest = c; }
+        if (corners[c] > corners[furthest]) { furthest = c; }
+    }
+    var between = 1e30;
+    var slope = 0.0;
+    if (all(corners < vec4f(1e29))) {
+        let inverse = 1.0 / corners;
+        between = 1.0 / mix(mix(inverse.x, inverse.y, f.x), mix(inverse.z, inverse.w, f.x), f.y);
+        slope = min(corners[furthest] - corners[nearest], 0.05 * between) * 0.5;
+    }
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
+    var t = 1e30;
+    var edge = false;
+    for (var i = 0; i < 2; i++) {
+        let guess = select(corners[nearest], between, i == 0);
+        if (guess >= 1e29 || guess >= mesh_t) { continue; }
+        // The nearest marched pixel's surface (an edge) only if this ray is close to meeting it: the march's own
+        // threshold is far tighter, and a looser one grows silhouettes in a comb along the marched pixels' rows.
+        if (abs(map(u.eye.xyz + direction * guess)) < guess * pixel_size * select(UPSAMPLE_EDGE, ON_SURFACE, i == 0)) {
+            t = guess;
+            edge = i > 0;
+            break;
+        }
+    }
+    if (t >= 1e29) {
+        if (mesh_t < 1e29) { return raster_lit(pixel, direction, mesh_t, 1.0); }
+        // The ray passes the nearer surface: the furthest marched pixel stands in (the background, or what is behind).
+        let far = clamp(g0 + vec2i(furthest & 1, furthest >> 1), vec2i(0), quarter_size - 1);
+        let far_distance = textureLoad(quarter_distance, far, 0);
+        if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+        return Shaded(textureLoad(quarter_color, far, 0), far_distance, textureLoad(quarter_surface, far, 0));
+    }
+    let near = t * pixel_size * 1.5 + slope;
+    var sum = vec3f(0.0);
+    var twist = vec3f(0.0);
+    var closest = nearest;
+    for (var c = 0; c < 4; c++) {
+        let corner = textureLoad(quarter_distance, clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1), 0);
+        let w = mix(1.0 - f, f, vec2f(f32(c & 1), f32(c >> 1)));
+        if (abs(corner.x - t) < near) {
+            let n = from_octahedral(corner.zw);
+            sum += (w.x * w.y + 1e-3) * n;
+            twist += select(-n, n, c == 0 || c == 3);
+        }
+        if (abs(corner.x - t) < abs(corners[closest] - t)) { closest = c; }
+    }
+    let at = clamp(g0 + vec2i(closest & 1, closest >> 1), vec2i(0), quarter_size - 1);
+    let taken = textureLoad(quarter_distance, at, 0);
+    var surface = textureLoad(quarter_surface, at, 0);
+    var n = from_octahedral(taken.zw);
+    if (dot(sum, sum) > 1e-8) { n = normalize(sum); }
+    surface.a = sign(surface.a);
+    if (edge || length(twist) > SPREAD) { surface.a *= 2.0; }
+    return Shaded(vec4f(light(direction, n, surface.rgb, taken.y / 0.4, surface.a < 0.0), 1.0), vec4f(t, taken.y, octahedral(n)), surface);
 }
 
 // How far along the ray through pixel `at` it meets a surface (1e30: none), then 1 where that is a layer mesh's.

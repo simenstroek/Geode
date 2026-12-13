@@ -272,6 +272,8 @@ pub struct ComposerGpu {
     /// Its march and lighting passes (the march into the G-buffer's top left quarter).
     quarter_pipeline: (wgpu::RenderPipeline, wgpu::RenderPipeline),
     resolve_pipeline: wgpu::RenderPipeline,
+    /// A whole picture from a quarter frame alone, while the scene changes every frame (`fast`).
+    upsample_pipeline: wgpu::RenderPipeline,
     /// After the resolve: rims and creases it took from the frame before, with the field's own normal.
     refine_pipeline: wgpu::RenderPipeline,
     /// The first pass: one ray per `TILE` square of pixels, as wide as the square, marched to where the square's rays may
@@ -314,6 +316,9 @@ pub struct ComposerGpu {
     still: u32,
     /// Counts quarter frames, to take the 2x2 squares' pixels in turn.
     quarter: u32,
+    /// Set by the caller: the scene changes every frame (a slider or the gizmo is being dragged), so a changed picture is
+    /// marched at a quarter of its pixels and filled in from them (`fs_upsample`), then by quarter frames once it stops.
+    pub fast: bool,
     /// Jittered frames averaged into the still picture's colour so far (its distances and surfaces stay the exact
     /// frame's, for the next move's quarter frames).
     samples: u32,
@@ -406,6 +411,7 @@ impl ComposerGpu {
         let light_pipeline = picture("composer lighting", "fs_light");
         let quarter_pipeline = (march("composer quarter march", "fs_march_quarter"), picture("composer quarter lighting", "fs_light_quarter"));
         let resolve_pipeline = picture("composer resolve", "fs_resolve");
+        let upsample_pipeline = picture("composer upsample", "fs_upsample");
         // Writes colour and distance (it reads the surfaces in place).
         let refine_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("composer refine"),
@@ -582,6 +588,7 @@ impl ComposerGpu {
             light_pipeline,
             quarter_pipeline,
             resolve_pipeline,
+            upsample_pipeline,
             refine_pipeline,
             coarse_pipeline,
             evaluate,
@@ -610,6 +617,7 @@ impl ComposerGpu {
             still: 0,
             quarter: 0,
             samples: 0,
+            fast: false,
             previous: [[0.0; 4]; 4],
         }
     }
@@ -815,13 +823,14 @@ impl ComposerGpu {
         let history = key(&uniforms.without_camera(), false);
         // A library thumbnail is a screenshot of this frame: never a filled-in one.
         let quarter = !sample && !capturing && self.history.as_ref() == Some(&history);
+        let upsample = self.fast && !sample && !quarter && !capturing;
         self.drawn = Some(drawn);
         self.history = Some(history);
         if sample {
             self.samples += 1;
             let [x, y] = jitter(self.samples);
             (uniforms.meshes[2], uniforms.meshes[3]) = (x, y);
-        } else if quarter {
+        } else if quarter || upsample {
             self.samples = 0;
             self.still = if moved { 1 } else { self.still + 1 };
             uniforms.frame[3] = (self.quarter % 4) as f32;
@@ -928,10 +937,14 @@ impl ComposerGpu {
             pass.draw(0..3, 0..1);
         };
         let into = [&t.pictures[next].1, &t.pictures[next].2, &t.pictures[next].3];
-        if quarter {
+        if quarter || upsample {
             march(encoder, &self.quarter_pipeline.0, size.map(|s| s.div_ceil(2)));
             draw(encoder, "composer quarter lighting", [&t.quarter.0, &t.quarter.1, &t.quarter.2], &self.quarter_pipeline.1, &t.light_groups[next]);
-            draw(encoder, "composer resolve", into, &self.resolve_pipeline, &t.resolve_groups[next]);
+            if quarter {
+                draw(encoder, "composer resolve", into, &self.resolve_pipeline, &t.resolve_groups[next]);
+            } else {
+                draw(encoder, "composer upsample", into, &self.upsample_pipeline, &t.resolve_groups[next]);
+            }
             // Rims and creases again with the field's normal: from a copy of the resolved distances (a pass may not read
             // what it writes).
             encoder.copy_texture_to_texture(t.pictures[next].4.as_image_copy(), t.gbuffer_texture.as_image_copy(), wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
@@ -1129,6 +1142,8 @@ pub struct ViewCallback {
     pub pixels: [u32; 2],
     pub reference: Option<ReferenceDraw>,
     pub layers: Option<LayerDraw>,
+    /// The scene changes every frame (`ComposerGpu::fast`).
+    pub fast: bool,
     /// Asked for another frame while a moved view is still being filled in.
     pub repaint: egui::Context,
 }
@@ -1146,6 +1161,7 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
             resources.insert(ComposerGpu::new(device, self.format));
         }
         let gpu: &mut ComposerGpu = resources.get_mut().unwrap();
+        gpu.fast = self.fast;
         if gpu.render(device, queue, encoder, &self.scene, self.version, self.uniforms, self.reference.as_ref(), self.layers.as_ref(), self.pixels) {
             self.repaint.request_repaint();
         }
@@ -1362,6 +1378,51 @@ mod file_tests {
                 let changed = frame(&mut view, at(0.6).with_colors(false), 0.6).1;
                 assert_eq!(changed, frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.6).with_colors(false), 0.6).1);
             }
+        }
+    }
+
+    /// While a drag changes the scene every frame (`fast`), a changed picture is filled in from a quarter frame: close to
+    /// the whole picture; once the drag stops, quarter frames make it the whole picture within four. Also with an opaque
+    /// reference and under a matcap.
+    #[test]
+    fn a_dragged_scene_fills_in_from_a_quarter_frame() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let scene = file_scene(&layer_fields(&SdfFile::load(std::path::Path::new("examples/SDFs/Mug.sdf")).unwrap()), None);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.5, pitch: 0.35, distance: size * 1.6, target };
+        let ball = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 3), 1));
+        for (matcap, opacity) in [(0.0, 0.0), (5.0, 0.0), (0.0, 1.0)] {
+            let draw = (opacity > 0.0).then(|| ReferenceDraw { mesh: ball.clone(), uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, target[0] + size * 0.25], [0.0, 1.0, 0.0, lo[1] + size * 0.3], [0.0, 0.0, 1.0, target[2] + size * 0.2]]), opacity });
+            let uniforms = |colors: bool| {
+                let mut u = Uniforms::new(&camera, 1.0, &scene, false).with_colors(colors).with_smoothing(false);
+                u.look[1][2] = matcap;
+                u
+            };
+            let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), None, [301, 257]);
+                gpu.queue.submit([encoder.finish()]);
+                (more, view.read_picture(&gpu.device, &gpu.queue).1)
+            };
+            let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), uniforms(true)).1;
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            frame(&mut view, uniforms(false));
+            view.fast = true;
+            let (more, first) = frame(&mut view, uniforms(true));
+            assert!(more, "an upsampled picture asks for more");
+            let pixels = 301 * 257;
+            eprintln!("matcap {matcap}, reference {opacity}: upsampled {} of {pixels} pixels off", differ(&first, &whole));
+            assert!(differ(&first, &whole) < pixels / 50);
+            view.fast = false;
+            let mut last = first;
+            for _ in 0..3 {
+                last = frame(&mut view, uniforms(true)).1;
+            }
+            assert_eq!(differ(&last, &whole), 0);
+            assert!(!frame(&mut view, uniforms(true)).0);
         }
     }
 
@@ -1730,6 +1791,7 @@ mod file_tests {
             let uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             let mut samples = Vec::new();
             version += 1;
+            view.fast = label.contains("upsampled");
             // Twenty frames to a sample: one frame each, waited for, varied by up to 2x.
             for _ in 0..12 {
                 let t = std::time::Instant::now();
@@ -1754,6 +1816,40 @@ mod file_tests {
             // Only the scene as the app draws it, its picture saved to the path given.
             let picture = time("all layers", &all, None, true);
             image::RgbaImage::from_raw(1000, 1000, picture).unwrap().save(&out).unwrap();
+            // GEODE_FAST=1: whole frames as while a slider is dragged (`fast`, upsampled from a quarter frame).
+            if std::env::var("GEODE_FAST").is_ok_and(|v| v == "1") {
+                let picture = time("all layers upsampled", &all, None, true);
+                image::RgbaImage::from_raw(1000, 1000, picture).unwrap().save(out.replace(".png", "_fast.png")).unwrap();
+                // The render scale at about the same cost: whole frames of fewer pixels, stretched over the view.
+                drop(time);
+                let scene = file_scene_marked_culled(&all, usize::MAX, &[]);
+                let (lo, hi) = scene.bounds.unwrap();
+                let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+                let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+                let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
+                let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
+                for side in [750u32, 500] {
+                    let mut small = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+                    let mut samples = Vec::new();
+                    for _ in 0..12 {
+                        let t = std::time::Instant::now();
+                        for _ in 0..20 {
+                            (small.drawn, small.history) = (None, None);
+                            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                            small.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true)), None, None, [side, side]);
+                            gpu.queue.submit([encoder.finish()]);
+                        }
+                        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                        samples.push(t.elapsed().as_secs_f32() * 1e3 / 20.0);
+                    }
+                    samples.drain(..3);
+                    samples.sort_by(f32::total_cmp);
+                    eprintln!("whole frame at {side}x{side}               {:7.2} ms/frame (median of 9)", samples[samples.len() / 2]);
+                    let picture = image::RgbaImage::from_raw(side, side, small.read_picture(&gpu.device, &gpu.queue).1).unwrap();
+                    image::imageops::resize(&picture, 1000, 1000, image::imageops::FilterType::Triangle).save(out.replace(".png", &format!("_{side}.png"))).unwrap();
+                }
+                return;
+            }
             // Orbiting: a little further round each frame, so each is a quarter frame.
             let scene = file_scene_marked_culled(&all, usize::MAX, &[]);
             let (lo, hi) = scene.bounds.unwrap();

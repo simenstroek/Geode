@@ -2938,9 +2938,12 @@ impl Composer {
                 self.scene_serial.hash(&mut h);
                 h.finish()
             };
-            let scale = ctx.pixels_per_point() * crate::view::drag_scale(&ctx, self.render_scale, self.fast_drag, look, &mut self.last_look);
+            // While a drag changes the scene every frame, the view marches a quarter of its pixels and fills in the rest
+            // (sharper than half the resolution at about the same cost, and its targets keep their size).
+            let fast = crate::view::drag_scale(&ctx, 1.0, self.fast_drag, look, &mut self.last_look) < 1.0;
+            let scale = ctx.pixels_per_point() * self.render_scale;
             let pixels = [(size.x * scale).round().max(1.0) as u32, (size.y * scale).round().max(1.0) as u32];
-            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference, layers, repaint: ctx.clone() }));
+            painter.add(egui_wgpu::Callback::new_paint_callback(rect, ViewCallback { uniforms, scene: scene.clone(), version: self.scene_serial, format, pixels, reference, layers, fast, repaint: ctx.clone() }));
         } else {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "This composition is larger than the viewport can draw", egui::FontId::proportional(15.0), crate::tone::WARNING);
         }

@@ -313,7 +313,7 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
             });
             ui.weak("The ray-marched field beside the mesh. The mesh view itself is not affected.");
             heading(ui, "While dragging");
-            ui.checkbox(&mut prefs.fast_drag, "Halve the 3D views' resolution while dragging").on_hover_text("While you orbit the view, drag a slider or move a shape, the Noise graph preview, the Composer viewport and the Mesh graph field view draw at half their resolution, and sharpen again when you stop. Orbiting the Composer viewport instead marches a quarter of its pixels each frame and fills in the rest from the frames before.");
+            ui.checkbox(&mut prefs.fast_drag, "Halve the 3D views' resolution while dragging").on_hover_text("While you orbit the view, drag a slider or move a shape, the Noise graph preview, the Composer viewport and the Mesh graph field view draw at half their resolution, and sharpen again when you stop. The Composer viewport instead marches a quarter of its pixels each frame and fills in the rest: from the frames before while you orbit, from the marched pixels around while a drag changes the scene.");
             heading(ui, "SDF files");
             egui::Grid::new("prefs sdf").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let label = ui.label("Mesh resolution");
