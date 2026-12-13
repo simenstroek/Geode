@@ -136,8 +136,14 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
 }
 
 // The field's gradient; its length is 1 for an exact distance and less inside smooth blends.
+// Tolerances grow with the size of a pixel where they are: `t` along the ray as the perspective view's lens sees it
+// (an orthographic view's eye is far back behind a narrow lens: composer_render.rs, ORTHO_STRETCH).
+fn lens(t: f32) -> f32 {
+    return t * u.params.y / 0.42279322;
+}
+
 fn gradient_at(p: vec3f, t: f32) -> vec3f {
-    let h = 0.0008 * (1.0 + t);
+    let h = 0.0008 * (1.0 + lens(t));
     let k0 = vec3f(1.0, -1.0, -1.0);
     let k1 = vec3f(-1.0, -1.0, 1.0);
     let k2 = vec3f(-1.0, 1.0, -1.0);
@@ -412,7 +418,7 @@ fn fs_coarse(in: VsOut) -> @location(0) vec4f {
     let steps = min(i32(u.settings.x), COARSE_STEPS);
     for (var i = 0; i < steps; i++) {
         let clear = map(origin + direction * t) * 0.85 - u.frame.z * t;
-        if (clear < 0.0004 * (1.0 + t)) { return vec4f(t); }
+        if (clear < 0.0004 * (1.0 + lens(t))) { return vec4f(t); }
         t += clear;
         if (t > far) { return vec4f(1e30); }
     }
@@ -797,7 +803,7 @@ fn march(at: vec2f) -> vec2f {
         let steps = i32(u.settings.x);
         for (var i = 0; i < steps; i++) {
             let d = map(origin + direction * m);
-            if (d < 0.0004 * (1.0 + m)) {
+            if (d < 0.0004 * (1.0 + lens(m))) {
                 t = m;
                 on_mesh = false;
                 break;
@@ -826,7 +832,7 @@ fn colour(at: vec2f, p: vec3f, t: f32, on_mesh: bool) -> vec4f {
         // before, it was only used with the colours off, so picking one did nothing.
         albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
     }
-    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t);
+    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + lens(t));
     if (!on_mesh && u.counts.w == 2u) {
         albedo = pow(patch_color(p), vec3f(2.2));
     }

@@ -40,7 +40,7 @@
 //! always takes a whole frame and starts no averaging.
 
 use crate::composer_reference::ReferenceMesh;
-use crate::composer_render::{Camera, FIELD_OF_VIEW};
+use crate::composer_render::Camera;
 use crate::sdf_model::{GPU_SHAPE_STRIDE, GpuScene};
 use eframe::{egui, egui_wgpu, wgpu};
 use std::sync::Arc;
@@ -171,7 +171,7 @@ impl Uniforms {
             forward: f(forward),
             right: f(right),
             up: f(up),
-            params: [aspect, (FIELD_OF_VIEW * 0.5).tan() as f32, (camera.distance * 3.0 + 60.0) as f32, if show_selection { 1.0 } else { 0.0 }],
+            params: [aspect, camera.half_tan() as f32, (camera.eye_distance() + camera.distance * 2.0 + 60.0) as f32, if show_selection { 1.0 } else { 0.0 }],
             counts: [scene.ops.len() as u32, scene.shape_count as u32, 0, 0],
             // The third value: 1 to smooth a still picture's edges (`with_smoothing`).
             settings: [DEFAULT_STEPS as f32, 1.0, 1.0, if diagonal > 0.0 { 0.0025 * diagonal + 0.0008 } else { 0.0 }],
@@ -207,7 +207,7 @@ impl ReferenceUniforms {
             right: f(right),
             up: f(up),
             light: light_direction(forward, right, up),
-            params: [aspect, (FIELD_OF_VIEW * 0.5).tan() as f32, 0.05, (camera.distance * 4.0 + 200.0) as f32],
+            params: [aspect, camera.half_tan() as f32, (0.05 * camera.eye_distance() / camera.distance) as f32, (camera.eye_distance() + camera.distance * 3.0 + 200.0) as f32],
             rows: model.map(|r| [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]),
         }
     }
@@ -1420,7 +1420,7 @@ mod file_tests {
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
         let yaw = std::env::var("GEODE_YAW").ok().and_then(|y| y.parse().ok()).unwrap_or(0.45);
-        let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.8, target };
+        let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.8, target, ortho: false };
         let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_patches(true);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [1200, 1200]);
@@ -1443,7 +1443,7 @@ mod file_tests {
         let ball = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 3), 1));
         // Under a chrome matcap, whose colours turn with the view: a pixel from the frame before is lit for the view now.
         for (matcap, opacity) in [(0.0, 0.0), (5.0, 0.0), (0.0, 1.0), (0.0, 0.5)] {
-            let camera = |yaw: f64| crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target };
+            let camera = |yaw: f64| crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target, ortho: false };
             // Exact after four frames without smoothing (the averaging and the frames before mixed in make it smoother).
             let at = |yaw: f64| {
                 let mut u = Uniforms::new(&camera(yaw), 1.0, &scene, false).with_colors(true).with_smoothing(false);
@@ -1509,7 +1509,7 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-        let camera = crate::composer_render::Camera { yaw: 0.5, pitch: 0.35, distance: size * 1.6, target };
+        let camera = crate::composer_render::Camera { yaw: 0.5, pitch: 0.35, distance: size * 1.6, target, ortho: false };
         let ball = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 3), 1));
         for (matcap, opacity) in [(0.0, 0.0), (5.0, 0.0), (0.0, 1.0)] {
             let draw = (opacity > 0.0).then(|| ReferenceDraw { mesh: ball.clone(), uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, target[0] + size * 0.25], [0.0, 1.0, 0.0, lo[1] + size * 0.3], [0.0, 0.0, 1.0, target[2] + size * 0.2]]), opacity });
@@ -1558,12 +1558,12 @@ mod file_tests {
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
         let at = |yaw: f64| {
-            let mut u = switched(Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, 1.0, &scene, false).with_colors(true));
+            let mut u = switched(Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target, ortho: false }, 1.0, &scene, false).with_colors(true));
             u.look[1][2] = env("GEODE_MATCAP", 5.0);
             u
         };
         let frame = |view: &mut ComposerGpu, uniforms: Uniforms, yaw: f64, scale: u32| {
-            let reference = bench_reference(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, lo, hi);
+            let reference = bench_reference(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target, ortho: false }, lo, hi);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, reference.as_ref(), None, [600 * scale, 500 * scale]);
             gpu.queue.submit([encoder.finish()]);
@@ -1631,7 +1631,7 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-        let camera = crate::composer_render::Camera { yaw: 0.6, pitch: 0.35, distance: size * env("GEODE_DIST", 1.2) as f64, target };
+        let camera = crate::composer_render::Camera { yaw: 0.6, pitch: 0.35, distance: size * env("GEODE_DIST", 1.2) as f64, target, ortho: false };
         let mut uniforms = switched(Uniforms::new(&camera, 1.2, &scene, false).with_colors(true));
         uniforms.look[1][2] = env("GEODE_MATCAP", 0.0);
         let reference = bench_reference(&camera, lo, hi).map(|mut r| {
@@ -1679,7 +1679,7 @@ mod file_tests {
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
         let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
-        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target, ortho: false };
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let time = |label: &str, scene: &GpuScene, layers: Option<&LayerDraw>| {
             let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -1732,7 +1732,7 @@ mod file_tests {
             let (lo, hi) = scene.bounds.unwrap();
             let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target };
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target, ortho: false };
             let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             uniforms.look[1][2] = matcap;
             let radius = (size * 0.3) as f32;
@@ -1784,7 +1784,7 @@ mod file_tests {
             let (lo, hi) = all.bounds.unwrap();
             let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * if name.starts_with("g2") { 0.9 } else { 1.4 }, target };
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * if name.starts_with("g2") { 0.9 } else { 1.4 }, target, ortho: false };
             let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, selected).with_colors(true));
             (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
             uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
@@ -1823,7 +1823,7 @@ mod file_tests {
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         for i in 0..40 {
-            let camera = crate::composer_render::Camera { yaw: 1.3, pitch: 0.1, distance: size * 0.9 * 0.93f64.powi(i), target };
+            let camera = crate::composer_render::Camera { yaw: 1.3, pitch: 0.1, distance: size * 0.9 * 0.93f64.powi(i), target, ortho: std::env::var("GEODE_ORTHO").is_ok() };
             let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
             let layers = LayerDraw { meshes: vec![mesh.clone()], uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]) };
@@ -1847,7 +1847,7 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target };
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target, ortho: false };
         let mesh = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 2), 1));
         let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let mut frame = |opacity: f32| {
@@ -1877,7 +1877,7 @@ mod file_tests {
         let mut marched = fields.clone();
         marched[1].hidden = true;
         let part = file_scene_marked_culled(&marched, 0, &[]);
-        let camera = crate::composer_render::Camera { yaw: 0.4, pitch: 0.3, distance: 4.0, target: [0.0; 3] };
+        let camera = crate::composer_render::Camera { yaw: 0.4, pitch: 0.3, distance: 4.0, target: [0.0; 3], ortho: false };
         let mesh = crate::composer_layer_mesh::build(&fields[1], &file.assemblies[1].shapes, 300, 7, &|| false).unwrap();
         let layers = LayerDraw { meshes: vec![Arc::new(mesh)], uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]) };
         let picture = |scene: &GpuScene, layers: Option<&LayerDraw>| {
@@ -1958,7 +1958,7 @@ mod file_tests {
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
             // GEODE_DIST: the camera's distance in scene sizes (0.9: close up).
             let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
-            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target, ortho: false };
             let uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             let mut samples = Vec::new();
             version += 1;
@@ -1998,7 +1998,7 @@ mod file_tests {
                 let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
                 let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
                 let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
-                let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
+                let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target, ortho: false };
                 for side in [750u32, 500] {
                     let mut small = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
                     let mut samples = Vec::new();
@@ -2033,7 +2033,7 @@ mod file_tests {
                 let t = std::time::Instant::now();
                 for _ in 0..20 {
                     yaw += 0.002;
-                    let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * distance, target };
+                    let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * distance, target, ortho: false };
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
                     let reference = bench_reference(&camera, lo, hi);
                     view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true)), reference.as_ref(), None, [1000, 1000]);

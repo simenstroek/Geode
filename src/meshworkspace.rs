@@ -158,7 +158,7 @@ fn draw_view_axes(painter: &egui::Painter, rect: egui::Rect, yaw: f32, pitch: f3
         let t = turned(view_space(field, z_up));
         [t[0] as f64, t[1] as f64]
     });
-    crate::composer::draw_axis_indicator(painter, rect, screen);
+    crate::composer::draw_axis_indicator(painter, rect, screen, None);
 }
 
 /// The inverse of `view_space`: a vector in the view's Y-up space, in the field's.

@@ -6,17 +6,24 @@ use crate::sdf_model::{LayerField, V3};
 /// Vertical field of view of the viewport camera, in radians.
 pub const FIELD_OF_VIEW: f64 = 0.8;
 
+/// An orthographic camera is a very long lens: the eye this many times further back, the field of view as much
+/// narrower, so the picture keeps its size and every pass (march, rasterised meshes, reprojection, picking) stays as is.
+/// shortcut: 1% perspective left across a scene as deep as the camera distance; a true parallel projection would need
+/// its own ray origins in every shader.
+const ORTHO_STRETCH: f64 = 50.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub yaw: f64,
     pub pitch: f64,
     pub distance: f64,
     pub target: V3,
+    pub ortho: bool,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Camera { yaw: 0.7, pitch: 0.4, distance: 8.0, target: [0.0; 3] }
+        Camera { yaw: 0.7, pitch: 0.4, distance: 8.0, target: [0.0; 3], ortho: false }
     }
 }
 
@@ -38,10 +45,24 @@ fn add_scaled(a: V3, b: V3, k: f64) -> V3 {
 }
 
 impl Camera {
+    fn stretch(&self) -> f64 {
+        if self.ortho { ORTHO_STRETCH } else { 1.0 }
+    }
+
+    /// tan(field of view / 2).
+    pub fn half_tan(&self) -> f64 {
+        (FIELD_OF_VIEW * 0.5).tan() / self.stretch()
+    }
+
+    /// How far the eye is from the target (`distance`, further for an orthographic view).
+    pub fn eye_distance(&self) -> f64 {
+        self.distance * self.stretch()
+    }
+
     pub fn eye(&self) -> V3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        add_scaled(self.target, [cp * sy, sp, cp * cy], self.distance)
+        add_scaled(self.target, [cp * sy, sp, cp * cy], self.eye_distance())
     }
 
     /// Forward, right and up, with +y as the world's up.
@@ -56,7 +77,7 @@ impl Camera {
     /// The ray through a point of the view, `ndc` running from −1 to 1 with y up.
     pub fn ray(&self, ndc: [f64; 2], aspect: f64) -> (V3, V3) {
         let (forward, right, up) = self.basis();
-        let half = (FIELD_OF_VIEW * 0.5).tan();
+        let half = self.half_tan();
         let mut direction = forward;
         direction = add_scaled(direction, right, ndc[0] * half * aspect);
         direction = add_scaled(direction, up, ndc[1] * half);
@@ -72,7 +93,7 @@ impl Camera {
         if depth < 0.01 {
             return None;
         }
-        let half = (FIELD_OF_VIEW * 0.5).tan();
+        let half = self.half_tan();
         let aspect = size[0] as f64 / size[1] as f64;
         let x = dot(v, right) / (depth * half * aspect);
         let y = dot(v, up) / (depth * half);
@@ -84,7 +105,7 @@ impl Camera {
         let (forward, ..) = self.basis();
         let eye = self.eye();
         let depth = dot([p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]], forward).max(0.01);
-        2.0 * depth * (FIELD_OF_VIEW * 0.5).tan() / height as f64
+        2.0 * depth * self.half_tan() / height as f64
     }
 
     /// A camera that frames the box with corners `lo` and `hi`.
@@ -97,7 +118,8 @@ impl Camera {
 
 // ---- ray marching -------------------------------------------------------------------------------------------------
 
-fn march(fields: &[LayerField], origin: V3, direction: V3, far: f64) -> Option<(f64, V3)> {
+/// `lens`: the camera's `half_tan` over the perspective one's, so the hit tolerance follows the size of a pixel.
+fn march(fields: &[LayerField], origin: V3, direction: V3, far: f64, lens: f64) -> Option<(f64, V3)> {
     let mut t = 0.0;
     for _ in 0..220 {
         let p = add_scaled(origin, direction, t);
@@ -105,7 +127,7 @@ fn march(fields: &[LayerField], origin: V3, direction: V3, far: f64) -> Option<(
         if !d.is_finite() {
             return None;
         }
-        if d < 0.0004 * (1.0 + t) {
+        if d < 0.0004 * (1.0 + t * lens) {
             return Some((t, p));
         }
         t += (d * 0.85).max(0.0002);
@@ -119,8 +141,8 @@ fn march(fields: &[LayerField], origin: V3, direction: V3, far: f64) -> Option<(
 /// Finds the shape under a point of the view, for picking: its layer and its path in that layer's tree.
 pub fn pick(fields: &[LayerField], camera: &Camera, ndc: [f64; 2], aspect: f64) -> Option<(usize, Vec<usize>)> {
     let (origin, direction) = camera.ray(ndc, aspect);
-    let far = camera.distance * 3.0 + 60.0;
-    let (_, p) = march(fields, origin, direction, far)?;
+    let far = camera.eye_distance() + camera.distance * 2.0 + 60.0;
+    let (_, p) = march(fields, origin, direction, far, camera.half_tan() / (FIELD_OF_VIEW * 0.5).tan())?;
     let mut best: Option<(f64, usize, Vec<usize>)> = None;
     for (layer, field) in fields.iter().enumerate().filter(|(_, f)| !f.hidden) {
         for path in field.leaf_paths() {

@@ -384,15 +384,34 @@ fn axis_color(axis: usize) -> egui::Color32 {
 
 /// Three short axes in the bottom left corner of `rect` that show which way x, y and z point. `screen[axis]` is where that
 /// axis points on screen: `[right, up]`, each -1 to 1. Shared by every 3D view.
-pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[f64; 2]; 3]) {
+/// `lit`: the axis whose letter is under the pointer, drawn on a round button.
+pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[f64; 2]; 3], lit: Option<usize>) {
     let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
+    let letters = axis_letters(rect, screen);
     for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
         let tip = origin + egui::vec2(screen[axis][0] as f32, -screen[axis][1] as f32) * 30.0;
         painter.line_segment([origin, tip], egui::Stroke::new(2.0, axis_color(axis)));
-        let outward = (tip - origin).normalized();
-        let outward = if outward.is_finite() { outward } else { egui::Vec2::ZERO };
-        painter.text(tip + outward * 8.0, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), axis_color(axis));
+        let color = if lit == Some(axis) {
+            painter.circle_filled(letters[axis], AXIS_BUTTON, axis_color(axis).gamma_multiply(0.45));
+            egui::Color32::WHITE
+        } else {
+            axis_color(axis)
+        };
+        painter.text(letters[axis], egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), color);
     }
+}
+
+/// The radius of an axis letter's button.
+const AXIS_BUTTON: f32 = 9.0;
+
+/// Where `draw_axis_indicator` puts each axis's letter.
+fn axis_letters(rect: egui::Rect, screen: [[f64; 2]; 3]) -> [egui::Pos2; 3] {
+    let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
+    [0, 1, 2].map(|axis| {
+        let tip = origin + egui::vec2(screen[axis][0] as f32, -screen[axis][1] as f32) * 30.0;
+        let outward = (tip - origin).normalized();
+        tip + if outward.is_finite() { outward * 8.0 } else { egui::Vec2::ZERO }
+    })
 }
 
 // ---- state --------------------------------------------------------------------------------------------------------
@@ -509,6 +528,10 @@ pub struct Composer {
     max_steps: u32,
     /// Ambient occlusion in the viewport (the quality menu).
     occlusion: bool,
+    /// The view is always orthographic (the lighting menu).
+    ortho: bool,
+    /// Looking down an axis, orthographically, until the view is orbited (an axis letter, or 1 3 7).
+    axis_view: bool,
     /// Smooth edges once the view stands still (the quality menu).
     smooth: bool,
     /// Curvature in the viewport: ridges lighter, creases darker (the quality menu), and how much.
@@ -565,6 +588,8 @@ impl Default for Composer {
             last_look: 0,
             max_steps: DEFAULT_STEPS,
             occlusion: true,
+            ortho: false,
+            axis_view: false,
             smooth: true,
             curvature: (true, CURVATURE),
             shading: crate::Shading::default(),
@@ -2800,6 +2825,7 @@ impl Composer {
         let ctx = ui.ctx().clone();
         let size = rect.size();
         self.update_layer_meshes(&ctx);
+        self.camera.ortho = self.ortho || self.axis_view;
         let scene = self.scene();
         let reference_bounds = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| r.bounds());
         let frame_bounds = match (scene.bounds, reference_bounds) {
@@ -2819,6 +2845,10 @@ impl Composer {
         let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
         let hovered_axis = match (geometry, pointer, &self.drag) {
             (Some(g), Some(p), None) => self.hit_handle(&g, p - rect.min, size),
+            _ => None,
+        };
+        let axis_letter = match (pointer, &self.drag) {
+            (Some(p), None) if !crate::library::capturing() => axis_letters(rect, self.axis_screen()).iter().position(|l| l.distance(p) <= AXIS_BUTTON),
             _ => None,
         };
         // A spline's control points: the selected one's dot moves it and its ring sizes it; the others select.
@@ -2901,6 +2931,9 @@ impl Composer {
             }
         } else if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             let delta = response.drag_delta();
+            if delta != egui::Vec2::ZERO {
+                self.axis_view = false;
+            }
             self.camera.yaw -= delta.x as f64 * 0.01;
             self.camera.pitch = (self.camera.pitch + delta.y as f64 * 0.01).clamp(-1.5, 1.5);
         } else if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) || (response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift)) {
@@ -2923,6 +2956,10 @@ impl Composer {
         // Ctrl-click adds to the selection or takes out of it (Shift-drag pans, so Shift is not used here).
         let adding = ui.input(|i| i.modifiers.command);
         if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(axis) = axis_letter
+        {
+            self.look_down(axis, true);
+        } else if response.clicked_by(egui::PointerButton::Primary)
             && let Some(PointHit::Select(path)) = &hovered_point
         {
             if adding { self.toggle_selected(path.clone()) } else { self.select_only(Some(path.clone())) }
@@ -2979,7 +3016,7 @@ impl Composer {
         }
         let capturing = crate::library::capturing();
         if !capturing {
-            self.draw_orientation(&painter, rect);
+            self.draw_orientation(&painter, rect, axis_letter);
         }
         painter.text(
             rect.right_bottom() + egui::vec2(-10.0, -8.0),
@@ -3005,14 +3042,42 @@ impl Composer {
         }
     }
 
-    fn draw_orientation(&self, painter: &egui::Painter, rect: egui::Rect) {
+    /// Where each axis points on screen, as `draw_axis_indicator` takes it.
+    fn axis_screen(&self) -> [[f64; 2]; 3] {
         let (_, right, up) = self.camera.basis();
-        let screen = [0, 1, 2].map(|axis| {
+        [0, 1, 2].map(|axis| {
             let mut world = [0.0; 3];
             world[axis] = 1.0;
             [dot(world, right), dot(world, up)]
-        });
-        draw_axis_indicator(painter, rect, screen);
+        })
+    }
+
+    fn draw_orientation(&self, painter: &egui::Painter, rect: egui::Rect, lit: Option<usize>) {
+        draw_axis_indicator(painter, rect, self.axis_screen(), lit);
+        if lit.is_some() {
+            painter.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    /// Looks from the positive end of `axis` towards the target, orthographically until the view is orbited. With `flip`,
+    /// an orthographic view already looking down this axis turns to look from the other end.
+    fn look_down(&mut self, axis: usize, flip: bool) {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let eye = self.camera.eye();
+        let along = (eye[axis] - self.camera.target[axis]) / self.camera.eye_distance();
+        let negative = flip && self.camera.ortho && along > 0.999;
+        // Just short of straight down: the camera's right comes from its forward and the world's up.
+        let (yaw, pitch) = match (axis, negative) {
+            (0, false) => (FRAC_PI_2, 0.0),
+            (0, true) => (-FRAC_PI_2, 0.0),
+            (1, false) => (0.0, FRAC_PI_2 - 1e-4),
+            (1, true) => (0.0, -(FRAC_PI_2 - 1e-4)),
+            (_, false) => (0.0, 0.0),
+            (_, true) => (PI, 0.0),
+        };
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch;
+        self.axis_view = true;
     }
 
     fn handle_segment(&self, g: &GizmoGeometry, axis: usize, size: egui::Vec2) -> Option<(egui::Pos2, egui::Pos2)> {
@@ -3234,7 +3299,7 @@ impl Composer {
 
     /// The tab's button bar (drawn by the app above the library drawer, like every tab's).
     pub fn toolbar(&mut self, ui: &mut egui::Ui, pv: &mut crate::Preview) {
-        let (mut scale, mut steps, mut occlusion, mut curvature, mut smooth) = (self.render_scale, self.max_steps, self.occlusion, self.curvature, self.smooth);
+        let (mut scale, mut steps, mut occlusion, mut curvature, mut smooth, mut ortho) = (self.render_scale, self.max_steps, self.occlusion, self.curvature, self.smooth, self.ortho);
         crate::toolbar::bar(ui, "composer toolbar", |ui| {
             match crate::toolbar::file_buttons(ui, "composition") {
                 Some(crate::toolbar::FileAction::New) => self.request(Pending::New),
@@ -3285,10 +3350,10 @@ impl Composer {
             ui.separator();
             self.status_ui(ui);
         }, |ui| {
-            crate::props::look_button(ui, pv, true, Some((&mut occlusion, &mut curvature)));
+            crate::props::look_button(ui, pv, true, Some((&mut occlusion, &mut curvature, &mut ortho)));
             crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some(&mut smooth));
         });
-        (self.render_scale, self.max_steps, self.occlusion, self.curvature, self.smooth) = (scale, steps, occlusion, curvature, smooth);
+        (self.render_scale, self.max_steps, self.occlusion, self.curvature, self.smooth, self.ortho) = (scale, steps, occlusion, curvature, smooth, ortho);
     }
 
     /// The file name and the last thing the composer did, at the end of its button bar.
@@ -3333,10 +3398,9 @@ impl Composer {
                 self.frame_pending = true;
             }
             // Looking straight down an axis: 1 front, 3 right, 7 top.
-            for (action, yaw, pitch) in [(Key::ViewFront, 0.0, 0.0), (Key::ViewRight, std::f64::consts::FRAC_PI_2, 0.0), (Key::ViewTop, self.camera.yaw, 1.5)] {
+            for (action, axis) in [(Key::ViewFront, 2), (Key::ViewRight, 0), (Key::ViewTop, 1)] {
                 if ctx.input(|i| pressed(i, action)) {
-                    self.camera.yaw = yaw;
-                    self.camera.pitch = pitch;
+                    self.look_down(axis, false);
                 }
             }
             if ctx.input(|i| pressed(i, Key::ComposerFrameSelection)) {
@@ -4216,6 +4280,40 @@ mod ui_tests {
         let after = h.state().camera;
         assert!((after.yaw - before.yaw).abs() > 0.3, "yaw {} -> {}", before.yaw, after.yaw);
         assert_eq!(after.distance, before.distance);
+    }
+
+    #[test]
+    fn clicking_an_axis_letter_looks_down_it_until_an_orbit() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        let rect = h.state().last_view;
+        let x = axis_letters(rect, h.state().axis_screen())[0];
+        h.hover_at(x);
+        h.run();
+        press(&mut h, x, true);
+        press(&mut h, x, false);
+        h.run();
+        let c = h.state().camera;
+        assert!(c.ortho && (c.yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-9 && c.pitch == 0.0, "{c:?}");
+        // Looking down x, its letter sits where the axes meet; clicking it again looks from the other end.
+        let x = axis_letters(rect, h.state().axis_screen())[0];
+        h.hover_at(x);
+        h.run();
+        press(&mut h, x, true);
+        press(&mut h, x, false);
+        h.run();
+        let c = h.state().camera;
+        assert!(c.ortho && (c.yaw + std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{c:?}");
+        let from = rect.min + egui::vec2(rect.width() * 0.2, rect.height() * 0.8);
+        drag(&mut h, from, from + egui::vec2(80.0, 0.0));
+        h.run();
+        assert!(!h.state().camera.ortho, "orbiting goes back to perspective");
+        h.state_mut().ortho = true;
+        h.run();
+        drag(&mut h, from, from + egui::vec2(80.0, 0.0));
+        h.run();
+        assert!(h.state().camera.ortho, "the menu's orthographic stays on through an orbit");
     }
 
     #[test]

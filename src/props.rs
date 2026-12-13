@@ -264,7 +264,7 @@ fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
 /// The toolbar button whose menu holds the viewport's material and lighting, which every tab's 3D view shares.
 /// `matcaps`: the tab's view can show matcaps (the SDF Composer's and the Mesh graph's).
 /// `effects`: the view's ambient occlusion switch and its curvature (switch, amount), for a view that has them.
-pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool, effects: Option<(&mut bool, &mut (bool, f32))>) {
+pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool, effects: Option<(&mut bool, &mut (bool, f32), &mut bool)>) {
     let button = crate::icons::button(ui, "lighting", "Material and lighting", None, true).on_hover_text("Material and lighting of the 3D view");
     crate::toolbar::sticky_menu(&button, |ui| {
         ui.set_min_width(300.0);
@@ -277,12 +277,16 @@ pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool, ef
             }
             ui.separator();
         }
-        if let Some((occlusion, curvature)) = effects {
+        if let Some((occlusion, curvature, ortho)) = effects {
             ui.strong("Shading");
             ui.checkbox(occlusion, "Ambient occlusion").on_hover_text("Darkens creases and corners, from the picture's depth and normals (about 0.3 ms a frame).");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut curvature.0, "Curvature").on_hover_text("Lightens ridges and darkens creases, so edges read at a glance (with lighting and with matcaps).");
                 ui.add_enabled(curvature.0, crate::numexpr::slider(&mut curvature.1, 0.0..=1.0)).on_hover_text("How much");
+            });
+            ui.horizontal(|ui| {
+                ui.selectable_value(ortho, false, "Perspective").on_hover_text("Clicking an axis letter of the view's axes looks down it orthographically; orbiting goes back to perspective.");
+                ui.selectable_value(ortho, true, "Orthographic").on_hover_text("The view is always orthographic.");
             });
             ui.weak("Only this tab's view.");
             ui.separator();
