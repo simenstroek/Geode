@@ -1053,6 +1053,15 @@ mod file_tests {
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, file_scene_marked_culled, layer_fields};
 
+    /// The benches' and pictures' switches: GEODE_AO=0 without ambient occlusion, GEODE_SHADOWS=1 with shadows.
+    fn switched(uniforms: Uniforms) -> Uniforms {
+        let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").map_or(true, |v| v != "0"));
+        if std::env::var("GEODE_SHADOWS").is_ok_and(|v| v == "1") {
+            uniforms.look[1][1] = 1.0;
+        }
+        uniforms
+    }
+
     /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it (GEODE_YAW: the camera's turn, 0.45).
     #[test]
     #[ignore = "reads a file named by GEODE_SDF"]
@@ -1184,7 +1193,7 @@ mod file_tests {
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         let time = |label: &str, scene: &GpuScene, layers: Option<&LayerDraw>| {
             let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-            let mut uniforms = Uniforms::new(&camera, 1.0, scene, false).with_colors(true);
+            let mut uniforms = switched(Uniforms::new(&camera, 1.0, scene, false).with_colors(true));
             (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
             uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
             let mut samples = Vec::new();
@@ -1234,7 +1243,7 @@ mod file_tests {
             let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
             let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target };
-            let mut uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_colors(true);
+            let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             uniforms.look[1][2] = matcap;
             let radius = (size * 0.3) as f32;
             let draw = reference.then(|| ReferenceDraw {
@@ -1286,7 +1295,7 @@ mod file_tests {
             let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
             let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
             let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * if name.starts_with("g2") { 0.9 } else { 1.4 }, target };
-            let mut uniforms = Uniforms::new(&camera, 1.0, &scene, selected).with_colors(true);
+            let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, selected).with_colors(true));
             (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
             uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
             uniforms.look[1][1] = if shadows { 1.0 } else { 0.0 };
@@ -1427,7 +1436,7 @@ mod file_tests {
             // GEODE_DIST: the camera's distance in scene sizes (0.9: close up).
             let distance: f64 = std::env::var("GEODE_DIST").ok().and_then(|d| d.parse().ok()).unwrap_or(1.8);
             let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * distance, target };
-            let uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_colors(true);
+            let uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
             let mut samples = Vec::new();
             version += 1;
             // Twenty frames to a sample: one frame each, waited for, varied by up to 2x.
@@ -1468,7 +1477,7 @@ mod file_tests {
                     yaw += 0.002;
                     let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * distance, target };
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, Uniforms::new(&camera, 1.0, &scene, false).with_colors(true), None, None, [1000, 1000]);
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true)), None, None, [1000, 1000]);
                     gpu.queue.submit([encoder.finish()]);
                 }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
