@@ -492,6 +492,10 @@ fn fs_light_quarter(in: VsOut) -> Shaded {
 // close up, 0.1 ~5% for little more gain (night-1214 log).
 const SPREAD: f32 = 0.3;
 
+// How near the shapes (in pixels at its distance) a guess's point must be for this pixel's ray to meet them there
+// (not widened by the slope between the marched pixels: off the surface across a slant, the field is still small).
+const ON_SURFACE: f32 = 1.5;
+
 // Where a point was in the frame before, in its pixels (x < 0: behind its camera), and how far from its eye.
 fn previous_pixel(point: vec3f) -> vec3f {
     let v = point - u.previous[0].xyz;
@@ -600,7 +604,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
     if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
-    if (best < 1e29 && t < mesh_t && abs(map(u.eye.xyz + direction * t)) < near) {
+    if (best < 1e29 && t < mesh_t && abs(map(u.eye.xyz + direction * t)) < t * pixel_size * ON_SURFACE) {
         // The normal from the marched pixels around this one on the same surface (exact for this frame: the frame
         // before's, copied on from pixel to pixel, lags the move by up to half a pixel each time); the frame before's
         // where none is (an edge), or where the frame before saw this very point (the view stands still).
@@ -639,7 +643,8 @@ fn fs_resolve(in: VsOut) -> Shaded {
     if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
     // Else this ray passes the surface the guess was on (an edge), or the move uncovered a surface: the furthest of the
     // four marched pixels around this one stands in (the background, or the surface behind the edge). Marching here
-    // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it.
+    // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it (and in a pass of
+    // their own, these few hundred grazing rays still cost 5-6 ms: night-1214 log).
     var far = clamp(g0, vec2i(0), quarter_size - 1);
     for (var c = 1; c < 4; c++) {
         let at = clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1);
