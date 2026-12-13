@@ -67,7 +67,7 @@ const COARSE_STEPS: i32 = 32;
 @group(0) @binding(18) var gbuffer_geometry: texture_2d<f32>;
 @group(0) @binding(19) var gbuffer_flags: texture_2d<f32>;
 
-// A pixel of the picture: its colour; distance along the ray, then age (frames since it was marched) + 0.4 * shadow,
+// A pixel of the picture: its colour; distance along the ray, then 0.4 * shadow,
 // then the normal (octahedral); and the surface: albedo (linear), then 1 (-1: tinted under a matcap).
 struct Shaded {
     @location(0) color: vec4f,
@@ -500,7 +500,7 @@ fn previous_pixel(point: vec3f) -> vec3f {
 // each nearby marched pixel's distance is tried as this pixel's: the point it gives is looked up in the frame before,
 // which is taken when it saw a surface that far from its eye there (a surface continues smoothly into this pixel, or
 // this pixel sees the same surface as the frame before did) and this pixel's ray does meet a surface there; it is lit
-// for the view now. Where none does (along edges, or a surface uncovered by the move), a nearby marched pixel stands
+// for the view now. A layer mesh or the reference where no shape is in front is lit from the raster targets. Where none does (along edges, or a surface uncovered by the move), a nearby marched pixel stands
 // in, so a moving view is a little coarse along such edges until it stops.
 @fragment
 fn fs_resolve(in: VsOut) -> Shaded {
@@ -540,10 +540,12 @@ fn fs_resolve(in: VsOut) -> Shaded {
         slope = min(max(max(corners.x, corners.y), max(corners.z, corners.w)) - min(min(corners.x, corners.y), min(corners.z, corners.w)), 0.05 * between) * 0.5;
     }
     var found = marched(own, 1e30);
+    // How far from its pixel's middle the taken pixel of the frame before saw the point.
+    var shift = 1.0;
     // The eleven guesses: that, the nine nearest marched pixels', then what the frame before saw at this pixel (exact
-    // while the view stands still). A pixel of the frame before is taken only if it was marched at most two frames
-    // before that: each frame marches every pixel within four, so standing still that is every pixel, and moving, a copy
-    // of a copy (half a pixel off each time) does not go on drifting.
+    // while the view stands still). However many frames ago its pixel was marched: the distance is this frame's guess,
+    // checked against the field below, and the normal is this frame's (no drift from copying on). (Taking only pixels
+    // marched at most two frames before left whole columns to the stand-in below while orbiting: night-1214 log.)
     for (var i = 0; i < 11; i++) {
         var t = textureLoad(previous_distance, pixel, 0).r;
         if (i == 0) { t = between; }
@@ -554,33 +556,47 @@ fn fs_resolve(in: VsOut) -> Shaded {
         if (before.x < 0.0 || before.y < 0.0 || before.x >= u.frame.x || before.y >= u.frame.y) { continue; }
         let seen = textureLoad(previous_distance, vec2i(before.xy), 0);
         let off = abs(seen.x - before.z);
-        if (floor(seen.y) < 2.5 && off < before.z * (0.01 + 3.0 * pixel_size) + slope && off < best) {
+        if (off < before.z * (0.01 + 3.0 * pixel_size) + slope && off < best) {
             best = off;
-            found = Shaded(vec4f(0.0), vec4f(t, seen.y + 1.0, seen.zw), textureLoad(previous_surface, vec2i(before.xy), 0));
+            shift = length(before.xy - floor(before.xy) - 0.5);
+            found = Shaded(vec4f(0.0), vec4f(t, seen.yzw), textureLoad(previous_surface, vec2i(before.xy), 0));
         }
     }
-    // The best guess is taken if this pixel's ray does meet a surface there (a guess from a neighbour across an edge
-    // agrees with the frame before but is in the air): a layer mesh's, or the shapes'.
+    // The best guess is taken if this pixel's ray does meet the shapes there (a guess from a neighbour across an edge
+    // agrees with the frame before but is in the air) in front of any mesh.
     let t = found.distance.x;
     let near = t * pixel_size * 1.5 + slope;
     var mesh_t = 1e30;
     if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
-    if (best < 1e29 && (abs(t - mesh_t) < near || (t < mesh_t && abs(map(u.eye.xyz + direction * t)) < near))) {
+    if (best < 1e29 && t < mesh_t - near && abs(map(u.eye.xyz + direction * t)) < near) {
+        // The normal from the marched pixels around this one on the same surface (exact for this frame: the frame
+        // before's, copied on from pixel to pixel, lags the move by up to half a pixel each time); the frame before's
+        // where none is (an edge), or where the frame before saw this very point (the view stands still).
+        var sum = vec3f(0.0);
+        for (var c = 0; c < 4; c++) {
+            let corner = textureLoad(quarter_distance, clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1), 0);
+            let w = mix(1.0 - f, f, vec2f(f32(c & 1), f32(c >> 1)));
+            if (abs(corner.x - t) < near) { sum += (w.x * w.y + 1e-3) * from_octahedral(corner.zw); }
+        }
+        if (shift > 0.05 && dot(sum, sum) > 1e-8) { found.distance = vec4f(found.distance.xy, octahedral(normalize(sum))); }
         // Lit for the view as it is now: a matcap, highlights and the rim turn with the view, and a copy of the frame
         // before's colour would not match the marched pixels next to it.
         let surface = found.surface;
-        let lit = light(direction, from_octahedral(found.distance.zw), surface.rgb, fract(found.distance.y) / 0.4, surface.a < 0.0);
+        let lit = light(direction, from_octahedral(found.distance.zw), surface.rgb, found.distance.y / 0.4, surface.a < 0.0);
         found.color = vec4f(lit, 1.0);
         return found;
     }
+    // A layer mesh or the opaque reference: lit from the raster targets, which hold every pixel every frame.
+    if (mesh_t < 1e29) {
+        return lit_surface(in.pos.xy, direction, mesh_t, textureLoad(layer_normal, pixel, 0).xyz, true);
+    }
     // No surface near this pixel: the background.
-    if (!any_surface && mesh_t >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
     // Else this ray passes the surface the guess was on (an edge), or the move uncovered a surface: the furthest of the
     // four marched pixels around this one stands in (the background, or the surface behind the edge). Marching here
-    // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it. Never taken again
-    // (age 3): the pixel is marched within four frames.
+    // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it.
     var far = clamp(g0, vec2i(0), quarter_size - 1);
     for (var c = 1; c < 4; c++) {
         let at = clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1);
@@ -588,7 +604,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
     }
     let far_distance = textureLoad(quarter_distance, far, 0);
     if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
-    return Shaded(textureLoad(quarter_color, far, 0), vec4f(far_distance.x, 3.0, far_distance.zw), textureLoad(quarter_surface, far, 0));
+    return Shaded(textureLoad(quarter_color, far, 0), far_distance, textureLoad(quarter_surface, far, 0));
 }
 
 // How far along the ray through pixel `at` it meets a surface (1e30: none), then 1 where that is a layer mesh's.

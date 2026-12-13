@@ -26,7 +26,7 @@ struct U {
 }
 
 @group(0) @binding(0) var<uniform> u: U;
-// The picture's distance target: distance along the ray (1e30: background), age and shadow, the normal (octahedral).
+// The picture's distance target: distance along the ray (1e30: background), 0.4 * shadow, the normal (octahedral).
 @group(0) @binding(1) var picture: texture_2d<f32>;
 // fs_occlusion's output (fs_blur reads it), or fs_blur's (fs_composite reads it), half size: occlusion (1 open), and
 // the distance it was measured at.
