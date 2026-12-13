@@ -997,7 +997,9 @@ impl ComposerGpu {
                 draw(encoder, "composer upsample", into, &self.upsample_pipeline, &t.resolve_groups[next]);
             }
             // Rims and creases again with the field's normal: from a copy of the resolved distances (a pass may not read
-            // what it writes).
+            // what it writes). Not on an upsampled frame: it would cost it 0.3-0.6 ms for a little sharper rims, and the
+            // quarter frames after the drag make them exact.
+            if quarter {
             encoder.copy_texture_to_texture(t.pictures[next].4.as_image_copy(), t.gbuffer_texture.as_image_copy(), wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
             let load = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1011,6 +1013,7 @@ impl ComposerGpu {
             pass.set_pipeline(&self.refine_pipeline);
             pass.set_bind_group(0, &t.refine_groups[next], &[]);
             pass.draw(0..3, 0..1);
+            }
         } else {
             march(encoder, &self.march_pipeline, size);
             draw(encoder, "composer lighting", into, &self.light_pipeline, &t.light_groups[next]);
@@ -1039,10 +1042,11 @@ impl ComposerGpu {
         if occlusion || uniforms.meshes[1] > 0.0 {
             post(encoder, 2, wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
         }
-        // While the camera moves (with Smooth edges on): the frame before, moved to this view, mixed in (fs_taa: smooth,
-        // steady edges). Not over a see-through reference, which the picture's distances do not hold; not on the frames
-        // that fill in a still view, so it is exact after four.
-        if uniforms.settings[2] > 0.5 && quarter && moved && see_through.is_none() {
+        // Quarter frames (with Smooth edges on): the frame before, moved to this view, mixed in (fs_taa: smooth, steady
+        // edges). Also on those that fill in a view that stopped (the frame before in place), so its edges do not turn
+        // ragged again before the averaging; its distances and surfaces stay exact. Not over a see-through reference,
+        // which the picture's distances do not hold.
+        if uniforms.settings[2] > 0.5 && quarter && see_through.is_none() {
             encoder.copy_texture_to_texture(t.pictures[next].0.as_image_copy(), t.taa_input.as_image_copy(), wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composer taa"),
@@ -1403,8 +1407,9 @@ mod file_tests {
         // Under a chrome matcap, whose colours turn with the view: a pixel from the frame before is lit for the view now.
         for (matcap, opacity) in [(0.0, 0.0), (5.0, 0.0), (0.0, 1.0), (0.0, 0.5)] {
             let camera = |yaw: f64| crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target };
+            // Exact after four frames without smoothing (the averaging and the frames before mixed in make it smoother).
             let at = |yaw: f64| {
-                let mut u = Uniforms::new(&camera(yaw), 1.0, &scene, false).with_colors(true);
+                let mut u = Uniforms::new(&camera(yaw), 1.0, &scene, false).with_colors(true).with_smoothing(false);
                 u.look[1][2] = matcap;
                 u
             };
@@ -1430,16 +1435,24 @@ mod file_tests {
                 last = frame(&mut view, at(0.53), 0.53).1;
             }
             assert_eq!(differ(&last, &whole), 0);
-            // Then the jittered frames: the edges soften, nothing else moves much.
+            assert!(!frame(&mut view, at(0.53), 0.53).0, "nothing changed: the picture is kept");
+            // With smooth edges: the same move mixes in the frame before, then the jittered frames are averaged in; the
+            // edges soften, nothing else moves much, and it ends.
+            let smoothed = |yaw: f64| at(yaw).with_smoothing(true);
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            frame(&mut view, smoothed(0.45), 0.45);
+            let (_, first) = frame(&mut view, smoothed(0.53), 0.53);
+            eprintln!("matcap {matcap}, reference {opacity}: first smoothed quarter frame {} pixels off", differ(&first, &whole));
+            assert!(differ(&first, &whole) < pixels / 50);
             let mut frames = 0;
-            while frame(&mut view, at(0.53), 0.53).0 {
+            while frame(&mut view, smoothed(0.53), 0.53).0 {
                 frames += 1;
-                assert!(frames < SAMPLES, "the averaging ends");
+                assert!(frames < 3 + SAMPLES, "the averaging ends");
             }
             let smooth = view.read_picture(&gpu.device, &gpu.queue).1;
             eprintln!("matcap {matcap}, reference {opacity}: averaged {} pixels off by more than 24", differ(&smooth, &whole));
             assert!(differ(&smooth, &whole) < pixels / 50);
-            assert!(!frame(&mut view, at(0.53), 0.53).0, "nothing changed: the picture is kept");
+            assert!(!frame(&mut view, smoothed(0.53), 0.53).0, "nothing changed: the picture is kept");
             assert_eq!(view.read_picture(&gpu.device, &gpu.queue).1, smooth);
             if matcap == 0.0 && opacity == 0.0 {
                 // Another colour mode is another scene: every pixel at once.
@@ -1544,6 +1557,14 @@ mod file_tests {
             }
         }
         eprintln!("per frame of 300000 pixels: {} off by more than 8, {} by more than 24, mean {:.3}", off8 / 8, off24 / 8, mean / 8.0);
+        // GEODE_STOP=1 (with GEODE_OUT_DIR): the frames after the orbit stops, as stop_<n>.png.
+        if std::env::var("GEODE_STOP").is_ok_and(|v| v == "1") && let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+            let yaw = 0.4 + step * 11.0;
+            for n in 0..11 {
+                let picture = frame(&mut view, at(yaw), yaw, 1);
+                image::RgbaImage::from_raw(600, 500, picture).unwrap().save(format!("{dir}/stop_{n}.png")).unwrap();
+            }
+        }
     }
 
     /// A picture of 4w x 4h pixels averaged down to w x h.
