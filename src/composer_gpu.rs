@@ -1265,6 +1265,60 @@ mod file_tests {
         }
     }
 
+    /// Pictures of the paths the deferred renderer joins up, into GEODE_OUT_DIR: G2_Exp01 (GEODE_SDF) with every layer
+    /// meshed, with shadows, with its first shape selected; Mug (GEODE_SDF2) with a reference ball at 50% and with a meshed
+    /// layer behind an opaque reference. `cargo test --release night_pictures -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes pictures"]
+    fn night_pictures() {
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let dir = std::env::var("GEODE_OUT_DIR").unwrap();
+        let g2 = std::env::var("GEODE_SDF").unwrap();
+        let mug = std::env::var("GEODE_SDF2").unwrap_or_else(|_| "examples/SDFs/Mug.sdf".into());
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        // name, file, meshed layers, shadows, selected, reference opacity
+        let cases: [(&str, &str, &[usize], bool, bool, f32); 6] = [
+            ("g2_all_meshed", &g2, &[0, 1], false, false, 0.0),
+            ("g2_shadows", &g2, &[], true, false, 0.0),
+            ("g2_selected", &g2, &[], false, true, 0.0),
+            ("mug_selected", &mug, &[], false, true, 0.0),
+            ("mug_reference_half", &mug, &[], false, false, 0.5),
+            ("mug_meshed_reference", &mug, &[0], true, false, 1.0),
+        ];
+        for (name, path, meshed, shadows, selected, opacity) in cases {
+            let file = SdfFile::load(std::path::Path::new(path)).unwrap();
+            let mut fields = layer_fields(&file);
+            let all = file_scene_marked_culled(&fields, usize::MAX, &[]);
+            let meshed: Vec<usize> = meshed.iter().copied().filter(|&m| m < fields.len()).collect();
+            let meshes: Vec<_> = meshed.iter().map(|&m| Arc::new(crate::composer_layer_mesh::build(&fields[m], &file.assemblies[file.layers[m].assembly].shapes, crate::composer_layer_mesh::SAMPLES, 1 + m as u64, &|| false).unwrap())).collect();
+            for &m in &meshed {
+                fields[m].hidden = true;
+            }
+            let scene = file_scene_marked_culled(&fields, if selected { 0 } else { usize::MAX }, &[vec![0]]);
+            let (lo, hi) = all.bounds.unwrap();
+            let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+            let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * if name.starts_with("g2") { 0.9 } else { 1.4 }, target };
+            let mut uniforms = Uniforms::new(&camera, 1.0, &scene, selected).with_colors(true);
+            (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
+            uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
+            uniforms.look[1][1] = if shadows { 1.0 } else { 0.0 };
+            let radius = (size * 0.3) as f32;
+            let draw = (opacity > 0.0).then(|| ReferenceDraw {
+                mesh: Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere(radius, 3), 1)),
+                uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, target[0] + size * 0.25], [0.0, 1.0, 0.0, lo[1] + radius as f64], [0.0, 0.0, 1.0, target[2] + size * 0.2]]),
+                opacity,
+            });
+            let layers = (!meshes.is_empty()).then(|| LayerDraw { meshes, uniforms: ReferenceUniforms::new(&camera, 1.0, identity) });
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), layers.as_ref(), [800, 800]);
+            gpu.queue.submit([encoder.finish()]);
+            let picture = view.read_picture(&gpu.device, &gpu.queue).1;
+            image::RgbaImage::from_raw(800, 800, picture).unwrap().save(format!("{dir}/{name}.png")).unwrap();
+        }
+    }
+
     /// A layer drawn as a mesh (left out of the marched scene, rasterised into the layer targets) looks like the same
     /// layer marched: two balls in two layers, the second meshed.
     #[test]
