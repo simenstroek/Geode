@@ -42,6 +42,10 @@ struct U {
 // Where each tile's rays may start (fs_coarse), 1e30 where they all miss.
 @group(0) @binding(8) var coarse: texture_2d<f32>;
 const TILE: f32 = 8.0;
+// The first pass's most steps: past them it stops where it is (a safe start). Its few rays run long chains of steps on a
+// GPU they leave mostly idle, so the pixels' own rays take the rest faster (night-1214 log: 16 left silhouette holes
+// where grazing rays ran out of steps, 64 gained little).
+const COARSE_STEPS: i32 = 32;
 // The frame before (colour, and distance along its rays, 1e30 for the background) and a quarter frame's marched pixels.
 @group(0) @binding(9) var previous_color: texture_2d<f32>;
 @group(0) @binding(10) var previous_distance: texture_2d<f32>;
@@ -416,7 +420,7 @@ fn fs_coarse(in: VsOut) -> @location(0) vec4f {
     var t = span.x;
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
-    let steps = i32(u.settings.x);
+    let steps = min(i32(u.settings.x), COARSE_STEPS);
     for (var i = 0; i < steps; i++) {
         let clear = map(origin + direction * t) * 0.85 - u.frame.z * t;
         if (clear < 0.0004 * (1.0 + t)) { return vec4f(t); }
