@@ -1186,6 +1186,38 @@ mod file_tests {
         }
     }
 
+    /// Baseline pictures of today's renderer into GEODE_OUT_DIR: G2_Exp01 with the chrome matcap, and Mug (GEODE_SDF2)
+    /// with a reference ball beside it. `cargo test --release baseline_pictures -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes pictures"]
+    fn baseline_pictures() {
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let dir = std::env::var("GEODE_OUT_DIR").unwrap();
+        let g2 = std::env::var("GEODE_SDF").unwrap();
+        let mug = std::env::var("GEODE_SDF2").unwrap_or_else(|_| "examples/SDFs/Mug.sdf".into());
+        for (name, path, matcap, reference) in [("g2_chrome", g2, 5.0, false), ("mug_reference", mug, 0.0, true)] {
+            let scene = file_scene_marked_culled(&layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()), usize::MAX, &[]);
+            let (lo, hi) = scene.bounds.unwrap();
+            let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+            let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+            let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target };
+            let mut uniforms = Uniforms::new(&camera, 1.0, &scene, false).with_colors(true);
+            uniforms.look[1][2] = matcap;
+            let radius = (size * 0.3) as f32;
+            let draw = reference.then(|| ReferenceDraw {
+                mesh: Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere(radius, 3), 1)),
+                uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, hi[0]], [0.0, 1.0, 0.0, lo[1] + radius as f64], [0.0, 0.0, 1.0, target[2]]]),
+                opacity: 1.0,
+            });
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), None, [800, 800]);
+            gpu.queue.submit([encoder.finish()]);
+            let picture = view.read_picture(&gpu.device, &gpu.queue).1;
+            image::RgbaImage::from_raw(800, 800, picture).unwrap().save(format!("{dir}/{name}.png")).unwrap();
+        }
+    }
+
     /// A layer drawn as a mesh (left out of the marched scene, rasterised into the layer targets) looks like the same
     /// layer marched: two balls in two layers, the second meshed.
     #[test]

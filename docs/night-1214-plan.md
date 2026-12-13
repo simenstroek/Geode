@@ -151,3 +151,5 @@ All phases after 0 own the same files (`composer_gpu.rs`, `composer_view.wgsl`, 
   run ends; skip the launch if geode is running.
 
 ## Log
+- 01:47 Run started on night-1214 (b3af359; 5-hour 56%, resets 03:30 local; weekly 55%). Phase 0 (Sonnet) started.
+- 01:49 Phase 0 baseline (G2_Exp01, 1000x1000, release): all layers 13.45 ms/frame at 0.9 and 5.75 at 1.8; orbiting (quarter frames) 6.32 at 0.9 and 3.41 at 1.8; meshed layers (all marched 12.94 / 5.92): Wheels as a mesh 5.07 / 2.83, Body as a mesh 3.16 / 1.35 (0.9 / 1.8); orbit_error per 300000 px, off by >8 / >24: lit 3775 / 1441, chrome (matcap 5) 5464 / 2074. Pictures and sheet.png in target/scratch/baseline; added ignored test baseline_pictures (chrome still, Mug + reference ball).
