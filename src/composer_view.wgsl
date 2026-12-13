@@ -768,3 +768,48 @@ fn light(direction: vec3f, n: vec3f, albedo: vec3f, shadow: f32, tinted: bool) -
     let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough);
     return min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
 }
+
+// ---- a see-through reference, lit like the opaque one ----
+
+// composer_reference.wgsl's uniforms (its camera is this view's; the model matrix and the opacity are its own).
+struct Reference {
+    eye: vec4f,
+    forward: vec4f,
+    right: vec4f,
+    up: vec4f,
+    light: vec4f,
+    params: vec4f,
+    row0: vec4f,
+    row1: vec4f,
+    row2: vec4f,
+}
+@group(1) @binding(0) var<uniform> reference: Reference;
+
+struct ForwardOut {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+}
+
+@vertex
+fn vs_forward(@location(0) position: vec3f, @location(1) normal: vec3f) -> ForwardOut {
+    let r = reference;
+    let p = vec4f(position, 1.0);
+    let world = vec3f(dot(r.row0, p), dot(r.row1, p), dot(r.row2, p));
+    let n = vec3f(dot(r.row0.xyz, normal), dot(r.row1.xyz, normal), dot(r.row2.xyz, normal));
+    let d = world - r.eye.xyz;
+    let vz = dot(d, r.forward.xyz);
+    return ForwardOut(vec4f(dot(d, r.right.xyz) / (r.params.y * r.params.x), dot(d, r.up.xyz) / r.params.y, r.params.w * (vz - r.params.z) / (r.params.w - r.params.z), vz), world, n);
+}
+
+// The see-through reference over the finished picture where it is nearer than what the picture shows, lit by `light`
+// as the opaque reference is (its colour shows through a matcap), at its opacity.
+@fragment
+fn fs_forward(in: ForwardOut) -> @location(0) vec4f {
+    let to_eye = reference.eye.xyz - in.world;
+    if (length(to_eye) > textureLoad(previous_distance, vec2i(in.clip.xy), 0).r) { discard; }
+    var n = normalize(in.normal);
+    n = select(n, -n, dot(n, to_eye) < 0.0);
+    let albedo = pow(vec3f(0.55, 0.64, 0.78), vec3f(2.2));
+    return vec4f(light(-normalize(to_eye), n, albedo, 1.0, true), reference.light.w);
+}

@@ -220,6 +220,7 @@ struct Targets {
     light_groups: [wgpu::BindGroup; 2],
     resolve_groups: [wgpu::BindGroup; 2],
     refine_groups: [wgpu::BindGroup; 2],
+    forward_groups: [wgpu::BindGroup; 2],
     blit_groups: [wgpu::BindGroup; 2],
     /// The screen-space effects over `pictures[i]`: the occlusion and the same blurred (half size), and the passes:
     /// occlusion, blur, composite.
@@ -270,7 +271,6 @@ pub struct ComposerGpu {
     /// The opaque reference into the raster targets; a see-through one's depth, then its colour over the picture.
     reference_pipeline: wgpu::RenderPipeline,
     forward_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
-    forward_layout: wgpu::BindGroupLayout,
     reference_uniforms: wgpu::Buffer,
     reference_group: wgpu::BindGroup,
     reference_buffers: Option<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -485,7 +485,6 @@ impl ComposerGpu {
             count: None,
         };
         let raster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composer raster"), entries: &[uniform_entry] });
-        let forward_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composer reference forward"), entries: &[uniform_entry, texture_entry(1)] });
         let reference_attributes = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
@@ -516,9 +515,21 @@ impl ComposerGpu {
         let layers_pipeline = raster("composer layers", &raster_layout, "vs_layer", &layer_vertices, "fs_gbuffer", &raster_targets, true, less);
         let depth_only = [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() })];
         let blended = [Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })];
+        // The see-through reference's colour is lit by composer_view.wgsl's `light`, as the opaque one: its pipeline has
+        // the view's bind group and the reference's.
         let forward_pipelines = (
-            raster("composer reference depth", &forward_layout, "vs", &reference_vertices, "fs_depth", &depth_only, true, less),
-            raster("composer reference forward", &forward_layout, "vs", &reference_vertices, "fs_forward", &blended, false, wgpu::CompareFunction::LessEqual),
+            raster("composer reference depth", &raster_layout, "vs", &reference_vertices, "fs_depth", &depth_only, true, less),
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("composer reference forward"),
+                layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer reference forward"), bind_group_layouts: &[Some(&layout), Some(&raster_layout)], immediate_size: 0 })),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_forward"), compilation_options: Default::default(), buffers: &[Some(reference_vertices.clone())] },
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_forward"), compilation_options: Default::default(), targets: &blended }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: RASTER_DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            }),
         );
         let reference_uniforms = buffer("composer reference uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
         let reference_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -554,7 +565,6 @@ impl ComposerGpu {
             post_pipelines,
             reference_pipeline,
             forward_pipelines,
-            forward_layout,
             reference_uniforms,
             reference_group,
             reference_buffers: None,
@@ -608,7 +618,7 @@ impl ComposerGpu {
         let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
         let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
         // A pass may not read what it writes: each group leaves those out (stand-ins in their place).
-        let group = |label: &str, coarse: &wgpu::TextureView, before: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::Texture), quarter: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), gbuffer: [&wgpu::TextureView; 2]| {
+        let group = |label: &str, coarse: &wgpu::TextureView, before: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), quarter: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView), gbuffer: [&wgpu::TextureView; 2]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout,
@@ -620,14 +630,14 @@ impl ComposerGpu {
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&buffers.matcaps.1) },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(sampler) },
                     wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(coarse) },
-                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&before.1) },
-                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&before.2) },
+                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(before.0) },
+                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(before.1) },
                     wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(quarter.0) },
                     wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(quarter.1) },
                     wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&layers[0]) },
                     wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers[1]) },
                     wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&layers[2]) },
-                    wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&before.3) },
+                    wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(before.2) },
                     wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(quarter.2) },
                     wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(gbuffer[0]) },
                     wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(gbuffer[1]) },
@@ -636,11 +646,16 @@ impl ComposerGpu {
         };
         let surface_stand_in = view(&texture("composer surface stand-in", [1, 1], SURFACE_FORMAT));
         let no_gbuffer = [&stand_in, &surface_stand_in];
-        let coarse_group = group("composer first pass", &stand_in, &pictures[0], (&quarter.0, &quarter.1, &quarter.2), no_gbuffer);
-        let groups = [0, 1].map(|i| group("composer view", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &surface_stand_in), no_gbuffer));
-        let light_groups = [0, 1].map(|i| group("composer lighting", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &surface_stand_in), [&gbuffer[0], &gbuffer[1]]));
-        let resolve_groups = [0, 1].map(|i| group("composer resolve", &coarse, &pictures[1 - i], (&quarter.0, &quarter.1, &quarter.2), no_gbuffer));
-        let refine_groups = [0, 1].map(|i| group("composer refine", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &pictures[i].3), [&gbuffer[0], &gbuffer[1]]));
+        fn before(p: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::Texture)) -> (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView) {
+            (&p.1, &p.2, &p.3)
+        }
+        let coarse_group = group("composer first pass", &stand_in, before(&pictures[0]), (&quarter.0, &quarter.1, &quarter.2), no_gbuffer);
+        let groups = [0, 1].map(|i| group("composer view", &coarse, before(&pictures[1 - i]), (&stand_in, &stand_in, &surface_stand_in), no_gbuffer));
+        let light_groups = [0, 1].map(|i| group("composer lighting", &coarse, before(&pictures[1 - i]), (&stand_in, &stand_in, &surface_stand_in), [&gbuffer[0], &gbuffer[1]]));
+        let resolve_groups = [0, 1].map(|i| group("composer resolve", &coarse, before(&pictures[1 - i]), (&quarter.0, &quarter.1, &quarter.2), no_gbuffer));
+        // A see-through reference over `pictures[i]`: its distances (as `previous_distance`).
+        let forward_groups = [0, 1].map(|i| group("composer reference forward", &coarse, (&stand_in, &pictures[i].2, &surface_stand_in), (&stand_in, &stand_in, &surface_stand_in), no_gbuffer));
+        let refine_groups = [0, 1].map(|i| group("composer refine", &coarse, before(&pictures[1 - i]), (&stand_in, &stand_in, &pictures[i].3), [&gbuffer[0], &gbuffer[1]]));
         let blit_groups = [0, 1].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("composer blit"),
@@ -662,7 +677,7 @@ impl ComposerGpu {
             })
         };
         let post_groups = [0, 1].map(|i| [post_group(i, &occlusion_stand_in), post_group(i, &occlusion[0]), post_group(i, &occlusion[1])]);
-        Targets { size, pictures, quarter, gbuffer, gbuffer_texture, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, refine_groups, blit_groups, occlusion, post_groups }
+        Targets { size, pictures, quarter, gbuffer, gbuffer_texture, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, refine_groups, forward_groups, blit_groups, occlusion, post_groups }
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_raster: bool) {
@@ -915,14 +930,6 @@ impl ComposerGpu {
         if see_through.is_some() && let Some((_, vertices, indices, count)) = &self.reference_buffers {
             // Its nearest surface's depth (against the layer meshes'), then its colour there, over the lit picture where
             // that is nearer than the picture's own distance.
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("composer reference forward"),
-                layout: &self.forward_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.reference_uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&t.pictures[next].2) },
-                ],
-            });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composer reference forward"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
@@ -935,13 +942,15 @@ impl ComposerGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &group, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for pipeline in [&self.forward_pipelines.0, &self.forward_pipelines.1] {
-                pass.set_pipeline(pipeline);
-                pass.draw_indexed(0..*count, 0, 0..1);
-            }
+            pass.set_pipeline(&self.forward_pipelines.0);
+            pass.set_bind_group(0, &self.reference_group, &[]);
+            pass.draw_indexed(0..*count, 0, 0..1);
+            pass.set_pipeline(&self.forward_pipelines.1);
+            pass.set_bind_group(0, &t.forward_groups[next], &[]);
+            pass.set_bind_group(1, &self.reference_group, &[]);
+            pass.draw_indexed(0..*count, 0, 0..1);
         }
         self.current = next;
         self.still < 4

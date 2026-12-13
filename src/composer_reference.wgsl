@@ -2,7 +2,7 @@
 // `fs_gbuffer` writes the raster targets composer_view.wgsl reads: the march ends at their distance, and the lighting pass
 // lights their pixels as it lights the marched surface (colour, alpha 1 for a layer mesh and 0.5 for the reference; the
 // normal; the distance from the eye, 1e30 where there is none). A see-through reference is drawn after the lighting, over
-// the picture (`fs_depth`, then `fs_forward`).
+// the picture (`fs_depth`, then composer_view.wgsl's `fs_forward`).
 
 struct R {
     eye: vec4f,
@@ -20,8 +20,6 @@ struct R {
 }
 
 @group(0) @binding(0) var<uniform> r: R;
-// fs_forward: the lit picture's distance along each ray (composer_view.wgsl's `Shaded.distance`).
-@group(0) @binding(1) var picture_distance: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip: vec4f,
@@ -74,17 +72,4 @@ fn fs_gbuffer(in: VsOut) -> GBuffer {
 @fragment
 fn fs_depth(in: VsOut) -> @location(0) vec4f {
     return vec4f(0.0);
-}
-
-// The see-through reference over the lit picture where it is nearer than what the picture shows, at its opacity.
-@fragment
-fn fs_forward(in: VsOut) -> @location(0) vec4f {
-    let to_eye = r.eye.xyz - in.world;
-    if (length(to_eye) > textureLoad(picture_distance, vec2i(in.clip.xy), 0).r) { discard; }
-    let view = normalize(to_eye);
-    let n = facing(in);
-    let diffuse = max(dot(n, r.light.xyz), 0.0);
-    let rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.15;
-    let shade = 0.28 + 0.72 * diffuse + rim;
-    return vec4f(min(in.color.rgb * shade, vec3f(1.0)), r.light.w);
 }
