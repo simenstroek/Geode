@@ -1251,8 +1251,8 @@ mod file_tests {
     }
 
     /// Pictures of the paths the deferred renderer joins up, into GEODE_OUT_DIR: G2_Exp01 (GEODE_SDF) with every layer
-    /// meshed, with shadows, with its first shape selected; Mug (GEODE_SDF2) with a reference ball at 50% and with a meshed
-    /// layer behind an opaque reference. `cargo test --release night_pictures -- --ignored --nocapture`
+    /// meshed, with shadows, with its first shape selected; Mug (GEODE_SDF2) with a reference ball at 50%, with a meshed
+    /// layer behind an opaque reference, and with an opaque reference under the chrome matcap. `cargo test --release night_pictures -- --ignored --nocapture`
     #[test]
     #[ignore = "writes pictures"]
     fn night_pictures() {
@@ -1262,13 +1262,14 @@ mod file_tests {
         let mug = std::env::var("GEODE_SDF2").unwrap_or_else(|_| "examples/SDFs/Mug.sdf".into());
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
         // name, file, meshed layers, shadows, selected, reference opacity
-        let cases: [(&str, &str, &[usize], bool, bool, f32); 6] = [
+        let cases: [(&str, &str, &[usize], bool, bool, f32); 7] = [
             ("g2_all_meshed", &g2, &[0, 1], false, false, 0.0),
             ("g2_shadows", &g2, &[], true, false, 0.0),
             ("g2_selected", &g2, &[], false, true, 0.0),
             ("mug_selected", &mug, &[], false, true, 0.0),
             ("mug_reference_half", &mug, &[], false, false, 0.5),
             ("mug_meshed_reference", &mug, &[0], true, false, 1.0),
+            ("mug_reference_chrome", &mug, &[], false, false, 1.0),
         ];
         for (name, path, meshed, shadows, selected, opacity) in cases {
             let file = SdfFile::load(std::path::Path::new(path)).unwrap();
@@ -1288,6 +1289,7 @@ mod file_tests {
             (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
             uniforms.box_lo[3] = if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 };
             uniforms.look[1][1] = if shadows { 1.0 } else { 0.0 };
+            uniforms.look[1][2] = if name.ends_with("chrome") { 5.0 } else { 0.0 };
             let radius = (size * 0.3) as f32;
             let draw = (opacity > 0.0).then(|| ReferenceDraw {
                 mesh: Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere(radius, 3), 1)),
