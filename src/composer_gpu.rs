@@ -654,6 +654,7 @@ impl ComposerGpu {
             key.extend(bytemuck::cast_slice(&size));
             if let Some(r) = reference {
                 key.extend(r.mesh.id.to_le_bytes());
+                key.extend(r.opacity.to_le_bytes());
                 key.extend(bytemuck::bytes_of(&r.uniforms));
             }
             for mesh in layers.iter().flat_map(|l| &l.meshes) {
@@ -1304,6 +1305,29 @@ mod file_tests {
             let picture = view.read_picture(&gpu.device, &gpu.queue).1;
             image::RgbaImage::from_raw(800, 800, picture).unwrap().save(format!("{dir}/{name}.png")).unwrap();
         }
+    }
+
+    /// A changed reference opacity draws the picture again (it is not kept as an unchanged view).
+    #[test]
+    fn a_reference_opacity_change_draws_again() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let scene = file_scene(&layer_fields(&SdfFile::load(std::path::Path::new("examples/SDFs/Mug.sdf")).unwrap()), None);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 1.4, target };
+        let mesh = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 2), 1));
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut frame = |opacity: f32| {
+            let draw = ReferenceDraw { mesh: mesh.clone(), uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, target[0]], [0.0, 1.0, 0.0, target[1]], [0.0, 0.0, 1.0, target[2] + size * 0.3]]), opacity };
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, Uniforms::new(&camera, 1.0, &scene, false).with_colors(true), Some(&draw), None, [160, 160]);
+            gpu.queue.submit([encoder.finish()]);
+            view.read_picture(&gpu.device, &gpu.queue).1
+        };
+        let (half, whole) = (frame(0.5), frame(1.0));
+        let differ = half.chunks(4).zip(whole.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+        assert!(differ > 500, "{differ} pixels changed");
     }
 
     /// A layer drawn as a mesh (left out of the marched scene, rasterised into the layer targets) looks like the same
