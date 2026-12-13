@@ -713,30 +713,34 @@ impl ComposerGpu {
         uniforms.meshes[0] = if layers.is_some() || opaque.is_some() { 1.0 } else { 0.0 };
         // egui repaints for hovers, tooltips and timers: an unchanged view keeps its picture instead of marching again,
         // once every pixel has been marched from where the camera stands.
-        let key = |uniforms: &Uniforms| {
+        // `with_camera`: also the reference's camera (its model matrix is in the key either way).
+        let key = |uniforms: &Uniforms, with_camera: bool| {
             let mut key = bytemuck::bytes_of(uniforms).to_vec();
             key.extend(version.to_le_bytes());
             key.extend(bytemuck::cast_slice(&size));
             if let Some(r) = reference {
                 key.extend(r.mesh.id.to_le_bytes());
                 key.extend(r.opacity.to_le_bytes());
-                key.extend(bytemuck::bytes_of(&r.uniforms));
+                key.extend(bytemuck::cast_slice(&r.uniforms.rows));
+                if with_camera {
+                    key.extend(bytemuck::bytes_of(&r.uniforms));
+                }
             }
             for mesh in layers.iter().flat_map(|l| &l.meshes) {
                 key.extend(mesh.id.to_le_bytes());
             }
             key
         };
-        let drawn = key(&uniforms);
+        let drawn = key(&uniforms, true);
         let moved = self.drawn.as_ref() != Some(&drawn);
         if !moved && self.still >= 4 {
             return false;
         }
-        // Only the camera changed (and no reference model, whose distances the frame before does not keep): a quarter
-        // frame. Anything else draws every pixel.
-        let history = key(&uniforms.without_camera());
+        // Only the camera changed: a quarter frame (layer meshes and the reference are drawn whole every frame). Anything
+        // else draws every pixel.
+        let history = key(&uniforms.without_camera(), false);
         // A library thumbnail is a screenshot of this frame: never a filled-in one.
-        let quarter = reference.is_none() && !crate::library::capturing() && self.history.as_ref() == Some(&history);
+        let quarter = !crate::library::capturing() && self.history.as_ref() == Some(&history);
         self.drawn = Some(drawn);
         self.history = Some(history);
         if quarter {
@@ -1155,6 +1159,20 @@ mod file_tests {
         uniforms.with_curvature(std::env::var("GEODE_CURV").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
     }
 
+    /// GEODE_REF=<opacity>: the benches' and orbit_error's reference ball beside the file (`lo`, `hi`: its bounds), seen
+    /// by `camera`.
+    fn bench_reference(camera: &crate::composer_render::Camera, lo: [f64; 3], hi: [f64; 3]) -> Option<ReferenceDraw> {
+        let opacity: f32 = std::env::var("GEODE_REF").ok()?.parse().ok()?;
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let radius = size * 0.3;
+        let middle = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        Some(ReferenceDraw {
+            mesh: Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere(radius as f32, 3), 1)),
+            uniforms: ReferenceUniforms::new(camera, 1.0, [[1.0, 0.0, 0.0, hi[0] - radius], [0.0, 1.0, 0.0, lo[1] + radius], [0.0, 0.0, 1.0, middle[2]]]),
+            opacity,
+        })
+    }
+
     /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it (GEODE_YAW: the camera's turn, 0.45).
     #[test]
     #[ignore = "reads a file named by GEODE_SDF"]
@@ -1177,7 +1195,8 @@ mod file_tests {
     }
 
     /// After an orbit, the view takes quarter frames: the first is close to the whole picture, and within four it is the
-    /// whole picture, after which it asks for no more and keeps it. A changed scene draws every pixel at once.
+    /// whole picture, after which it asks for no more and keeps it. A changed scene draws every pixel at once. Also with a
+    /// reference model, opaque and see-through (drawn whole every frame, so it does not stop the quarter frames).
     #[test]
     fn an_orbit_fills_in_to_the_whole_picture() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
@@ -1185,48 +1204,52 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let ball = Arc::new(ReferenceMesh::from_mesh(&crate::mesh::shapes::icosphere((size * 0.3) as f32, 3), 1));
         // Under a chrome matcap, whose colours turn with the view: a pixel from the frame before is lit for the view now.
-        for matcap in [0.0, 5.0] {
-        let at = |yaw: f64| {
-            let mut u = Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target }, 1.0, &scene, false).with_colors(true);
-            u.look[1][2] = matcap;
-            u
-        };
-        let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [301, 257]);
-            gpu.queue.submit([encoder.finish()]);
-            (more, view.read_picture(&gpu.device, &gpu.queue).1)
-        };
-        let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
-        let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.53)).1;
-        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        assert!(!frame(&mut view, at(0.45)).0, "a first frame draws every pixel");
-        let (more, first) = frame(&mut view, at(0.53));
-        assert!(more);
-        let pixels = 301 * 257;
-        eprintln!("matcap {matcap}: first quarter frame {} of {pixels} pixels off", differ(&first, &whole));
-        assert!(differ(&first, &whole) < pixels / 50, "first quarter frame: {} of {pixels} pixels off", differ(&first, &whole));
-        let mut last = first;
-        for _ in 0..3 {
-            let (more, picture) = frame(&mut view, at(0.53));
-            last = picture;
-            if !more {
-                break;
+        for (matcap, opacity) in [(0.0, 0.0), (5.0, 0.0), (0.0, 1.0), (0.0, 0.5)] {
+            let camera = |yaw: f64| crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target };
+            let at = |yaw: f64| {
+                let mut u = Uniforms::new(&camera(yaw), 1.0, &scene, false).with_colors(true);
+                u.look[1][2] = matcap;
+                u
+            };
+            let reference = |yaw: f64| ReferenceDraw { mesh: ball.clone(), uniforms: ReferenceUniforms::new(&camera(yaw), 1.0, [[1.0, 0.0, 0.0, target[0] + size * 0.25], [0.0, 1.0, 0.0, lo[1] + size * 0.3], [0.0, 0.0, 1.0, target[2] + size * 0.2]]), opacity };
+            let frame = |view: &mut ComposerGpu, uniforms: Uniforms, yaw: f64| {
+                let draw = (opacity > 0.0).then(|| reference(yaw));
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, draw.as_ref(), None, [301, 257]);
+                gpu.queue.submit([encoder.finish()]);
+                (more, view.read_picture(&gpu.device, &gpu.queue).1)
+            };
+            let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
+            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.53), 0.53).1;
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            assert!(!frame(&mut view, at(0.45), 0.45).0, "a first frame draws every pixel");
+            let (more, first) = frame(&mut view, at(0.53), 0.53);
+            assert!(more, "matcap {matcap}, reference {opacity}: a camera move takes quarter frames");
+            let pixels = 301 * 257;
+            eprintln!("matcap {matcap}, reference {opacity}: first quarter frame {} of {pixels} pixels off", differ(&first, &whole));
+            assert!(differ(&first, &whole) < pixels / 50, "first quarter frame: {} of {pixels} pixels off", differ(&first, &whole));
+            let mut last = first;
+            for _ in 0..3 {
+                let (more, picture) = frame(&mut view, at(0.53), 0.53);
+                last = picture;
+                if !more {
+                    break;
+                }
             }
-        }
-        assert_eq!(differ(&last, &whole), 0);
-        assert!(!frame(&mut view, at(0.53)).0, "nothing changed: the picture is kept");
-        if matcap > 0.0 {
-            return;
-        }
-        // Another colour mode is another scene: every pixel at once.
-        assert!(!frame(&mut view, at(0.6).with_colors(false)).0);
+            assert_eq!(differ(&last, &whole), 0);
+            assert!(!frame(&mut view, at(0.53), 0.53).0, "nothing changed: the picture is kept");
+            if matcap == 0.0 && opacity == 0.0 {
+                // Another colour mode is another scene: every pixel at once.
+                assert!(!frame(&mut view, at(0.6).with_colors(false), 0.6).0);
+            }
         }
     }
 
     /// How far an orbit's quarter frames are from whole frames at the same cameras, on a file (GEODE_SDF), with a
-    /// matcap (GEODE_MATCAP, 0 for lighting) and a yaw step per frame (GEODE_STEP): pixels off by more than 8 and 24.
+    /// matcap (GEODE_MATCAP, 0 for lighting), a yaw step per frame (GEODE_STEP) and GEODE_REF: pixels off by more than 8
+    /// and 24.
     #[test]
     #[ignore = "measurement on a library file"]
     fn orbit_error() {
@@ -1242,9 +1265,10 @@ mod file_tests {
             u.look[1][2] = env("GEODE_MATCAP", 5.0);
             u
         };
-        let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
+        let frame = |view: &mut ComposerGpu, uniforms: Uniforms, yaw: f64| {
+            let reference = bench_reference(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, lo, hi);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [600, 500]);
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, reference.as_ref(), None, [600, 500]);
             gpu.queue.submit([encoder.finish()]);
             view.read_picture(&gpu.device, &gpu.queue).1
         };
@@ -1253,11 +1277,11 @@ mod file_tests {
         let (mut off8, mut off24) = (0, 0);
         for i in 0..12 {
             let yaw = 0.4 + step * i as f64;
-            let moving = frame(&mut view, at(yaw));
+            let moving = frame(&mut view, at(yaw), yaw);
             if i < 4 {
                 continue;
             }
-            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw));
+            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw), yaw);
             let differ = |limit: u8| moving.chunks(4).zip(whole.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > limit)).count();
             (off8, off24) = (off8 + differ(8), off24 + differ(24));
             if i == 11 && let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
@@ -1498,7 +1522,7 @@ mod file_tests {
 
     /// Frame time of the viewport on a file (GEODE_SDF, default the outfit) with all layers, then each of the first few
     /// alone, each without and with bounds tests: `cargo test --release bench_composer_view -- --ignored --nocapture`
-    /// (GEODE_SYNTH=1: 144 spread spheres instead).
+    /// (GEODE_SYNTH=1: 144 spread spheres instead; GEODE_REF=<opacity>: with a reference ball).
     #[test]
     #[ignore = "benchmark"]
     fn bench_composer_view() {
@@ -1538,7 +1562,7 @@ mod file_tests {
                 for _ in 0..20 {
                     (view.drawn, view.history) = (None, None);
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, None, None, [1000, 1000]);
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, uniforms, bench_reference(&camera, lo, hi).as_ref(), None, [1000, 1000]);
                     gpu.queue.submit([encoder.finish()]);
                 }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1570,7 +1594,8 @@ mod file_tests {
                     yaw += 0.002;
                     let camera = crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * distance, target };
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true)), None, None, [1000, 1000]);
+                    let reference = bench_reference(&camera, lo, hi);
+                    view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, version, switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true)), reference.as_ref(), None, [1000, 1000]);
                     gpu.queue.submit([encoder.finish()]);
                 }
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

@@ -570,7 +570,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
     if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
-    if (best < 1e29 && t < mesh_t - near && abs(map(u.eye.xyz + direction * t)) < near) {
+    if (best < 1e29 && t < mesh_t && abs(map(u.eye.xyz + direction * t)) < near) {
         // The normal from the marched pixels around this one on the same surface (exact for this frame: the frame
         // before's, copied on from pixel to pixel, lags the move by up to half a pixel each time); the frame before's
         // where none is (an edge), or where the frame before saw this very point (the view stands still).
