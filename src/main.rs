@@ -509,6 +509,8 @@ impl App {
             }
         }
         let template = template_arg.as_deref().and_then(|n| Graph::TEMPLATES.iter().find(|t| t.eq_ignore_ascii_case(n)));
+        // Geode opens on the SDF Composer, unless it was asked for a noise graph.
+        let workspace = if graph_arg.is_some() || template.is_some() { meshworkspace::Workspace::Noise } else { meshworkspace::Workspace::Composer };
         let (graph, path, status) = match graph_arg {
             Some(p) => match portable::read_graph(&p) {
                 Ok(g) => (g, Some(p.clone()), format!("Opened {}", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()))),
@@ -551,7 +553,7 @@ impl App {
             saved: graph.clone(),
             graph,
             editor,
-            workspace: Default::default(),
+            workspace,
             mesh_ws: Default::default(),
             landscape: Default::default(),
             composer: Default::default(),
