@@ -60,6 +60,12 @@ const TILE: f32 = 8.0;
 @group(0) @binding(16) var previous_surface: texture_2d<f32>;
 @group(0) @binding(17) var quarter_surface: texture_2d<f32>;
 
+// The G-buffer the march (fs_march, fs_march_quarter) leaves for the lighting pass (fs_light, fs_light_quarter): distance
+// along the ray (1e30: the background), then the field's gradient (its length is the field's slope, a layer mesh's is
+// its normal); 1 on a layer mesh.
+@group(0) @binding(18) var gbuffer_geometry: texture_2d<f32>;
+@group(0) @binding(19) var gbuffer_flags: texture_2d<f32>;
+
 // A pixel of the picture: its colour; distance along the ray, then age (frames since it was marched) + 0.4 * shadow,
 // then the normal (octahedral); and the surface: albedo (linear), then occlusion (negative: tinted under a matcap).
 struct Shaded {
@@ -425,19 +431,68 @@ fn background_at(y: f32) -> vec3f {
     return pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 1.0 - y / u.frame.y), vec3f(1.0 / 2.2));
 }
 
-// Every pixel marched.
-@fragment
-fn fs(in: VsOut) -> Shaded {
-    return shade(in.pos.xy);
+struct GBuffer {
+    @location(0) geometry: vec4f,
+    @location(1) flags: vec4f,
 }
 
-// A quarter frame: one pixel of each 2x2 square, frame.w says which.
+// Pass 1 of a frame: the ray through pixel `at` marched, and the normal where it hits, into the G-buffer. Colour,
+// occlusion and lighting come after (`light_at`): kept out of the march's shader, they do not cost it registers (the
+// gradient's taps cost it little; in the lighting pass they cost four times as much).
+fn march_at(at: vec2f) -> GBuffer {
+    let hit = march(at);
+    if (hit.x >= 1e29) { return GBuffer(vec4f(1e30, 0.0, 0.0, 0.0), vec4f(0.0)); }
+    // Culling with the march's margin is exact (a skipped node is further away than what it is joined to), so the
+    // normal and occlusion taps keep it; the colour's blend weights take the wider one (`colour`).
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
+    var gradient = vec3f(0.0, 1.0, 0.0);
+    if (hit.y > 0.5) {
+        gradient = textureLoad(layer_normal, vec2i(at), 0).xyz;
+    } else {
+        gradient = gradient_at(u.eye.xyz + view_ray(at) * hit.x, hit.x);
+    }
+    return GBuffer(vec4f(hit.x, gradient), vec4f(hit.y, 0.0, 0.0, 0.0));
+}
+
+// Pass 2: the G-buffer's pixel `g`, which is picture pixel `at`, coloured and lit (occlusion and shadow taps, matcap or
+// lighting, the reference model over it).
+fn light_at(g: vec2i, at: vec2f) -> Shaded {
+    load_reference(vec2i(at));
+    let a = textureLoad(gbuffer_geometry, g, 0);
+    if (a.x >= 1e29) { return marched(vec4f(composite(background_at(at.y), 1e30), 1.0), 1e30); }
+    return lit_surface(at, view_ray(at), a.x, a.yzw, textureLoad(gbuffer_flags, g, 0).x > 0.5);
+}
+
+// A whole frame: every pixel.
 @fragment
-fn fs_quarter(in: VsOut) -> Shaded {
+fn fs_march(in: VsOut) -> GBuffer {
+    return march_at(in.pos.xy);
+}
+
+@fragment
+fn fs_light(in: VsOut) -> Shaded {
+    return light_at(vec2i(in.pos.xy), in.pos.xy);
+}
+
+// A quarter frame: one pixel of each 2x2 square, frame.w says which (the G-buffer's top left quarter holds them).
+fn quarter_pixel(pos: vec2f) -> vec2f {
     let k = u32(u.frame.w);
-    let pixel = floor(in.pos.xy) * 2.0 + vec2f(f32(k & 1u), f32(k >> 1u)) + 0.5;
+    return floor(pos) * 2.0 + vec2f(f32(k & 1u), f32(k >> 1u)) + 0.5;
+}
+
+@fragment
+fn fs_march_quarter(in: VsOut) -> GBuffer {
+    let pixel = quarter_pixel(in.pos.xy);
+    if (pixel.x >= u.frame.x || pixel.y >= u.frame.y) { return GBuffer(vec4f(1e30, 0.0, 0.0, 0.0), vec4f(0.0)); }
+    return march_at(pixel);
+}
+
+@fragment
+fn fs_light_quarter(in: VsOut) -> Shaded {
+    let pixel = quarter_pixel(in.pos.xy);
     if (pixel.x >= u.frame.x || pixel.y >= u.frame.y) { return marched(vec4f(0.0), 1e30); }
-    return shade(pixel);
+    return light_at(vec2i(in.pos.xy), pixel);
 }
 
 // Where a point was in the frame before, in its pixels (x < 0: behind its camera), and how far from its eye.
@@ -546,26 +601,28 @@ fn fs_resolve(in: VsOut) -> Shaded {
     return Shaded(textureLoad(quarter_color, far, 0), vec4f(far_distance.x, 3.0, far_distance.zw), textureLoad(quarter_surface, far, 0));
 }
 
-// The colour at a pixel (its middle, in pixels from the top left) and how far along its ray the surface is.
-fn shade(at: vec2f) -> Shaded {
+// The reference model at a pixel, for `composite`.
+fn load_reference(pixel: vec2i) {
     reference_t = 1e30;
     if (u.settings.z > 0.5) {
-        let pixel = vec2i(at);
         let c = textureLoad(reference_color, pixel, 0);
         if (c.a > 0.5) {
             reference_rgb = c.rgb;
             reference_t = textureLoad(reference_distance, pixel, 0).r;
         }
     }
+}
+
+// How far along the ray through pixel `at` it meets a surface (1e30: none), then 1 where that is a layer mesh's.
+fn march(at: vec2f) -> vec2f {
+    load_reference(vec2i(at));
     let direction = view_ray(at);
     let origin = u.eye.xyz;
-    let background = background_at(at.y);
     // A layer mesh in front ends the march there, and stands where it finds nothing.
     var mesh_t = 1e30;
     if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, vec2i(at), 0).r; }
     let span = box_span(origin, direction, 0.0);
     let start = textureLoad(coarse, vec2i(at / TILE), 0).r;
-    // One call of `surface` (each call site is a copy of it, and copies cost the whole shader registers).
     var t = mesh_t;
     var on_mesh = mesh_t < 1e29;
     if (span.x <= span.y && start < 1e29) {
@@ -587,26 +644,42 @@ fn shade(at: vec2f) -> Shaded {
             if (m > far) { break; }
         }
     }
-    if (t >= 1e29) {
-        return marched(vec4f(composite(background, 1e30), 1.0), 1e30);
-    }
-    return surface(at, direction, t, on_mesh);
+    return vec2f(t, select(0.0, 1.0, on_mesh));
 }
 
-// The colour of the surface `t` along the ray through pixel `at`: the marched shapes', or (`on_mesh`) a layer mesh's,
-// whose normal and colour come from the layer targets (no selection or patch colours: it is not the layer edited).
-fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
+// The albedo at surface point `p` (`t` along the ray through pixel `at`), then 1 where it shows through a matcap: the
+// marched shapes', or (`on_mesh`) a layer mesh's, from the layer targets (no selection or patch colours: it is not the
+// layer edited).
+fn colour(at: vec2f, p: vec3f, t: f32, on_mesh: bool) -> vec4f {
+    // File colours are display colours; the material colour is linear, as in the Noise graph.
+    var albedo = u.look[0].xyz;
+    let shapes_colored = u.counts.w == 1u || (on_mesh && u.counts.w == 2u);
+    if (on_mesh && shapes_colored) {
+        albedo = pow(textureLoad(layer_color, vec2i(at), 0).rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
+    } else if (u.counts.w == 1u) {
+        sdf_cull = cull_margin(40.0);
+        // The Material colour tints the file's colours (the default material colour leaves them as they are);
+        // before, it was only used with the colours off, so picking one did nothing.
+        albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
+    }
+    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t);
+    if (!on_mesh && u.counts.w == 2u) {
+        albedo = pow(patch_color(p), vec3f(2.2));
+    }
+    if (selected) {
+        albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
+    }
+    return vec4f(albedo, select(0.0, 1.0, (!on_mesh && u.counts.w == 2u) || selected));
+}
+
+// The lit surface `t` along the ray `direction` through pixel `at`, whose field `gradient` (or layer mesh normal) the
+// march found: its colour, occlusion and shadow from the field, then `light`, the reference over it. (The colour after
+// the occlusion measured 5% slower.)
+fn lit_surface(at: vec2f, direction: vec3f, t: f32, gradient: vec3f, on_mesh: bool) -> Shaded {
     let p = u.eye.xyz + direction * t;
-    // Culling with the march's margin is exact (a skipped node is further away than what it is joined to), so the
-    // normal and occlusion taps keep it; the colour's blend weights take the wider one (surface_color).
+    let c = colour(at, p, t, on_mesh);
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
-    var gradient = vec3f(0.0, 1.0, 0.0);
-    if (on_mesh) {
-        gradient = textureLoad(layer_normal, vec2i(at), 0).xyz;
-    } else {
-        gradient = gradient_at(p, t);
-    }
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;
     let diffuse = max(dot(n, sun), 0.0);
@@ -637,27 +710,9 @@ fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
         }
         shadow = clamp(shadow, 0.0, 1.0);
     }
-    // File colours are display colours; the material colour is linear, as in the Noise graph.
-    var albedo = u.look[0].xyz;
-    let shapes_colored = u.counts.w == 1u || (on_mesh && u.counts.w == 2u);
-    if (on_mesh && shapes_colored) {
-        albedo = pow(textureLoad(layer_color, vec2i(at), 0).rgb, vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
-    } else if (u.counts.w == 1u) {
-        sdf_cull = cull_margin(40.0);
-        // The Material colour tints the file's colours (the default material colour leaves them as they are);
-        // before, it was only used with the colours off, so picking one did nothing.
-        albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
-    }
-    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + t);
-    if (!on_mesh && u.counts.w == 2u) {
-        albedo = pow(patch_color(p), vec3f(2.2));
-    }
-    if (selected) {
-        albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
-    }
-    let tinted = (!on_mesh && u.counts.w == 2u) || selected;
-    let lit = light(direction, n, albedo, ao, shadow, tinted);
-    return Shaded(vec4f(composite(lit, t), 1.0), vec4f(t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(albedo, select(ao, -ao, tinted)));
+    let tinted = c.a > 0.5;
+    let color = light(direction, n, c.rgb, ao, shadow, tinted);
+    return Shaded(vec4f(composite(color, t), 1.0), vec4f(t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(c.rgb, select(ao, -ao, tinted)));
 }
 
 // A surface's display colour seen along `direction`, from what it is (normal, albedo, occlusion, shadow; `tinted`: the
