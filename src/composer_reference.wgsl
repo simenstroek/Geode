@@ -9,7 +9,8 @@ struct R {
     forward: vec4f,
     right: vec4f,
     up: vec4f,
-    // the light direction; w: the reference's opacity (set by composer_gpu.rs)
+    // xy: how far a still view's jittered frame moves the picture (in NDC, set by composer_gpu.rs; 0 otherwise); w: the
+    // reference's opacity (set by composer_gpu.rs)
     light: vec4f,
     // aspect, tan(fov / 2), near, far
     params: vec4f,
@@ -33,7 +34,7 @@ fn project(world: vec3f, normal: vec3f, color: vec4f) -> VsOut {
     let vz = dot(d, r.forward.xyz);
     let near = r.params.z;
     let far = r.params.w;
-    return VsOut(vec4f(dot(d, r.right.xyz) / (r.params.y * r.params.x), dot(d, r.up.xyz) / r.params.y, far * (vz - near) / (far - near), vz), world, normal, color);
+    return VsOut(vec4f(dot(d, r.right.xyz) / (r.params.y * r.params.x) - r.light.x * vz, dot(d, r.up.xyz) / r.params.y - r.light.y * vz, far * (vz - near) / (far - near), vz), world, normal, color);
 }
 
 // The reference model: positions and normals through the model matrix, in its own colour (a display colour).

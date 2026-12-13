@@ -21,7 +21,7 @@ struct U {
     look: array<vec4f, 2>,
     frame: vec4f,
     previous: array<vec4f, 4>,
-    // y: the curvature's amount (0: none)
+    // y: the curvature's amount (0: none); zw: the frame's jitter in pixels (composer_view.wgsl)
     meshes: vec4f,
 }
 
@@ -48,7 +48,8 @@ fn from_octahedral(e: vec2f) -> vec3f {
     return normalize(n);
 }
 
-fn view_ray(pixel: vec2f) -> vec3f {
+fn view_ray(at: vec2f) -> vec3f {
+    let pixel = at + u.meshes.zw;
     let ndc = vec2f(pixel.x / u.frame.x * 2.0 - 1.0, 1.0 - pixel.y / u.frame.y * 2.0);
     let hs = u.params.y;
     return normalize(u.forward.xyz + u.right.xyz * (ndc.x * hs * u.params.x) + u.up.xyz * (ndc.y * hs));

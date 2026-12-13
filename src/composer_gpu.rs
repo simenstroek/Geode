@@ -43,7 +43,7 @@ pub struct Uniforms {
     /// Set by `render` for a quarter frame: the camera of the frame before (`previous` in composer_view.wgsl).
     previous: [[f32; 4]; 4],
     /// Set by `render`: 1 when layers drawn as meshes are in the layer targets; then the curvature's amount
-    /// (`with_curvature`), 0, 0.
+    /// (`with_curvature`); then where in its pixel each ray goes (a still view's jittered frames, else 0).
     meshes: [f32; 4],
 }
 
@@ -197,6 +197,22 @@ const GBUFFER_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba32Fl
 const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The first pass's square of pixels per ray (`TILE` in composer_view.wgsl).
 const TILE: u32 = 8;
+/// Frames averaged into a still picture: the exact one, then jittered ones (antialiased edges; `render`).
+const SAMPLES: u32 = 8;
+
+/// Where in its pixel the rays of a still view's `n`th averaged frame go (0: the middle), from -0.5 to 0.5: Halton (2, 3).
+fn jitter(n: u32) -> [f32; 2] {
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    if n == 0 { [0.0; 2] } else { [halton(n, 2) - 0.5, halton(n, 3) - 0.5] }
+}
 
 /// The off-screen pictures of one frame size: the composition (two, the last frame and the one before, each a colour and
 /// the distance along each ray), a quarter frame, the G-buffer, the first pass's start distances, and the raster targets.
@@ -262,6 +278,8 @@ pub struct ComposerGpu {
     uploaded: Option<u64>,
     targets: Targets,
     blit_pipeline: wgpu::RenderPipeline,
+    /// The blit, blended over the picture by a constant: a still view's jittered frame averaged in.
+    average_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// The screen-space effects over the finished picture (composer_post.wgsl): occlusion at half size, then the pass
@@ -289,6 +307,9 @@ pub struct ComposerGpu {
     still: u32,
     /// Counts quarter frames, to take the 2x2 squares' pixels in turn.
     quarter: u32,
+    /// Jittered frames averaged into the still picture's colour so far (its distances and surfaces stay the exact
+    /// frame's, for the next move's quarter frames).
+    samples: u32,
     /// The camera of the last frame, as `Uniforms::previous` takes it.
     previous: [[f32; 4]; 4],
 }
@@ -434,17 +455,20 @@ impl ComposerGpu {
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("composer blit"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer blit"), bind_group_layouts: &[Some(&blit_layout)], immediate_size: 0 })),
+        let blit = |label: &str, blend: Option<wgpu::BlendState>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(&blit_layout)], immediate_size: 0 })),
             vertex: wgpu::VertexState { module: &blit_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &blit_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &blit_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
+        let blit_pipeline = blit("composer blit", None);
+        let mix = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add };
+        let average_pipeline = blit("composer average", Some(wgpu::BlendState { color: mix, alpha: mix }));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer effects"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_post.wgsl").into()) });
@@ -559,6 +583,7 @@ impl ComposerGpu {
             uploaded: None,
             targets,
             blit_pipeline,
+            average_pipeline,
             blit_layout,
             sampler,
             post_layout,
@@ -577,6 +602,7 @@ impl ComposerGpu {
             current: 0,
             still: 0,
             quarter: 0,
+            samples: 0,
             previous: [[0.0; 4]; 4],
         }
     }
@@ -769,24 +795,36 @@ impl ComposerGpu {
         };
         let drawn = key(&uniforms, true);
         let moved = self.drawn.as_ref() != Some(&drawn);
-        if !moved && self.still >= 4 {
+        let capturing = crate::library::capturing();
+        // Standing still with every pixel exact: whole frames with each ray moved within its pixel (jitter), averaged
+        // into the picture's colour, smooth its edges; then it is kept. (A library thumbnail takes the picture as it is.)
+        let sample = !moved && self.still >= 4;
+        if sample && (self.samples + 1 >= SAMPLES || capturing) {
             return false;
         }
         // Only the camera changed: a quarter frame (layer meshes and the reference are drawn whole every frame). Anything
         // else draws every pixel.
         let history = key(&uniforms.without_camera(), false);
         // A library thumbnail is a screenshot of this frame: never a filled-in one.
-        let quarter = !crate::library::capturing() && self.history.as_ref() == Some(&history);
+        let quarter = !sample && !capturing && self.history.as_ref() == Some(&history);
         self.drawn = Some(drawn);
         self.history = Some(history);
-        if quarter {
+        if sample {
+            self.samples += 1;
+            let [x, y] = jitter(self.samples);
+            (uniforms.meshes[2], uniforms.meshes[3]) = (x, y);
+        } else if quarter {
+            self.samples = 0;
             self.still = if moved { 1 } else { self.still + 1 };
             uniforms.frame[3] = (self.quarter % 4) as f32;
             uniforms.previous = self.previous;
             self.quarter += 1;
         } else {
+            self.samples = 0;
             self.still = 4;
         }
+        // The raster passes' rays move with the march's (in NDC).
+        let shift = [2.0 * uniforms.meshes[2] / size[0] as f32, -2.0 * uniforms.meshes[3] / size[1] as f32];
         let hs = uniforms.params[1];
         let lift = |v: [f32; 4], w: f32| [v[0], v[1], v[2], w];
         self.previous = [uniforms.eye, uniforms.forward, lift(uniforms.right, uniforms.params[0] * hs), lift(uniforms.up, hs)];
@@ -794,12 +832,14 @@ impl ComposerGpu {
         if let Some(reference) = reference {
             self.upload_reference(device, queue, &reference.mesh);
             let mut r = reference.uniforms;
-            r.light[3] = reference.opacity.clamp(0.0, 1.0);
+            r.light = [shift[0], shift[1], 0.0, reference.opacity.clamp(0.0, 1.0)];
             queue.write_buffer(&self.reference_uniforms, 0, bytemuck::bytes_of(&r));
         }
         if let Some(layers) = layers {
             self.upload_layers(device, queue, &layers.meshes);
-            queue.write_buffer(&self.layers_uniforms, 0, bytemuck::bytes_of(&layers.uniforms));
+            let mut r = layers.uniforms;
+            r.light = [shift[0], shift[1], 0.0, 1.0];
+            queue.write_buffer(&self.layers_uniforms, 0, bytemuck::bytes_of(&r));
         }
         if layers.is_some() || reference.is_some() {
             // The raster targets (also cleared for a see-through reference alone: its depth pass uses the depth).
@@ -952,8 +992,25 @@ impl ComposerGpu {
             pass.set_bind_group(1, &self.reference_group, &[]);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
+        if sample {
+            // Averaged into the shown picture: the exact frame and those before at 1 - 1 / n, this one at 1 / n.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer average"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.pictures[self.current].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let w = 1.0 / (self.samples + 1) as f64;
+            pass.set_blend_constant(wgpu::Color { r: w, g: w, b: w, a: w });
+            pass.set_pipeline(&self.average_pipeline);
+            pass.set_bind_group(0, &t.blit_groups[next], &[]);
+            pass.draw(0..3, 0..1);
+            return self.samples + 1 < SAMPLES;
+        }
         self.current = next;
-        self.still < 4
+        self.still < 4 || (!capturing && SAMPLES > 1)
     }
 
     /// Copies a scene into the buffers (once per version). Returns false when it does not fit.
@@ -1240,8 +1297,9 @@ mod file_tests {
     }
 
     /// After an orbit, the view takes quarter frames: the first is close to the whole picture, and within four it is the
-    /// whole picture, after which it asks for no more and keeps it. A changed scene draws every pixel at once. Also with a
-    /// reference model, opaque and see-through (drawn whole every frame, so it does not stop the quarter frames).
+    /// whole picture; then it averages in jittered frames (antialiasing, SAMPLES in all), after which it asks for no more and
+    /// keeps the picture. A changed scene draws every pixel at once. Also with a reference model, opaque and see-through
+    /// (drawn whole every frame, so it does not stop the quarter frames).
     #[test]
     fn an_orbit_fills_in_to_the_whole_picture() {
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
@@ -1269,7 +1327,7 @@ mod file_tests {
             let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24)).count();
             let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.53), 0.53).1;
             let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-            assert!(!frame(&mut view, at(0.45), 0.45).0, "a first frame draws every pixel");
+            assert_eq!(frame(&mut view, at(0.45), 0.45).1, frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.45), 0.45).1, "a first frame draws every pixel");
             let (more, first) = frame(&mut view, at(0.53), 0.53);
             assert!(more, "matcap {matcap}, reference {opacity}: a camera move takes quarter frames");
             let pixels = 301 * 257;
@@ -1277,17 +1335,24 @@ mod file_tests {
             assert!(differ(&first, &whole) < pixels / 50, "first quarter frame: {} of {pixels} pixels off", differ(&first, &whole));
             let mut last = first;
             for _ in 0..3 {
-                let (more, picture) = frame(&mut view, at(0.53), 0.53);
-                last = picture;
-                if !more {
-                    break;
-                }
+                last = frame(&mut view, at(0.53), 0.53).1;
             }
             assert_eq!(differ(&last, &whole), 0);
+            // Then the jittered frames: the edges soften, nothing else moves much.
+            let mut frames = 0;
+            while frame(&mut view, at(0.53), 0.53).0 {
+                frames += 1;
+                assert!(frames < SAMPLES, "the averaging ends");
+            }
+            let smooth = view.read_picture(&gpu.device, &gpu.queue).1;
+            eprintln!("matcap {matcap}, reference {opacity}: averaged {} pixels off by more than 24", differ(&smooth, &whole));
+            assert!(differ(&smooth, &whole) < pixels / 50);
             assert!(!frame(&mut view, at(0.53), 0.53).0, "nothing changed: the picture is kept");
+            assert_eq!(view.read_picture(&gpu.device, &gpu.queue).1, smooth);
             if matcap == 0.0 && opacity == 0.0 {
                 // Another colour mode is another scene: every pixel at once.
-                assert!(!frame(&mut view, at(0.6).with_colors(false), 0.6).0);
+                let changed = frame(&mut view, at(0.6).with_colors(false), 0.6).1;
+                assert_eq!(changed, frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(0.6).with_colors(false), 0.6).1);
             }
         }
     }
@@ -1335,6 +1400,62 @@ mod file_tests {
             }
         }
         eprintln!("per frame of 300000 pixels: {} off by more than 8, {} by more than 24", off8 / 8, off24 / 8);
+    }
+
+    /// How far a still picture is from the same view supersampled (4x4 rays per pixel, averaged), on a file (GEODE_SDF,
+    /// GEODE_MATCAP, GEODE_DIST in scene sizes, 1.2), as each averaged frame comes in: pixels off by more than 8 and 24, and
+    /// the mean difference (of 255). GEODE_OUT_DIR: the pictures.
+    #[test]
+    #[ignore = "measurement on a library file"]
+    fn antialias_error() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let path = std::env::var("GEODE_SDF").unwrap_or_else(|_| "H:/My Drive/GeodeLibrary/SDFs/Vehicles/G2_Exp01.sdf".into());
+        let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let scene = file_scene_marked_culled(&layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()), usize::MAX, &[]);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.6, pitch: 0.35, distance: size * env("GEODE_DIST", 1.2) as f64, target };
+        let mut uniforms = switched(Uniforms::new(&camera, 1.2, &scene, false).with_colors(true));
+        uniforms.look[1][2] = env("GEODE_MATCAP", 0.0);
+        let reference = bench_reference(&camera, lo, hi).map(|mut r| {
+            r.uniforms = ReferenceUniforms::new(&camera, 1.2, [[1.0, 0.0, 0.0, hi[0] - size * 0.3], [0.0, 1.0, 0.0, lo[1] + size * 0.3], [0.0, 0.0, 1.0, target[2]]]);
+            r
+        });
+        let [w, h] = [600usize, 500];
+        let frame = |view: &mut ComposerGpu, size: [u32; 2]| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, reference.as_ref(), None, size);
+            gpu.queue.submit([encoder.finish()]);
+            (more, view.read_picture(&gpu.device, &gpu.queue).1)
+        };
+        let big = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), [w as u32 * 4, h as u32 * 4]).1;
+        let mut truth = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let sum: u32 = (0..16).map(|k| big[((y * 4 + k / 4) * w * 4 + x * 4 + k % 4) * 4 + c] as u32).sum();
+                    truth[(y * w + x) * 4 + c] = ((sum + 8) / 16) as u8;
+                }
+            }
+        }
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let dir = std::env::var("GEODE_OUT_DIR").ok();
+        if let Some(dir) = &dir {
+            image::RgbaImage::from_raw(w as u32, h as u32, truth.clone()).unwrap().save(format!("{dir}/aa_truth.png")).unwrap();
+        }
+        for n in 0..SAMPLES + 1 {
+            let (more, picture) = frame(&mut view, [w as u32, h as u32]);
+            let differ = |limit: u8| picture.chunks(4).zip(truth.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > limit)).count();
+            let mean = picture.iter().zip(&truth).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / picture.len() as f64;
+            eprintln!("frame {n}: {} off by more than 8, {} by more than 24, mean {mean:.3} (more: {more})", differ(8), differ(24));
+            if let Some(dir) = &dir && (n == 0 || !more) {
+                image::RgbaImage::from_raw(w as u32, h as u32, picture).unwrap().save(format!("{dir}/aa_{n}.png")).unwrap();
+            }
+            if !more {
+                break;
+            }
+        }
     }
 
     /// Frame time with each layer of a file (GEODE_SDF) drawn as a mesh in turn, the rest marched, against all marched:

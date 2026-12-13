@@ -25,7 +25,8 @@ struct U {
     frame: vec4f,
     // The camera of the frame before (for fs_resolve): eye, forward, right (w: aspect * tan(fov / 2)), up (w: tan(fov / 2)).
     previous: array<vec4f, 4>,
-    // x: 1 when the raster targets hold meshes (layers drawn as meshes, an opaque reference: composer_reference.wgsl)
+    // x: 1 when the raster targets hold meshes (layers drawn as meshes, an opaque reference: composer_reference.wgsl);
+    // y: the curvature's amount; zw: where in its pixel each ray goes this frame (a still view's jittered frames, else 0)
     meshes: vec4f,
 }
 
@@ -375,7 +376,8 @@ fn patch_color(p: vec3f) -> vec3f {
 }
 
 // The view ray through a point of the picture, in pixels from its top left.
-fn view_ray(pixel: vec2f) -> vec3f {
+fn view_ray(at: vec2f) -> vec3f {
+    let pixel = at + u.meshes.zw;
     let ndc = vec2f(pixel.x / u.frame.x * 2.0 - 1.0, 1.0 - pixel.y / u.frame.y * 2.0);
     let hs = u.params.y;
     return normalize(u.forward.xyz + u.right.xyz * (ndc.x * hs * u.params.x) + u.up.xyz * (ndc.y * hs));
@@ -812,7 +814,7 @@ fn vs_forward(@location(0) position: vec3f, @location(1) normal: vec3f) -> Forwa
     let n = vec3f(dot(r.row0.xyz, normal), dot(r.row1.xyz, normal), dot(r.row2.xyz, normal));
     let d = world - r.eye.xyz;
     let vz = dot(d, r.forward.xyz);
-    return ForwardOut(vec4f(dot(d, r.right.xyz) / (r.params.y * r.params.x), dot(d, r.up.xyz) / r.params.y, r.params.w * (vz - r.params.z) / (r.params.w - r.params.z), vz), world, n);
+    return ForwardOut(vec4f(dot(d, r.right.xyz) / (r.params.y * r.params.x) - r.light.x * vz, dot(d, r.up.xyz) / r.params.y - r.light.y * vz, r.params.w * (vz - r.params.z) / (r.params.w - r.params.z), vz), world, n);
 }
 
 // The see-through reference over the finished picture where it is nearer than what the picture shows, lit by `light`
