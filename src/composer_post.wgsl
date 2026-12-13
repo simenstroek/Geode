@@ -166,3 +166,65 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     }
     return vec4f(vec3f(0.5 * f), 1.0);
 }
+
+// ---- temporal antialiasing while the view moves (fs_taa) ----
+
+// This frame's finished colour (a copy: the pass writes the picture), the frame before's as shown, and its sampler.
+@group(0) @binding(3) var taa_current: texture_2d<f32>;
+@group(0) @binding(4) var taa_history: texture_2d<f32>;
+@group(0) @binding(5) var taa_sampler: sampler;
+
+// How much of each new frame goes into the picture while moving (the rest: the frame before, moved to this view).
+const TAA_NEW: f32 = 0.25;
+
+// Where a point was in the frame before, in its pixels (x < 0: behind its camera): composer_view.wgsl's previous_pixel.
+fn previous_pixel(point: vec3f) -> vec2f {
+    let v = point - u.previous[0].xyz;
+    let z = dot(v, u.previous[1].xyz);
+    if (z <= 1e-6) { return vec2f(-1.0); }
+    let ndc = vec2f(dot(v, u.previous[2].xyz) / (z * u.previous[2].w), dot(v, u.previous[3].xyz) / (z * u.previous[3].w));
+    return vec2f((ndc.x + 1.0) * 0.5 * u.frame.x, (1.0 - ndc.y) * 0.5 * u.frame.y);
+}
+
+// The frame before's colour at `at` (its pixels), Catmull-Rom from five bilinear taps: bilinear alone blurs the picture a
+// little more with each frame it is carried over.
+fn sharp_history(at: vec2f) -> vec4f {
+    let size = u.frame.xy;
+    let centre = floor(at - 0.5) + 0.5;
+    let f = at - centre;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let p0 = (centre - 1.0) / size;
+    let p3 = (centre + 2.0) / size;
+    let p12 = (centre + w2 / w12) / size;
+    var sum = textureSampleLevel(taa_history, taa_sampler, vec2f(p12.x, p0.y), 0.0) * (w12.x * w0.y);
+    sum += textureSampleLevel(taa_history, taa_sampler, vec2f(p0.x, p12.y), 0.0) * (w0.x * w12.y);
+    sum += textureSampleLevel(taa_history, taa_sampler, p12, 0.0) * (w12.x * w12.y);
+    sum += textureSampleLevel(taa_history, taa_sampler, vec2f(p3.x, p12.y), 0.0) * (w3.x * w12.y);
+    sum += textureSampleLevel(taa_history, taa_sampler, vec2f(p12.x, p3.y), 0.0) * (w12.x * w3.y);
+    return sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y);
+}
+
+// The frame before's colour where this pixel's surface (or, on the background, its direction) was, held within the
+// colours around this pixel now (no ghosts of what moved away), mixed with this frame's.
+@fragment
+fn fs_taa(in: VsOut) -> @location(0) vec4f {
+    let p = vec2i(in.pos.xy);
+    let size = vec2i(u.frame.xy);
+    let here = textureLoad(taa_current, p, 0);
+    var lo = here;
+    var hi = here;
+    for (var j = 0; j < 9; j++) {
+        let c = textureLoad(taa_current, clamp(p + vec2i(j % 3 - 1, j / 3 - 1), vec2i(0), size - 1), 0);
+        lo = min(lo, c);
+        hi = max(hi, c);
+    }
+    let t = min(load(p).x, u.params.z);
+    let before = previous_pixel(u.eye.xyz + view_ray(in.pos.xy) * t);
+    if (before.x < 0.0 || before.y < 0.0 || before.x >= u.frame.x || before.y >= u.frame.y) { return here; }
+    let history = clamp(sharp_history(before), lo, hi);
+    return vec4f(mix(history.rgb, here.rgb, TAA_NEW), 1.0);
+}

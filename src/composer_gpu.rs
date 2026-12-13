@@ -98,7 +98,8 @@ impl Uniforms {
         self
     }
 
-    /// Whether a still picture averages jittered frames for smooth edges (on unless switched off).
+    /// Smooth edges (on unless switched off): a still picture averages jittered frames, and while the camera moves the
+    /// frame before is mixed in (temporal antialiasing).
     pub fn with_smoothing(mut self, on: bool) -> Uniforms {
         self.settings[2] = if on { 1.0 } else { 0.0 };
         self
@@ -249,6 +250,10 @@ struct Targets {
     /// occlusion, blur, composite.
     occlusion: [wgpu::TextureView; 2],
     post_groups: [[wgpu::BindGroup; 3]; 2],
+    /// A copy of a moving frame's finished colour (fs_taa reads it and writes the picture), and fs_taa's groups into
+    /// `pictures[i]` (the frame before as history).
+    taa_input: wgpu::Texture,
+    taa_groups: [wgpu::BindGroup; 2],
 }
 
 /// The buffers every frame's bind group points at.
@@ -295,6 +300,8 @@ pub struct ComposerGpu {
     /// that blurs it, adds the curvature and multiplies the picture by both.
     post_layout: wgpu::BindGroupLayout,
     post_pipelines: [wgpu::RenderPipeline; 3],
+    taa_layout: wgpu::BindGroupLayout,
+    taa_pipeline: wgpu::RenderPipeline,
     /// The opaque reference into the raster targets; a see-through one's depth, then its colour over the picture.
     reference_pipeline: wgpu::RenderPipeline,
     forward_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
@@ -581,7 +588,34 @@ impl ComposerGpu {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: layers_uniforms.as_entire_binding() }],
         });
 
-        let targets = Self::make_targets(device, format, [&layout, &blit_layout, &post_layout], &sampler, &buffers, [1, 1], false);
+        // Temporal antialiasing while moving (fs_taa in composer_post.wgsl).
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("composer taa"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Uniform, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1),
+                texture_entry(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let taa_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("composer taa"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer taa"), bind_group_layouts: &[Some(&taa_layout)], immediate_size: 0 })),
+            vertex: wgpu::VertexState { module: &post_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &post_module, entry_point: Some("fs_taa"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let targets = Self::make_targets(device, format, [&layout, &blit_layout, &post_layout, &taa_layout], &sampler, &buffers, [1, 1], false);
         ComposerGpu {
             format,
             march_pipeline,
@@ -602,6 +636,8 @@ impl ComposerGpu {
             sampler,
             post_layout,
             post_pipelines,
+            taa_layout,
+            taa_pipeline,
             reference_pipeline,
             forward_pipelines,
             reference_uniforms,
@@ -623,8 +659,8 @@ impl ComposerGpu {
     }
 
     /// `layouts`: the view's, the blit's, the effects'.
-    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layouts: [&wgpu::BindGroupLayout; 3], sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_raster: bool) -> Targets {
-        let [layout, blit_layout, post_layout] = layouts;
+    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layouts: [&wgpu::BindGroupLayout; 4], sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_raster: bool) -> Targets {
+        let [layout, blit_layout, post_layout, taa_layout] = layouts;
         let texture = |label: &str, size: [u32; 2], format: wgpu::TextureFormat| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -718,14 +754,29 @@ impl ComposerGpu {
             })
         };
         let post_groups = [0, 1].map(|i| [post_group(i, &occlusion_stand_in), post_group(i, &occlusion[0]), post_group(i, &occlusion[1])]);
-        Targets { size, pictures, quarter, gbuffer, gbuffer_texture, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, refine_groups, forward_groups, blit_groups, occlusion, post_groups }
+        let taa_input = texture("composer taa input", size, format);
+        let taa_view = view(&taa_input);
+        let taa_groups = [0, 1].map(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("composer taa"),
+                layout: taa_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffers.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&pictures[i].2) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&taa_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&pictures[1 - i].1) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
+                ],
+            })
+        });
+        Targets { size, pictures, quarter, gbuffer, gbuffer_texture, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, refine_groups, forward_groups, blit_groups, occlusion, post_groups, taa_input, taa_groups }
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_raster: bool) {
         if self.targets.size == size && self.targets.with_raster == with_raster {
             return;
         }
-        self.targets = Self::make_targets(device, self.format, [&self.layout, &self.blit_layout, &self.post_layout], &self.sampler, &self.buffers, size, with_raster);
+        self.targets = Self::make_targets(device, self.format, [&self.layout, &self.blit_layout, &self.post_layout, &self.taa_layout], &self.sampler, &self.buffers, size, with_raster);
     }
 
     fn upload_reference(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &ReferenceMesh) {
@@ -987,6 +1038,23 @@ impl ComposerGpu {
         }
         if occlusion || uniforms.meshes[1] > 0.0 {
             post(encoder, 2, wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+        }
+        // While the camera moves (with Smooth edges on): the frame before, moved to this view, mixed in (fs_taa: smooth,
+        // steady edges). Not over a see-through reference, which the picture's distances do not hold; not on the frames
+        // that fill in a still view, so it is exact after four.
+        if uniforms.settings[2] > 0.5 && quarter && moved && see_through.is_none() {
+            encoder.copy_texture_to_texture(t.pictures[next].0.as_image_copy(), t.taa_input.as_image_copy(), wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer taa"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.taa_pipeline);
+            pass.set_bind_group(0, &t.taa_groups[next], &[]);
+            pass.draw(0..3, 0..1);
         }
         if see_through.is_some() && let Some((_, vertices, indices, count)) = &self.reference_buffers {
             // Its nearest surface's depth (against the layer meshes'), then its colour there, over the lit picture where
@@ -1276,9 +1344,9 @@ mod file_tests {
     use crate::sdf_model::{file_scene, file_scene_marked_culled, layer_fields};
 
     /// The benches' and pictures' switches: GEODE_AO=0 without ambient occlusion, GEODE_SHADOWS=1 with shadows,
-    /// GEODE_CURV=<amount> with curvature.
+    /// GEODE_CURV=<amount> with curvature, GEODE_SMOOTH=0 without smooth edges.
     fn switched(uniforms: Uniforms) -> Uniforms {
-        let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").map_or(true, |v| v != "0"));
+        let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").map_or(true, |v| v != "0")).with_smoothing(std::env::var("GEODE_SMOOTH").map_or(true, |v| v != "0"));
         if std::env::var("GEODE_SHADOWS").is_ok_and(|v| v == "1") {
             uniforms.look[1][1] = 1.0;
         }
@@ -1444,31 +1512,52 @@ mod file_tests {
             u.look[1][2] = env("GEODE_MATCAP", 5.0);
             u
         };
-        let frame = |view: &mut ComposerGpu, uniforms: Uniforms, yaw: f64| {
+        let frame = |view: &mut ComposerGpu, uniforms: Uniforms, yaw: f64, scale: u32| {
             let reference = bench_reference(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, lo, hi);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, reference.as_ref(), None, [600, 500]);
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, reference.as_ref(), None, [600 * scale, 500 * scale]);
             gpu.queue.submit([encoder.finish()]);
             view.read_picture(&gpu.device, &gpu.queue).1
         };
+        // GEODE_TRUTH=1: against the same views supersampled (4x4 rays per pixel) instead of whole frames.
+        let truth = std::env::var("GEODE_TRUTH").is_ok_and(|v| v == "1");
         let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let step = env("GEODE_STEP", 0.02) as f64;
-        let (mut off8, mut off24) = (0, 0);
+        let (mut off8, mut off24, mut mean) = (0, 0, 0.0);
         for i in 0..12 {
             let yaw = 0.4 + step * i as f64;
-            let moving = frame(&mut view, at(yaw), yaw);
+            let moving = frame(&mut view, at(yaw), yaw, 1);
             if i < 4 {
                 continue;
             }
-            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw), yaw);
+            let whole = if truth {
+                supersampled(&frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw), yaw, 4), 600, 500)
+            } else {
+                frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw), yaw, 1)
+            };
             let differ = |limit: u8| moving.chunks(4).zip(whole.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > limit)).count();
             (off8, off24) = (off8 + differ(8), off24 + differ(24));
+            mean += moving.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / moving.len() as f64;
             if i == 11 && let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
                 image::RgbaImage::from_raw(600, 500, moving.clone()).unwrap().save(format!("{dir}/orbit_moving.png")).unwrap();
                 image::RgbaImage::from_raw(600, 500, whole).unwrap().save(format!("{dir}/orbit_whole.png")).unwrap();
             }
         }
-        eprintln!("per frame of 300000 pixels: {} off by more than 8, {} by more than 24", off8 / 8, off24 / 8);
+        eprintln!("per frame of 300000 pixels: {} off by more than 8, {} by more than 24, mean {:.3}", off8 / 8, off24 / 8, mean / 8.0);
+    }
+
+    /// A picture of 4w x 4h pixels averaged down to w x h.
+    fn supersampled(big: &[u8], w: usize, h: usize) -> Vec<u8> {
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let sum: u32 = (0..16).map(|k| big[((y * 4 + k / 4) * w * 4 + x * 4 + k % 4) * 4 + c] as u32).sum();
+                    out[(y * w + x) * 4 + c] = ((sum + 8) / 16) as u8;
+                }
+            }
+        }
+        out
     }
 
     /// How far a still picture is from the same view supersampled (4x4 rays per pixel, averaged), on a file (GEODE_SDF,
@@ -1498,16 +1587,7 @@ mod file_tests {
             gpu.queue.submit([encoder.finish()]);
             (more, view.read_picture(&gpu.device, &gpu.queue).1)
         };
-        let big = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), [w as u32 * 4, h as u32 * 4]).1;
-        let mut truth = vec![0u8; w * h * 4];
-        for y in 0..h {
-            for x in 0..w {
-                for c in 0..4 {
-                    let sum: u32 = (0..16).map(|k| big[((y * 4 + k / 4) * w * 4 + x * 4 + k % 4) * 4 + c] as u32).sum();
-                    truth[(y * w + x) * 4 + c] = ((sum + 8) / 16) as u8;
-                }
-            }
-        }
+        let truth = supersampled(&frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), [w as u32 * 4, h as u32 * 4]).1, w, h);
         let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let dir = std::env::var("GEODE_OUT_DIR").ok();
         if let Some(dir) = &dir {

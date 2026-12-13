@@ -80,7 +80,7 @@ pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32
                 ui.checkbox(&mut curvature.0, "Curvature").on_hover_text("Lightens ridges and darkens creases, so edges read at a glance (with lighting and with matcaps).");
                 ui.add_enabled(curvature.0, crate::numexpr::slider(&mut curvature.1, 0.0..=1.0)).on_hover_text("How much");
             });
-            ui.checkbox(smooth, "Smooth edges").on_hover_text("Once the view stops, a few more frames with each ray moved within its pixel are averaged in: edges without stair steps (about 8 frames' work after each stop).");
+            ui.checkbox(smooth, "Smooth edges").on_hover_text("Edges without stair steps: while you orbit, each frame is mixed with the one before; once the view stops, a few more frames with each ray moved within its pixel are averaged in (about 8 frames' work after each stop).");
         }
         ui.weak("Only this tab's view. The starting values are in Preferences > Performance.");
     });
