@@ -181,7 +181,9 @@ const COARSE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const LAYER_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const LAYER_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Distance along the ray, then how many frames ago the pixel was marched.
-const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// Each picture pixel's surface (albedo, occlusion), so a pixel taken from the frame before is lit for the view now.
+const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The first pass's square of pixels per ray (`TILE` in composer_view.wgsl).
 const TILE: u32 = 8;
 
@@ -192,8 +194,8 @@ struct Targets {
     size: [u32; 2],
     with_reference: bool,
     /// Colour texture, its view and the distance view, for frames drawn in turn.
-    pictures: [(wgpu::Texture, wgpu::TextureView, wgpu::TextureView); 2],
-    quarter: (wgpu::TextureView, wgpu::TextureView),
+    pictures: [(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView); 2],
+    quarter: (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView),
     reference_color: wgpu::TextureView,
     reference_distance: wgpu::TextureView,
     reference_depth: wgpu::TextureView,
@@ -307,6 +309,9 @@ impl ComposerGpu {
                 texture_entry(13),
                 texture_entry(14),
                 texture_entry(15),
+                // The frame before's and the quarter frame's surfaces.
+                texture_entry(16),
+                texture_entry(17),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -320,7 +325,7 @@ impl ComposerGpu {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(format.into()), Some(DISTANCE_FORMAT.into())] }),
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(format.into()), Some(DISTANCE_FORMAT.into()), Some(SURFACE_FORMAT.into())] }),
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
@@ -525,12 +530,12 @@ impl ComposerGpu {
         let reference_size = if with_reference { size } else { [1, 1] };
         let picture = |label: &str| {
             let color = texture(label, size, format);
-            let (color_view, distance) = (view(&color), view(&texture(label, size, DISTANCE_FORMAT)));
-            (color, color_view, distance)
+            let (color_view, distance, surface) = (view(&color), view(&texture(label, size, DISTANCE_FORMAT)), view(&texture(label, size, SURFACE_FORMAT)));
+            (color, color_view, distance, surface)
         };
         let pictures = [picture("composer picture A"), picture("composer picture B")];
         let half = size.map(|s| s.div_ceil(2));
-        let quarter = (view(&texture("composer quarter frame", half, format)), view(&texture("composer quarter distance", half, DISTANCE_FORMAT)));
+        let quarter = (view(&texture("composer quarter frame", half, format)), view(&texture("composer quarter distance", half, DISTANCE_FORMAT)), view(&texture("composer quarter surface", half, SURFACE_FORMAT)));
         let reference_color = view(&texture("composer reference colour", reference_size, REFERENCE_COLOR_FORMAT));
         let reference_distance = view(&texture("composer reference distance", reference_size, REFERENCE_DISTANCE_FORMAT));
         let reference_depth = view(&texture("composer reference depth", reference_size, REFERENCE_DEPTH_FORMAT));
@@ -544,7 +549,7 @@ impl ComposerGpu {
         let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
         let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
         // A pass may not read what it writes: each group leaves those out (stand-ins in their place).
-        let group = |label: &str, coarse: &wgpu::TextureView, before: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView), quarter: (&wgpu::TextureView, &wgpu::TextureView)| {
+        let group = |label: &str, coarse: &wgpu::TextureView, before: &(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView), quarter: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout,
@@ -565,12 +570,15 @@ impl ComposerGpu {
                     wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&layers[0]) },
                     wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers[1]) },
                     wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&layers[2]) },
+                    wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&before.3) },
+                    wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(quarter.2) },
                 ],
             })
         };
-        let coarse_group = group("composer first pass", &stand_in, &pictures[0], (&quarter.0, &quarter.1));
-        let groups = [0, 1].map(|i| group("composer view", &coarse, &pictures[1 - i], (&stand_in, &stand_in)));
-        let resolve_groups = [0, 1].map(|i| group("composer resolve", &coarse, &pictures[1 - i], (&quarter.0, &quarter.1)));
+        let surface_stand_in = view(&texture("composer surface stand-in", [1, 1], SURFACE_FORMAT));
+        let coarse_group = group("composer first pass", &stand_in, &pictures[0], (&quarter.0, &quarter.1, &quarter.2));
+        let groups = [0, 1].map(|i| group("composer view", &coarse, &pictures[1 - i], (&stand_in, &stand_in, &surface_stand_in)));
+        let resolve_groups = [0, 1].map(|i| group("composer resolve", &coarse, &pictures[1 - i], (&quarter.0, &quarter.1, &quarter.2)));
         let blit_groups = [0, 1].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("composer blit"),
@@ -752,10 +760,10 @@ impl ComposerGpu {
         pass.draw(0..3, 0..1);
         drop(pass);
         let next = 1 - self.current;
-        let draw = |encoder: &mut wgpu::CommandEncoder, label: &str, targets: [&wgpu::TextureView; 2], pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup| {
+        let draw = |encoder: &mut wgpu::CommandEncoder, label: &str, targets: [&wgpu::TextureView; 3], pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
-                color_attachments: &[Some(clear_attachment(targets[0], wgpu::Color::BLACK)), Some(clear_attachment(targets[1], wgpu::Color { r: 1e30, g: 0.0, b: 0.0, a: 0.0 }))],
+                color_attachments: &[Some(clear_attachment(targets[0], wgpu::Color::BLACK)), Some(clear_attachment(targets[1], wgpu::Color { r: 1e30, g: 0.0, b: 0.0, a: 0.0 })), Some(clear_attachment(targets[2], wgpu::Color::TRANSPARENT))],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -766,9 +774,9 @@ impl ComposerGpu {
             pass.draw(0..3, 0..1);
         };
         let t = &self.targets;
-        let into = [&t.pictures[next].1, &t.pictures[next].2];
+        let into = [&t.pictures[next].1, &t.pictures[next].2, &t.pictures[next].3];
         if quarter {
-            draw(encoder, "composer quarter frame", [&t.quarter.0, &t.quarter.1], &self.quarter_pipeline, &t.groups[next]);
+            draw(encoder, "composer quarter frame", [&t.quarter.0, &t.quarter.1, &t.quarter.2], &self.quarter_pipeline, &t.groups[next]);
             draw(encoder, "composer resolve", into, &self.resolve_pipeline, &t.resolve_groups[next]);
         } else {
             draw(encoder, "composer picture", into, &self.pipeline, &t.groups[next]);
@@ -1042,7 +1050,13 @@ mod file_tests {
         let (lo, hi) = scene.bounds.unwrap();
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
-        let at = |yaw: f64| Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target }, 1.0, &scene, false).with_colors(true);
+        // Under a chrome matcap, whose colours turn with the view: a pixel from the frame before is lit for the view now.
+        for matcap in [0.0, 5.0] {
+        let at = |yaw: f64| {
+            let mut u = Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.6, target }, 1.0, &scene, false).with_colors(true);
+            u.look[1][2] = matcap;
+            u
+        };
         let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             let more = view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [301, 257]);
@@ -1056,6 +1070,7 @@ mod file_tests {
         let (more, first) = frame(&mut view, at(0.53));
         assert!(more);
         let pixels = 301 * 257;
+        eprintln!("matcap {matcap}: first quarter frame {} of {pixels} pixels off", differ(&first, &whole));
         assert!(differ(&first, &whole) < pixels / 50, "first quarter frame: {} of {pixels} pixels off", differ(&first, &whole));
         let mut last = first;
         for _ in 0..3 {
@@ -1067,8 +1082,55 @@ mod file_tests {
         }
         assert_eq!(differ(&last, &whole), 0);
         assert!(!frame(&mut view, at(0.53)).0, "nothing changed: the picture is kept");
+        if matcap > 0.0 {
+            return;
+        }
         // Another colour mode is another scene: every pixel at once.
         assert!(!frame(&mut view, at(0.6).with_colors(false)).0);
+        }
+    }
+
+    /// How far an orbit's quarter frames are from whole frames at the same cameras, on a file (GEODE_SDF), with a
+    /// matcap (GEODE_MATCAP, 0 for lighting) and a yaw step per frame (GEODE_STEP): pixels off by more than 8 and 24.
+    #[test]
+    #[ignore = "measurement on a library file"]
+    fn orbit_error() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let path = std::env::var("GEODE_SDF").unwrap_or_else(|_| "H:/My Drive/GeodeLibrary/SDFs/Vehicles/G2_Exp01.sdf".into());
+        let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let scene = file_scene_marked_culled(&layer_fields(&SdfFile::load(std::path::Path::new(&path)).unwrap()), usize::MAX, &[]);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let at = |yaw: f64| {
+            let mut u = Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, 1.0, &scene, false).with_colors(true);
+            u.look[1][2] = env("GEODE_MATCAP", 5.0);
+            u
+        };
+        let frame = |view: &mut ComposerGpu, uniforms: Uniforms| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, None, [600, 500]);
+            gpu.queue.submit([encoder.finish()]);
+            view.read_picture(&gpu.device, &gpu.queue).1
+        };
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let step = env("GEODE_STEP", 0.02) as f64;
+        let (mut off8, mut off24) = (0, 0);
+        for i in 0..12 {
+            let yaw = 0.4 + step * i as f64;
+            let moving = frame(&mut view, at(yaw));
+            if i < 4 {
+                continue;
+            }
+            let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), at(yaw));
+            let differ = |limit: u8| moving.chunks(4).zip(whole.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > limit)).count();
+            (off8, off24) = (off8 + differ(8), off24 + differ(24));
+            if i == 11 && let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+                image::RgbaImage::from_raw(600, 500, moving.clone()).unwrap().save(format!("{dir}/orbit_moving.png")).unwrap();
+                image::RgbaImage::from_raw(600, 500, whole).unwrap().save(format!("{dir}/orbit_whole.png")).unwrap();
+            }
+        }
+        eprintln!("per frame of 300000 pixels: {} off by more than 8, {} by more than 24", off8 / 8, off24 / 8);
     }
 
     /// Frame time with each layer of a file (GEODE_SDF) drawn as a mesh in turn, the rest marched, against all marched:
@@ -1163,6 +1225,29 @@ mod file_tests {
         let missing = differ(&whole, &without);
         assert!(missing > 3000, "the second ball covers a good part of the picture: {missing}");
         assert!(differ(&whole, &meshed) < missing / 50, "meshed: {} of the {missing} pixels it covers are off", differ(&whole, &meshed));
+        // Orbiting with both layers meshed (nothing left to march, so the first pass finds nothing anywhere): a quarter
+        // frame still shows the meshes in every pixel, not only those it marched.
+        let first = crate::sdf_model::layer_fields(&file);
+        let mesh_a = crate::composer_layer_mesh::build(&first[0], &file.assemblies[0].shapes, 300, 8, &|| false).unwrap();
+        let mut none = fields.clone();
+        none.iter_mut().for_each(|f| f.hidden = true);
+        let empty = file_scene_marked_culled(&none, 0, &[]);
+        let both = |camera: &crate::composer_render::Camera, layers: &LayerDraw| LayerDraw { meshes: layers.meshes.iter().cloned().chain([Arc::new(crate::composer_layer_mesh::LayerMesh { id: 8, vertices: mesh_a.vertices.clone(), indices: mesh_a.indices.clone() })]).collect(), uniforms: ReferenceUniforms::new(camera, 1.0, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]) };
+        let orbit = |yaw: f64| crate::composer_render::Camera { yaw, ..camera };
+        let frame = |view: &mut ComposerGpu, yaw: f64| {
+            let mut uniforms = Uniforms::new(&orbit(yaw), 1.0, &empty, false).with_colors(true);
+            (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&orbit(yaw), 1.0, &all, false).box_lo, Uniforms::new(&orbit(yaw), 1.0, &all, false).box_hi);
+            uniforms.box_lo[3] = 0.0;
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &empty, 1, uniforms, None, Some(&both(&orbit(yaw), &layers)), [240, 240]);
+            gpu.queue.submit([encoder.finish()]);
+            view.read_picture(&gpu.device, &gpu.queue).1
+        };
+        let whole = frame(&mut ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), 0.48);
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        frame(&mut view, 0.4);
+        let moving = frame(&mut view, 0.48);
+        assert!(differ(&whole, &moving) < missing / 20, "orbiting, both meshed: {} pixels off", differ(&whole, &moving));
     }
 
     /// Frame time of the viewport on a file (GEODE_SDF, default the outfit) with all layers, then each of the first few

@@ -55,13 +55,33 @@ const TILE: f32 = 8.0;
 @group(0) @binding(14) var layer_normal: texture_2d<f32>;
 @group(0) @binding(15) var layer_distance: texture_2d<f32>;
 
+// The frame before's and the quarter frame's surfaces (`Shaded.surface`), to light a pixel taken from the frame before
+// for the view as it is now.
+@group(0) @binding(16) var previous_surface: texture_2d<f32>;
+@group(0) @binding(17) var quarter_surface: texture_2d<f32>;
+
+// A pixel of the picture: its colour; distance along the ray, then age (frames since it was marched) + 0.4 * shadow,
+// then the normal (octahedral); and the surface: albedo (linear), then occlusion (negative: tinted under a matcap).
 struct Shaded {
     @location(0) color: vec4f,
-    @location(1) distance: vec2f,
+    @location(1) distance: vec4f,
+    @location(2) surface: vec4f,
 }
 
 fn marched(color: vec4f, t: f32) -> Shaded {
-    return Shaded(color, vec2f(t, 0.0));
+    return Shaded(color, vec4f(t, 0.0, 0.0, 0.0), vec4f(0.0));
+}
+
+fn octahedral(n: vec3f) -> vec2f {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z >= 0.0) { return p; }
+    return (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+}
+
+fn from_octahedral(e: vec2f) -> vec3f {
+    var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) { n = vec3f((1.0 - abs(n.yx)) * select(vec2f(-1.0), vec2f(1.0), n.xy >= vec2f(0.0)), n.z); }
+    return normalize(n);
 }
 
 var<private> reference_rgb: vec3f;
@@ -432,17 +452,21 @@ fn previous_pixel(point: vec3f) -> vec3f {
 // The full picture after a quarter frame: its marched pixels as they are, the others from the frame before. For those,
 // each nearby marched pixel's distance is tried as this pixel's: the point it gives is looked up in the frame before,
 // which is taken when it saw a surface that far from its eye there (a surface continues smoothly into this pixel, or
-// this pixel sees the same surface as the frame before did). Where none agrees (a surface uncovered by the move), the
-// marched pixel of its own square stands in, so a moving view is a little coarse along such edges until it stops.
+// this pixel sees the same surface as the frame before did) and this pixel's ray does meet a surface there; it is lit
+// for the view now. Where none does (along edges, or a surface uncovered by the move), a nearby marched pixel stands
+// in, so a moving view is a little coarse along such edges until it stops.
 @fragment
 fn fs_resolve(in: VsOut) -> Shaded {
     let pixel = vec2i(in.pos.xy);
     let square = pixel / 2;
     let k = u32(u.frame.w);
     let own = textureLoad(quarter_color, square, 0);
-    let own_t = textureLoad(quarter_distance, square, 0).r;
-    if (all(vec2u(pixel & vec2i(1)) == vec2u(k & 1u, k >> 1u))) { return marched(own, own_t); }
-    if (textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
+    // Quarter frames are only taken without a reference model.
+    reference_t = 1e30;
+    if (all(vec2u(pixel & vec2i(1)) == vec2u(k & 1u, k >> 1u))) { return Shaded(own, textureLoad(quarter_distance, square, 0), textureLoad(quarter_surface, square, 0)); }
+    // Nothing marched in this tile, and no layer mesh here: the background.
+    let no_mesh = u.meshes.x < 0.5 || textureLoad(layer_distance, pixel, 0).r >= 1e29;
+    if (no_mesh && textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
         return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
     }
     let direction = view_ray(in.pos.xy);
@@ -470,16 +494,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
         between = 1.0 / mix(mix(inverse.x, inverse.y, f.x), mix(inverse.z, inverse.w, f.x), f.y);
         slope = min(max(max(corners.x, corners.y), max(corners.z, corners.w)) - min(min(corners.x, corners.y), min(corners.z, corners.w)), 0.05 * between) * 0.5;
     }
-    // Where no guess agrees, the four marched pixels around this one blended stand in (on one surface), else the marched
-    // pixel of this square, at the best guess of this pixel's distance (written for the next frame to compare with).
-    var found = marched(own, own_t);
-    if (between < 1e29) {
-        var c = array<vec4f, 4>();
-        for (var i = 0; i < 4; i++) {
-            c[i] = textureLoad(quarter_color, clamp(g0 + vec2i(i & 1, i >> 1), vec2i(0), quarter_size - 1), 0);
-        }
-        found = marched(mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y), between);
-    }
+    var found = marched(own, 1e30);
     // The eleven guesses: that, the nine nearest marched pixels', then what the frame before saw at this pixel (exact
     // while the view stands still). A pixel of the frame before is taken only if it was marched at most two frames
     // before that: each frame marches every pixel within four, so standing still that is every pixel, and moving, a copy
@@ -492,21 +507,43 @@ fn fs_resolve(in: VsOut) -> Shaded {
         any_surface = true;
         let before = previous_pixel(u.eye.xyz + direction * t);
         if (before.x < 0.0 || before.y < 0.0 || before.x >= u.frame.x || before.y >= u.frame.y) { continue; }
-        let seen = textureLoad(previous_distance, vec2i(before.xy), 0).rg;
+        let seen = textureLoad(previous_distance, vec2i(before.xy), 0);
         let off = abs(seen.x - before.z);
-        if (seen.y < 2.5 && off < before.z * (0.01 + 3.0 * pixel_size) + slope && off < best) {
+        if (floor(seen.y) < 2.5 && off < before.z * (0.01 + 3.0 * pixel_size) + slope && off < best) {
             best = off;
-            found = Shaded(textureLoad(previous_color, vec2i(before.xy), 0), vec2f(t, seen.y + 1.0));
+            found = Shaded(vec4f(0.0), vec4f(t, seen.y + 1.0, seen.zw), textureLoad(previous_surface, vec2i(before.xy), 0));
         }
     }
-    if (best < 1e29) { return found; }
-    // No surface agrees: the background, if the frame before saw it in this direction.
-    let far = previous_pixel(u.eye.xyz + direction * 1e6);
-    if (far.x >= 0.0 && far.y >= 0.0 && far.x < u.frame.x && far.y < u.frame.y && textureLoad(previous_distance, vec2i(far.xy), 0).r >= 1e29) {
-        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+    // The best guess is taken if this pixel's ray does meet a surface there (a guess from a neighbour across an edge
+    // agrees with the frame before but is in the air): a layer mesh's, or the shapes'.
+    let t = found.distance.x;
+    let near = t * pixel_size * 1.5 + slope;
+    var mesh_t = 1e30;
+    if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
+    sdf_cull = cull_margin(1.0);
+    sdf_deep = u.box_lo.w > 0.5;
+    if (best < 1e29 && (abs(t - mesh_t) < near || (t < mesh_t && abs(map(u.eye.xyz + direction * t)) < near))) {
+        // Lit for the view as it is now: a matcap, highlights and the rim turn with the view, and a copy of the frame
+        // before's colour would not match the marched pixels next to it.
+        let surface = found.surface;
+        let lit = light(direction, from_octahedral(found.distance.zw), surface.rgb, abs(surface.a), fract(found.distance.y) / 0.4, surface.a < 0.0);
+        found.color = vec4f(composite(lit, found.distance.x), 1.0);
+        return found;
     }
-    if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
-    return found;
+    // No surface near this pixel: the background.
+    if (!any_surface && mesh_t >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    // Else this ray passes the surface the guess was on (an edge), or the move uncovered a surface: the furthest of the
+    // four marched pixels around this one stands in (the background, or the surface behind the edge). Marching here
+    // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it. Never taken again
+    // (age 3): the pixel is marched within four frames.
+    var far = clamp(g0, vec2i(0), quarter_size - 1);
+    for (var c = 1; c < 4; c++) {
+        let at = clamp(g0 + vec2i(c & 1, c >> 1), vec2i(0), quarter_size - 1);
+        if (textureLoad(quarter_distance, at, 0).r > textureLoad(quarter_distance, far, 0).r) { far = at; }
+    }
+    let far_distance = textureLoad(quarter_distance, far, 0);
+    if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    return Shaded(textureLoad(quarter_color, far, 0), vec4f(far_distance.x, 3.0, far_distance.zw), textureLoad(quarter_surface, far, 0));
 }
 
 // The colour at a pixel (its middle, in pixels from the top left) and how far along its ray the surface is.
@@ -573,7 +610,6 @@ fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;
     let diffuse = max(dot(n, sun), 0.0);
-    let rim = pow(1.0 - max(dot(n, -direction), 0.0), 3.0) * 0.15;
     // Ambient occlusion: how much the distance field closes in along the normal, five steps out to a few percent of
     // the scene's size. Measured against the field's own slope here, so a wide smooth blend (whose distances are too
     // small everywhere) does not read as occluded.
@@ -619,17 +655,27 @@ fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
     if (selected) {
         albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
     }
+    let tinted = (!on_mesh && u.counts.w == 2u) || selected;
+    let lit = light(direction, n, albedo, ao, shadow, tinted);
+    return Shaded(vec4f(composite(lit, t), 1.0), vec4f(t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(albedo, select(ao, -ao, tinted)));
+}
+
+// A surface's display colour seen along `direction`, from what it is (normal, albedo, occlusion, shadow; `tinted`: the
+// albedo shows through a matcap, for the selection and the patch colours).
+fn light(direction: vec3f, n: vec3f, albedo: vec3f, ao: f32, shadow: f32, tinted: bool) -> vec3f {
     if (u.look[1].z > 0.5) {
-        // The matcap in place of material and lighting (display colours), darkened by the occlusion; the selection and
-        // the patch colours still show through it.
+        // The matcap in place of material and lighting (display colours), darkened by the occlusion.
         let seen = vec2f(dot(n, u.right.xyz), dot(n, u.up.xyz));
         var mc = pow(matcap_colour(u.look[1].z, seen), vec3f(2.2)) * ao;
-        if ((!on_mesh && u.counts.w == 2u) || selected) {
+        if (tinted) {
             mc = mc * albedo / 0.6;
         }
-        return marched(vec4f(composite(min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0), t);
+        return min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
     }
     // raymarch.wgsl's shading, with the occlusion on the sky light and the rim kept.
+    let sun = u.lighting[0].xyz;
+    let diffuse = max(dot(n, sun), 0.0);
+    let rim = pow(1.0 - max(dot(n, -direction), 0.0), 3.0) * 0.15;
     let rough = max(u.look[1].x, 0.05);
     let h = normalize(sun - direction);
     let spec = u.look[0].w * pow(max(dot(n, h), 0.0), 2.0 / (rough * rough)) * (0.15 + 0.85 * shadow) * select(0.0, 1.0, diffuse > 0.0);
@@ -637,5 +683,5 @@ fn surface(at: vec2f, direction: vec3f, t: f32, on_mesh: bool) -> Shaded {
     let env = mix(u.lighting[3].xyz, u.lighting[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.lighting[1].w;
     let sky = (0.5 + 0.5 * n.y) * ao;
     let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough) * ao;
-    return marched(vec4f(composite(min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0)), t), 1.0), t);
+    return min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
 }
