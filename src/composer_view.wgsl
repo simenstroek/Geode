@@ -11,7 +11,7 @@ struct U {
     // operation count, shape count, test point count, 0
     counts: vec4u,
     // the box around the drawn shapes: rays that miss it are not marched (box_lo.w: 1 for a stack deeper than the
-    // registers; box_hi.w: 1 for ambient occlusion)
+    // registers; box_hi.w: 1 for ambient occlusion, which composer_post.wgsl draws)
     box_lo: vec4f,
     box_hi: vec4f,
     // march step limit, 0, 0, culling margin
@@ -68,7 +68,7 @@ const COARSE_STEPS: i32 = 32;
 @group(0) @binding(19) var gbuffer_flags: texture_2d<f32>;
 
 // A pixel of the picture: its colour; distance along the ray, then age (frames since it was marched) + 0.4 * shadow,
-// then the normal (octahedral); and the surface: albedo (linear), then occlusion (negative: tinted under a matcap).
+// then the normal (octahedral); and the surface: albedo (linear), then 1 (-1: tinted under a matcap).
 struct Shaded {
     @location(0) color: vec4f,
     @location(1) distance: vec4f,
@@ -98,7 +98,7 @@ fn sdf_op_count() -> u32 {
 // ---- tests: distances at given points ----
 
 // settings.w: the march's culling margin in world units; 0 draws without bounds tests. `near` scales it for the shading
-// taps (normals, occlusion, shadows), which look further from the surface and need the true distance there.
+// taps (normals, shadows), which look further from the surface and need the true distance there.
 fn cull_margin(scale: f32) -> f32 {
     return select(1e30, u.settings.w * scale, u.settings.w > 0.0);
 }
@@ -428,13 +428,13 @@ struct GBuffer {
 }
 
 // Pass 1 of a frame: the ray through pixel `at` marched, and the normal where it hits, into the G-buffer. Colour,
-// occlusion and lighting come after (`light_at`): kept out of the march's shader, they do not cost it registers (the
+// shadow and lighting come after (`light_at`): kept out of the march's shader, they do not cost it registers (the
 // gradient's taps cost it little; in the lighting pass they cost four times as much).
 fn march_at(at: vec2f) -> GBuffer {
     let hit = march(at);
     if (hit.x >= 1e29) { return GBuffer(vec4f(1e30, 0.0, 0.0, 0.0), vec4f(0.0)); }
     // Culling with the march's margin is exact (a skipped node is further away than what it is joined to), so the
-    // normal and occlusion taps keep it; the colour's blend weights take the wider one (`colour`).
+    // normal taps keep it; the colour's blend weights take the wider one (`colour`).
     sdf_cull = cull_margin(1.0);
     sdf_deep = u.box_lo.w > 0.5;
     // A mesh's normal is read by the lighting pass, from the raster targets.
@@ -445,7 +445,7 @@ fn march_at(at: vec2f) -> GBuffer {
     return GBuffer(vec4f(hit.x, gradient), vec4f(hit.y, 0.0, 0.0, 0.0));
 }
 
-// Pass 2: the G-buffer's pixel `g`, which is picture pixel `at`, coloured and lit (occlusion and shadow taps, matcap or
+// Pass 2: the G-buffer's pixel `g`, which is picture pixel `at`, coloured and lit (shadow taps, matcap or
 // lighting); a mesh's normal from the raster targets.
 fn light_at(g: vec2i, at: vec2f) -> Shaded {
     let a = textureLoad(gbuffer_geometry, g, 0);
@@ -571,7 +571,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
         // Lit for the view as it is now: a matcap, highlights and the rim turn with the view, and a copy of the frame
         // before's colour would not match the marched pixels next to it.
         let surface = found.surface;
-        let lit = light(direction, from_octahedral(found.distance.zw), surface.rgb, abs(surface.a), fract(found.distance.y) / 0.4, surface.a < 0.0);
+        let lit = light(direction, from_octahedral(found.distance.zw), surface.rgb, fract(found.distance.y) / 0.4, surface.a < 0.0);
         found.color = vec4f(lit, 1.0);
         return found;
     }
@@ -650,8 +650,8 @@ fn colour(at: vec2f, p: vec3f, t: f32, on_mesh: bool) -> vec4f {
 }
 
 // The lit surface `t` along the ray `direction` through pixel `at`, whose field `gradient` (or layer mesh normal) the
-// march found: its colour, occlusion and shadow from the field, then `light`. (The colour after the occlusion measured 5%
-// slower.)
+// march found: its colour and shadow from the field, then `light`. (Ambient occlusion is screen-space, over the finished
+// picture: composer_post.wgsl.)
 fn lit_surface(at: vec2f, direction: vec3f, t: f32, gradient: vec3f, on_mesh: bool) -> Shaded {
     let p = u.eye.xyz + direction * t;
     let c = colour(at, p, t, on_mesh);
@@ -660,19 +660,6 @@ fn lit_surface(at: vec2f, direction: vec3f, t: f32, gradient: vec3f, on_mesh: bo
     let n = normalize(gradient);
     let sun = u.lighting[0].xyz;
     let diffuse = max(dot(n, sun), 0.0);
-    // Ambient occlusion: how much the distance field closes in along the normal, five steps out to a few percent of
-    // the scene's size. Measured against the field's own slope here, so a wide smooth blend (whose distances are too
-    // small everywhere) does not read as occluded.
-    let reach = length(u.box_hi.xyz - u.box_lo.xyz) * 0.05;
-    let slope = clamp(length(gradient), 0.05, 2.0);
-    var occlusion = 0.0;
-    var weight = 1.0;
-    for (var i = 1; i <= select(0, 5, u.box_hi.w > 0.5); i++) {
-        let h = reach * f32(i) / 5.0;
-        occlusion += max(slope * h - map(p + n * h), 0.0) / (slope * reach) * weight;
-        weight *= 0.75;
-    }
-    let ao = clamp(1.0 - 0.9 * occlusion, 0.25, 1.0);
     // Soft shadow towards the sun, in steps scaled to the scene.
     var shadow = 1.0;
     if (u.look[1].y > 0.5 && diffuse > 0.0) {
@@ -688,23 +675,23 @@ fn lit_surface(at: vec2f, direction: vec3f, t: f32, gradient: vec3f, on_mesh: bo
         shadow = clamp(shadow, 0.0, 1.0);
     }
     let tinted = c.a > 0.5;
-    let color = light(direction, n, c.rgb, ao, shadow, tinted);
-    return Shaded(vec4f(color, 1.0), vec4f(t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(c.rgb, select(ao, -ao, tinted)));
+    let color = light(direction, n, c.rgb, shadow, tinted);
+    return Shaded(vec4f(color, 1.0), vec4f(t, 0.4 * min(shadow, 0.999), octahedral(n)), vec4f(c.rgb, select(1.0, -1.0, tinted)));
 }
 
-// A surface's display colour seen along `direction`, from what it is (normal, albedo, occlusion, shadow; `tinted`: the
+// A surface's display colour seen along `direction`, from what it is (normal, albedo, shadow; `tinted`: the
 // albedo shows through a matcap, for the selection and the patch colours).
-fn light(direction: vec3f, n: vec3f, albedo: vec3f, ao: f32, shadow: f32, tinted: bool) -> vec3f {
+fn light(direction: vec3f, n: vec3f, albedo: vec3f, shadow: f32, tinted: bool) -> vec3f {
     if (u.look[1].z > 0.5) {
-        // The matcap in place of material and lighting (display colours), darkened by the occlusion.
+        // The matcap in place of material and lighting (display colours).
         let seen = vec2f(dot(n, u.right.xyz), dot(n, u.up.xyz));
-        var mc = pow(matcap_colour(u.look[1].z, seen), vec3f(2.2)) * ao;
+        var mc = pow(matcap_colour(u.look[1].z, seen), vec3f(2.2));
         if (tinted) {
             mc = mc * albedo / 0.6;
         }
         return min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
     }
-    // raymarch.wgsl's shading, with the occlusion on the sky light and the rim kept.
+    // raymarch.wgsl's shading, with the rim kept.
     let sun = u.lighting[0].xyz;
     let diffuse = max(dot(n, sun), 0.0);
     let rim = pow(1.0 - max(dot(n, -direction), 0.0), 3.0) * 0.15;
@@ -713,7 +700,7 @@ fn light(direction: vec3f, n: vec3f, albedo: vec3f, ao: f32, shadow: f32, tinted
     let spec = u.look[0].w * pow(max(dot(n, h), 0.0), 2.0 / (rough * rough)) * (0.15 + 0.85 * shadow) * select(0.0, 1.0, diffuse > 0.0);
     let r = reflect(direction, n);
     let env = mix(u.lighting[3].xyz, u.lighting[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.lighting[1].w;
-    let sky = (0.5 + 0.5 * n.y) * ao;
-    let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough) * ao;
+    let sky = 0.5 + 0.5 * n.y;
+    let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough);
     return min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
 }

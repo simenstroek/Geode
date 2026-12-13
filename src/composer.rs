@@ -1,7 +1,7 @@
 //! The SDF Composer tab: build a shape from SDF primitives the way SDF Modeler does, and save it as a `.sdf` file that
 //! the Noise graph and the Mesh graph can load. The document is an `SdfFile`, so what Geode does not edit is kept.
 
-use crate::composer_gpu::{DEFAULT_STEPS, LayerDraw, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
+use crate::composer_gpu::{CURVATURE, DEFAULT_STEPS, LayerDraw, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
 use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
 use crate::composer_render::{Camera, pick};
 use crate::keymap::{Action as Key, pressed};
@@ -508,6 +508,8 @@ pub struct Composer {
     max_steps: u32,
     /// Ambient occlusion in the viewport (the quality menu).
     occlusion: bool,
+    /// Curvature in the viewport: ridges lighter, creases darker (the quality menu), and how much.
+    curvature: (bool, f32),
     /// The viewport's material and lighting (the app's, shared with the other tabs), as of this frame.
     shading: crate::Shading,
     /// The model drawn beside the composition to model on top of; not part of the document.
@@ -560,6 +562,7 @@ impl Default for Composer {
             last_look: 0,
             max_steps: DEFAULT_STEPS,
             occlusion: true,
+            curvature: (true, CURVATURE),
             shading: crate::Shading::default(),
             reference: None,
             reference_load: None,
@@ -2919,7 +2922,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion);
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 });
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let meshes: Vec<_> = self.meshed_layers().iter().filter_map(|l| self.layer_meshes.get(l).and_then(|e| e.mesh.clone())).collect();
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -3198,7 +3201,7 @@ impl Composer {
 
     /// The tab's button bar (drawn by the app above the library drawer, like every tab's).
     pub fn toolbar(&mut self, ui: &mut egui::Ui, pv: &mut crate::Preview) {
-        let (mut scale, mut steps, mut occlusion) = (self.render_scale, self.max_steps, self.occlusion);
+        let (mut scale, mut steps, mut occlusion, mut curvature) = (self.render_scale, self.max_steps, self.occlusion, self.curvature);
         crate::toolbar::bar(ui, "composer toolbar", |ui| {
             match crate::toolbar::file_buttons(ui, "composition") {
                 Some(crate::toolbar::FileAction::New) => self.request(Pending::New),
@@ -3250,9 +3253,9 @@ impl Composer {
             self.status_ui(ui);
         }, |ui| {
             crate::props::look_button(ui, pv, true);
-            crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some(&mut occlusion));
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some((&mut occlusion, &mut curvature)));
         });
-        (self.render_scale, self.max_steps, self.occlusion) = (scale, steps, occlusion);
+        (self.render_scale, self.max_steps, self.occlusion, self.curvature) = (scale, steps, occlusion, curvature);
     }
 
     /// The file name and the last thing the composer did, at the end of its button bar.

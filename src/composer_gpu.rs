@@ -17,6 +17,8 @@ pub const MAX_OPS: usize = 4096;
 pub const MAX_TEST_POINTS: usize = 8192;
 
 pub const DEFAULT_STEPS: u32 = 260;
+/// The curvature's amount a view starts with (`Uniforms::with_curvature`).
+pub const CURVATURE: f32 = 0.25;
 /// The registers of the interpreter's value stack (`STACK_DEPTH` in composer_sdf_lib.wgsl); a deeper scene uses an array.
 const STACK_DEPTH: usize = 8;
 
@@ -40,7 +42,8 @@ pub struct Uniforms {
     frame: [f32; 4],
     /// Set by `render` for a quarter frame: the camera of the frame before (`previous` in composer_view.wgsl).
     previous: [[f32; 4]; 4],
-    /// Set by `render`: 1 when layers drawn as meshes are in the layer targets, then 0, 0, 0.
+    /// Set by `render`: 1 when layers drawn as meshes are in the layer targets; then the curvature's amount
+    /// (`with_curvature`), 0, 0.
     meshes: [f32; 4],
 }
 
@@ -83,9 +86,15 @@ impl Uniforms {
         out
     }
 
-    /// Whether the surface is darkened by ambient occlusion (on unless switched off).
+    /// Whether the surface is darkened by ambient occlusion (screen-space, composer_post.wgsl; on unless switched off).
     pub fn with_occlusion(mut self, on: bool) -> Uniforms {
         self.box_hi[3] = if on { 1.0 } else { 0.0 };
+        self
+    }
+
+    /// How much ridges lighten and creases darken (composer_post.wgsl; 0, the default: not at all).
+    pub fn with_curvature(mut self, amount: f32) -> Uniforms {
+        self.meshes[1] = amount.max(0.0);
         self
     }
 
@@ -184,6 +193,8 @@ const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The G-buffer (fs_march to fs_light): distance and gradient; 1 on a layer mesh.
 const GBUFFER_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba32Float, wgpu::TextureFormat::R8Unorm];
+/// The screen-space occlusion, half size (composer_post.wgsl): occlusion, then the distance it was measured at.
+const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The first pass's square of pixels per ray (`TILE` in composer_view.wgsl).
 const TILE: u32 = 8;
 
@@ -207,6 +218,10 @@ struct Targets {
     light_groups: [wgpu::BindGroup; 2],
     resolve_groups: [wgpu::BindGroup; 2],
     blit_groups: [wgpu::BindGroup; 2],
+    /// The screen-space effects over `pictures[i]`: the occlusion and the same blurred (half size), and the passes:
+    /// occlusion, blur, composite.
+    occlusion: [wgpu::TextureView; 2],
+    post_groups: [[wgpu::BindGroup; 3]; 2],
 }
 
 /// The buffers every frame's bind group points at.
@@ -243,6 +258,10 @@ pub struct ComposerGpu {
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The screen-space effects over the finished picture (composer_post.wgsl): occlusion at half size, then the pass
+    /// that blurs it, adds the curvature and multiplies the picture by both.
+    post_layout: wgpu::BindGroupLayout,
+    post_pipelines: [wgpu::RenderPipeline; 3],
     /// The opaque reference into the raster targets; a see-through one's depth, then its colour over the picture.
     reference_pipeline: wgpu::RenderPipeline,
     forward_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
@@ -411,6 +430,34 @@ impl ComposerGpu {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer effects"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_post.wgsl").into()) });
+        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("composer effects"),
+            entries: &[entry(0, wgpu::BufferBindingType::Uniform, wgpu::ShaderStages::FRAGMENT), texture_entry(1), texture_entry(2)],
+        });
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer effects"), bind_group_layouts: &[Some(&post_layout)], immediate_size: 0 });
+        let post = |label: &str, entry: &str, target: wgpu::ColorTargetState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&post_pipeline_layout),
+            vertex: wgpu::VertexState { module: &post_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &post_module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(target)] }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Twice the pass's colour times the picture's (0.5 leaves it as it is), its alpha kept.
+        let multiply = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let post_pipelines = [
+            post("composer occlusion", "fs_occlusion", OCCLUSION_FORMAT.into()),
+            post("composer occlusion blur", "fs_blur", OCCLUSION_FORMAT.into()),
+            post("composer effects", "fs_composite", wgpu::ColorTargetState { format, blend: Some(multiply), write_mask: wgpu::ColorWrites::ALL }),
+        ];
+
         // The rasterised meshes (composer_reference.wgsl): layer meshes and an opaque reference into the raster targets,
         // a see-through reference over the picture.
         let raster_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer raster"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_reference.wgsl").into()) });
@@ -469,7 +516,7 @@ impl ComposerGpu {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: layers_uniforms.as_entire_binding() }],
         });
 
-        let targets = Self::make_targets(device, format, &layout, &blit_layout, &sampler, &buffers, [1, 1], false);
+        let targets = Self::make_targets(device, format, [&layout, &blit_layout, &post_layout], &sampler, &buffers, [1, 1], false);
         ComposerGpu {
             format,
             march_pipeline,
@@ -485,6 +532,8 @@ impl ComposerGpu {
             blit_pipeline,
             blit_layout,
             sampler,
+            post_layout,
+            post_pipelines,
             reference_pipeline,
             forward_pipelines,
             forward_layout,
@@ -504,7 +553,9 @@ impl ComposerGpu {
         }
     }
 
-    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, blit_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_raster: bool) -> Targets {
+    /// `layouts`: the view's, the blit's, the effects'.
+    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layouts: [&wgpu::BindGroupLayout; 3], sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_raster: bool) -> Targets {
+        let [layout, blit_layout, post_layout] = layouts;
         let texture = |label: &str, size: [u32; 2], format: wgpu::TextureFormat| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -576,14 +627,28 @@ impl ComposerGpu {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pictures[i].1) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) }],
             })
         });
-        Targets { size, pictures, quarter, gbuffer, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, blit_groups }
+        let occlusion = [0, 1].map(|_| view(&texture("composer occlusion", half, OCCLUSION_FORMAT)));
+        let occlusion_stand_in = view(&texture("composer occlusion stand-in", [1, 1], OCCLUSION_FORMAT));
+        let post_group = |i: usize, occlusion: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("composer effects"),
+                layout: post_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffers.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&pictures[i].2) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(occlusion) },
+                ],
+            })
+        };
+        let post_groups = [0, 1].map(|i| [post_group(i, &occlusion_stand_in), post_group(i, &occlusion[0]), post_group(i, &occlusion[1])]);
+        Targets { size, pictures, quarter, gbuffer, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, blit_groups, occlusion, post_groups }
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_raster: bool) {
         if self.targets.size == size && self.targets.with_raster == with_raster {
             return;
         }
-        self.targets = Self::make_targets(device, self.format, &self.layout, &self.blit_layout, &self.sampler, &self.buffers, size, with_raster);
+        self.targets = Self::make_targets(device, self.format, [&self.layout, &self.blit_layout, &self.post_layout], &self.sampler, &self.buffers, size, with_raster);
     }
 
     fn upload_reference(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &ReferenceMesh) {
@@ -783,6 +848,30 @@ impl ComposerGpu {
             march(encoder, &self.march_pipeline, size);
             draw(encoder, "composer lighting", into, &self.light_pipeline, &t.light_groups[next]);
         }
+        // The screen-space effects over the whole picture (resolved, so a quarter frame's look does not flicker), under a
+        // see-through reference (the picture's distances are not the reference's).
+        let occlusion = uniforms.box_hi[3] > 0.5;
+        let post = |encoder: &mut wgpu::CommandEncoder, k: usize, target: wgpu::RenderPassColorAttachment| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer effects"),
+                color_attachments: &[Some(target)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.post_pipelines[k]);
+            pass.set_bind_group(0, &t.post_groups[next][k], &[]);
+            pass.draw(0..3, 0..1);
+        };
+        if occlusion {
+            let open = wgpu::Color { r: 1.0, g: 1e30, b: 0.0, a: 0.0 };
+            post(encoder, 0, clear_attachment(&t.occlusion[0], open));
+            post(encoder, 1, clear_attachment(&t.occlusion[1], open));
+        }
+        if occlusion || uniforms.meshes[1] > 0.0 {
+            post(encoder, 2, wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+        }
         if see_through.is_some() && let Some((_, vertices, indices, count)) = &self.reference_buffers {
             // Its nearest surface's depth (against the layer meshes'), then its colour there, over the lit picture where
             // that is nearer than the picture's own distance.
@@ -972,6 +1061,9 @@ mod tests {
 {}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::matcap::WGSL);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
+        let post = include_str!("composer_post.wgsl");
+        let module = naga::front::wgsl::parse_str(post).unwrap_or_else(|e| panic!("{}", e.emit_to_string(post)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
     fn sample_files() -> Vec<PathBuf> {
@@ -1053,13 +1145,14 @@ mod file_tests {
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, file_scene_marked_culled, layer_fields};
 
-    /// The benches' and pictures' switches: GEODE_AO=0 without ambient occlusion, GEODE_SHADOWS=1 with shadows.
+    /// The benches' and pictures' switches: GEODE_AO=0 without ambient occlusion, GEODE_SHADOWS=1 with shadows,
+    /// GEODE_CURV=<amount> with curvature.
     fn switched(uniforms: Uniforms) -> Uniforms {
         let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").map_or(true, |v| v != "0"));
         if std::env::var("GEODE_SHADOWS").is_ok_and(|v| v == "1") {
             uniforms.look[1][1] = 1.0;
         }
-        uniforms
+        uniforms.with_curvature(std::env::var("GEODE_CURV").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
     }
 
     /// GEODE_SDF, GEODE_QUAD_PNG: the file as the Composer's patch view draws it (GEODE_YAW: the camera's turn, 0.45).

@@ -59,8 +59,8 @@ pub(crate) fn undo_buttons(ui: &mut egui::Ui, can_undo: bool, can_redo: bool) ->
 }
 
 /// The toolbar button whose menu holds a 3D view's render resolution and ray steps; it goes beside the lighting button.
-/// `occlusion`: the view's ambient occlusion switch, for a view that has one.
-pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32, occlusion: Option<&mut bool>) {
+/// `effects`: the view's ambient occlusion switch and its curvature (switch, amount), for a view that has them.
+pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32, effects: Option<(&mut bool, &mut (bool, f32))>) {
     let button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this view: lower them when it gets slow");
     egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(260.0);
@@ -74,8 +74,12 @@ pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32
             let label = ui.label("Max ray steps");
             ui.add(crate::numexpr::slider(steps, 32..=600).logarithmic(true)).labelled_by(label.id);
         });
-        if let Some(occlusion) = occlusion {
-            ui.checkbox(occlusion, "Ambient occlusion").on_hover_text("Darkens creases and corners. Five more distance reads per pixel: off is a good deal faster on a big composition.");
+        if let Some((occlusion, curvature)) = effects {
+            ui.checkbox(occlusion, "Ambient occlusion").on_hover_text("Darkens creases and corners, from the picture's depth and normals (about 0.3 ms a frame).");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut curvature.0, "Curvature").on_hover_text("Lightens ridges and darkens creases, so edges read at a glance (with lighting and with matcaps).");
+                ui.add_enabled(curvature.0, crate::numexpr::slider(&mut curvature.1, 0.0..=1.0)).on_hover_text("How much");
+            });
         }
         ui.weak("Only this tab's view. The starting values are in Preferences > Performance.");
     });
