@@ -98,6 +98,12 @@ impl Uniforms {
         self
     }
 
+    /// Whether a still picture averages jittered frames for smooth edges (on unless switched off).
+    pub fn with_smoothing(mut self, on: bool) -> Uniforms {
+        self.settings[2] = if on { 1.0 } else { 0.0 };
+        self
+    }
+
     /// The most steps a ray may take before it counts as a miss.
     pub fn with_steps(mut self, steps: u32) -> Uniforms {
         self.settings[0] = steps as f32;
@@ -129,7 +135,8 @@ impl Uniforms {
             up: f(up),
             params: [aspect, (FIELD_OF_VIEW * 0.5).tan() as f32, (camera.distance * 3.0 + 60.0) as f32, if show_selection { 1.0 } else { 0.0 }],
             counts: [scene.ops.len() as u32, scene.shape_count as u32, 0, 0],
-            settings: [DEFAULT_STEPS as f32, 1.0, 0.0, if diagonal > 0.0 { 0.0025 * diagonal + 0.0008 } else { 0.0 }],
+            // The third value: 1 to smooth a still picture's edges (`with_smoothing`).
+            settings: [DEFAULT_STEPS as f32, 1.0, 1.0, if diagonal > 0.0 { 0.0025 * diagonal + 0.0008 } else { 0.0 }],
             lighting: crate::Lighting::default().pack(),
             look: [[0.8, 0.78, 0.74, 0.0], [0.5, 0.0, 0.0, 0.0]],
             frame: [0.0; 4],
@@ -798,8 +805,9 @@ impl ComposerGpu {
         let capturing = crate::library::capturing();
         // Standing still with every pixel exact: whole frames with each ray moved within its pixel (jitter), averaged
         // into the picture's colour, smooth its edges; then it is kept. (A library thumbnail takes the picture as it is.)
+        let samples = if uniforms.settings[2] > 0.5 { SAMPLES } else { 1 };
         let sample = !moved && self.still >= 4;
-        if sample && (self.samples + 1 >= SAMPLES || capturing) {
+        if sample && (self.samples + 1 >= samples || capturing) {
             return false;
         }
         // Only the camera changed: a quarter frame (layer meshes and the reference are drawn whole every frame). Anything
@@ -1007,10 +1015,10 @@ impl ComposerGpu {
             pass.set_pipeline(&self.average_pipeline);
             pass.set_bind_group(0, &t.blit_groups[next], &[]);
             pass.draw(0..3, 0..1);
-            return self.samples + 1 < SAMPLES;
+            return self.samples + 1 < samples;
         }
         self.current = next;
-        self.still < 4 || (!capturing && SAMPLES > 1)
+        self.still < 4 || (!capturing && samples > 1)
     }
 
     /// Copies a scene into the buffers (once per version). Returns false when it does not fit.

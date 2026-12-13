@@ -14,7 +14,7 @@ struct U {
     // registers; box_hi.w: 1 for ambient occlusion, which composer_post.wgsl draws)
     box_lo: vec4f,
     box_hi: vec4f,
-    // march step limit, 0, 0, culling margin
+    // march step limit, 1, 1 to smooth a still picture (composer_gpu.rs), culling margin
     settings: vec4f,
     // The viewport look, as the Noise graph's raymarch.wgsl takes it: [sun direction, strength], [sun colour, sky light],
     // [sky top], [sky bottom]; [colour, specular], [roughness, soft shadows, 0, 0]. Colours are linear.
