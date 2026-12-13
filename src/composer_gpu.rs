@@ -173,13 +173,11 @@ pub struct ReferenceDraw {
     pub opacity: f32,
 }
 
-const REFERENCE_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const REFERENCE_DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-const REFERENCE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const RASTER_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const COARSE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-/// The layer meshes' targets: colour, normal (and distance from the eye, as the reference's).
-const LAYER_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const LAYER_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The raster targets (layer meshes and an opaque reference, `fs_gbuffer` in composer_reference.wgsl): colour (alpha says
+/// which), normal, distance from the eye. Full size also during quarter frames, whose lighting reads them at its pixels.
+const RASTER_FORMATS: [wgpu::TextureFormat; 3] = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba16Float, wgpu::TextureFormat::R32Float];
 /// Distance along the ray, then how many frames ago the pixel was marched.
 const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Each picture pixel's surface (albedo, occlusion), so a pixel taken from the frame before is lit for the view now.
@@ -190,20 +188,15 @@ const GBUFFER_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba32Fl
 const TILE: u32 = 8;
 
 /// The off-screen pictures of one frame size: the composition (two, the last frame and the one before, each a colour and
-/// the distance along each ray), a quarter frame, the first pass's start distances, and the reference model's colour and
-/// distance.
+/// the distance along each ray), a quarter frame, the G-buffer, the first pass's start distances, and the raster targets.
 struct Targets {
     size: [u32; 2],
-    with_reference: bool,
     /// Colour texture, its view and the distance view, for frames drawn in turn.
     pictures: [(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView); 2],
     quarter: (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView),
     gbuffer: [wgpu::TextureView; 2],
-    reference_color: wgpu::TextureView,
-    reference_distance: wgpu::TextureView,
-    reference_depth: wgpu::TextureView,
-    with_layers: bool,
-    /// The layer meshes' colour, normal, distance and depth (1x1 without layer meshes).
+    with_raster: bool,
+    /// The raster targets' colour, normal, distance and depth (1x1 with nothing rasterised).
     layers: [wgpu::TextureView; 4],
     coarse: wgpu::TextureView,
     /// Bind groups: for the first pass (a stand-in for `coarse`, which it writes); for drawing into `pictures[i]` (the
@@ -250,7 +243,10 @@ pub struct ComposerGpu {
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The opaque reference into the raster targets; a see-through one's depth, then its colour over the picture.
     reference_pipeline: wgpu::RenderPipeline,
+    forward_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    forward_layout: wgpu::BindGroupLayout,
     reference_uniforms: wgpu::Buffer,
     reference_group: wgpu::BindGroup,
     reference_buffers: Option<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -302,8 +298,6 @@ impl ComposerGpu {
                 entry(1, read_only, graphics),
                 entry(2, read_only, graphics),
                 entry(3, wgpu::BufferBindingType::Storage { read_only: false }, wgpu::ShaderStages::COMPUTE),
-                texture_entry(4),
-                texture_entry(5),
                 crate::matcap::layout_entries(6)[0],
                 crate::matcap::layout_entries(6)[1],
                 // The first pass's start distances (a 1x1 stand-in while the first pass writes them).
@@ -313,7 +307,7 @@ impl ComposerGpu {
                 texture_entry(10),
                 texture_entry(11),
                 texture_entry(12),
-                // The layers drawn as meshes: colour, normal, distance (composer_layers.wgsl).
+                // The raster targets: colour, normal, distance (composer_reference.wgsl).
                 texture_entry(13),
                 texture_entry(14),
                 texture_entry(15),
@@ -417,95 +411,65 @@ impl ComposerGpu {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
-        let reference_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer reference"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_reference.wgsl").into()) });
-        let reference_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("composer reference"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
-        });
-        let vertex_attributes = [
+        // The rasterised meshes (composer_reference.wgsl): layer meshes and an opaque reference into the raster targets,
+        // a see-through reference over the picture.
+        let raster_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer raster"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_reference.wgsl").into()) });
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let raster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composer raster"), entries: &[uniform_entry] });
+        let forward_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composer reference forward"), entries: &[uniform_entry, texture_entry(1)] });
+        let reference_attributes = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
         ];
-        let reference_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("composer reference"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer reference"), bind_group_layouts: &[Some(&reference_layout)], immediate_size: 0 })),
-            vertex: wgpu::VertexState {
-                module: &reference_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attributes })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &reference_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(REFERENCE_COLOR_FORMAT.into()), Some(REFERENCE_DISTANCE_FORMAT.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: REFERENCE_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let reference_uniforms = buffer("composer reference uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
-        let reference_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composer reference"),
-            layout: &reference_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: reference_uniforms.as_entire_binding() }],
-        });
-
-        let layers_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composer layers"), source: wgpu::ShaderSource::Wgsl(include_str!("composer_layers.wgsl").into()) });
         let layer_attributes = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 24, shader_location: 2 },
         ];
-        let layers_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("composer layers"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer layers"), bind_group_layouts: &[Some(&reference_layout)], immediate_size: 0 })),
-            vertex: wgpu::VertexState {
-                module: &layers_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &layer_attributes })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &layers_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(LAYER_COLOR_FORMAT.into()), Some(LAYER_NORMAL_FORMAT.into()), Some(REFERENCE_DISTANCE_FORMAT.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: REFERENCE_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        let reference_vertices = wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &reference_attributes };
+        let layer_vertices = wgpu::VertexBufferLayout { array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex, attributes: &layer_attributes };
+        let raster_targets = RASTER_FORMATS.map(|f| Some(f.into()));
+        let raster = |label: &str, layout: &wgpu::BindGroupLayout, vs: &str, vertices: &wgpu::VertexBufferLayout, fs: &str, targets: &[Option<wgpu::ColorTargetState>], write: bool, compare: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 })),
+                vertex: wgpu::VertexState { module: &raster_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[Some(vertices.clone())] },
+                fragment: Some(wgpu::FragmentState { module: &raster_module, entry_point: Some(fs), compilation_options: Default::default(), targets }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: RASTER_DEPTH_FORMAT, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let less = wgpu::CompareFunction::Less;
+        let reference_pipeline = raster("composer reference", &raster_layout, "vs", &reference_vertices, "fs_gbuffer", &raster_targets, true, less);
+        let layers_pipeline = raster("composer layers", &raster_layout, "vs_layer", &layer_vertices, "fs_gbuffer", &raster_targets, true, less);
+        let depth_only = [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() })];
+        let blended = [Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })];
+        let forward_pipelines = (
+            raster("composer reference depth", &forward_layout, "vs", &reference_vertices, "fs_depth", &depth_only, true, less),
+            raster("composer reference forward", &forward_layout, "vs", &reference_vertices, "fs_forward", &blended, false, wgpu::CompareFunction::LessEqual),
+        );
+        let reference_uniforms = buffer("composer reference uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
+        let reference_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("composer reference"),
+            layout: &raster_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: reference_uniforms.as_entire_binding() }],
         });
         let layers_uniforms = buffer("composer layers uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
         let layers_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composer layers"),
-            layout: &reference_layout,
+            layout: &raster_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: layers_uniforms.as_entire_binding() }],
         });
 
-        let targets = Self::make_targets(device, format, &layout, &blit_layout, &sampler, &buffers, [1, 1], false, false);
+        let targets = Self::make_targets(device, format, &layout, &blit_layout, &sampler, &buffers, [1, 1], false);
         ComposerGpu {
             format,
             march_pipeline,
@@ -522,6 +486,8 @@ impl ComposerGpu {
             blit_layout,
             sampler,
             reference_pipeline,
+            forward_pipelines,
+            forward_layout,
             reference_uniforms,
             reference_group,
             reference_buffers: None,
@@ -538,7 +504,7 @@ impl ComposerGpu {
         }
     }
 
-    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, blit_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_reference: bool, with_layers: bool) -> Targets {
+    fn make_targets(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, blit_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, buffers: &Buffers, size: [u32; 2], with_raster: bool) -> Targets {
         let texture = |label: &str, size: [u32; 2], format: wgpu::TextureFormat| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -552,7 +518,6 @@ impl ComposerGpu {
             })
         };
         let view = |texture: &wgpu::Texture| texture.create_view(&Default::default());
-        let reference_size = if with_reference { size } else { [1, 1] };
         let picture = |label: &str| {
             let color = texture(label, size, format);
             let (color_view, distance, surface) = (view(&color), view(&texture(label, size, DISTANCE_FORMAT)), view(&texture(label, size, SURFACE_FORMAT)));
@@ -562,15 +527,12 @@ impl ComposerGpu {
         let half = size.map(|s| s.div_ceil(2));
         let quarter = (view(&texture("composer quarter frame", half, format)), view(&texture("composer quarter distance", half, DISTANCE_FORMAT)), view(&texture("composer quarter surface", half, SURFACE_FORMAT)));
         let gbuffer = GBUFFER_FORMATS.map(|f| view(&texture("composer g-buffer", size, f)));
-        let reference_color = view(&texture("composer reference colour", reference_size, REFERENCE_COLOR_FORMAT));
-        let reference_distance = view(&texture("composer reference distance", reference_size, REFERENCE_DISTANCE_FORMAT));
-        let reference_depth = view(&texture("composer reference depth", reference_size, REFERENCE_DEPTH_FORMAT));
-        let layers_size = if with_layers { size } else { [1, 1] };
+        let raster_size = if with_raster { size } else { [1, 1] };
         let layers = [
-            view(&texture("composer layers colour", layers_size, LAYER_COLOR_FORMAT)),
-            view(&texture("composer layers normal", layers_size, LAYER_NORMAL_FORMAT)),
-            view(&texture("composer layers distance", layers_size, REFERENCE_DISTANCE_FORMAT)),
-            view(&texture("composer layers depth", layers_size, REFERENCE_DEPTH_FORMAT)),
+            view(&texture("composer raster colour", raster_size, RASTER_FORMATS[0])),
+            view(&texture("composer raster normal", raster_size, RASTER_FORMATS[1])),
+            view(&texture("composer raster distance", raster_size, RASTER_FORMATS[2])),
+            view(&texture("composer raster depth", raster_size, RASTER_DEPTH_FORMAT)),
         ];
         let coarse = view(&texture("composer first pass", size.map(|s| s.div_ceil(TILE)), COARSE_FORMAT));
         let stand_in = view(&texture("composer stand-in", [1, 1], COARSE_FORMAT));
@@ -584,8 +546,6 @@ impl ComposerGpu {
                     wgpu::BindGroupEntry { binding: 1, resource: buffers.shapes.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 2, resource: buffers.ops.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: buffers.points.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&reference_color) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&reference_distance) },
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&buffers.matcaps.1) },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(sampler) },
                     wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(coarse) },
@@ -616,14 +576,14 @@ impl ComposerGpu {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pictures[i].1) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) }],
             })
         });
-        Targets { size, with_reference, pictures, quarter, gbuffer, reference_color, reference_distance, reference_depth, with_layers, layers, coarse, coarse_group, groups, light_groups, resolve_groups, blit_groups }
+        Targets { size, pictures, quarter, gbuffer, with_raster, layers, coarse, coarse_group, groups, light_groups, resolve_groups, blit_groups }
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_reference: bool, with_layers: bool) {
-        if self.targets.size == size && self.targets.with_reference == with_reference && self.targets.with_layers == with_layers {
+    fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2], with_raster: bool) {
+        if self.targets.size == size && self.targets.with_raster == with_raster {
             return;
         }
-        self.targets = Self::make_targets(device, self.format, &self.layout, &self.blit_layout, &self.sampler, &self.buffers, size, with_reference, with_layers);
+        self.targets = Self::make_targets(device, self.format, &self.layout, &self.blit_layout, &self.sampler, &self.buffers, size, with_raster);
     }
 
     fn upload_reference(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &ReferenceMesh) {
@@ -667,8 +627,8 @@ impl ComposerGpu {
         }
     }
 
-    /// Draws one frame into the off-screen picture: the reference model first (colour and distance), then the
-    /// composition, which reads them. `size` is in pixels of the picture, which `paint` stretches over the viewport.
+    /// Draws one frame into the off-screen picture: the raster targets (layer meshes, an opaque reference), the first
+    /// pass, the march into the G-buffer (ending at the raster distance), the lighting, then a see-through reference. `size` is in pixels of the picture, which `paint` stretches over the viewport.
     #[allow(clippy::too_many_arguments)]
     /// Returns whether it wants another frame (the camera has moved and not every pixel is marched from where it is yet).
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, scene: &GpuScene, version: u64, uniforms: Uniforms, reference: Option<&ReferenceDraw>, layers: Option<&LayerDraw>, size: [u32; 2]) -> bool {
@@ -676,14 +636,16 @@ impl ComposerGpu {
         let limit = device.limits().max_texture_dimension_2d;
         let size = size.map(|s| s.clamp(1, limit));
         let layers = layers.filter(|l| !l.meshes.is_empty());
-        self.ensure_targets(device, size, reference.is_some(), layers.is_some());
+        // An opaque reference is rasterised with the layer meshes and lit with the shapes; a see-through one is drawn over
+        // the lit picture.
+        let opaque = reference.filter(|r| r.opacity > 0.999);
+        let see_through = reference.filter(|r| r.opacity <= 0.999);
+        self.ensure_targets(device, size, layers.is_some() || reference.is_some());
         let mut uniforms = uniforms;
         // A tile's rays are at most its half diagonal (0.71 of its side, rounded up) of pixels from its middle one, and a
         // pixel spans 2 tan(fov / 2) / height per unit along the ray at the middle of the view (less towards the edges).
         uniforms.frame = [size[0] as f32, size[1] as f32, 0.75 * TILE as f32 * 2.0 * uniforms.params[1] / size[1] as f32, 0.0];
-        uniforms.settings[1] = reference.map_or(1.0, |r| r.opacity.clamp(0.0, 1.0));
-        uniforms.settings[2] = if reference.is_some() { 1.0 } else { 0.0 };
-        uniforms.meshes[0] = if layers.is_some() { 1.0 } else { 0.0 };
+        uniforms.meshes[0] = if layers.is_some() || opaque.is_some() { 1.0 } else { 0.0 };
         // egui repaints for hovers, tooltips and timers: an unchanged view keeps its picture instead of marching again,
         // once every pixel has been marched from where the camera stands.
         let key = |uniforms: &Uniforms| {
@@ -725,36 +687,19 @@ impl ComposerGpu {
         self.write_uniforms(queue, &uniforms);
         if let Some(reference) = reference {
             self.upload_reference(device, queue, &reference.mesh);
-            queue.write_buffer(&self.reference_uniforms, 0, bytemuck::bytes_of(&reference.uniforms));
-            if let Some((_, vertices, indices, count)) = &self.reference_buffers {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("composer reference"),
-                    color_attachments: &[
-                        Some(clear_attachment(&self.targets.reference_color, wgpu::Color::TRANSPARENT)),
-                        Some(clear_attachment(&self.targets.reference_distance, wgpu::Color { r: 1.0e9, g: 0.0, b: 0.0, a: 0.0 })),
-                    ],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.targets.reference_depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.reference_pipeline);
-                pass.set_bind_group(0, &self.reference_group, &[]);
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..1);
-            }
+            let mut r = reference.uniforms;
+            r.light[3] = reference.opacity.clamp(0.0, 1.0);
+            queue.write_buffer(&self.reference_uniforms, 0, bytemuck::bytes_of(&r));
         }
         if let Some(layers) = layers {
             self.upload_layers(device, queue, &layers.meshes);
             queue.write_buffer(&self.layers_uniforms, 0, bytemuck::bytes_of(&layers.uniforms));
+        }
+        if layers.is_some() || reference.is_some() {
+            // The raster targets (also cleared for a see-through reference alone: its depth pass uses the depth).
             let t = &self.targets.layers;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("composer layers"),
+                label: Some("composer raster"),
                 color_attachments: &[
                     Some(clear_attachment(&t[0], wgpu::Color::TRANSPARENT)),
                     Some(clear_attachment(&t[1], wgpu::Color::TRANSPARENT)),
@@ -762,16 +707,25 @@ impl ComposerGpu {
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t[3],
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.layers_pipeline);
-            pass.set_bind_group(0, &self.layers_group, &[]);
-            for (_, vertices, indices, count) in &self.layer_buffers {
+            if layers.is_some() {
+                pass.set_pipeline(&self.layers_pipeline);
+                pass.set_bind_group(0, &self.layers_group, &[]);
+                for (_, vertices, indices, count) in &self.layer_buffers {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
+            }
+            if opaque.is_some() && let Some((_, vertices, indices, count)) = &self.reference_buffers {
+                pass.set_pipeline(&self.reference_pipeline);
+                pass.set_bind_group(0, &self.reference_group, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, 0..1);
@@ -827,6 +781,37 @@ impl ComposerGpu {
         } else {
             march(encoder, &self.march_pipeline, size);
             draw(encoder, "composer lighting", into, &self.light_pipeline, &t.light_groups[next]);
+        }
+        if see_through.is_some() && let Some((_, vertices, indices, count)) = &self.reference_buffers {
+            // Its nearest surface's depth (against the layer meshes'), then its colour there, over the lit picture where
+            // that is nearer than the picture's own distance.
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("composer reference forward"),
+                layout: &self.forward_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.reference_uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&t.pictures[next].2) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer reference forward"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.layers[3],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            for pipeline in [&self.forward_pipelines.0, &self.forward_pipelines.1] {
+                pass.set_pipeline(pipeline);
+                pass.draw_indexed(0..*count, 0, 0..1);
+            }
         }
         self.current = next;
         self.still < 4
