@@ -1238,7 +1238,7 @@ mod file_tests {
         let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
         let at = |yaw: f64| {
-            let mut u = Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, 1.0, &scene, false).with_colors(true);
+            let mut u = switched(Uniforms::new(&crate::composer_render::Camera { yaw, pitch: 0.35, distance: size * 1.2, target }, 1.0, &scene, false).with_colors(true));
             u.look[1][2] = env("GEODE_MATCAP", 5.0);
             u
         };
