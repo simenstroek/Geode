@@ -598,6 +598,20 @@ fn fs_resolve(in: VsOut) -> Shaded {
             found = Shaded(vec4f(0.0), vec4f(t, seen.yzw), textureLoad(previous_surface, vec2i(before.xy), 0));
         }
     }
+    // No pixel of the frame before agrees (on a surface seen at a slant, or where it showed something else, as a mesh
+    // behind: without this, such a pixel showed it again every frame): the 1 / distance mix of the marched pixels
+    // around, in the colour of the nearest of them to it, as fs_upsample does.
+    if (best >= 1e29 && between < 1e29) {
+        var closest = 0;
+        for (var c = 1; c < 4; c++) {
+            if (abs(corners[c] - between) < abs(corners[closest] - between)) { closest = c; }
+        }
+        let at = clamp(g0 + vec2i(closest & 1, closest >> 1), vec2i(0), quarter_size - 1);
+        let taken = textureLoad(quarter_distance, at, 0);
+        found = Shaded(vec4f(0.0), vec4f(between, taken.yzw), textureLoad(quarter_surface, at, 0));
+        best = 0.0;
+        shift = 1.0;
+    }
     // The best guess is taken if this pixel's ray does meet the shapes there (a guess from a neighbour across an edge
     // agrees with the frame before but is in the air) in front of any mesh.
     let t = found.distance.x;

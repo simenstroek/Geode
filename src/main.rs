@@ -1378,7 +1378,7 @@ impl App {
                     ui.separator();
                     tone::label(ui, status);
                 }, |ui| {
-                    props::look_button(ui, pv, false);
+                    props::look_button(ui, pv, false, None);
                     toolbar::quality_button(ui, &mut pv.render_scale, &mut pv.max_steps, None);
                 });
                 match file {

@@ -1806,6 +1806,39 @@ mod file_tests {
         }
     }
 
+    /// G2's wheels meshed while the camera moves in (the app's scroll zoom): every frame, to look at.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn zoom_pictures() {
+        let gpu = crate::gpu_tests::gpu().unwrap();
+        let dir = std::env::var("GEODE_OUT_DIR").unwrap();
+        let file = SdfFile::load(std::path::Path::new(&std::env::var("GEODE_SDF").unwrap())).unwrap();
+        let mut fields = layer_fields(&file);
+        let all = file_scene_marked_culled(&fields, usize::MAX, &[]);
+        let mesh = Arc::new(crate::composer_layer_mesh::build(&fields[0], &file.assemblies[file.layers[0].assembly].shapes, crate::composer_layer_mesh::SAMPLES, 1, &|| false).unwrap());
+        fields[0].hidden = true;
+        let scene = file_scene_marked_culled(&fields, usize::MAX, &[vec![0]]);
+        let (lo, hi) = all.bounds.unwrap();
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        for i in 0..40 {
+            let camera = crate::composer_render::Camera { yaw: 1.3, pitch: 0.1, distance: size * 0.9 * 0.93f64.powi(i), target };
+            let mut uniforms = switched(Uniforms::new(&camera, 1.0, &scene, false).with_colors(true));
+            (uniforms.box_lo, uniforms.box_hi) = (Uniforms::new(&camera, 1.0, &all, false).box_lo, Uniforms::new(&camera, 1.0, &all, false).box_hi);
+            let layers = LayerDraw { meshes: vec![mesh.clone()], uniforms: ReferenceUniforms::new(&camera, 1.0, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]) };
+            // GEODE_WHOLE: every frame drawn whole, to compare.
+            if std::env::var("GEODE_WHOLE").is_ok() {
+                (view.drawn, view.history) = (None, None);
+            }
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, uniforms, None, Some(&layers), [600, 400]);
+            gpu.queue.submit([encoder.finish()]);
+            let picture = view.read_picture(&gpu.device, &gpu.queue).1;
+            image::RgbaImage::from_raw(600, 400, picture).unwrap().save(format!("{dir}/zoom_{i:02}.png")).unwrap();
+        }
+    }
+
     /// A changed reference opacity draws the picture again (it is not kept as an unchanged view).
     #[test]
     fn a_reference_opacity_change_draws_again() {

@@ -483,7 +483,8 @@ pub struct Composer {
     also: Vec<Vec<usize>>,
     scene_cache: Option<((u64, Vec<Vec<usize>>, usize, Vec<usize>), Arc<GpuScene>)>,
     /// Per layer: drawn as a mesh while it is not the one edited (the grid icon in its row). For this session only.
-    mesh_layers: Vec<bool>,
+    /// Per layer: drawn as a mesh while another layer is edited, and the mesh's samples along its longest side.
+    mesh_layers: Vec<(bool, usize)>,
     /// The meshes of those layers, by layer index.
     layer_meshes: std::collections::HashMap<usize, LayerMeshEntry>,
     layer_mesh_serial: u64,
@@ -1330,7 +1331,19 @@ impl Composer {
 
     /// What a layer's mesh is built from (its placement and its assembly's tree), hashed once per document version.
     fn layer_mesh_key(&self, layer: usize) -> u64 {
-        self.layer_keys.1.get(layer).copied().unwrap_or(0)
+        self.layer_keys.1.get(layer).copied().unwrap_or(0) ^ self.mesh_samples(layer) as u64
+    }
+
+    fn mesh_samples(&self, layer: usize) -> usize {
+        self.mesh_layers.get(layer).map_or(crate::composer_layer_mesh::SAMPLES, |m| m.1)
+    }
+
+    /// A layer's mesh settings, made when first changed.
+    fn mesh_setting(&mut self, layer: usize) -> &mut (bool, usize) {
+        if self.mesh_layers.len() <= layer {
+            self.mesh_layers.resize(layer + 1, (false, crate::composer_layer_mesh::SAMPLES));
+        }
+        &mut self.mesh_layers[layer]
     }
 
     fn refresh_layer_keys(&mut self) {
@@ -1349,7 +1362,7 @@ impl Composer {
 
     /// The layers that should be drawn as meshes now: switched to it, shown, and not the one edited.
     fn mesh_wanted(&self, layer: usize) -> bool {
-        self.mesh_layers.get(layer).copied().unwrap_or(false) && layer != self.layer && self.file.layers.get(layer).is_some_and(|l| !l.hidden)
+        self.mesh_layers.get(layer).is_some_and(|m| m.0) && layer != self.layer && self.file.layers.get(layer).is_some_and(|l| !l.hidden)
     }
 
     /// Starts building the meshes the layers drawn as meshes need, and takes in those that are done. A layer is marched
@@ -1376,13 +1389,14 @@ impl Composer {
         if done {
             ctx.request_repaint();
         }
-        self.layer_meshes.retain(|&layer, _| layer < self.file.layers.len() && self.mesh_layers.get(layer).copied().unwrap_or(false));
+        self.layer_meshes.retain(|&layer, _| layer < self.file.layers.len() && self.mesh_layers.get(layer).is_some_and(|m| m.0));
         let fields = self.fields();
         for layer in 0..self.file.layers.len() {
             if !self.mesh_wanted(layer) {
                 continue;
             }
             let key = self.layer_mesh_key(layer);
+            let samples = self.mesh_samples(layer);
             let entry = self.layer_meshes.entry(layer).or_default();
             if (entry.mesh.is_some() && entry.key == key) || entry.job.as_ref().is_some_and(|(k, _)| *k == key) {
                 continue;
@@ -1393,7 +1407,7 @@ impl Composer {
             let (sender, receiver) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let _ = sender.send(crate::composer_layer_mesh::build(&field, &shapes, crate::composer_layer_mesh::SAMPLES, id, &|| false));
+                let _ = sender.send(crate::composer_layer_mesh::build(&field, &shapes, samples, id, &|| false));
                 ctx.request_repaint();
             });
             entry.job = Some((key, receiver));
@@ -2122,6 +2136,18 @@ impl Composer {
                 edited |= text_row(ui, "Name", &mut layer.name);
                 edited |= transform_rows(ui, &mut layer.position, &mut layer.rotation, &mut layer.scale, true);
             }
+            let layer = self.layer;
+            let (meshed, samples) = self.mesh_setting(layer);
+            ui.add_space(6.0);
+            ui.checkbox(meshed, "Draw as a mesh").on_hover_text("While another layer is being edited, this one is drawn as a mesh instead of ray marched: faster, as fine as the mesh. Built when you switch away from it.");
+            ui.add_enabled_ui(*meshed, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Mesh resolution");
+                    for (value, name) in [(200, "Low"), (400, "Medium"), (700, "High")] {
+                        ui.selectable_value(samples, value, name).on_hover_text(format!("{value} samples along the layer's longest side"));
+                    }
+                });
+            });
             if edited {
                 self.touch();
             }
@@ -2349,7 +2375,6 @@ impl Composer {
         self.select_only(None);
         self.fields = None;
         self.version += 1;
-        self.frame_pending = true;
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -2409,6 +2434,7 @@ impl Composer {
     fn hierarchy(&mut self, ui: &mut egui::Ui) {
         let with_unsupported: Vec<bool> = self.fields().iter().map(|f| f.has_unsupported).collect();
         let mut actions = Vec::new();
+        let mut toggle_mesh = None;
         egui::Panel::top("composer layers").resizable(true).default_size(150.0).size_range(60.0..=420.0).frame(egui::Frame::NONE).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Layers");
@@ -2441,7 +2467,7 @@ impl Composer {
                                 text = text.weak();
                             }
                             let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
-                            let meshed = self.mesh_layers.get(i).copied().unwrap_or(false);
+                            let meshed = self.mesh_layers.get(i).is_some_and(|m| m.0);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let (icon, hint) = if meshed {
                                     ("mesh_layer", "Drawn as a mesh while another layer is being edited (faster; as fine as the mesh). Click to always ray march it.")
@@ -2449,10 +2475,7 @@ impl Composer {
                                     ("mesh_layer_off", "Ray marched. Click to draw it as a mesh while another layer is being edited: faster, as fine as the mesh, built when you switch away from it.")
                                 };
                                 if crate::icons::button(ui, icon, &format!("Mesh when not edited: {}", self.file.layers[i].name), Some(meshed), true).on_hover_text(hint).clicked() {
-                                    if self.mesh_layers.len() <= i {
-                                        self.mesh_layers.resize(i + 1, false);
-                                    }
-                                    self.mesh_layers[i] = !meshed;
+                                    toggle_mesh = Some(i);
                                 }
                             });
                             if response.double_clicked() {
@@ -2629,6 +2652,10 @@ impl Composer {
                 });
             });
         });
+        if let Some(i) = toggle_mesh {
+            let m = self.mesh_setting(i);
+            m.0 = !m.0;
+        }
         for action in actions {
             match action {
                 Action::Drop { from, onto, zone } => self.move_node(&from, onto.as_deref(), zone),
@@ -3258,8 +3285,8 @@ impl Composer {
             ui.separator();
             self.status_ui(ui);
         }, |ui| {
-            crate::props::look_button(ui, pv, true);
-            crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some((&mut occlusion, &mut curvature, &mut smooth)));
+            crate::props::look_button(ui, pv, true, Some((&mut occlusion, &mut curvature)));
+            crate::toolbar::quality_button(ui, &mut scale, &mut steps, Some(&mut smooth));
         });
         (self.render_scale, self.max_steps, self.occlusion, self.curvature, self.smooth) = (scale, steps, occlusion, curvature, smooth);
     }

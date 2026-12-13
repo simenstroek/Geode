@@ -1235,7 +1235,7 @@ impl crate::App {
             crate::tone::label(ui, &mesh_ws.status);
             mesh_ws.activity(ui);
         }, |ui| {
-            crate::props::look_button(ui, pv, true);
+            crate::props::look_button(ui, pv, true, None);
             crate::toolbar::quality_button(ui, &mut scale, &mut steps, None);
             crate::toolbar::view_button(ui, &mut view, has_uv, has_patches);
             if crate::icons::button(ui, "wireframe", "Wireframe", Some(view.wireframe), true)

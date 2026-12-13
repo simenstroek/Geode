@@ -55,7 +55,8 @@ mod tests {
         let fields = crate::sdf_model::layer_fields(&file);
         for (i, field) in fields.iter().enumerate() {
             let t = std::time::Instant::now();
-            let mesh = build(field, &file.assemblies[file.layers[i].assembly].shapes, SAMPLES, 1, &|| false).unwrap();
+            let samples = std::env::var("GEODE_SAMPLES").map_or(SAMPLES, |s| s.parse().unwrap());
+            let mesh = build(field, &file.assemblies[file.layers[i].assembly].shapes, samples, 1, &|| false).unwrap();
             eprintln!("layer {i} ({}): {} triangles in {:.2} s", field.name, mesh.indices.len() / 3, t.elapsed().as_secs_f32());
         }
     }
