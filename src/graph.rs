@@ -226,7 +226,7 @@ impl NodeKind {
             NodeKind::Erosion(e) => e.output_count(),
             // The second output of a generator is its displacement vector.
             NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => 2,
-            NodeKind::Bake(s) => (s.channels.len() + s.custom.len()).max(1),
+            NodeKind::Bake(s) => (s.channels.len() + s.custom.len() + usize::from(!s.color.is_empty())).max(1),
             NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::Layer(_) => 0,
             _ => 1,
         }
@@ -267,7 +267,7 @@ impl NodeKind {
             NodeKind::SurfaceMeasure { .. } | NodeKind::Blur { .. } | NodeKind::MeshAttr { .. } | NodeKind::ColorSelect { .. } => 1,
             NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) => 1,
             NodeKind::QuadMesh(_) => 0,
-            NodeKind::Bake(s) => 2 + s.custom.len(),
+            NodeKind::Bake(s) => 2 + s.custom.len() + usize::from(!s.color.is_empty()),
             NodeKind::ImageCombine => 4,
             NodeKind::TransferUv | NodeKind::Displace(_) => 2,
         }
@@ -1123,6 +1123,7 @@ impl Graph {
             NodeKind::AutoUv(_) | NodeKind::OutMesh(_) | NodeKind::TransferUv | NodeKind::Subdivide(_) => PortType::Mesh,
             NodeKind::Displace(_) if port == 0 => PortType::Mesh,
             NodeKind::Bake(_) if port == 0 => PortType::Mesh,
+            NodeKind::Bake(b) if !b.color.is_empty() && port == 2 + b.custom.len() => PortType::Vector,
             NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => PortType::Image,
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
             NodeKind::Math { op, .. } if port < 2 => {

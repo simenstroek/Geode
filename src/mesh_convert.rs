@@ -49,6 +49,7 @@ pub fn mesh_graph(e: &NoiseTabExport) -> Graph {
             frequency: e.d.prim_size / (s * e.d.tile_size),
             amplitude: e.d.amount * s / e.d.prim_size,
             detached: e.noise_file.is_none(),
+            ..Default::default()
         }),
         [400.0, 240.0],
     );

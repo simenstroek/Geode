@@ -54,11 +54,11 @@ fn catalogue() -> Vec<(&'static str, NodeKind, &'static str)> {
         ("ScatterSurface", K::ScatterSurface(Default::default()), "Scatter on Surface: copies of a .sdf shape on the surface of any field (barnacles on a rock), in cubic cells of `cell`, standing along the surface normal (`align`) or upright. Inputs: 0 the surface field, 1 optional displacement for the copies, 2 optional mask 0..1 read where each copy would stand (e.g. Normal of the surface -> Math Dot with a Vec3 -> Select for tops only; a LoadSdf -> Select for inside a shape; Position for a gradient; Math Multiply to combine)."),
         ("SurfaceMeasure", K::SurfaceMeasure { unit: 0.0, radius: 0.02 }, "The surface of the input field (wire the Load Mesh field, not the displaced one), measured at its nearest point: output 0 mean curvature (positive where convex), 1 occlusion (1 open, towards 0 in creases), 2 thickness. `unit` field units are 1 (0: the radius of the first loaded mesh, as the Noise graph tab's mesh masks). `radius` (in units) is how far around curvature is measured: sharp edges read about 1 / radius (0: as fine as the field allows). Remap them into a displacement mask: Math Multiply the noise by the mask, then Subtract from the mesh field."),
         ("Blur", K::Blur { radius: 0.05 }, "Mesh graph: input 0 (a field) blurred, a Gaussian with `radius` field units as its standard deviation. The input is baked on a grid over the field's box and blurred there; needs a Load Mesh or Load SDF in the graph."),
-        ("NoiseGraph", K::NoiseGraph(Default::default()), "A .noisegraph as a node (use it as displacement). Input 0: position."),
+        ("NoiseGraph", K::NoiseGraph(Default::default()), "A .noisegraph as a node. `use`: \"Displacement\" (default) gives minus `amplitude` x density in the mesh file's units, to add to a distance (positive density pushes the surface out); \"Value\" gives `amplitude` x density unchanged, for masks, Mix factors, ColorSelect-style masks, colours and Bake custom inputs (a 0..1 noise stays 0..1 at amplitude 1). `frequency` scales the position it reads. Input 0: position."),
         ("Remesh", K::Remesh { triangles: 100_000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, "Turns a field into a triangle mesh of about `triangles` triangles (default 5000). `mesher`: Adaptive (default; small even triangles where the surface bends), SurfaceNets, MarchingTets, DualContouring or DualContouringQuads (regular grids, faster; always closed for tets; sharp corners and creases for dual contouring; the Quads variant skips the simplifying so an OutMesh with `quads: true` writes all-quad OBJ). `auto_detail: true` scales `triangles` by the shape's complexity (measured on a coarse version without the fine noise; a sphere is 1, up to 4x more or 0.4x fewer), so each shape of a batch gets its own count. `symmetry`: `{\"mode\": \"X\", \"offset\": [0,0,0]}` (mode None, X, Y, Z, XY, XZ, YZ or XYZ) (default None) meshes only the positive half (quarter, eighth) of the field and mirrors it: exactly symmetric, closed, one point on each mirror plane, about as many triangles as asked; the field should be symmetric about the plane(s) (planes cross each axis at `offset`, in field units); not for terrain. Input 0: the field."),
         ("QuadMesh", K::QuadMesh(Default::default()), "An SDF file as a mesh of quads that follow its shapes (no inputs: `file` is read here, not a LoadSdf node). `edge` is the quads' edge length in the file's units; `layer` picks one layer by name (empty: the union of the visible ones). `method`: \"ShapePatches\" (default; the surface cut where shapes and faces meet and each piece filled with a grid; closed, quads with a few triangles, loops along the shapes' own edges; ignores `pure` and `patch_directions`; about a minute at 20k quads; fails with a message on a shape it cannot close; its faces reach an OutMesh wired directly to it; it marks the edges between patches, which Subdivide and Displace keep and AutoUv can use as islands) or \"FieldAligned\" (closed surface, mostly quads, loops guided by boxes, cylinders, spheres, splines and their intersection curves; corners next to a crease or rim are put onto it; `pure: true` splits everything into quads; `patch_directions`, default true, makes loops follow the older patch method's grids, cleaner at short edges). The older \"Patches\" method is off the list; a graph that has it still runs. Wire it to AutoUv or OutMesh (`quads: true` writes quads). Output 0: the mesh; output 1: the file's distance (the same layer, in the file's units, where the mesh is), a field for Bake, Displace and any field math, made without meshing."),
         ("AutoUv", K::AutoUv(Default::default()), "UVs for a mesh (input 0), by one of three methods chosen by two switches: neither set is Automatic (xatlas cuts the islands where the surface bends; `smoothing`, default 3, smooths the surface they are cut from, so use 0 on a clean quad mesh or anything with sharp edges; `absorb_tiny`; `relax`, default true, flattens each island again on the surface as it is and packs again, so smoothing does not bend them; `brute_force` is xatlas's own packing, used only with `relax` false), `patches: true` makes the patches of a QuadMesh with ShapePatches the islands (the mesh must still carry its patch borders: only QuadMesh, Subdivide and Displace keep them; it is an error otherwise; `join_patches`, default true, joins neighbouring patches that flatten together without overlap and within `max_stretch`, default 1.3, along a border that is at least `min_border` percent, default 10, of the boundary of each), and `planar: true` for a terrain chunk. `resolution` and `padding` set the atlas."),
-        ("Bake", K::Bake(Default::default()), "Maps baked onto a mesh (input 0) from a field (input 1); one image output per map."),
+        ("Bake", K::Bake(Default::default()), "Maps baked onto a mesh (input 0) from a field (input 1); one image output per map: the `channels` first, then one grey map per name in `custom` (a field 0..1 wired into inputs 2, 3...), then, when `color` names one, an RGB map from a colour (vector 0..1, e.g. LoadSdf output 1 times a shade) wired into the input after the custom ones (`input_names`/`output_names` list these pins, which exist only while `color` is set). One `color` map replaces the Separate + three custom maps + ImageCombine route (which still works)."),
         ("OutMesh", K::OutMesh(Default::default()), "Writes the mesh at input 0 to `folder`/`name`."),
         ("OutImage", K::OutImage(Default::default()), "Writes the image at input 0 to `folder`/`name`."),
         ("Subdivide", K::Subdivide(Default::default()), "More triangles from a mesh (input 0). `method`: Midpoint (every triangle in four, the surface kept), Smooth (Loop subdivision, rounds the surface) or EdgeLength (only edges longer than `edge_length`, in the mesh's units, are split until none is: even triangles, the surface kept). `levels` (1..8, each four times the triangles) for Midpoint and Smooth; `max_triangles` stops a run that would make more. Put it before a Displace."),
@@ -89,8 +89,13 @@ pub fn schema() -> Value {
         .into_iter()
         .map(|(name, kind, doc)| {
             // The pin names the editor draws (an edge is [from, to, input_port, output_port]); they follow the settings the sample has (a Math node's depend on its op, a Bake's outputs on its channels).
-            let input_names: Vec<String> = (0..kind.input_count()).map(|p| crate::editor::input_label(&kind, p).to_string()).collect();
-            let output_names: Vec<String> = (0..if kind.output_count() > 1 { kind.output_count() } else { 0 }).map(|k| crate::editor::output_label(&kind, k)).collect();
+            // A Bake's colour pins exist only when `color` names a map: listed as if it did (named after the setting).
+            let pins = match &kind {
+                NodeKind::Bake(b) => NodeKind::Bake(crate::bake::Settings { color: "<color>".into(), ..b.clone() }),
+                k => k.clone(),
+            };
+            let input_names: Vec<String> = (0..pins.input_count()).map(|p| crate::editor::input_label(&pins, p).to_string()).collect();
+            let output_names: Vec<String> = (0..if pins.output_count() > 1 { pins.output_count() } else { 0 }).map(|k| crate::editor::output_label(&pins, k)).collect();
             json!({ "kind": name, "doc": doc, "inputs": kind.input_count(), "outputs": kind.output_count(), "input_names": input_names, "output_names": output_names, "default": serde_json::to_value(&kind).unwrap_or(Value::Null) })
         })
         .collect();
@@ -367,6 +372,20 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
             for p in *ports {
                 if !connected(*id, *p) {
                     errors.push(format!("{}: input {p} is not connected", label(*id)));
+                }
+            }
+        }
+        // A displacement-use Noise Graph is minus amplitude × density in file units: wrong where a plain value is meant.
+        if let NodeKind::NoiseGraph(p) = &n.kind && p.use_ == crate::meshgraph::NoiseUse::Displacement {
+            for e in g.edges.iter().filter(|e| e.from == *id) {
+                let value_input = match &g.nodes[&e.to].kind {
+                    NodeKind::ColorSelect { .. } => true,
+                    NodeKind::Mix { .. } => e.port == 0,
+                    NodeKind::Bake(_) => e.port >= 2,
+                    _ => false,
+                };
+                if value_input {
+                    warnings.push(format!("{} feeds {} input {} as a value, but its `use` is Displacement (minus amplitude x density, in file units): set \"use\": \"Value\"", label(*id), label(e.to), e.port));
                 }
             }
         }

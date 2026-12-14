@@ -79,11 +79,14 @@ pub struct Settings {
     pub green_up: bool,
     /// Samples per texel along each side (1 to 4): the map is baked at this many times the size and averaged down.
     pub samples: u32,
+    /// Name of an RGB map taken from a colour (vector, 0 to 1) field wired into the input after the custom ones; it is the
+    /// last output. Empty: no colour input.
+    pub color: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 2048, padding: 8, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Curvature, Channel::Depth], custom: Vec::new(), green_up: false, samples: 2 }
+        Settings { size: 2048, padding: 8, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Curvature, Channel::Depth], custom: Vec::new(), green_up: false, samples: 2, color: String::new() }
     }
 }
 
@@ -282,13 +285,17 @@ fn rasterize(mesh: &UvMesh, size: usize) -> Vec<Texel> {
     out
 }
 
-/// Bakes `settings.channels` for `mesh` against `field`. `progress` is called with (done, total) texel counts.
-pub fn bake(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field], settings: &Settings, progress: &dyn Fn(usize, usize)) -> Result<Vec<Image>, String> {
+/// A colour field: RGB (0 to 1) at each point.
+pub type ColorField<'a> = &'a mut dyn FnMut(&[V3]) -> Vec<V3>;
+
+/// Bakes `settings.channels` for `mesh` against `field`, then a map per custom field and an RGB map from `color` (when
+/// `settings.color` names one). `progress` is called with (done, total) texel counts.
+pub fn bake(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field], color: Option<ColorField>, settings: &Settings, progress: &dyn Fn(usize, usize)) -> Result<Vec<Image>, String> {
     let size = settings.size.max(16) as usize;
     // The big map is limited to 4096 x 4096 (memory): large maps get fewer samples.
     let k = (settings.samples.clamp(1, 4) as usize).min((4096 / size).max(1));
     let big = Settings { size: (size * k) as u32, ..settings.clone() };
-    let (mut images, valid) = bake_raw(mesh, field, customs, &big, progress)?;
+    let (mut images, valid) = bake_raw(mesh, field, customs, color, &big, progress)?;
     let mut valid = valid;
     if k > 1 {
         let small = downsample_valid(&valid, size * k, k);
@@ -347,7 +354,7 @@ fn downsample(im: Image, k: usize, valid: &[bool]) -> Image {
     Image { size: n as u32, data, ..im }
 }
 
-fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field], settings: &Settings, progress: &dyn Fn(usize, usize)) -> Result<(Vec<Image>, Vec<bool>), String> {
+fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field], mut color: Option<ColorField>, settings: &Settings, progress: &dyn Fn(usize, usize)) -> Result<(Vec<Image>, Vec<bool>), String> {
     let size = settings.size.max(16) as usize;
     if mesh.triangles.is_empty() {
         return Err("nothing to bake: the mesh has no triangles".into());
@@ -372,6 +379,7 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
     // Texels of the occlusion map that sit in a closed pocket of the field (see below): refilled from their neighbours.
     let mut pocket = vec![false; size * size];
     let mut custom_images: Vec<Vec<f32>> = customs.iter().map(|_| vec![0.0; size * size]).collect();
+    let mut color_image = vec![0.0f32; if color.is_some() { size * size * 3 } else { 0 }];
     // The height map is scaled by its largest value once all texels are known.
     let mut heights: Vec<f32> = Vec::new();
     let mut curvatures: Vec<f32> = Vec::new();
@@ -525,6 +533,13 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
                 custom_images[k][t.index as usize] = v.clamp(0.0, 1.0);
             }
         }
+        if let Some(f) = color.as_mut() {
+            for (t, v) in chunk.iter().zip(f(&p)) {
+                for a in 0..3 {
+                    color_image[t.index as usize * 3 + a] = v[a].clamp(0.0, 1.0);
+                }
+            }
+        }
         for (i, t) in chunk.iter().enumerate() {
             valid[t.index as usize] = true;
             let (n_low, tt, bb) = frame[i];
@@ -590,6 +605,9 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
     }
     for (k, data) in custom_images.into_iter().enumerate() {
         out.push(Image { channel: None, label: settings.custom.get(k).cloned().unwrap_or_else(|| format!("Custom{}", k + 1)), size: size as u32, components: 1, data });
+    }
+    if color.is_some() {
+        out.push(Image { channel: None, label: if settings.color.is_empty() { "Colour".into() } else { settings.color.clone() }, size: size as u32, components: 3, data: color_image });
     }
     Ok((out, valid))
 }
@@ -728,18 +746,30 @@ mod tests {
     #[test]
     fn a_pit_is_darker_than_the_open_surface_but_not_black() {
         let mesh = sphere_uv(3);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Occlusion], custom: Vec::new(), green_up: false, samples: 1 };
-        let ao = &bake(&mesh, &mut Bumpy(-1.0), &mut [], &settings, &|_, _| {}).unwrap()[0];
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Occlusion], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let ao = &bake(&mesh, &mut Bumpy(-1.0), &mut [], None, &settings, &|_, _| {}).unwrap()[0];
         let v: Vec<f32> = ao.data.iter().cloned().filter(|v| *v > 0.0).collect();
         let (mean, darkest) = (v.iter().sum::<f32>() / v.len() as f32, v.iter().cloned().fold(1.0, f32::min));
         assert!(mean > 0.9 && darkest < 0.95 && darkest > 0.15, "mean {mean}, darkest {darkest}");
     }
 
     #[test]
+    fn a_colour_field_bakes_one_rgb_map_after_the_custom_ones() {
+        // On the unit sphere 0.5 + 0.5 * position is the world normal map: the colour map must match it.
+        let mesh = sphere_uv(3);
+        let settings = Settings { size: 64, padding: 2, channels: vec![Channel::NormalWs], custom: vec!["c".into()], samples: 2, color: "albedo".into(), ..Default::default() };
+        let mut rgb = |pts: &[V3]| pts.iter().map(|p| p.map(|v| 0.5 + 0.5 * v)).collect::<Vec<V3>>();
+        let images = bake(&mesh, &mut Bumpy(0.0), &mut [&mut Bumpy(0.0)], Some(&mut rgb), &settings, &|_, _| {}).unwrap();
+        assert_eq!(images.iter().map(|i| (i.label.as_str(), i.components)).collect::<Vec<_>>(), [("world_space_normals", 3), ("c", 1), ("albedo", 3)]);
+        let worst = images[0].data.iter().zip(&images[2].data).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.05, "colour differs from the world normal by {worst}");
+    }
+
+    #[test]
     fn a_smooth_sphere_bakes_a_flat_normal_map_and_open_occlusion() {
         let mesh = sphere_uv(3);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Position, Channel::Thickness, Channel::Curvature, Channel::NormalWs], custom: Vec::new(), green_up: false, samples: 1 };
-        let images = bake(&mesh, &mut Bumpy(0.0), &mut [], &settings, &|_, _| {}).unwrap();
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Position, Channel::Thickness, Channel::Curvature, Channel::NormalWs], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let images = bake(&mesh, &mut Bumpy(0.0), &mut [], None, &settings, &|_, _| {}).unwrap();
         let get = |c: Channel| images.iter().find(|i| i.channel == Some(c)).unwrap();
         // Normal map: tangent-space z (blue) near 1 on a sphere sampled by a fine low-poly one.
         let n = get(Channel::Normal);
@@ -775,8 +805,8 @@ mod tests {
     #[test]
     fn bumps_show_up_in_the_normal_map_and_the_height() {
         let mesh = sphere_uv(2);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Depth], custom: Vec::new(), green_up: false, samples: 1 };
-        let images = bake(&mesh, &mut Bumpy(0.05), &mut [], &settings, &|_, _| {}).unwrap();
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Depth], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let images = bake(&mesh, &mut Bumpy(0.05), &mut [], None, &settings, &|_, _| {}).unwrap();
         let n = images.iter().find(|i| i.channel == Some(Channel::Normal)).unwrap();
         let blues: Vec<f32> = n.data.chunks(3).map(|p| p[2]).filter(|b| *b > 0.0).collect();
         let mean = blues.iter().sum::<f32>() / blues.len() as f32;

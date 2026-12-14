@@ -120,6 +120,13 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             let d = crate::meshgraph::NoiseGraphParams::default();
             crate::setting(ui, "frequency", &mut p.frequency, d.frequency, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));
             crate::setting(ui, "amplitude", &mut p.amplitude, d.amplitude, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.001).prefix("amplitude × ")).on_hover_text("The graph's density output times this: its size in units of the mesh file. Positive pushes the surface outward where the noise graph's density is positive, as in the noise graph tab."));
+            crate::setting(ui, "use", &mut p.use_, d.use_, |ui, v| {
+                use crate::meshgraph::NoiseUse;
+                egui::ComboBox::from_label("use").selected_text(format!("{v:?}")).show_ui(ui, |ui| {
+                    ui.selectable_value(v, NoiseUse::Displacement, "Displacement").on_hover_text("Added to a distance: minus amplitude × density, scaled to the file's units, so the surface moves out where the density is positive.");
+                    ui.selectable_value(v, NoiseUse::Value, "Value").on_hover_text("A plain value for masks, mix factors and colours: amplitude × density (a 0 to 1 noise graph stays 0 to 1 at amplitude 1).");
+                });
+            });
             crate::setting_ui(ui, "detached", |ui| {
                 if p.detached {
                     ui.colored_label(crate::tone::WARNING, "Detached: this graph lives in the mesh graph only.");
@@ -255,6 +262,17 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 if b.custom.len() < 6 && ui.button("Add custom map").clicked() {
                     b.custom.push(format!("Custom{}", b.custom.len() + 1));
                 }
+            });
+            crate::setting_ui(ui, "color", |ui| {
+                ui.horizontal(|ui| {
+                    let mut on = !b.color.is_empty();
+                    if ui.checkbox(&mut on, "colour map").on_hover_text("An RGB map from a colour (a vector field, 0 to 1) wired into the last input, after the custom ones; it is the last output. Adding a custom map later moves this input: wire the colour last.").changed() {
+                        b.color = if on { "Colour".into() } else { String::new() };
+                    }
+                    if on {
+                        ui.add(egui::TextEdit::singleline(&mut b.color).desired_width(120.0));
+                    }
+                });
             });
             true
         }

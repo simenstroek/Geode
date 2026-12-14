@@ -213,7 +213,7 @@ pub fn title(kind: &NodeKind) -> String {
 /// The name of output `k` of a node with several (the labels beside its pins; `--schema` lists them too).
 pub(crate) fn output_label(kind: &NodeKind, k: usize) -> String {
     match kind {
-        NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or("").to_string(),
+        NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or(&b.color).to_string(),
         NodeKind::ImageSplit => ["R", "G", "B", "A"][k.min(3)].into(),
         NodeKind::Erosion(e) => e.kind.outputs().get(k).map_or("", |slot| slot.label()).into(),
         NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)].into(),
@@ -292,6 +292,7 @@ pub(crate) fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::ImageCombine, 1) => "G",
         (NodeKind::ImageCombine, 2) => "B",
         (NodeKind::ImageCombine, _) => "A",
+        (NodeKind::Bake(b), p) if !b.color.is_empty() && p == 2 + b.custom.len() => "Colour",
         (NodeKind::Bake(_), _) => "Custom",
         _ => "",
     }

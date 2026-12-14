@@ -733,7 +733,7 @@ pub(crate) mod tests {
         // Paths are relative to the graph's own folder, so the files can be shared together.
         let mut g = Graph::default();
         let shape = g.add(NodeKind::LoadSdf(LoadSdfParams { file: "../SDFs/Vase.sdf".into(), fit: false, ..Default::default() }), [0.0, 0.0]);
-        let noise = g.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { file: "../Noises/Warped cells.noisegraph".into(), embedded: noise_json, frequency: 0.8, amplitude: 0.1, detached: false }), [0.0, 130.0]);
+        let noise = g.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { file: "../Noises/Warped cells.noisegraph".into(), embedded: noise_json, frequency: 0.8, amplitude: 0.1, detached: false, ..Default::default() }), [0.0, 130.0]);
         let add = g.add(NodeKind::Math { op: MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [220.0, 60.0]);
         let remesh = g.add(NodeKind::Remesh { triangles: 20_000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [420.0, 60.0]);
         let uv = g.add(NodeKind::AutoUv(Default::default()), [620.0, 60.0]);

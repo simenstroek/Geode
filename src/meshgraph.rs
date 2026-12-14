@@ -57,11 +57,24 @@ pub struct NoiseGraphParams {
     pub amplitude: f32,
     /// Detached: only the embedded copy is used, the file is ignored (it lives in this mesh graph alone).
     pub detached: bool,
+    /// What the output is for. Graphs saved before it existed read it as Displacement (same fields).
+    #[serde(rename = "use")]
+    pub use_: NoiseUse,
+}
+
+/// What a Noise Graph node's output is for in a mesh graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoiseUse {
+    /// Added to the distance: minus amplitude × density, in the file's units, so positive density pushes the surface out.
+    #[default]
+    Displacement,
+    /// A plain value (a mask, a colour channel): amplitude × density, unscaled by the file's unit.
+    Value,
 }
 
 impl Default for NoiseGraphParams {
     fn default() -> Self {
-        NoiseGraphParams { file: String::new(), embedded: String::new(), frequency: 1.0, amplitude: 1.0, detached: false }
+        NoiseGraphParams { file: String::new(), embedded: String::new(), frequency: 1.0, amplitude: 1.0, detached: false, use_: NoiseUse::Displacement }
     }
 }
 
@@ -204,11 +217,12 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
                 out.connect(scaled, n, 0);
             }
         }
-        // This node becomes `density * amplitude`.
+        // This node becomes `density * amplitude` (signed and in the file's units for a displacement).
         let Some(src) = sub.edges.iter().find(|e| e.to == out_id && e.port == 0) else { return Err("the noise graph's Density Output is not connected".into()) };
         let Some(&src_new) = map.get(&src.from) else { return Err("the noise graph's Density Output reads a missing node".into()) };
         out.edges.retain(|e| !(e.to == id));
-        out.nodes.get_mut(&id).unwrap().kind = NodeKind::Math { op: MathOp::Multiply, a: 0.0, b: sign * p.amplitude * amp_k, c: 0.5 };
+        let factor = if p.use_ == NoiseUse::Value { p.amplitude } else { sign * p.amplitude * amp_k };
+        out.nodes.get_mut(&id).unwrap().kind = NodeKind::Math { op: MathOp::Multiply, a: 0.0, b: factor, c: 0.5 };
         out.connect_from(src_new, src.from_port, id, 0);
     }
     Ok(out)
@@ -795,6 +809,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let mut reach = if land.is_some() { 0.0 } else { 0.05 * radius };
         for n in original.nodes.values() {
             if let NodeKind::NoiseGraph(p) = &n.kind
+                && p.use_ == NoiseUse::Displacement
                 && let Ok(sub) = noise_graph_source(p, &self.base) {
                     let (a, b) = sub.density_range();
                     let size = if a.is_finite() && b.is_finite() { a.abs().max(b.abs()) } else { 1.0 };
@@ -1347,23 +1362,21 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// A vector field at `points`, one component at a time: the field's Dot with a unit vector whose value is set between
     /// passes, so the shader is built once.
     fn sample_vector(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), d: Displace, points: &[[f32; 3]]) -> Result<Vec<[f32; 3]>, String> {
+        let mut measured = self.vector_probe(original, lowered, src, true)?;
+        Ok(measured.sample(d, points))
+    }
+
+    /// The field that `sample_vector` reads a vector field through, built once. `live`: Surface Measure nodes measure as
+    /// read (as `field`); a Bake's colour reads their grids, as its custom maps do.
+    fn vector_probe(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), live: bool) -> Result<VectorProbe, String> {
         let mut probe = lowered.clone();
         let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
         let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
         probe.connect_from(src.0, src.1, dot, 0);
         probe.connect(pick, dot, 1);
-        let mut measured = self.field(original, &probe, (dot, 0), false, true, false)?;
-        let slot = measured.ev.slots[&pick];
-        let mut out = vec![[0.0f32; 3]; points.len()];
-        for axis in 0..3 {
-            let mut unit = [0.0; 3];
-            unit[axis] = 1.0;
-            measured.ev.set_params(slot, &unit);
-            for (value, v) in out.iter_mut().zip(measured.ev.distances(d, points)) {
-                value[axis] = v;
-            }
-        }
-        Ok(out)
+        let field = self.field(original, &probe, (dot, 0), false, live, false)?;
+        let slot = field.ev.slots[&pick];
+        Ok(VectorProbe { field, slot })
     }
 
     fn value(&mut self, original: &Graph, lowered: &Graph, id: NodeId, memo: &mut BTreeMap<NodeId, Value>, fields: &mut Fields) -> Result<Value, String> {
@@ -1582,6 +1595,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                     let src = input(2 + j)?;
                     custom_fields.push(self.field_for(original, lowered, src, false, false, fields)?);
                 }
+                // The colour map: a vector field on the input after the custom ones.
+                let mut color = if settings.color.is_empty() { None } else { Some(self.vector_probe(original, lowered, input(2 + settings.custom.len())?, false)?) };
                 (self.log)("baking");
                 let (lo, hi) = (field.lo, field.hi);
                 let diagonal = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f32>().sqrt();
@@ -1590,7 +1605,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let progress = self.progress.clone();
                 let mut custom_sources: Vec<crate::meshexport::EvalField> = custom_fields.iter().map(|f| crate::meshexport::EvalField::new(&f.ev, d, 0.0005 * diagonal)).collect();
                 let mut custom_refs: Vec<&mut dyn crate::bake::Field> = custom_sources.iter_mut().map(|f| f as &mut dyn crate::bake::Field).collect();
-                let images = crate::bake::bake(&uv, &mut source, &mut custom_refs, settings, &|done: usize, total: usize| progress.store((done * 1000 / total.max(1)) as u32, std::sync::atomic::Ordering::Relaxed))?;
+                let mut color_fn = color.as_mut().map(|c| move |pts: &[[f32; 3]]| c.sample(d, pts));
+                let color_ref = color_fn.as_mut().map(|f| f as &mut dyn FnMut(&[[f32; 3]]) -> Vec<[f32; 3]>);
+                let images = crate::bake::bake(&uv, &mut source, &mut custom_refs, color_ref, settings, &|done: usize, total: usize| progress.store((done * 1000 / total.max(1)) as u32, std::sync::atomic::Ordering::Relaxed))?;
                 Value::Images(images)
             }
             NodeKind::ImageSplit => {
@@ -1834,6 +1851,27 @@ struct Land {
     chunks: u32,
 }
 
+/// A vector field read one component at a time (see `Runner::sample_vector`).
+struct VectorProbe {
+    field: FieldSource,
+    slot: usize,
+}
+
+impl VectorProbe {
+    fn sample(&mut self, d: Displace, points: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        let mut out = vec![[0.0f32; 3]; points.len()];
+        for axis in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            self.field.ev.set_params(self.slot, &unit);
+            for (value, v) in out.iter_mut().zip(self.field.ev.distances(d, points)) {
+                value[axis] = v;
+            }
+        }
+        out
+    }
+}
+
 struct FieldSource {
     ev: MeshEvaluator,
     lo: [f32; 3],
@@ -1860,6 +1898,29 @@ mod tag_tests {
             assert!((got - want).abs() < 0.03, "{lo:?} {hi:?}");
         }
         assert!(tight_box([2.0; 3], [3.0; 3], ball).is_none());
+    }
+
+    #[test]
+    fn a_noise_graph_lowers_to_minus_amplitude_for_displacement_and_amplitude_for_a_value() {
+        let mut sub = Graph::default();
+        let one = sub.add(NodeKind::Float(1.0), [0.0; 2]);
+        let out = sub.add(NodeKind::OutDensity, [0.0; 2]);
+        sub.connect(one, out, 0);
+        // A file in centimetres: a displacement is scaled to its units, a value is not.
+        let mut g = Graph::default();
+        g.add(NodeKind::LoadMesh(LoadMeshParams { unit_cm: 1.0, ..Default::default() }), [0.0; 2]);
+        let factor = |g: &Graph, id| match lowered_mesh(g, Path::new(".")).unwrap().nodes[&id].kind {
+            NodeKind::Math { b, .. } => b,
+            ref k => panic!("{k:?}"),
+        };
+        let params = NoiseGraphParams { embedded: sub.to_json(), amplitude: 0.5, ..Default::default() };
+        let disp = g.add(NodeKind::NoiseGraph(params.clone()), [0.0; 2]);
+        let value = g.add(NodeKind::NoiseGraph(NoiseGraphParams { use_: NoiseUse::Value, ..params }), [0.0; 2]);
+        assert_eq!((factor(&g, disp), factor(&g, value)), (-50.0, 0.5));
+        // Graphs saved before `use` existed are displacements.
+        let old: NoiseGraphParams = serde_json::from_str(r#"{"file": "a.noisegraph", "amplitude": 2.0}"#).unwrap();
+        assert_eq!(old.use_, NoiseUse::Displacement);
+        assert!(serde_json::to_string(&NoiseGraphParams { use_: NoiseUse::Value, ..old }).unwrap().contains(r#""use":"Value""#));
     }
 
     #[test]
