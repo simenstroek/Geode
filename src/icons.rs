@@ -73,6 +73,7 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "settings" => include_bytes!("../assets/ui_icons/settings.svg"),
         "shape_cube" => include_bytes!("../assets/ui_icons/shape_cube.svg"),
         "shape_cylinder" => include_bytes!("../assets/ui_icons/shape_cylinder.svg"),
+        "shape_lathe" => include_bytes!("../assets/ui_icons/shape_lathe.svg"),
         "shape_polygon" => include_bytes!("../assets/ui_icons/shape_polygon.svg"),
         "shape_prism" => include_bytes!("../assets/ui_icons/shape_prism.svg"),
         "shape_sphere" => include_bytes!("../assets/ui_icons/shape_sphere.svg"),
@@ -200,6 +201,7 @@ pub fn brush_icon(brush: &str) -> &'static str {
         "cylinder" => "shape_cylinder",
         "prism" => "shape_prism",
         "polygon" => "shape_polygon",
+        "lathe" => "shape_lathe",
         _ => "shape_sphere",
     }
 }

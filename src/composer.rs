@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const BRUSHES: [(&str, &str); 5] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon")];
+const BRUSHES: [(&str, &str); 6] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon"), ("lathe", "Lathe")];
 const MODES: [(&str, &str); 9] = [
     ("add", "Add"),
     ("sub", "Subtract"),
@@ -90,6 +90,10 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     put("radial_repeats", 1.into());
     put("radius", 1.5.into());
     put("repeat_axis", "x".into());
+    // Only a lathe stores a profile, so files of the other brushes stay as SDF Modeler writes them.
+    if brush == "lathe" {
+        put("profile", Value::from(crate::sdf_model::LATHE_DEFAULT.iter().map(|p| p.to_vec()).collect::<Vec<_>>()));
+    }
     let label = BRUSHES.iter().find(|(id, _)| *id == brush).map_or("Shape", |(_, label)| label);
     Node { name: label.to_string(), hidden: false, kind: "shape".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: None }
 }
@@ -1990,6 +1994,49 @@ fn param_number(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str, defa
     false
 }
 
+/// A lathe's profile: one row per point (radius, height), with buttons to add a point after it or remove it.
+fn profile_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
+    if !shows("profile") {
+        return false;
+    }
+    ui.separator();
+    ui.label("Profile (radius, height)");
+    let mut points = crate::sdf_model::lathe_profile(node);
+    let mut edited = false;
+    let mut insert = None;
+    let mut remove = None;
+    let height = ui.spacing().interact_size.y;
+    for (k, p) in points.iter_mut().enumerate() {
+        let (changed, _) = field_row(ui, &format!("Point {}", k + 1), None, |ui, name, width| {
+            let each = (width - 3.0 * ui.spacing().item_spacing.x - 2.0 * height) / 2.0;
+            let mut changed = ui.add_sized([each, height], drag_value(&mut p[0], 0.005, Some(0.0..=f64::MAX))).labelled_by(name).changed();
+            changed |= ui.add_sized([each, height], drag_value(&mut p[1], 0.005, None)).labelled_by(name).changed();
+            if ui.add_sized([height, height], egui::Button::new("+")).on_hover_text("Add a point after this one").clicked() {
+                insert = Some(k);
+            }
+            if ui.add_sized([height, height], egui::Button::new("-")).on_hover_text("Remove this point").clicked() {
+                remove = Some(k);
+            }
+            changed
+        });
+        edited |= changed;
+    }
+    if let Some(k) = insert.filter(|_| points.len() < crate::sdf_model::LATHE_PROFILE_POINTS) {
+        let next = points.get(k + 1).copied().unwrap_or([0.0, points[k][1] + 0.2]);
+        points.insert(k + 1, [0.5 * (points[k][0] + next[0]), 0.5 * (points[k][1] + next[1])]);
+        edited = true;
+    }
+    if let Some(k) = remove.filter(|_| points.len() > 2) {
+        points.remove(k);
+        edited = true;
+    }
+    if edited {
+        node.set("profile", Value::from(points.iter().map(|p| p.to_vec()).collect::<Vec<_>>()));
+        touched("profile");
+    }
+    edited
+}
+
 fn param_flag(ui: &mut egui::Ui, node: &mut Node, key: &str, label: &str) -> bool {
     if !shows(key) {
         return false;
@@ -2310,8 +2357,10 @@ impl Composer {
                 let brush = node.text("brush").unwrap_or("sphere").to_string();
                 ui.separator();
                 ui.label("Modifiers");
-                edited |= param_number(ui, node, "round", "Round", 0.0, 0.005, Some(0.0..=1.0));
-                if brush != "sphere" {
+                if brush != "lathe" {
+                    edited |= param_number(ui, node, "round", "Round", 0.0, 0.005, Some(0.0..=1.0));
+                }
+                if brush != "sphere" && brush != "lathe" {
                     edited |= param_number(ui, node, "bevel", "Bevel", 0.0, 0.005, Some(0.0..=1.0));
                 }
                 if brush == "cube" {
@@ -2322,27 +2371,31 @@ impl Composer {
                     edited |= param_number(ui, node, "points", "Points", 6.0, 0.1, Some(3.0..=32.0));
                     edited |= param_number(ui, node, "star", "Star", 0.0, 0.005, Some(0.0..=1.0));
                 }
-                ui.separator();
-                ui.label("Repetition");
-                edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
-                if node.text("repeat_mode") == Some("radial") {
-                    edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
-                    edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
-                    edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
+                if brush == "lathe" {
+                    edited |= profile_rows(ui, node);
                 } else {
-                    let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
-                    let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
-                    mark(is_mixed("linear_repeats"));
-                    if vec3(ui, "Count", &mut counts, 0.1) {
-                        node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
-                        touched("linear_repeats");
-                        edited = true;
-                    }
-                    mark(is_mixed("steps"));
-                    if vec3(ui, "Steps", &mut steps, 0.01) {
-                        node.set("steps", Value::from(steps.to_vec()));
-                        touched("steps");
-                        edited = true;
+                    ui.separator();
+                    ui.label("Repetition");
+                    edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
+                    if node.text("repeat_mode") == Some("radial") {
+                        edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
+                        edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
+                        edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
+                    } else {
+                        let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
+                        let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
+                        mark(is_mixed("linear_repeats"));
+                        if vec3(ui, "Count", &mut counts, 0.1) {
+                            node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
+                            touched("linear_repeats");
+                            edited = true;
+                        }
+                        mark(is_mixed("steps"));
+                        if vec3(ui, "Steps", &mut steps, 0.01) {
+                            node.set("steps", Value::from(steps.to_vec()));
+                            touched("steps");
+                            edited = true;
+                        }
                     }
                 }
             }
