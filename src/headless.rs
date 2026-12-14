@@ -330,16 +330,13 @@ fn run_mesh_graph(args: &[String], log: &mut Log) -> Result<usize, String> {
     let timings = args.iter().any(|a| a == "--timings");
     let (mut failed, mut written) = (0usize, 0usize);
     for (i, file) in batch.iter().enumerate() {
-        let lines = std::cell::RefCell::new(Vec::<String>::new());
-        let mut note = |s: &str| lines.borrow_mut().push(if timings { format!("[{:7.2} s] {s}", started.elapsed().as_secs_f64()) } else { s.to_string() });
+        let label = file.as_ref().map_or(String::new(), |f| format!("[{}/{}] {}: ", i + 1, batch.len(), f.display()));
+        // Each line is written as the stage reports it (the console and the .log), so a long run can be watched and a crash keeps its trail.
+        let mut note = |s: &str| log.line(&if timings { format!("{label}[{:7.2} s] {s}", started.elapsed().as_secs_f64()) } else { format!("{label}{s}") });
         let result = {
             let mut runner = crate::meshgraph::Runner { device: &device, queue: &queue, cache: &mut cache, base: base.clone(), seed: mode.seed_for(seed, i), progress: Default::default(), log: &mut note, batch_file: file.clone(), max_triangles: None, tags: tags.run(i) };
             runner.run(&graph)
         };
-        let label = file.as_ref().map_or(String::new(), |f| format!("[{}/{}] {}: ", i + 1, batch.len(), f.display()));
-        for l in lines.borrow().iter() {
-            log.line(&format!("{label}{l}"));
-        }
         match result {
             Ok(files) => written += files.len(),
             Err(e) => {

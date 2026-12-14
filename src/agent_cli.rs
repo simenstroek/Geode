@@ -8,7 +8,6 @@
 
 use crate::graph::{Edge, Graph, NodeKind};
 use crate::graph_params::{CurveMode, MathOp, NoiseKind, PatternKind};
-use eframe::wgpu;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -88,13 +87,31 @@ fn names<T: serde::Serialize>(all: &[T]) -> Value {
 pub fn schema() -> Value {
     let nodes: Vec<Value> = catalogue()
         .into_iter()
-        .map(|(name, kind, doc)| json!({ "kind": name, "doc": doc, "inputs": kind.input_count(), "outputs": kind.output_count(), "default": serde_json::to_value(&kind).unwrap_or(Value::Null) }))
+        .map(|(name, kind, doc)| {
+            // The pin names the editor draws (an edge is [from, to, input_port, output_port]); they follow the settings the sample has (a Math node's depend on its op, a Bake's outputs on its channels).
+            let input_names: Vec<String> = (0..kind.input_count()).map(|p| crate::editor::input_label(&kind, p).to_string()).collect();
+            let output_names: Vec<String> = (0..if kind.output_count() > 1 { kind.output_count() } else { 0 }).map(|k| crate::editor::output_label(&kind, k)).collect();
+            json!({ "kind": name, "doc": doc, "inputs": kind.input_count(), "outputs": kind.output_count(), "input_names": input_names, "output_names": output_names, "default": serde_json::to_value(&kind).unwrap_or(Value::Null) })
+        })
         .collect();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "nodes": nodes,
         "sdf": crate::sdf_spec::schema(),
-        "enums": { "MathOp": names(&MathOp::ALL), "NoiseKind": names(&NoiseKind::ALL), "PatternKind": names(&PatternKind::ALL), "CurveMode": names(&CurveMode::ALL) },
+        "enums": {
+            "MathOp": names(&MathOp::ALL),
+            "NoiseKind": names(&NoiseKind::ALL),
+            "PatternKind": names(&PatternKind::ALL),
+            "CurveMode": names(&CurveMode::ALL),
+            "WorleyFeature": ["F1", "F2", "F2MinusF1", "CellValue", "Edges"],
+            "WorleyMetric": ["Euclidean", "Manhattan", "Chebyshev"],
+            "PatternOutput": ["Distance", "Shape", "CellValue"],
+        },
+        // Measured on 1024x1024 slices with the default settings (4 octaves); the full range is only reached rarely, so these are typical, not tight.
+        "ranges": {
+            "Noise": "Every kind stays within -1..1 (0..1 with normalize). Measured, normalize off: Perlin -0.5..0.56, Simplex -0.64..0.61, White -0.93..0.86, Blue -0.94..1, Worley F1 -1..1 (-1 at a feature point, rising with distance), F2 -0.67..0.63, F2MinusF1 -1..0.52, CellValue -1..0.9 (a flat value per cell), Edges -1..0.83 (-1 on the cracks between cells). With normalize on, each is that range mapped to 0..1 (Perlin 0.25..0.78, Simplex 0.18..0.8).",
+            "Pattern": "Every output (Distance, Shape, CellValue) is within -1..1: Bricks, Checker, Stripes, Truchet, Honeycomb use all of it, Gyroid Distance -0.94..0.94, Gyroid Shape -1..0.77; Dimples Distance 0.33..0.99 on its slice; Fractal 0..1. `amount` multiplies it.",
+        },
         "files": {
             ".noisegraph": "A graph ending in one OutDensity: a 3D field (density) from noise and maths.",
             ".meshgraph": "A graph that loads fields (LoadMesh/LoadSdf/Scatter/NoiseGraph), combines them with Math nodes (Add, Min, Max, SmoothMin), then Remesh -> AutoUv -> OutMesh (+ Bake -> OutImage).",
@@ -106,6 +123,9 @@ pub fn schema() -> Value {
             "A mesh graph's field is in the units of its first LoadMesh (`unit_cm`); lengths on Scatter/LoadSdf are in those units.",
             "Terrain heightmaps are Z-up in the field; .sdf files are Y-up (set `z_up` on LoadSdf/Scatter to stand them up).",
             "Relative file paths in nodes are relative to the graph file's folder.",
+            "Edges are [from, to, input_port, output_port]; each node lists `input_names` (in port order) and `output_names` (a node with one output has no choice; Noise, Pattern and Grid have Value and Displacement, LoadSdf Distance and Colour, Separate X, Y and Z, a Bake one per channel).",
+            "A node may say \"cache\": n next to its kind ({\"Noise\": {...}, \"cache\": 0}): preview bakes its value on a tile (0 = automatic resolution); export ignores it. Only Noise, Math, Remap, Mix, Curve, Grid and Pattern nodes.",
+            "OutImage writes `<folder>/<name>.<ext>` exactly (the image's own label is not added; an empty name uses the label); OutMesh writes `<name>.obj` (or .ply, .glb). One OutImage per map.",
         ],
     })
 }
@@ -123,7 +143,11 @@ pub fn describe(graph: &Graph) -> Value {
     let name: std::collections::BTreeMap<u32, String> = graph.nodes.iter().map(|(id, n)| (*id, n.label.clone().filter(|l| labelled(l)).unwrap_or_else(|| name_of(*id, &n.kind)))).collect();
     let mut nodes = Map::new();
     for (id, n) in &graph.nodes {
-        nodes.insert(name[id].clone(), serde_json::to_value(&n.kind).unwrap_or(Value::Null));
+        let mut v = serde_json::to_value(&n.kind).unwrap_or(Value::Null);
+        if let (Some(c), Value::Object(m)) = (n.cache, &mut v) {
+            m.insert("cache".into(), c.into());
+        }
+        nodes.insert(name[id].clone(), v);
     }
     let edges: Vec<Value> = graph
         .edges
@@ -177,8 +201,18 @@ pub fn build(spec: &Value) -> Result<Graph, String> {
     let mut g = Graph::default();
     let mut ids = std::collections::BTreeMap::new();
     for (name, node) in nodes {
-        let kind = complete(node).map_err(|e| format!("node {name}: {e}"))?;
+        // `"cache": n` next to the kind (preview only: 0 picks the resolution, export ignores it).
+        let (node, cache) = match node {
+            Value::Object(m) if m.len() == 2 && m.contains_key("cache") => {
+                let mut m = m.clone();
+                let n = m.remove("cache").and_then(|c| c.as_u64()).ok_or(format!("node {name}: \"cache\" is a whole number (0 = automatic resolution)"))?;
+                (Value::Object(m), Some(n as u32))
+            }
+            _ => (node.clone(), None),
+        };
+        let kind = complete(&node).map_err(|e| format!("node {name}: {e}"))?;
         let id = g.add(kind, [0.0; 2]);
+        g.nodes.get_mut(&id).unwrap().cache = cache;
         // The spec's name becomes the node's label (shown in the app, kept by --describe), unless it is the kind plus the id.
         if *name != name_of(id, &g.nodes[&id].kind) {
             g.nodes.get_mut(&id).unwrap().label = Some(name.clone());
@@ -493,9 +527,7 @@ fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, tint: Option<&
 fn preview_noise(file: &Path, size: u32) -> Result<(image::RgbImage, (f32, f32)), String> {
     let graph = crate::portable::read_graph(file)?;
     crate::sdf_node::set_base(crate::sdf_node::NOISE_GRAPH_BASE, file.parent());
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no GPU adapter: {e}"))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("no GPU device: {e}"))?;
+    let (device, queue) = crate::meshgraph::headless_gpu()?;
     let ev = crate::export::Evaluator::new(&device, &queue, &graph, 0)?;
     let n = size.clamp(16, 1024);
     let values = ev.eval(n, [0; 3], [n, n, 1], false, Some((2, 0.0)));
@@ -951,6 +983,18 @@ mod tests {
             NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
         };
         assert_eq!(seen.len(), 51);
+    }
+
+    #[test]
+    fn a_cache_key_and_the_schema_names_come_through() {
+        let g = build(&json!({"nodes": {"n": {"Noise": {"scale": 6.0}, "cache": 0}, "o": "OutDensity"}, "edges": [["n", "o", 0]]})).unwrap();
+        assert_eq!(g.nodes.values().find(|n| matches!(n.kind, NodeKind::Noise(_))).unwrap().cache, Some(0));
+        assert_eq!(describe(&g)["nodes"]["n"]["cache"], 0);
+        let s = schema();
+        let sdf = s["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == "LoadSdf").unwrap();
+        assert_eq!(sdf["output_names"], json!(["Distance", "Colour"]));
+        assert_eq!(s["enums"]["WorleyFeature"][0], "F1");
+        assert!(s["ranges"]["Noise"].is_string());
     }
 
     #[test]

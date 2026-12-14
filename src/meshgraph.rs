@@ -1247,7 +1247,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 }
                 (NodeKind::OutImage(o), Value::Images(images)) => {
                     let Some(image) = images.get(port) else { return Err(format!("output node {out} reads image {port}, which the Bake node does not produce")) };
-                    let path = self.output_path(o, &format!("_{}", image.label), o.image.extension());
+                    // A named output is written as `<name>.<ext>`; the image's own label is only the fallback for an empty name.
+                    let path = if o.name.is_empty() { self.output_path(&OutParams { name: image.label.to_string(), ..o.clone() }, "", o.image.extension()) } else { self.output_path(o, "", o.image.extension()) };
                     image.write(&path, o.image)?;
                     (self.log)(&format!("wrote {}", path.display()));
                     written.push(path);
@@ -1472,6 +1473,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 let settings = Settings { remesh: Some(*triangles as usize), ..Default::default() };
                 let job = Job { ev: &field.ev, d, lo, hi, reach: field.reach, norm, settings };
                 let mut mesh = job.meshed(*mesher, *triangles as usize, *adaptivity, &self.progress);
+                if mesh.triangles.len() * 10 < (*triangles as usize) * 7 {
+                    (self.log)(&format!("note: Remesh made {} triangles, under 70% of the {triangles} asked for: the mesher's grid went coarse because the field has fine detail (displacement, noise) it cannot resolve. Mesh the clean shape and add the detail with a Displace node, or ask for more triangles.", mesh.triangles.len()));
+                }
                 if !planes.is_empty() {
                     let half = mesh.triangles.len();
                     let done = if *mesher == crate::graph::Mesher::Adaptive { crate::symmetry::mirror_triangles_clipped(&mut mesh, &planes) } else { crate::symmetry::mirror_triangles(&mut mesh, &planes) };

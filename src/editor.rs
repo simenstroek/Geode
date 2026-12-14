@@ -210,7 +210,23 @@ pub fn title(kind: &NodeKind) -> String {
     }
 }
 
-fn input_label(kind: &NodeKind, port: usize) -> &'static str {
+/// The name of output `k` of a node with several (the labels beside its pins; `--schema` lists them too).
+pub(crate) fn output_label(kind: &NodeKind, k: usize) -> String {
+    match kind {
+        NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or("").to_string(),
+        NodeKind::ImageSplit => ["R", "G", "B", "A"][k.min(3)].into(),
+        NodeKind::Erosion(e) => e.kind.outputs().get(k).map_or("", |slot| slot.label()).into(),
+        NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)].into(),
+        NodeKind::LoadSdf(_) => ["Distance", "Colour"][k.min(1)].into(),
+        NodeKind::SplineTree(_) => ["Distance", "Flow"][k.min(1)].into(),
+        NodeKind::QuadMesh(_) => ["Mesh", "Distance"][k.min(1)].into(),
+        NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)].into(),
+        NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => ["Value", "Displacement"][k.min(1)].into(),
+        _ => ["X", "Y", "Z"][k.min(2)].into(),
+    }
+}
+
+pub(crate) fn input_label(kind: &NodeKind, port: usize) -> &'static str {
     match (kind, port) {
         (NodeKind::Math { op: MathOp::Clamp, .. }, 0) => "Value",
         (NodeKind::Math { op: MathOp::Clamp, .. }, 1) => "Min",
@@ -982,18 +998,7 @@ Remesh, Bake and Run always use the real field.".into(),
                 let color = if matches!(node.kind, NodeKind::Separate | NodeKind::SurfaceMeasure { .. } | NodeKind::SplineTree(_)) && tiling.get(&id) != Some(&Tiling::Const) { type_color(PortType::Float) } else { output_color(graph, tiling, id, k) };
                 painter.circle(p, PORT_R * z, color, Stroke::new(1.0, Color32::from_gray(220)));
                 if split {
-                    let name = match &node.kind {
-                        NodeKind::Bake(b) => b.channels.get(k).map(|c| c.name()).or_else(|| b.custom.get(k - b.channels.len()).map(|s| s.as_str())).unwrap_or(""),
-                        NodeKind::ImageSplit => ["R", "G", "B", "A"][k.min(3)],
-                        NodeKind::Erosion(e) => e.kind.outputs().get(k).map_or("", |slot| slot.label()),
-                        NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)],
-                        NodeKind::LoadSdf(_) => ["Distance", "Colour"][k.min(1)],
-                        NodeKind::SplineTree(_) => ["Distance", "Flow"][k.min(1)],
-                        NodeKind::QuadMesh(_) => ["Mesh", "Distance"][k.min(1)],
-                        NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)],
-                        NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => ["Value", "Displacement"][k.min(1)],
-                        _ => ["X", "Y", "Z"][k.min(2)],
-                    };
+                    let name = output_label(&node.kind, k);
                     painter.text(p - Vec2::new(10.0 * z, 0.0), egui::Align2::RIGHT_CENTER, name, small.clone(), Color32::from_gray(210));
                 }
                 let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(PORT_R * 3.0 * z)), ui.scope_id().with(("out", id, k)), Sense::drag());
