@@ -330,8 +330,12 @@ impl Mesh {
                 let g = [s[1], s[2], s[3]];
                 let g2 = dot(g, g);
                 if g2 > 1e-12 && s[0].is_finite() {
+                    // Past the middle of a part thinner than an edge the gradient leads to the far face (over 120 degrees from
+                    // the mesh's normal), a move the guards refuse, so the vertex stayed inside. There it steps along the
+                    // mesh's own normal instead, by the distance (which does not overshoot the near face).
+                    let n = self.vt[v as usize].iter().fold([0.0; 3], |n, &t| add(n, self.tri_cross(self.tris[t as usize], &[])));
+                    let step = if dot(n, g) < -0.5 * len(n) * g2.sqrt() { scale(unit(n), s[0]) } else { scale(g, s[0] / g2) };
                     // A vertex never moves more than half its edge length in one step, so it cannot jump to another sheet.
-                    let step = scale(g, s[0] / g2);
                     let (l, cap) = (len(step), 0.5 * self.size[v as usize]);
                     let step = if l > cap { scale(step, cap / l) } else { step };
                     moves.push((v, sub(self.pos[v as usize], step)));
@@ -866,6 +870,40 @@ mod tests {
             assert!(worst_vertex < 1e-4, "a vertex is {worst_vertex} off the sphere");
             assert!(r.max_error.unwrap() < 10.0 / target as f32, "chord error {:?}", r.max_error);
         }
+    }
+
+    /// A tower on a block with a cornice between them, a slab thinner than the triangles' edges (the lighthouse's ledges).
+    #[test]
+    fn a_slab_thinner_than_an_edge_stays_closed_and_mostly_facing_out() {
+        let boxd = |p: V3, c: V3, h: V3| {
+            let q: V3 = std::array::from_fn(|a| (p[a] - c[a]).abs() - h[a]);
+            len(q.map(|x| x.max(0.0))) + q[0].max(q[1]).max(q[2]).min(0.0)
+        };
+        let d = move |p: V3| {
+            boxd(p, [0.0, 0.25, 0.0], [0.2, 0.25, 0.2]).min(boxd(p, [0.0, 0.5, 0.0], [0.32, 0.006, 0.32])).min(boxd(p, [0.0, 0.65, 0.0], [0.12, 0.15, 0.12]))
+        };
+        let field = move |pts: &[V3], _radii: &[f32]| -> Vec<[f32; 4]> {
+            let e = 1e-4;
+            pts.iter().map(|&p| {
+                let g: V3 = std::array::from_fn(|a| { let (mut u, mut v) = (p, p); u[a] += e; v[a] -= e; (d(u) - d(v)) / (2.0 * e) });
+                [d(p), g[0], g[1], g[2]]
+            }).collect()
+        };
+        // The start the export uses: marching tetrahedra on a coarse grid.
+        let (n, h, lo) = (80usize, 1.0 / 76.0, [-0.5f32, -0.05, -0.5]);
+        let mut start = crate::surface::marching_tets(n, n, n, |k| {
+            let mut out = Vec::with_capacity(n * n);
+            for j in 0..n { for i in 0..n { out.push(d([lo[0] + i as f32 * h, lo[1] + j as f32 * h, lo[2] + k as f32 * h])); } }
+            out
+        });
+        start.positions.iter_mut().for_each(|p| *p = std::array::from_fn(|a| lo[a] + p[a] * h));
+        let out = remesh(start, &mut { field }, &Params::new(6000, 1.7), &|_, _| {});
+        let r = meshquality::report(&out).with_surface_error(&out, &mut |pts| field(pts, &[])).with_intersections(&out);
+        eprintln!("{r}");
+        assert!(r.watertight() && r.self_intersecting == Some(0), "{r}");
+        // What still faces against the gradient wraps the slab's rim: a triangle there joins the top and bottom faces and
+        // its centre lies inside, where the gradient points up or down.
+        assert!(r.inverted.unwrap() * 20 < r.triangles, "{r}");
     }
 
     #[test]
