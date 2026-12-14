@@ -381,7 +381,7 @@ pub fn lathe_profile(node: &Node) -> Vec<[f64; 2]> {
 /// the radius stays between its neighbours' and never goes below 0 near a pointed end), sampled into at most
 /// `LATHE_POINTS` points with every profile point kept. Each span gets segments in proportion to how far it turns, so the
 /// polyline's corners all turn about as little (they show as rings in the shading).
-fn lathe_polyline(profile: &[[f64; 2]]) -> Vec<[f64; 2]> {
+pub fn lathe_polyline(profile: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let n = profile.len();
     if n < 3 || n >= LATHE_POINTS {
         return profile.iter().take(LATHE_POINTS).copied().collect();

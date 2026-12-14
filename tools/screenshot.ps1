@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 public class W {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 "@
@@ -24,7 +25,12 @@ $w = $r.R - $r.L; $h = $r.B - $r.T
 "window $w x $h at $($r.L),$($r.T)"
 $bmp = New-Object System.Drawing.Bitmap $w, $h
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size $w, $h))
+# PrintWindow with PW_RENDERFULLCONTENT (2) draws the window itself, GPU content included, even when other windows cover it,
+# and never captures anything else on the screen.
+$hdc = $g.GetHdc()
+$ok = [W]::PrintWindow($p.MainWindowHandle, $hdc, 2)
+$g.ReleaseHdc($hdc)
+if (-not $ok) { "PrintWindow failed" }
 $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
 Stop-Process -Id $p.Id -Force
 "saved $out"

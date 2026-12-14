@@ -351,6 +351,18 @@ const POINT_SIZE: usize = 11;
 const POINT_DOT_REACH: f32 = 9.0;
 const POINT_RING_REACH: f32 = 6.0;
 const POINT_RING_MIN: f32 = 14.0;
+/// `Drag::axis` for dragging a lathe's profile point `k` is `LATHE_POINT + k` (`Drag::start_position` holds its radius and
+/// height then).
+const LATHE_POINT: usize = 100;
+
+/// A selected lathe's profile as handles in the view: the lathe, the side of its axis they sit on (its local X or Z, signed),
+/// each profile point's place on screen, and the smoothed profile's outline on screen.
+struct LatheHandles {
+    path: Vec<usize>,
+    side: V3,
+    points: Vec<egui::Pos2>,
+    outline: Vec<egui::Pos2>,
+}
 
 /// What the pointer is over among a spline's point handles.
 #[derive(Clone, Debug, PartialEq)]
@@ -1708,6 +1720,88 @@ impl Composer {
         self.touch();
     }
 
+    /// The selected lathe, its frame, and the side its handles sit on: its local X or Z, whichever lies flatter to the view,
+    /// signed so the handles are on the screen's right of the axis.
+    fn lathe_frame(&self) -> Option<(Vec<usize>, Xf, M3, V3, V3)> {
+        let path = self.selection.clone()?;
+        let node = node_at(self.shapes(), &path)?;
+        if node.kind != "shape" || node.hidden || node.text("brush") != Some("lathe") {
+            return None;
+        }
+        let (parent, r) = (self.parent_frame(&path), euler_matrix(node.rotation));
+        let (_, right, _) = self.camera.basis();
+        let along = |a: V3| {
+            let w = rotate(&parent.r, rotate(&r, a));
+            w[0] * right[0] + w[1] * right[1] + w[2] * right[2]
+        };
+        let (x, z) = (along([1.0, 0.0, 0.0]), along([0.0, 0.0, 1.0]));
+        let side = if x.abs() >= z.abs() { [x.signum(), 0.0, 0.0] } else { [0.0, 0.0, z.signum()] };
+        Some((path, parent, r, node.position, side))
+    }
+
+    /// Where a profile point `[radius, height]` of the selected lathe sits in the view's world (the size scales the radius
+    /// by X and the height by Y, as `sdf_model` does).
+    fn lathe_world(frame: &(Vec<usize>, Xf, M3, V3, V3), scale: V3, p: [f64; 2]) -> V3 {
+        let (_, parent, r, t, side) = frame;
+        let local = [side[0] * p[0] * scale[0].abs(), p[1] * scale[1].abs(), side[2] * p[0] * scale[0].abs()];
+        let turned = rotate(r, local);
+        apply(parent, [0, 1, 2].map(|k| t[k] + turned[k]))
+    }
+
+    fn lathe_handles(&self, size: egui::Vec2) -> Option<LatheHandles> {
+        let frame = self.lathe_frame()?;
+        let node = node_at(self.shapes(), &frame.0)?;
+        let profile = crate::sdf_model::lathe_profile(node);
+        let screen = |w: V3| self.camera.project(w, [size.x, size.y]).map(|c| egui::pos2(c[0], c[1]));
+        let points = profile.iter().map(|p| screen(Self::lathe_world(&frame, node.scale, *p))).collect::<Option<Vec<_>>>()?;
+        let outline = crate::sdf_model::lathe_polyline(&profile).iter().filter_map(|p| screen(Self::lathe_world(&frame, node.scale, *p))).collect();
+        Some(LatheHandles { path: frame.0.clone(), side: frame.4, points, outline })
+    }
+
+    /// The profile point under the pointer (`pointer` is relative to the view).
+    fn hit_lathe(handles: &Option<LatheHandles>, pointer: egui::Vec2) -> Option<usize> {
+        let p = egui::pos2(pointer.x, pointer.y);
+        let h = handles.as_ref()?;
+        (0..h.points.len()).filter(|k| (p - h.points[*k]).length() < POINT_DOT_REACH).min_by(|a, b| (p - h.points[*a]).length().total_cmp(&(p - h.points[*b]).length()))
+    }
+
+    fn draw_lathe(painter: &egui::Painter, rect: egui::Rect, handles: &LatheHandles, lit: Option<usize>) {
+        let offset = rect.min.to_vec2();
+        painter.add(egui::Shape::line(handles.outline.iter().map(|p| *p + offset).collect(), egui::Stroke::new(1.5, egui::Color32::WHITE)));
+        let outline = egui::Stroke::new(1.0, egui::Color32::from_gray(20));
+        for (k, at) in handles.points.iter().enumerate() {
+            painter.circle(*at + offset, if lit == Some(k) { 7.0 } else { 5.5 }, egui::Color32::WHITE, outline);
+        }
+    }
+
+    /// Moves profile point `k` of the dragged lathe with the pointer in the view's plane: across the axis changes its
+    /// radius (never below 0), along it its height, kept between its neighbours' heights so the points keep their order.
+    fn apply_lathe_drag(&mut self, drag: &Drag, k: usize, pointer: egui::Pos2, size: egui::Vec2) {
+        let Some((path, parent, r, _, side)) = self.lathe_frame() else { return };
+        let per_pixel = drag.view.units_per_pixel(drag.geometry.origin, size.y);
+        let (_, right, up) = drag.view.basis();
+        let d = pointer - drag.start_pointer;
+        let world: V3 = [0, 1, 2].map(|a| (right[a] * d.x as f64 - up[a] * d.y as f64) * per_pixel);
+        let local = into_frame(&r, into_frame(&parent.r, world).map(|v| v / parent.s.abs().max(1e-9)));
+        let snap = self.snap;
+        let snapped = |value: f64| if snap { (value / 0.025).round() * 0.025 } else { value };
+        let assembly = self.assembly_index();
+        let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
+        let mut profile = crate::sdf_model::lathe_profile(node);
+        if k >= profile.len() {
+            return;
+        }
+        let (sx, sy) = (node.scale[0].abs().max(1e-9), node.scale[1].abs().max(1e-9));
+        let across = local[0] * side[0] + local[2] * side[2];
+        let radius = snapped(drag.start_position[0] + across / sx).max(0.0);
+        let lo = if k > 0 { profile[k - 1][1] + 1e-3 } else { f64::MIN };
+        let hi = profile.get(k + 1).map_or(f64::MAX, |n| n[1] - 1e-3);
+        let height = snapped(drag.start_position[1] + local[1] / sy).clamp(lo, hi.max(lo));
+        profile[k] = [radius, height];
+        node.set("profile", Value::from(profile.iter().map(|p| p.to_vec()).collect::<Vec<_>>()));
+        self.touch();
+    }
+
     fn gizmo_geometry(&self, rect: egui::Rect) -> Option<GizmoGeometry> {
         let path = self.selection.as_ref()?;
         let node = node_at(self.shapes(), path)?;
@@ -2904,6 +2998,13 @@ impl Composer {
             (Some(p), None) if !crate::library::capturing() => axis_letters(rect, self.axis_screen()).iter().position(|l| l.distance(p) <= AXIS_BUTTON),
             _ => None,
         };
+        // A selected lathe's profile points: dragging one reshapes the profile. They come before the gizmo.
+        let lathe = self.lathe_handles(size);
+        let hovered_lathe = match (pointer, &self.drag) {
+            (Some(p), None) => Self::hit_lathe(&lathe, p - rect.min),
+            _ => None,
+        };
+        let hovered_axis = hovered_axis.filter(|_| hovered_lathe.is_none());
         // A spline's control points: the selected one's dot moves it and its ring sizes it; the others select.
         let handles = self.point_handles(size);
         let hovered_point = match (pointer, &self.drag) {
@@ -2947,8 +3048,30 @@ impl Composer {
                 });
             }
         }
+        let grabbed_lathe = match press {
+            Some(at) if response.drag_started_by(egui::PointerButton::Primary) => Self::hit_lathe(&lathe, at - rect.min).map(|k| (k, at)),
+            _ => None,
+        };
+        if let Some((k, start)) = grabbed_lathe
+            && let Some(h) = &lathe
+            && let Some(frame) = self.lathe_frame()
+            && let Some(node) = node_at(self.shapes(), &h.path)
+        {
+            let p = crate::sdf_model::lathe_profile(node)[k];
+            self.drag = Some(Drag {
+                axis: LATHE_POINT + k,
+                tool: self.tool,
+                start_pointer: start - rect.min.to_vec2(),
+                start_position: [p[0], p[1], 0.0],
+                start_rotation: IDENTITY,
+                start_scale: node.scale,
+                geometry: GizmoGeometry { origin: Self::lathe_world(&frame, node.scale, p), axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
+                view: self.camera,
+                others: Vec::new(),
+            });
+        }
         let grabbed = match (geometry, press) {
-            (Some(g), Some(at)) if response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
+            (Some(g), Some(at)) if grabbed_lathe.is_none() && response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
             _ => None,
         };
         if grabbed.is_some() && ui.input(|i| i.modifiers.alt) {
@@ -3019,6 +3142,7 @@ impl Composer {
         } else if response.clicked_by(egui::PointerButton::Primary)
             && hovered_axis.is_none()
             && hovered_point.is_none()
+            && hovered_lathe.is_none()
             && let Some(p) = response.interact_pointer_pos()
         {
             let local = p - rect.min;
@@ -3089,8 +3213,12 @@ impl Composer {
                 _ => hovered_point.clone(),
             };
             self.draw_points(&painter, rect, &handles, lit.as_ref());
+            if let Some(h) = &lathe {
+                let lit = active.and_then(|a| a.checked_sub(LATHE_POINT)).or(hovered_lathe);
+                Self::draw_lathe(&painter, rect, h, lit);
+            }
         }
-        if hovered_axis.is_some() || hovered_point.is_some() {
+        if hovered_axis.is_some() || hovered_point.is_some() || hovered_lathe.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
     }
@@ -3255,6 +3383,10 @@ impl Composer {
     }
 
     fn apply_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
+        if let Some(k) = drag.axis.checked_sub(LATHE_POINT) {
+            self.apply_lathe_drag(drag, k, pointer, size);
+            return;
+        }
         if drag.axis == POINT_MOVE || drag.axis == POINT_SIZE {
             self.apply_point_drag(drag, pointer, size);
         } else {
@@ -4278,6 +4410,35 @@ mod ui_tests {
         let moved = h.state().shapes()[0].position;
         assert!(moved[0] > 0.1, "x moved to {}", moved[0]);
         assert!(moved[1].abs() < 1e-6 && moved[2].abs() < 1e-6, "only x moves: {moved:?}");
+    }
+
+    #[test]
+    fn dragging_a_lathe_point_in_the_viewport_reshapes_its_profile() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add lathe");
+        h.run();
+        let before = crate::sdf_model::lathe_profile(&h.state().shapes()[0]);
+        let size = h.state().last_view.size();
+        let handles = h.state().lathe_handles(size).expect("a selected lathe shows its profile points");
+        assert_eq!(handles.points.len(), before.len());
+        let rect = h.state().last_view;
+        // The first point (the widest, at the bottom): drag it away from the axis on screen; it widens, its height stays.
+        let axis_bottom = h.state().camera.project(h.state().world_of(&[0]).unwrap(), [size.x, size.y]).unwrap();
+        let grab = handles.points[0] + rect.min.to_vec2();
+        let out = (handles.points[0] - egui::pos2(axis_bottom[0], handles.points[0].y)).normalized();
+        drag(&mut h, grab, grab + out * 40.0);
+        let after = crate::sdf_model::lathe_profile(&h.state().shapes()[0]);
+        assert!(after[0][0] > before[0][0] + 0.05, "the radius grew: {:?} -> {:?}", before[0], after[0]);
+        assert!((after[0][1] - before[0][1]).abs() < 0.02, "the height stayed: {:?} -> {:?}", before[0], after[0]);
+        // The top point dragged far upward stays the top; dragged far down it stops above its neighbour.
+        let top = before.len() - 1;
+        let handles = h.state().lathe_handles(size).unwrap();
+        let grab = handles.points[top] + rect.min.to_vec2();
+        drag(&mut h, grab, grab + egui::vec2(0.0, 400.0));
+        let after = crate::sdf_model::lathe_profile(&h.state().shapes()[0]);
+        assert_eq!(after.len(), before.len());
+        assert!(after[top][1] > after[top - 1][1], "the points keep their order: {after:?}");
     }
 
     #[test]
