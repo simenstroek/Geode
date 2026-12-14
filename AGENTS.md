@@ -17,10 +17,11 @@ everything below works without opening the app.
    A `.noisegraph` is run in batches with `--headless GRAPH --batch-out DIR --batch-file MESH` (see `--help` text on error).
 5. **Look at the result:** `geode --preview FILE OUT.png [--size N] [--up y]` renders a `.noisegraph` (a slice, stretched black to
    white; the printed note gives the real value range), a `.sdf` (front, side, top and a 3/4 iso view, sphere-traced, with an axis
-   gizmo and a scale bar; `--view iso,front` picks panels, `--highlight NAME` tints one shape or group orange, in any layer), a
+   gizmo and a scale bar; `--color` shows the shapes' colours instead of grey; `--view iso,front` picks panels, `--highlight NAME` tints one shape or group orange, in any layer), a
    `.meshgraph` (its field ray marched as the Mesh graph tab's field view draws it, in seconds and before any meshing: `--node NAME`
-   draws another field node, `--tint NAME` colours the surface by any node's value, blue 0, green 0.5, red 1, black below 0, magenta
-   above 1, and prints its range on the surface) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top; `--texture MAP.png` draws a baked
+   draws another field node, `--tint NODE[:PORT]` colours the surface by a node's value, blue 0, green 0.5, red 1, black below 0, magenta
+   above 1, and prints its range on the surface; a colour node (a vector, e.g. `LoadSdf:1`) is drawn as RGB, and `--tint r,g,b` takes
+   three scalar nodes as red, green and blue; the up axis comes from the graph's `LoadSdf` (`z_up`), `--up` overrides) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top; `--texture MAP.png` draws a baked
    colour map on it through its UVs). Then read the PNG. Do this after every step that changes geometry; the numbers lie, the picture
    does not.
    **Work in the previews, mesh last.** Shape in the `.sdf` preview, then displacement, masks and textures in the `.meshgraph`
@@ -37,7 +38,8 @@ expect (examples/Specs builds beside `../SDFs` and `../Noises`).
 ## Making a shape: `.sdf` from a spec
 
 `geode --schema` has a `sdf` section (brushes, modes, every parameter with its default, presets, conventions). The `.sdf` format is
-SDF Modeler's and is not changed; the spec is sugar that expands to ordinary shape, group and spline nodes.
+SDF Modeler's (files from it load and draw as before); the spec is sugar that expands to ordinary shape, group and spline nodes. The
+**lathe** brush is Geode's own: SDF Modeler cannot open a file that uses one.
 `geode --build shapes.json out.sdf`, `geode --describe out.sdf` (back to a spec), `geode --validate out.sdf` (bounds, shapes buried
 inside others, pieces that float apart).
 
@@ -48,6 +50,13 @@ inside others, pieces that float apart).
 
 - Y is up; `size` is the full extent; **spec angles are degrees** (the file stores radians). Cylinder, prism and polygon run along their
   local Y: use `axis` (x|y|z), or `from`/`to` + `radius` to put one between two points (round 1: a capsule between sphere centres).
+- **Turned shapes (domes, onions, finials, vases): the `lathe` brush**, `{"brush": "lathe", "at": [0, mid, 0], "profile": [[radius, height], ...]}`:
+  a profile (heights increasing, 2 to 22 points) turned around the local Y, the radius running through the points as a smooth curve that
+  never overshoots; radius 0 at an end makes a point. Heights are relative to `at`, so put `at` at the profile's middle. Add a point or two
+  at the widest part, or the curve goes flat there. About 5x a sphere per sample, 1/7 of a spline. This replaces the old way, an ellipsoid
+  plus a tip and a cut (a flat belt, no point), and spline chains for turned shapes.
+- `mirror` works on groups too (the spec expands them into mirrored copies), and `repeat` on a shape placed with `from`/`to` repeats it
+  about the parent's axis. A spec asking for something the file cannot hold is an error, never silently dropped.
 - It is an SDF modeler: a capsule is a cylinder with `round` 1, a torus is a rounded cylinder minus a cylinder with a `blend`, a tube is a
   cylinder minus a cylinder. Presets (`capsule`, `torus`, `tube`, `wheel`, `rounded_box`, `disc`) expand to those; add more in `sdf_spec.rs`.
 - Shapes combine front to back, each with a `mode` (add, sub, intersect, paint, ...) and a `blend`. `children` makes a group with its own
@@ -73,11 +82,14 @@ and `OutImage` write files. A graph needs at least one output node to do anythin
 
 ## Noise values, masks and texture maps
 
+- **Texture by layer; colour masks for organic blends.** One `LoadSdf` per `.sdf` layer, each with its own noise, joined by Min, for architecture and anything made of separate parts; `ColorSelect` masks only where noises blend across one continuous surface.
 - **Noise is signed.** Every `Noise` kind and Worley feature gives -1..1 (plain Worley: F1 is `2 F1 - 1`, F2 is `2 F2 / 1.4 - 1`, so F2 - F1 of two
   nodes is not a crack width); `normalize: true` maps it to 0..1. Patterns: Bricks `output` `Shape` is -1 on a face, +1 in the joint.
-- **A `NoiseGraph` node in a mesh graph gives minus `amplitude` times the graph's density** (the displacement sign: positive pushes
-  the surface out, because the field is a distance). Used as a mask or a colour, set `amplitude: -1` to get the density as it is.
-  Check with `--preview G.meshgraph out.png --tint NODE`: a texture reading 0 to 0, or -1 to 0, is this.
+- **A `NoiseGraph` node in a mesh graph has a `use`:** `Displacement` (the default) gives minus `amplitude` times the graph's density
+  (positive pushes the surface out, because the field is a distance); `Value` gives `amplitude` times the density as it is, for masks,
+  colours and shading terms (set `use: "Value"`, `amplitude: 1`). The old way, `amplitude: -1` on a displacement-use node, still works.
+  `--validate` warns when a displacement-use NoiseGraph feeds a `ColorSelect`, a Mix factor or a Bake custom/colour input directly.
+  Check with `--preview G.meshgraph out.png --tint NODE`: a texture reading 0 to 0, or -1 to 0, is this mistake.
 - **Units.** `LoadSdf` with `fit` (the default) puts the shape into the 0..1 box, its longest side `size` (0.8) long, so a noise's
   scale counts cells per unit of that box: a 15 m model is 0.8 units. `fit: false` keeps the file's units.
 - **A noise per part: load the parts as layers.** Put each material in its own `.sdf` layer and give each a `LoadSdf` with
@@ -89,9 +101,10 @@ and `OutImage` write files. A graph needs at least one output node to do anythin
   The facing of a wall: `Normal` + `Separate` works but costs several extra evaluations of the shape at every sample (a 10x slower
   field); where walls stand square around a known axis, `Position` - axis compared on x and z is the same and free.
 - **Colour and other maps:** `Bake`'s `custom` is a list of map names; each takes a scalar field at input 2, 3, ... (clamped to 0..1,
-  read on the surface), and the outputs are the `channels` first, then the custom maps. An albedo: `Separate` the `LoadSdf` colour,
-  multiply each channel by a shading term, bake the three as custom maps and `ImageCombine` them. Image files are named
-  `<OutImage name>_<map label>.png`.
+  read on the surface), and the outputs are the `channels` first, then the custom maps, then the colour map. **An albedo: set `color`
+  to a map name and wire a colour (vector 0..1) into the input after the custom ones**, e.g. a `Math` Multiply of `LoadSdf` output 1 and
+  a shading term; one RGB map comes out as the last output. The old way (`Separate` the colour, multiply each channel, bake three
+  custom maps, `ImageCombine`) still works. An `OutImage` with a `name` writes `<name>.png` exactly; with an empty name, the map's label.
 - **Fine displacement and Remesh.** Noise everywhere makes Adaptive Remesh choose a coarser grid, and thin parts (rails, steps)
   vanish. Remesh the clean shape, `Displace` the mesh by the displacement alone (the field's sign: `amount: -1`), and bake the normal
   map from the displaced field, so narrow detail (joints, grain) lives in the maps.
