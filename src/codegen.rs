@@ -455,19 +455,19 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
             && let Ok(data) = crate::sdf_node::load(&p.file).as_ref()
             && let Some(land) = cg.land_slot()
         {
-            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, true);
+            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, true, &mut params);
             wgsl += &crate::scatter::wgsl(*id, cg.slots[id], land);
         }
         if let NodeKind::ScatterSurface(p) = &g.nodes[id].kind
             && let Ok(data) = crate::sdf_node::load(&p.file).as_ref()
         {
-            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, true);
+            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, true, &mut params);
             wgsl += &crate::scatter_surface::wgsl(*id, cg.slots[id], &format!("ssurf{id}_surf"), &format!("ssurf{id}_mask"), cg.eps);
         }
         if let NodeKind::LoadSdf(p) = &g.nodes[id].kind
             && let Ok(data) = p.load().as_ref()
         {
-            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, p.z_up);
+            wgsl += &crate::sdf_node::embed(&format!("sdf{id}_"), &data.scene, p.z_up, &mut params);
             if p.stamp {
                 // Sphere tracing straight down from the top of the shape's box: the first hit is its top surface.
                 wgsl += &format!("

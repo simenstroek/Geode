@@ -313,31 +313,67 @@ fn prefix_identifiers(text: &str, names: &BTreeSet<String>, prefix: &str) -> Str
     out
 }
 
-fn write_array(out: &mut String, name: &str, values: &[[f32; 4]]) {
-    let count = values.len().max(1);
-    let _ = write!(out, "var<private> {name}: array<vec4f, {count}> = array<vec4f, {count}>(");
-    if values.is_empty() {
-        out.push_str("vec4f(0.0)");
-    }
-    for (i, v) in values.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
+/// `text` with every `name[EXPR]` turned into `call(EXPR)` (brackets matched, so EXPR may index too).
+fn index_to_call(text: &str, name: &str, call: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let after = &rest[at + name.len()..];
+        let whole_word = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        if !(whole_word && after.starts_with('[')) {
+            out.push_str(&rest[..at + name.len()]);
+            rest = after;
+            continue;
         }
-        let _ = write!(out, "vec4f({:?},{:?},{:?},{:?})", v[0], v[1], v[2], v[3]);
+        out.push_str(&rest[..at]);
+        out.push_str(call);
+        out.push('(');
+        let mut depth = 0;
+        let mut close = after.len();
+        for (i, c) in after.char_indices().skip(1) {
+            match c {
+                '[' => depth += 1,
+                ']' if depth == 0 => {
+                    close = i;
+                    break;
+                }
+                ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        out.push_str(&index_to_call(&after[1..close], name, call));
+        out.push(')');
+        rest = &after[(close + 1).min(after.len())..];
     }
-    out.push_str(");\n");
+    out.push_str(rest);
+    out
 }
 
-/// The WGSL one Load SDF node needs: the interpreter under `prefix`, the scene's arrays, and
-/// `{prefix}sdf_map(p)`, the distance in the composition's own coordinates.
-pub fn embed(prefix: &str, scene: &GpuScene, z_up: bool) -> String {
+/// Appends `values` to the parameters, starting on a multiple of 4; returns where they start.
+fn append(params: &mut Vec<f32>, values: &[[f32; 4]]) -> usize {
+    params.resize(params.len().next_multiple_of(4), 0.0);
+    let at = params.len();
+    params.extend(values.iter().flatten());
+    at
+}
+
+/// The WGSL one Load SDF node needs: the interpreter under `prefix`, and `{prefix}sdf_map(p)`, the distance in the
+/// composition's own coordinates. The scene's shapes and ops go into the parameter buffer `P` (appended to `params`),
+/// not into `var<private>` arrays: those are copied into every invocation's private memory, and a few hundred shapes
+/// over several nodes lost the device.
+pub fn embed(prefix: &str, scene: &GpuScene, z_up: bool, params: &mut Vec<f32>) -> String {
     debug_assert_eq!(scene.shapes.len(), scene.shape_count * GPU_SHAPE_STRIDE);
     let names = library_names();
+    let shapes_at = append(params, &scene.shapes);
+    let ops_at = append(params, &scene.ops);
     let mut out = String::new();
-    write_array(&mut out, &format!("{prefix}shapes"), &scene.shapes);
-    write_array(&mut out, &format!("{prefix}ops"), &scene.ops);
+    for (name, at) in [("shape_at", shapes_at), ("op_at", ops_at)] {
+        let _ = writeln!(out, "fn {prefix}{name}(i: u32) -> vec4f {{ let o = {at}u + 4u * i; return vec4f(P[o], P[o + 1u], P[o + 2u], P[o + 3u]); }}");
+    }
     let _ = writeln!(out, "fn {prefix}sdf_op_count() -> u32 {{ return {}u; }}", scene.ops.len());
     let library = prefix_identifiers(SDF_LIBRARY, &names, prefix);
+    let library = index_to_call(&library, &format!("{prefix}shapes"), &format!("{prefix}shape_at"));
+    let library = index_to_call(&library, &format!("{prefix}ops"), &format!("{prefix}op_at"));
     // A scene nested deeper than the interpreter's registers takes its array path.
     let deep = scene.stack_depth() > 8;
     out.push_str(&if deep { library.replace(&format!("{prefix}sdf_deep: bool = false"), &format!("{prefix}sdf_deep: bool = true")) } else { library });
@@ -466,6 +502,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn indexing_the_arrays_becomes_a_read_of_the_parameters() {
+        let text = index_to_call("a_shapes[b + a_shapes[2u].x] + ba_shapes[1] + a_shapes(3)", "a_shapes", "a_at");
+        assert_eq!(text, "a_at(b + a_at(2u).x) + ba_shapes[1] + a_shapes(3)");
+    }
+
+    #[test]
     fn the_file_cache_reads_a_file_and_reports_a_missing_one() {
         let path = temp_sphere("geode_sdf_node_cache.sdf");
         let loaded = load(&path);
@@ -533,7 +575,7 @@ pub(crate) mod tests {
         let path = temp_sphere("geode_sdf_node_wgsl.sdf");
         let g = graph_with_sphere(&path, LoadSdfParams::default());
         let compiled = crate::codegen::compile(&g).unwrap();
-        assert!(compiled.wgsl.contains("sdf1_map(") && compiled.wgsl.contains("var<private> sdf1_shapes"), "{}", &compiled.wgsl[..compiled.wgsl.len().min(400)]);
+        assert!(compiled.wgsl.contains("sdf1_map(") && compiled.wgsl.contains("fn sdf1_shape_at(") && !compiled.wgsl.contains("sdf1_shapes["), "{}", &compiled.wgsl[..compiled.wgsl.len().min(400)]);
         let src = format!(
             "{}
 {}
