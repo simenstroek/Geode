@@ -157,3 +157,28 @@ because D–F share `sdf_spec.rs`, `agent_cli.rs` and `meshgraph.rs` with them.
   the launch if geode is running (check by command line, not by name).
 
 ## Log
+- 10:50 Run started on night-1215 (5-hour 30%, resets 13:20 local; weekly 79%, resets 03:59 tomorrow). Phase 0 commit: eded834 (banded march, docs, plan).
+- 11:05 Phase 0 baseline: the full timing script was cut short (the two failing cases each ran to their 120 s cap; the
+  user asked to skip such slow tests). Numbers from 2026-12-14's measurements instead, `--size 512`, Vulkan: lighthouse
+  16 s; mosque per layer (181 shapes) 23–26 s; mosque at 213 shapes (`mosque213.meshgraph`): device lost; mosque with
+  colour masks (`masks.meshgraph`): not done in 120–300 s. Pictures: target/scratch/baseline15. **Rule from here: cap
+  every check at about 2x its expected time and do not re-time known failures; one timed run per case is enough.**
+- 11:55 Phase B done (5c16a98): Load SDF shapes and ops read from the parameter buffer instead of `var<private>` arrays.
+  Mosque per layer 22.5 s (was 23–26), 213 shapes 23.0 s (was device lost), colour masks 20.4 s (was > 300 s),
+  lighthouse 15.3 s (was 16); per-layer and lighthouse pictures identical to the baseline. R11: the colour was already
+  read once per point; the private arrays were the cost. R12: honeycomb now about 1x bricks (no schema mark needed).
+  Note: `sdf_node` test `reload_changes_the_stamp_so_cached_views_draw_again` failed once in a parallel run and passes
+  alone (likely a race on the shared `READS` counter; not touched). Manager checked the masks and 213 pictures by eye.
+  Usage 5-hour 58% (resets 13:20), weekly 83%. D waits for C (shared `sdf_spec.rs`).
+- 12:25 Phase C done (a3eceb6 brush, ba6c6ff Composer UI, e35c180 schema): lathe = monotone cubic profile sampled to a
+  polyline, exact 2D distance (true bound, tested), GPU record kind 6 plus 2 point slots, `"brush": "lathe", "profile":
+  [[r, y], ...]` in Geode's .sdf. Per sample: sphere 0.12 ns, lathe 0.59 (about 5x), 10-point spline 4.27. Mosque with
+  lathe domes/cupolas/caps 0.97x today's time on a first run (23.2 vs 23.8 s; mostly shader compile, repeat runs 3.2 vs
+  3.6 s). SDF Modeler files (Vase02, StoneLantern) preview identically. Manager checked the onion close-up and the
+  Composer screenshot by eye. Open: the quad mesher's "Shape patches" skips lathes; picking and +/- not clicked; the
+  onion profile has a flat belt at its widest (more points in `make_spec_lathe.py`, phase G); 50 one-cell halo
+  slivers in `--build` (phase G). Phase D started.
+- 12:40 Phase D done (511d8a1): mirrored groups (and group presets) become mirrored copies; repeat on a from/to cylinder
+  becomes copies about the parent's axis (radial with a radius > 0 is an error); `--describe` prints every layer
+  (describe-build-describe identical). Tests sdf_spec 8, agent_cli 6. Manager checked target/scratch/d15/a.png (4 towers,
+  3 struts, lathe dome). Open: layers sharing one assembly come back as separate assemblies (same look). Phase E started.
