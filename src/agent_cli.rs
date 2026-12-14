@@ -398,8 +398,8 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
 // ---- preview ------------------------------------------------------------------------------------------------------
 
 /// `--preview FILE OUT.png [--size N] [--up y]`: a noise graph as a slice, a .sdf from the front, side and above, a mesh as shaded
-/// views (Z is up unless `--up y`, which OBJ files from the SDF side usually are).
-pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool, view: &SdfView) -> Result<String, String> {
+/// views (Z is up unless `--up y`, which OBJ files from the SDF side usually are; a mesh graph takes it from its Load SDF).
+pub fn preview(file: &Path, out: &Path, size: u32, y_up: Option<bool>, view: &SdfView) -> Result<String, String> {
     let mut note = String::new();
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let img = match ext.as_str() {
@@ -419,7 +419,7 @@ pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool, view: &SdfView) -
             note = format!("; {text}");
             img
         }
-        _ if crate::meshformats::is_mesh_file(file) => preview_mesh(file, size, y_up, view.texture.as_deref().map(Path::new))?,
+        _ if crate::meshformats::is_mesh_file(file) => preview_mesh(file, size, y_up.unwrap_or(false), view.texture.as_deref().map(Path::new))?,
         _ => return Err(format!("{}: --preview takes a .noisegraph, .meshgraph, .sdf, .landscape or a mesh file (.obj, .ply, .glb, ...)", file.display())),
     };
     img.save(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -429,19 +429,38 @@ pub fn preview(file: &Path, out: &Path, size: u32, y_up: bool, view: &SdfView) -
 /// A mesh graph's field as the Mesh graph tab's field view draws it (ray marched, before any meshing): the field a Remesh,
 /// Bake or Displace node reads, from the front, the side, above and at an angle. `tint` (a node's spec name or label, or
 /// its kind plus id as --describe prints it) colours the surface by that node's value: blue 0, green 0.5, red 1, black
-/// below 0, magenta above 1; the note gives the value's range on the visible surface.
-fn preview_mesh_graph(file: &Path, size: u32, y_up: bool, tint: Option<&str>, node: Option<&str>) -> Result<(image::RgbImage, String), String> {
+/// below 0, magenta above 1 (a colour node, or `a,b,c` three value nodes, is drawn as RGB instead); the note gives the value's range on the visible surface.
+fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, tint: Option<&str>, node: Option<&str>) -> Result<(image::RgbImage, String), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let graph = Graph::from_json(&crate::portable::load_text(&text, file))?;
+    let mut graph = Graph::from_json(&crate::portable::load_text(&text, file))?;
     crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, file.parent());
     let find = |t: &str| graph.nodes.iter().find(|(id, n)| n.label.as_deref() == Some(t) || name_of(**id, &n.kind).eq_ignore_ascii_case(t) || id.to_string() == t).map(|(id, _)| *id).ok_or(format!("no node named {t} (spec names, labels, or the names --describe prints)"));
-    let tint_id = tint.map(find).transpose()?;
+    // Without --up, the first Load SDF decides: a shape not stood up (z_up off) is Y-up in the field.
+    let y_up = y_up.unwrap_or_else(|| graph.nodes.values().find_map(|n| if let NodeKind::LoadSdf(p) = &n.kind { Some(!p.z_up) } else { None }).unwrap_or(false));
     let node_id = node.map(find).transpose()?;
+    // `--tint NAME` of a colour node, or `--tint r,g,b` of three value nodes, draws RGB; one value node draws a mask ramp.
+    // A name may end in `:PORT` (a Load SDF's colour is `load:1`).
+    let by_port = |t: &str| -> Result<(u32, usize), String> {
+        let (name, port) = t.trim().rsplit_once(':').and_then(|(n, p)| Some((n, p.parse().ok()?))).unwrap_or((t.trim(), 0));
+        Ok((find(name)?, port))
+    };
+    let named = tint.map(|t| t.split(',').map(by_port).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
+    let tints: Vec<(u32, usize)> = match named.as_slice() {
+        [] => vec![],
+        [(id, port)] if graph.output_type_at(*id, *port) == crate::graph::PortType::Vector => {
+            let sep = graph.add(NodeKind::Separate, [0.0; 2]);
+            graph.connect_from(*id, *port, sep, 0);
+            (0..3).map(|c| (sep, c)).collect()
+        }
+        [t] => vec![*t],
+        [a, b, c] => vec![*a, *b, *c],
+        _ => return Err("--tint takes one node, or three value nodes r,g,b".into()),
+    };
     let (device, queue) = crate::meshgraph::headless_gpu()?;
     let mut cache = crate::meshgraph::MeshCache::default();
     let mut quiet = |_: &str| {};
     let base = file.parent().map_or(PathBuf::from("."), |p| p.to_path_buf());
-    let view = crate::meshgraph::Runner { device: &device, queue: &queue, cache: &mut cache, base, seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.view(&graph, node_id, tint_id)?;
+    let view = crate::meshgraph::Runner { device: &device, queue: &queue, cache: &mut cache, base, seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.view_tints(&graph, node_id, &tints)?;
     let (lo, hi) = view.bounds();
     let n = size.clamp(64, 1024);
     // (yaw, pitch) of the Mesh graph tab's view: front (towards -Z for a Y-up field), side (from +X), top, iso.
@@ -464,7 +483,7 @@ fn preview_mesh_graph(file: &Path, size: u32, y_up: bool, tint: Option<&str>, no
     }
     let size_text = format!("panels: front, side, top, iso; field bounds {:.3}..{:.3}, {:.3}..{:.3}, {:.3}..{:.3}", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
     let tint_text = match (tint, range) {
-        (Some(t), Some((a, b))) => format!("; {t} on the surface: {a:.3} to {b:.3} (blue 0, green 0.5, red 1, black below 0, magenta above 1)"),
+        (Some(t), Some((a, b))) => format!("; {t} on the surface: {a:.3} to {b:.3} (blue 0, green 0.5, red 1, black below 0, magenta above 1; a colour or three values are drawn as RGB 0..1)"),
         (Some(t), None) => format!("; {t}: no surface seen"),
         _ => String::new(),
     };
@@ -496,6 +515,8 @@ pub struct SdfView {
     pub view: Option<String>,
     /// The name of a shape or group to tint orange, to see which one it is.
     pub highlight: Option<String>,
+    /// Draw a `.sdf` in its shapes' colours.
+    pub color: bool,
     /// A mesh graph's node whose value colours the field's surface.
     pub tint: Option<String>,
     /// A mesh graph's field node to draw instead of the one Remesh reads.
@@ -551,6 +572,19 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
         let Some((layer, path)) = &highlight else { return false };
         let best = visible.iter().filter_map(|f| f.distance(p).map(|d| (d, *f))).min_by(|a, b| a.0.total_cmp(&b.0));
         best.filter(|(_, f)| &f.name == layer).and_then(|(_, f)| f.owner(f.to_assembly(p))).is_some_and(|o| o.starts_with(path))
+    };
+    // `--color`: the colour of the shape that owns the point (the Composer blends colours across a join; this is the owner's own).
+    let owner_colour = |p: [f64; 3]| -> Option<[f64; 3]> {
+        let (_, f) = visible.iter().filter_map(|f| f.distance(p).map(|d| (d, *f))).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let path = f.owner(f.to_assembly(p))?;
+        let mut nodes = &sdf.assemblies.get(sdf.layers.iter().find(|l| l.name == f.name)?.assembly)?.shapes[..];
+        let mut colour = None;
+        for i in path {
+            let n = nodes.get(i)?;
+            colour = Some(n.color);
+            nodes = n.children();
+        }
+        colour
     };
     let c = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5);
     let r = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5 * 1.1;
@@ -615,6 +649,8 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
                         let s = 40.0 + 200.0 * (0.25 + 0.75 * lit);
                         if owned_by_highlight(p) {
                             [s.min(255.0) as u8, (s * 0.55) as u8, (s * 0.1) as u8]
+                        } else if let Some(col) = opts.color.then(|| owner_colour(p)).flatten() {
+                            col.map(|c| (c.clamp(0.0, 1.0) * s).min(255.0) as u8)
                         } else {
                             [s as u8, s as u8, s as u8]
                         }
@@ -769,8 +805,8 @@ const HELP: &str = "geode: command line for agents and scripts (run without argu
   --build SPEC.json OUT          write a .noisegraph, .meshgraph, .landscape or .sdf from a name-based spec
   --describe FILE                print a graph, landscape or .sdf as a spec
   --validate FILE                check a file; for a .sdf also bounds, buried shapes and floating pieces
-  --preview FILE OUT.png [--size N] [--up y] [--view iso|front|side|back|top|all] [--highlight NAME] [--tint NODE] [--node NODE] [--texture IMG]
-                                 draw a .noisegraph (prints its range), .sdf, .landscape, .meshgraph (its field ray marched; --tint colours it by a node, --node picks the field) or mesh (--texture: a baked map on its UVs)
+  --preview FILE OUT.png [--size N] [--up y|z] [--view iso|front|side|back|top|all] [--highlight NAME] [--tint NODE|r,g,b] [--node NODE] [--texture IMG] [--color]
+                                 draw a .noisegraph (prints its range), .sdf, .landscape, .meshgraph (its field ray marched; --tint colours it by a node (a mask ramp, or RGB for a colour node `NAME[:PORT]` or three value nodes `r,g,b`), --node picks the field, --up from the Load SDF unless given; a .sdf: --color draws the shapes' colours) or mesh (--texture: a baked map on its UVs)
   --headless --mesh-graph FILE.meshgraph [--runs N] [--seed S]   run a mesh graph
   --headless --landscape-export P.landscape OUT.png              export a landscape
   --terrain-graph OUT.png CHUNKS.meshgraph                        mesh graph that cuts an exported heightmap into chunks
@@ -868,9 +904,9 @@ pub fn try_run() -> Option<i32> {
         _ => {
             let (file, out) = (PathBuf::from(arg(1, "a file")?), PathBuf::from(arg(2, "an output .png")?));
             let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(384);
-            let y_up = args.windows(2).any(|w| w[0] == "--up" && w[1].eq_ignore_ascii_case("y"));
+            let y_up = args.windows(2).find(|w| w[0] == "--up").map(|w| w[1].eq_ignore_ascii_case("y"));
             let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-            let view = SdfView { view: after("--view"), highlight: after("--highlight"), tint: after("--tint"), node: after("--node"), texture: after("--texture") };
+            let view = SdfView { view: after("--view"), highlight: after("--highlight"), tint: after("--tint"), node: after("--node"), texture: after("--texture"), color: args.iter().any(|a| a == "--color") };
             println!("{}", preview(&file, &out, size, y_up, &view)?);
             Ok(0)
         }

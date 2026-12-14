@@ -983,6 +983,11 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// to look for (a number, from a Load SDF or mesh), and with the surface coloured by the value of node `tint` (a mask
     /// being built), when there is one.
     pub fn view(&mut self, graph: &Graph, shown: Option<NodeId>, tint: Option<NodeId>) -> Result<FieldView, String> {
+        self.view_tints(graph, shown, &tint.map(|t| (t, 0)).into_iter().collect::<Vec<_>>())
+    }
+
+    /// `view`, with the surface coloured by one value (a mask: blue to red) or by three (red, green, blue, 0..1 each).
+    pub fn view_tints(&mut self, graph: &Graph, shown: Option<NodeId>, tints: &[(NodeId, usize)]) -> Result<FieldView, String> {
         let lowered = lowered_mesh(graph, &self.base)?;
         let mut src = match view_source(graph) {
             Some(src) => src,
@@ -1004,11 +1009,9 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         };
         self.begin_grids();
         let field = self.field_for(graph, &lowered, src, true, true, &mut fields)?;
-        let tint = match tint.filter(|id| graph.nodes.contains_key(id)) {
-            // A tint that cannot be built (a node that is not a field) leaves the view untinted rather than broken.
-            Some(id) => self.field_for(graph, &lowered, (id, 0), false, true, &mut fields).ok(),
-            None => None,
-        };
+        // A tint that cannot be built (a node that is not a field) leaves the view untinted rather than broken.
+        let tint: Vec<_> = tints.iter().filter(|(id, _)| graph.nodes.contains_key(id)).filter_map(|&t| self.field_for(graph, &lowered, t, false, true, &mut fields).ok()).collect();
+        let tint = if tint.len() == tints.len() && matches!(tint.len(), 1 | 3) { tint } else { Vec::new() };
         self.end_grids();
         Ok(FieldView(field, tint))
     }
@@ -1717,7 +1720,7 @@ const MOST_CACHED: usize = 30_000_000;
 type Fields = BTreeMap<(NodeId, usize, bool), std::rc::Rc<FieldSource>>;
 
 /// A field that can be drawn (see `Runner::field_view`).
-pub struct FieldView(std::rc::Rc<FieldSource>, Option<std::rc::Rc<FieldSource>>);
+pub struct FieldView(std::rc::Rc<FieldSource>, Vec<std::rc::Rc<FieldSource>>);
 
 impl FieldView {
     /// The field's bounds in the units of the mesh files.
@@ -1774,24 +1777,27 @@ impl FieldView {
 
     /// The lowest and highest value of the tint on the surface the camera sees (None without a tint or a hit).
     pub fn tint_range(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Option<(f32, f32)> {
-        let tint = self.1.as_ref()?;
+        if self.1.is_empty() {
+            return None;
+        }
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         let hits = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Hits);
         let at: Vec<[f32; 3]> = hits.iter().filter(|h| h[3] > 0.5).map(|h| [h[0], h[1], h[2]]).collect();
-        let values = tint.ev.distances(d, &at);
+        let values: Vec<f32> = self.1.iter().flat_map(|t| t.ev.distances(d, &at)).collect();
         values.iter().filter(|v| v.is_finite()).fold(None, |r, &v| Some(r.map_or((v, v), |(lo, hi): (f32, f32)| (lo.min(v), hi.max(v)))))
     }
 
     /// The tint's colour at each pixel's hit point (None where there is no tint or no hit).
     fn tints(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<Option<[f32; 3]>> {
         let mut out = vec![None; (w * h) as usize];
-        if let Some(tint) = &self.1 {
+        if !self.1.is_empty() {
             let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
             let hits = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Hits);
             let at: Vec<usize> = (0..hits.len()).filter(|&i| hits[i][3] > 0.5).collect();
-            let values = tint.ev.distances(d, &at.iter().map(|&i| [hits[i][0], hits[i][1], hits[i][2]]).collect::<Vec<_>>());
-            for (&i, v) in at.iter().zip(values) {
-                out[i] = Some(mask_colour(v));
+            let points: Vec<[f32; 3]> = at.iter().map(|&i| [hits[i][0], hits[i][1], hits[i][2]]).collect();
+            let values: Vec<Vec<f32>> = self.1.iter().map(|t| t.ev.distances(d, &points)).collect();
+            for (k, &i) in at.iter().enumerate() {
+                out[i] = Some(if values.len() == 3 { [0, 1, 2].map(|c| values[c][k].clamp(0.0, 1.0)) } else { mask_colour(values[0][k]) });
             }
         }
         out
