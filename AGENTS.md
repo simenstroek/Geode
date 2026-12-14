@@ -4,6 +4,10 @@ Geode is a toolkit for making 3D content from signed distance fields: SDF shapes
 (Landscape), and mesh graphs that combine them and write Nanite-ready meshes and texture maps. Everything is a file, and
 everything below works without opening the app.
 
+This guide holds what is true for Geode and for modelling any subject. **Subject workflows** (architecture, geology, ...) live in
+`workflows/`, listed in `workflows/README.md` (or the MCP tool `geode_workflows`). When the task matches one, offer it to the user
+and use it only if they accept; a workflow adds to this guide and never overrides it.
+
 ## The loop
 
 1. **Find out what exists:** `geode --schema` prints every node kind (settings with defaults, input/output counts, what it does),
@@ -17,7 +21,7 @@ everything below works without opening the app.
    A `.noisegraph` is run in batches with `--headless GRAPH --batch-out DIR --batch-file MESH` (see `--help` text on error).
 5. **Look at the result:** `geode --preview FILE OUT.png [--size N] [--up y]` renders a `.noisegraph` (a slice, stretched black to
    white; the printed note gives the real value range), a `.sdf` (front, side, top and a 3/4 iso view, sphere-traced, with an axis
-   gizmo and a scale bar; `--color` shows the shapes' colours instead of grey; `--view iso,front` picks panels, `--highlight NAME` tints one shape or group orange, in any layer), a
+   gizmo and a scale bar; `--color` shows the shapes' colours instead of grey; `--view iso,front` picks panels, `--highlight NAME` tints one shape or group orange, in any layer; on a `.sdf` or `.meshgraph`, `--focus x,y,z --zoom Z` closes in on a point), a
    `.meshgraph` (its field ray marched as the Mesh graph tab's field view draws it, in seconds and before any meshing: `--node NAME`
    draws another field node, `--tint NODE[:PORT]` colours the surface by a node's value, blue 0, green 0.5, red 1, black below 0, magenta
    above 1, and prints its range on the surface; a colour node (a vector, e.g. `LoadSdf:1`) is drawn as RGB, and `--tint r,g,b` takes
@@ -66,6 +70,10 @@ inside others, pieces that float apart).
   (0.8): give cuts the colour of what they cut, or masks made from colours (`ColorSelect`) pick up the cut faces.
 - **Layers:** `{"layers": [{"name": "Rock", "shapes": [...]}, {"name": "Tower", "roughness": 0.7, "shapes": [...]}]}` (each entry takes the
   `layer` keys) makes one file with several layers; `LoadSdf`'s `layer` setting loads one of them.
+- **Model in real units, with a scale reference.** Make 1 unit 1 m (or say in the spec's `about` what a unit is) and put a
+  reference of known size in its own layer (`Scale`): a 1.8 m person (a capsule and a head) for anything people use or stand
+  next to, or the real object's key dimension. Check every part against it, close up (`--focus`, `--zoom`). Small detail repeated
+  over a large object takes hundreds of shapes: leave it out, or carry it with noise, rather than drawing it oversized.
 
 ## What a mesh graph does
 
@@ -82,7 +90,6 @@ and `OutImage` write files. A graph needs at least one output node to do anythin
 
 ## Noise values, masks and texture maps
 
-- **Texture by layer; colour masks for organic blends.** One `LoadSdf` per `.sdf` layer, each with its own noise, joined by Min, for architecture and anything made of separate parts; `ColorSelect` masks only where noises blend across one continuous surface.
 - **Noise is signed.** Every `Noise` kind and Worley feature gives -1..1 (plain Worley: F1 is `2 F1 - 1`, F2 is `2 F2 / 1.4 - 1`, so F2 - F1 of two
   nodes is not a crack width); `normalize: true` maps it to 0..1. Patterns: Bricks `output` `Shape` is -1 on a face, +1 in the joint.
 - **A `NoiseGraph` node in a mesh graph has a `use`:** `Displacement` (the default) gives minus `amplitude` times the graph's density
@@ -90,8 +97,23 @@ and `OutImage` write files. A graph needs at least one output node to do anythin
   colours and shading terms (set `use: "Value"`, `amplitude: 1`). The old way, `amplitude: -1` on a displacement-use node, still works.
   `--validate` warns when a displacement-use NoiseGraph feeds a `ColorSelect`, a Mix factor or a Bake custom/colour input directly.
   Check with `--preview G.meshgraph out.png --tint NODE`: a texture reading 0 to 0, or -1 to 0, is this mistake.
-- **Units.** `LoadSdf` with `fit` (the default) puts the shape into the 0..1 box, its longest side `size` (0.8) long, so a noise's
-  scale counts cells per unit of that box: a 15 m model is 0.8 units. `fit: false` keeps the file's units.
+- **Units: turn `fit` off on `LoadSdf` when texturing.** With `fit` (the default) the shape is squeezed into the 0..1 box (its
+  longest side 0.8), so every noise scale and depth depends on how big the model is. With `fit: false` the field keeps the file's
+  units (metres): a noise's `frequency` is cells per metre (times the noise graph's own counts), depths and amplitudes are in
+  metres, and `Position`'s Y is the real height, so the same noise setup works on a 5 m and a 60 m model. Size each noise from the
+  scale reference, not from what reads at preview size: joints that show from across the scene are far too big. (`fit` is for
+  dropping a shape into a 0..1 tile, as a terrain or a Scatter does.)
+- **Surface Measure in real units.** Its `unit: 0` means the size of the first loaded *mesh*; with only Load SDF nodes it falls
+  back to 1 field unit, and the default `radius` (0.02) is then 2 cm. Set `unit: 1` and `radius` in metres, about the width of the
+  effect you want (wider radius, softer and broader bands). Curvature (output 0) is then per metre, not 0..1: `--tint measure:0`
+  first, `Remap` a window of it to 0..1 and clamp. Thickness (output 2) is in metres.
+- **Edge wear.** Multiply a clamped noise (a `Remap` of a simplex like 0.5..0.75 to 0..1) by the curvature mask and add it to the
+  shape for chipped edges. Measure the clean shape (not the displaced one), and Min the layers that share a material first, so
+  one measure covers them all. Thin parts count as edges all over; raise the window's low end if they come out worn everywhere.
+- **Height masks.** With `fit` off, `Position` into `Separate`, its output 1 (Y) into a `Remap` (spec edge
+  `["sep", "remap", 0, 1]`: to input 0, from output 1), gives a mask by height above the ground, e.g. wear or damp only near the base.
+- **Noise by scale, big first.** One fine noise over a large face reads as foam. Break the large form with a broad, low-frequency
+  noise, add the material's own pattern at its real size, and only a little fine grain on top.
 - **A noise per part: load the parts as layers.** Put each material in its own `.sdf` layer and give each a `LoadSdf` with
   `layer` set (fitting still uses the whole file, so the layers line up), its own noise, and join them with `Math` Min. This is
   the way for architecture and anything else made of separate parts: cheap, exact, and the field preview stays fast.
@@ -179,10 +201,20 @@ level (chunks, material, lights, water). `tools/demo/run_eiffel.sh` does all of 
 - **Remesh budget.** `triangles` is per output: terrain chunks share it by the steepest chunk. Start small (50k) to find mistakes,
   then raise it. A 250k-triangle, 2048-map terrain exported in a few minutes on the dev machine.
 - **GPU backend.** Vulkan is preferred; DX12 compiled the big shader for minutes. Do not force DX12.
+- **Close-ups.** `--preview` of a `.sdf` or `.meshgraph` takes `--zoom Z` (magnification) and `--focus x,y,z`, a point in the
+  `.sdf`'s own units (in a mesh graph, the first Load SDF's fit is applied for you): `--zoom 6` on a scene some 70 m across frames a
+  person and the detail around them. The scale bar shrinks with the zoom.
 - **Material maps.** In Unreal, Occlusion/Curvature/Objects maps are data, not colour: import them linear (the import script does).
 - **Do not kill `geode.exe` by name.** The user may have the app open; find your own process by id.
 - **Files are the interface.** Library root: the user's Geode library folder (SDFs, Noises, Terrains, Mesh Graphs); examples in
   `examples/`. The user curates their own examples by hand, so do not rewrite them; make new ones in a scratch folder.
+
+## Reviewing a result
+
+For a model meant to look good (not a test), a review loop helps: after a full pass, give the pictures (whole view in colour and
+grey, close-ups, one at the scale reference) and the spec scripts to a fresh agent acting as an art director, ask for at most five
+concrete suggestions judged against the brief, apply the ones that fit, render again, and repeat with a new reviewer each round
+(three rounds is a good default). Say in the report which suggestions were skipped and why.
 
 ## Working on the code
 
@@ -197,5 +229,7 @@ fixed: `gpu_tests::radial_positions_and_displacement_outputs`. Node kinds live i
 ## MCP
 
 `tools/mcp/geode_mcp.py` is a small stdio MCP server over the commands above (schema, describe, build, validate, preview, terrain graph, run
-mesh graph, landscape export); build, describe, validate and preview take `.sdf` files too, and preview returns the picture. It needs only Python 3 and a built `geode.exe`; set `GEODE_EXE` if it is not at
+mesh graph, landscape export); build, describe, validate and preview take `.sdf` files too, and preview returns the picture
+(with `focus`/`zoom`, and `node`/`tint`/`color`). `geode_workflows` lists the subject workflows and reads one; each is also an MCP
+prompt (`workflow-<name>`), so a user can pick it from their client. `GEODE_WORKFLOWS` points it at another workflows folder. It needs only Python 3 and a built `geode.exe`; set `GEODE_EXE` if it is not at
 `target/release/geode.exe`. Register it with `claude mcp add geode -- python tools/mcp/geode_mcp.py`.

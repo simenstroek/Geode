@@ -77,7 +77,7 @@ field  ->  mesh  ->  UVs  ->  maps  ->  engine
 
 ## Running it
 
-Download `geode-windows-x64.zip` from the latest release, unzip it and run `geode.exe`. To open a graph straight away: `geode.exe name.noisegraph`; `.meshgraph` files open the same way. Keep the `ml` folder next to `geode.exe`: it holds the model file the Learned Terrain node reads (`gen_terrain.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include it). The zip also carries `AGENTS.md` and `tools/mcp` (the agent guide and its MCP server), so an agent with only the download finds them.
+Download `geode-windows-x64.zip` from the latest release, unzip it and run `geode.exe`. To open a graph straight away: `geode.exe name.noisegraph`; `.meshgraph` files open the same way. Keep the `ml` folder next to `geode.exe`: it holds the model file the Learned Terrain node reads (`gen_terrain.nmlw`; made by `tools/ml/export_weights.py`, not kept in the repository, so a release zip has to include it). The zip also carries `AGENTS.md`, `tools/mcp` and `workflows` (the agent guide, its MCP server and the subject workflows), so an agent with only the download finds them.
 
 The `examples` folder in the repository is a ready-made library: ten shapes for the SDF Composer (`SDFs`), ten noise graphs (`Noises`) and a mesh graph that roughens a vase with one of them (`Mesh Graphs`), each with the picture the library drawer shows. Point Preferences > File paths at it (or copy it) and press Tab. The mesh graph's paths are relative, so keep the three folders together.
 
