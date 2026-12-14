@@ -16,13 +16,13 @@
 use crate::sdf_file::{Assembly, Layer, Node, SdfFile};
 use serde_json::{json, Map, Value};
 
-const BRUSHES: [&str; 5] = ["sphere", "cube", "cylinder", "prism", "polygon"];
+const BRUSHES: [&str; 6] = ["sphere", "cube", "cylinder", "prism", "polygon", "lathe"];
 const MODES: [&str; 10] = ["add", "sub", "intersect", "paint", "push", "avoid", "emboss", "deboss", "shell", "none"];
 const PRESETS: [&str; 6] = ["capsule", "torus", "tube", "wheel", "rounded_box", "disc"];
 
 /// Spec keys that are not stored parameters of a node.
-const SPEC_KEYS: [&str; 24] = [
-    "name", "hidden", "brush", "preset", "children", "points", "at", "size", "rotate", "axis", "from", "to", "radius", "length", "diameter", "color", "mirror", "repeat", "major", "minor", "wall", "width", "tyre_color", "rim_color",
+const SPEC_KEYS: [&str; 25] = [
+    "profile", "name", "hidden", "brush", "preset", "children", "points", "at", "size", "rotate", "axis", "from", "to", "radius", "length", "diameter", "color", "mirror", "repeat", "major", "minor", "wall", "width", "tyre_color", "rim_color",
 ];
 
 // ---- schema -------------------------------------------------------------------------------------------------------
@@ -54,6 +54,7 @@ pub fn schema() -> Value {
             "cylinder": "A cylinder along Y: round 0..1 rounds the rim (1 = capsule), bevel rounds the rim further.",
             "prism": "A triangular prism along Y; round and bevel round the edges.",
             "polygon": "A regular n-gon prism along Y: points = sides, star 0..1 makes a star, round and bevel round the edges.",
+            "lathe": "A profile turned around the local Y axis: `profile` [[radius, height], ...] (heights increasing, 2 to 22 points) through which the radius runs as a smooth curve that never overshoots; radius 0 at an end closes it to a point (an onion dome's tip), a radius above 0 leaves a flat end. Exact distance (as fast to march as a cylinder, a few times a sphere's cost). Heights are relative to `at`: put `at` at the middle of the profile, not at the ground, so its bounds stay tight. `size` scales the profile (X the radius, Y the height; default 1 = the profile's own units). No round, bevel or repeat; mirror works (one lathe mirrored xz makes four). Geode-only: SDF Modeler cannot open a file with a lathe.",
         },
         "modes": MODES,
         "shape_keys": {
@@ -69,6 +70,7 @@ pub fn schema() -> Value {
             "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"",
             "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}",
             "children": "a list of shapes: makes this a group",
+            "profile": "lathe only: [[radius, height], ...], heights increasing",
             "points": "a list of [x, y, z, radius]: makes this a spline (a tube of varying radius through the points); `curvature` 0..1, `spline_behavior` precise|smooth",
             "hidden": "true to leave it out of the field",
             "other": "any stored parameter of the node (see shape_params), e.g. round, bevel, blend, mode, thickness, cone, star, points",
@@ -475,9 +477,40 @@ fn node_from(v: &Value, ctx: &str) -> Result<Node> {
         return Err(format!("{ctx}: unknown brush \"{brush}\" (brushes: {})", BRUSHES.join(", ")));
     }
     let mut node = crate::composer::new_shape(brush);
+    if brush == "lathe" {
+        if o.contains_key("repeat") {
+            return Err(format!("{ctx}: a lathe cannot repeat; use mirror, or one lathe per copy"));
+        }
+        if let Some(profile) = o.get("profile") {
+            node.set("profile", lathe_profile(profile, ctx)?);
+        }
+    } else if o.contains_key("profile") {
+        return Err(format!("{ctx}: profile is for the lathe brush"));
+    }
     place(&mut node, o, ctx)?;
     apply_params(&mut node, o, ctx)?;
     Ok(node)
+}
+
+/// A lathe's `profile`, checked: 2 to `LATHE_PROFILE_POINTS` points `[radius, height]`, radii at least 0, heights increasing.
+fn lathe_profile(v: &Value, ctx: &str) -> Result<Value> {
+    let list = v.as_array().ok_or(format!("{ctx}: profile must be a list of [radius, height]"))?;
+    let most = crate::sdf_model::LATHE_PROFILE_POINTS;
+    if list.len() < 2 || list.len() > most {
+        return Err(format!("{ctx}: a profile has 2 to {most} points, not {}", list.len()));
+    }
+    let mut last = f64::NEG_INFINITY;
+    for (i, p) in list.iter().enumerate() {
+        let a = nums(p, 2, &format!("{ctx}: profile[{i}]"))?;
+        if a[0] < 0.0 {
+            return Err(format!("{ctx}: profile[{i}] has a negative radius"));
+        }
+        if a[1] <= last {
+            return Err(format!("{ctx}: profile heights must increase (profile[{i}] is [radius, height])"));
+        }
+        last = a[1];
+    }
+    Ok(v.clone())
 }
 
 /// A file from a spec (see the module docs); mistakes are rejected with a message naming the shape.
@@ -802,9 +835,15 @@ mod tests {
             { "preset": "torus", "at": [0, 3, 0], "major": 1.0, "minor": 0.2 },
             { "brush": "cylinder", "from": [0, 1, 0], "to": [1, 2, 0], "radius": 0.05, "round": 1, "mirror": "z" },
             { "name": "arm", "points": [[0, 0, 0, 0.1], [1, 1, 0, 0.05]] },
-            { "name": "g", "at": [0, 0, 1], "rotate": [0, 45, 0], "children": [ { "brush": "cube", "size": 0.5, "mode": "sub", "blend": 0.1 } ] }
+            { "name": "g", "at": [0, 0, 1], "rotate": [0, 45, 0], "children": [ { "brush": "cube", "size": 0.5, "mode": "sub", "blend": 0.1 } ] },
+            { "name": "dome", "brush": "lathe", "at": [2, 1, 0], "profile": [[0.5, -0.5], [0.6, 0], [0.2, 0.4], [0, 0.6]], "mirror": "x" },
+            { "name": "plain lathe", "brush": "lathe", "at": [-2, 1, 0] }
         ]});
         let f = build(&spec).unwrap();
+        let dome = &f.assemblies[0].shapes[6];
+        assert_eq!(dome.params["profile"], json!([[0.5, -0.5], [0.6, 0], [0.2, 0.4], [0, 0.6]]));
+        // Only a lathe stores a profile.
+        assert!(f.assemblies[0].shapes[0].params.get("profile").is_none());
         let again = build(&describe(&f)).unwrap();
         assert!(same(&describe(&f), &describe(&again)), "{}
 {}", describe(&f), describe(&again));
@@ -824,6 +863,11 @@ mod tests {
         assert!(err(json!({ "shapes": [{ "brush": "cube", "from": [0, 0, 0], "to": [1, 0, 0] }] })).contains("radius"));
         assert!(err(json!({ "shapes": [{ "preset": "gizmo" }] })).contains("unknown preset"));
         assert!(err(json!({ "shapez": [] })).contains("unknown key"));
+        assert!(err(json!({ "shapes": [{ "brush": "lathe", "profile": [[1, 0]] }] })).contains("2 to 22 points"));
+        assert!(err(json!({ "shapes": [{ "brush": "lathe", "profile": [[1, 0], [1, 0]] }] })).contains("heights must increase"));
+        assert!(err(json!({ "shapes": [{ "brush": "lathe", "profile": [[-1, 0], [1, 1]] }] })).contains("negative radius"));
+        assert!(err(json!({ "shapes": [{ "brush": "lathe", "repeat": { "radial": 4 } }] })).contains("cannot repeat"));
+        assert!(err(json!({ "shapes": [{ "brush": "cube", "profile": [[1, 0], [1, 1]] }] })).contains("lathe"));
     }
 
     #[test]

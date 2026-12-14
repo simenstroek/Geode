@@ -1376,6 +1376,94 @@ mod tests {
         eprintln!("compared {compared} points, worst difference {worst}");
         assert!(compared > 0 || sample_files().is_empty());
     }
+
+    /// Lathes (placed, turned, mirrored, scaled, in a scaled group, next to a sphere) give the same distances on the
+    /// GPU as on the CPU, around their surfaces and far from them.
+    #[test]
+    fn lathes_match_on_the_gpu() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let spec = serde_json::json!({ "shapes": [
+            { "brush": "sphere", "at": [0, 0, 0], "size": 1 },
+            { "brush": "lathe", "at": [1, 0.5, 0.2], "rotate": [20, 30, 10], "mirror": "x", "blend": 0.1,
+              "profile": [[1.9, -2.3], [2.1, -1.9], [2.65, -1.3], [2.7, -0.7], [2.3, -0.1], [1.6, 0.4], [0.9, 0.8], [0.45, 1.2], [0.2, 1.7], [0.0, 2.3]], "size": 0.4 },
+            { "name": "g", "at": [0, 1, -1], "size": 1.5, "children": [
+                { "brush": "lathe", "at": [0, 0, 0], "size": [1, 2, 1], "mode": "sub", "profile": [[0.3, -0.2], [0.3, 0.2]] },
+                { "brush": "lathe", "at": [0.5, 0, 0] } ] }
+        ]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let field = LayerField::for_assembly(&file, 0).unwrap();
+        assert!(!field.has_unsupported);
+        let scene = field.gpu_scene(None);
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        assert!(view.upload_for_test(&gpu.queue, &scene, 1));
+        let (lo, hi) = scene.bounds.unwrap();
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let points: Vec<[f32; 3]> = (0..8000).map(|_| [0, 1, 2].map(|k| (lo[k] - 1.0 + (hi[k] - lo[k] + 2.0) * next()) as f32)).collect();
+        let gpu_d = view.evaluate_points(&gpu.device, &gpu.queue, &scene, &points);
+        let mut near = 0;
+        for (p, g) in points.iter().zip(gpu_d) {
+            let c = field.assembly_distance([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();
+            assert!((c - g as f64).abs() < 1e-3 + 1e-4 * c.abs(), "cpu {c} gpu {g} at {p:?}");
+            near += (c.abs() < 0.2) as usize;
+        }
+        assert!(near > 200, "{near} points near the surface");
+    }
+
+    /// GPU cost per point sample of one shape: a 10-point lathe onion against an ellipsoid and a 10-point spline of the
+    /// same outline. Each is timed as 40 stacked copies minus one copy (the dispatch and readback), over 8192 points in
+    /// the onion's box.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_lathe_per_sample() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let onion = [[1.9, -2.3], [2.1, -1.9], [2.65, -1.3], [2.7, -0.7], [2.3, -0.1], [1.6, 0.4], [0.9, 0.8], [0.45, 1.2], [0.2, 1.7], [0.0, 2.3]];
+        let kinds = [
+            ("sphere", serde_json::json!({ "brush": "sphere", "size": [5.4, 4.6, 5.4] })),
+            ("lathe", serde_json::json!({ "brush": "lathe", "profile": onion })),
+            ("spline", serde_json::json!({ "points": onion.iter().map(|p| [0.0, p[1], 0.0, p[0]]).collect::<Vec<_>>(), "spline_behavior": "smooth" })),
+        ];
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let points: Vec<[f32; 3]> = (0..MAX_TEST_POINTS).map(|_| [(6.0 * next() - 3.0) as f32, (5.0 * next() - 2.5) as f32, (6.0 * next() - 3.0) as f32]).collect();
+        let mut per_sample = Vec::new();
+        // The first round wakes the GPU up to its working clock; the second is reported.
+        for (name, shape) in kinds.iter().chain(&kinds) {
+            let mut time = |copies: usize| {
+                let file = crate::sdf_spec::build(&serde_json::json!({ "shapes": vec![shape.clone(); copies] })).unwrap();
+                let scene = LayerField::for_assembly(&file, 0).unwrap().gpu_scene(None);
+                assert!(view.upload_for_test(&gpu.queue, &scene, copies as u64));
+                let mut samples: Vec<f64> = (0..15)
+                    .map(|_| {
+                        let t = std::time::Instant::now();
+                        view.evaluate_points(&gpu.device, &gpu.queue, &scene, &points);
+                        t.elapsed().as_secs_f64()
+                    })
+                    .collect();
+                samples.sort_by(f64::total_cmp);
+                samples[samples.len() / 2]
+            };
+            let (one, many) = (time(1), time(40));
+            let ns = (many - one) / (39.0 * points.len() as f64) * 1e9;
+            eprintln!("{name:8} {:8.3} ms for 1 copy, {:8.3} ms for 40: {ns:.3} ns per sample", one * 1e3, many * 1e3);
+            per_sample.push(ns);
+        }
+        eprintln!("lathe / sphere {:.2}, spline / lathe {:.2}", per_sample[4] / per_sample[3], per_sample[5] / per_sample[4]);
+    }
 }
 
 #[cfg(test)]

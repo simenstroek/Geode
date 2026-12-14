@@ -286,6 +286,8 @@ fn patch_label(p: vec3f) -> vec4u {
         // A spline's segments are one patch.
         return vec4u(u32(shapes[index * STRIDE + 4u].x), 0u, 0u, 0u);
     }
+    // A lathe is one patch (it is not one of the patch builder's primitives).
+    if (kind == 6u) { return vec4u(index, 0u, 0u, 0u); }
     let local = shape_local(index, p);
     let q = local.xyz;
     let h = shapes[index * STRIDE + 7u].xyz;

@@ -343,6 +343,105 @@ enum Brush {
     Cylinder { half: V3, rounding: f64 },
     Prism { half: V3, rounding: f64, inset: f64 },
     Polygon { half: V3, rounding: f64, inset: f64, points: f64, star: f64 },
+    /// A profile turned around Y: the smoothed polyline `(radius, height)` (see `lathe_polyline`), heights increasing,
+    /// and a ball round it in the (radius, height) half plane: its centre height and radius.
+    Lathe { points: Vec<[f64; 2]>, middle: f64, reach: f64 },
+}
+
+/// The most points a lathe's profile has.
+pub const LATHE_PROFILE_POINTS: usize = 22;
+
+/// The GPU slots after a lathe's own that hold its polyline, two points a record in records 0 to 10 of each.
+const LATHE_SLOTS: usize = 2;
+
+/// The most points a lathe's polyline has.
+pub const LATHE_POINTS: usize = 22 * LATHE_SLOTS;
+
+/// A new lathe's profile `[radius, height]` (a dome), in the shape's size units.
+pub const LATHE_DEFAULT: [[f64; 2]; 5] = [[0.5, -0.5], [0.5, -0.1], [0.36, 0.22], [0.14, 0.42], [0.0, 0.5]];
+
+/// The profile `[radius, height]` points of a node (`LATHE_DEFAULT` when it has none), sorted by height, heights closer
+/// than 1e-6 merged, radii at least 0.
+pub fn lathe_profile(node: &Node) -> Vec<[f64; 2]> {
+    let mut points: Vec<[f64; 2]> = node
+        .params
+        .get("profile")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|p| Some([p.get(0)?.as_f64()?.max(0.0), p.get(1)?.as_f64()?])).collect())
+        .unwrap_or_default();
+    if points.len() < 2 {
+        points = LATHE_DEFAULT.to_vec();
+    }
+    points.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    points.dedup_by(|b, a| b[1] - a[1] < 1e-6);
+    points
+}
+
+/// The profile smoothed by a monotone cubic of radius over height (Fritsch–Carlson tangents, so it never overshoots:
+/// the radius stays between its neighbours' and never goes below 0 near a pointed end), sampled into at most
+/// `LATHE_POINTS` points with every profile point kept. Each span gets segments in proportion to how far it turns, so the
+/// polyline's corners all turn about as little (they show as rings in the shading).
+fn lathe_polyline(profile: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let n = profile.len();
+    if n < 3 || n >= LATHE_POINTS {
+        return profile.iter().take(LATHE_POINTS).copied().collect();
+    }
+    let slope: Vec<f64> = profile.windows(2).map(|w| (w[1][0] - w[0][0]) / (w[1][1] - w[0][1])).collect();
+    let mut tangent = vec![0.0; n];
+    tangent[0] = slope[0];
+    tangent[n - 1] = slope[n - 2];
+    for k in 1..n - 1 {
+        let (h0, h1) = (profile[k][1] - profile[k - 1][1], profile[k + 1][1] - profile[k][1]);
+        let (d0, d1) = (slope[k - 1], slope[k]);
+        if d0 * d1 > 0.0 {
+            // PCHIP's weighted harmonic mean.
+            let (w0, w1) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+            tangent[k] = (w0 + w1) / (w0 / d0 + w1 / d1);
+        }
+    }
+    // The turn of a span: from its start tangent to its chord and on to its end tangent.
+    let turn: Vec<f64> = (0..n - 1).map(|k| (tangent[k].atan() - slope[k].atan()).abs() + (slope[k].atan() - tangent[k + 1].atan()).abs()).collect();
+    let total: f64 = turn.iter().sum();
+    let extra = (LATHE_POINTS - n) as f64;
+    let mut out = Vec::with_capacity(LATHE_POINTS);
+    for k in 0..n - 1 {
+        let ([r0, y0], [r1, y1]) = (profile[k], profile[k + 1]);
+        let h = y1 - y0;
+        let segments = 1 + if total > 0.0 { (extra * turn[k] / total).floor() as usize } else { 0 };
+        for s in 0..segments {
+            let t = s as f64 / segments as f64;
+            let (t2, t3) = (t * t, t * t * t);
+            let r = (2.0 * t3 - 3.0 * t2 + 1.0) * r0 + (t3 - 2.0 * t2 + t) * h * tangent[k] + (-2.0 * t3 + 3.0 * t2) * r1 + (t3 - t2) * h * tangent[k + 1];
+            out.push([r.max(0.0), y0 + t * h]);
+        }
+    }
+    out.push(profile[n - 1]);
+    out
+}
+
+/// The squared distance from `q` to the segment from `a` to `b`.
+fn segment_distance_squared(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let e = [b[0] - a[0], b[1] - a[1]];
+    let w = [q[0] - a[0], q[1] - a[1]];
+    let t = ((w[0] * e[0] + w[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-12)).clamp(0.0, 1.0);
+    (w[0] - e[0] * t).powi(2) + (w[1] - e[1] * t).powi(2)
+}
+
+/// The exact distance to the solid a polyline `(radius, height)` makes turned around Y: the distance in the half plane
+/// (radius, height) to the polyline and the two flat ends (the axis is inside, not a surface), negative inside.
+fn lathe_distance(points: &[[f64; 2]], p: V3) -> f64 {
+    let q = [p[0].hypot(p[2]), p[1]];
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let mut best = segment_distance_squared(q, [0.0, first[1]], first).min(segment_distance_squared(q, last, [0.0, last[1]]));
+    let mut inside = false;
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        best = best.min(segment_distance_squared(q, a, b));
+        if a[1] <= q[1] && q[1] < b[1] {
+            inside = q[0] < a[0] + (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]);
+        }
+    }
+    if inside { -best.sqrt() } else { best.sqrt() }
 }
 
 impl Brush {
@@ -380,6 +479,13 @@ impl Brush {
                 points: node.number("points").unwrap_or(6.0).max(3.0),
                 star: 1.0 - node.number("star").unwrap_or(0.0),
             },
+            // The size scales the profile: X the radius, Y the height (Z is ignored, as for a polygon).
+            "lathe" => {
+                let points = lathe_polyline(&lathe_profile(node).iter().map(|p| [p[0] * 2.0 * half[0], p[1] * 2.0 * half[1]]).collect::<Vec<_>>());
+                let middle = 0.5 * (points[0][1] + points[points.len() - 1][1]);
+                let reach = points.iter().map(|p| p[0].hypot(p[1] - middle)).fold(0.0, f64::max);
+                Brush::Lathe { points, middle, reach }
+            }
             _ => return None,
         })
     }
@@ -396,7 +502,22 @@ impl Brush {
             Brush::Cylinder { half, rounding } => (2.0, *half, [*rounding as f32, 0.0, 0.0, 0.0]),
             Brush::Prism { half, rounding, inset } => (3.0, *half, [*rounding as f32, *inset as f32, 0.0, 0.0]),
             Brush::Polygon { half, rounding, inset, points, star } => (4.0, *half, [*rounding as f32, *inset as f32, *points as f32, *star as f32]),
+            // The point count and a ball (centre height, radius) round the profile; the points follow in the next slot.
+            Brush::Lathe { points, middle, reach } => (LATHE_GPU_KIND, self.half_extents(), [points.len() as f32, *middle as f32, *reach as f32, 0.0]),
         }
+    }
+
+    /// A lathe's points as the GPU slots after the shape's own hold them: `(r, y, r, y)` per record, 22 points a slot,
+    /// each slot's record 11 zero (it is read as the slot's selection mark).
+    fn gpu_data(&self) -> Vec<[f32; 4]> {
+        let Brush::Lathe { points, .. } = self else { return Vec::new() };
+        let mut slots = vec![[0.0f32; 4]; points.len().div_ceil(22) * GPU_SHAPE_STRIDE];
+        for (k, p) in points.iter().enumerate() {
+            let record = &mut slots[k / 22 * GPU_SHAPE_STRIDE + k % 22 / 2];
+            record[2 * (k % 2)] = p[0] as f32;
+            record[2 * (k % 2) + 1] = p[1] as f32;
+        }
+        slots
     }
 
     /// Half sizes of a box around the shape along its own axes.
@@ -406,6 +527,10 @@ impl Brush {
             Brush::Cube { half, .. } | Brush::Prism { half, .. } | Brush::Cylinder { half, .. } => *half,
             // A polygon is round about Y: its X size is its radius.
             Brush::Polygon { half, .. } => [half[0].max(half[2]), half[1], half[0].max(half[2])],
+            Brush::Lathe { points, .. } => {
+                let r = points.iter().map(|p| p[0]).fold(0.0, f64::max);
+                [r, points[0][1].abs().max(points[points.len() - 1][1].abs()), r]
+            }
         }
     }
 
@@ -420,6 +545,8 @@ impl Brush {
                 (across * across + half[1] * half[1]).sqrt()
             }
             Brush::Cube { half, .. } | Brush::Prism { half, .. } | Brush::Polygon { half, .. } => (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt(),
+            // Round the ball its distance falls back to far away, which holds the profile.
+            Brush::Lathe { middle, reach, .. } => middle.abs() + reach,
         }
     }
 
@@ -442,6 +569,11 @@ impl Brush {
             }
             Brush::Polygon { half, rounding, inset, points, star } => {
                 polygon_distance(p, [half[0] - inset, half[1] - rounding], *points, *star, (inset - rounding).max(0.0)) - rounding
+            }
+            Brush::Lathe { points, middle, reach } => {
+                // Far from its ball, the distance to the ball (as the GPU's `lathe` does).
+                let to_bound = p[0].hypot(p[2]).hypot(p[1] - middle) - reach;
+                if to_bound > *reach { to_bound } else { lathe_distance(points, p) }
             }
         }
     }
@@ -1060,8 +1192,9 @@ fn compile_nodes(nodes: &[Node], has_unsupported: &mut bool) -> Vec<Item> {
                     placement: Placement::from_node(node),
                     position: node.position,
                     rotation: node_frame(node.rotation, node.scale),
+                    // A lathe is not repeated (the GPU reads its points where a repeat's settings would be used).
+                    repeat: if matches!(brush, Brush::Lathe { .. }) { Repeat::None } else { Repeat::from_node(node) },
                     brush,
-                    repeat: Repeat::from_node(node),
                     mirror: [
                         node.flag("mirror_x").unwrap_or(false),
                         node.flag("mirror_y").unwrap_or(false),
@@ -1562,6 +1695,8 @@ impl LayerField {
             for (index, item) in items.iter().enumerate() {
                 prefix.push(index);
                 match item {
+                    // A lathe has no plain faces to grid.
+                    Item::Shape(shape) if matches!(shape.brush, Brush::Lathe { .. }) => {}
                     Item::Shape(shape) => {
                         let mut polygon = [0.0; 4];
                         let mut round = 0.0;
@@ -1588,6 +1723,7 @@ impl LayerField {
                                 round = *rounding;
                                 (PrimitiveKind::Prism, *half, false)
                             }
+                            Brush::Lathe { .. } => unreachable!("lathes are skipped above"),
                         };
                         let at_top = g_scale == 1.0 && g_position == [0.0; 3] && *g_rotation == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
                         // The other quad methods grid plain faces: linear repeats, and mirrors inside groups, they leave alone.
@@ -1671,6 +1807,9 @@ const CULL_OP: f32 = 4.0;
 
 /// The record kind of a spline segment (`brush_distance` kinds are 0 to 4).
 const SPLINE_GPU_KIND: f32 = 5.0;
+
+/// The record kind of a lathe (`composer_sdf_lib.wgsl`'s `lathe`): its points fill the slot after its own.
+const LATHE_GPU_KIND: f32 = 6.0;
 
 impl GpuScene {
     /// The most values the interpreter's stack holds at once (`composer_sdf_lib.wgsl`'s `STACK_DEPTH` registers, then an array
@@ -1946,6 +2085,10 @@ impl Flattener<'_> {
             [if selected { 1.0 } else { 0.0 }, shape.color[0], shape.color[1], shape.color[2]],
         ];
         self.scene.shapes.extend(records);
+        // A lathe's points: slots of their own (no op pushes them), so every shape still starts at a multiple of the stride.
+        let data = shape.brush.gpu_data();
+        self.scene.shape_count += data.len() / GPU_SHAPE_STRIDE;
+        self.scene.shapes.extend(data);
         self.scene.ops.push([0.0, index as f32, 0.0, 0.0]);
 
         // Bounds: a sphere around the shape (and its mirror image, and its copies).
@@ -2519,6 +2662,75 @@ mod speed_tests {
                 assert!(d >= low, "{kind} {text}: field {d} under its bound {low} at {p:?}");
             }
         }
+    }
+
+    /// The mosque's onion dome as a lathe: `[radius, height]` about its middle.
+    const ONION: [[f64; 2]; 10] = [[1.9, -2.3], [2.1, -1.9], [2.65, -1.3], [2.7, -0.7], [2.3, -0.1], [1.6, 0.4], [0.9, 0.8], [0.45, 1.2], [0.2, 1.7], [0.0, 2.3]];
+
+    fn lathe_node(profile: &[[f64; 2]], extra: &str) -> Node {
+        let profile = serde_json::to_string(profile).unwrap();
+        serde_json::from_str(&format!(
+            r#"{{"name":"","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"color":[1,1,1],"brush":"lathe","profile":{profile}{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    /// A lathe's field is a true distance bound (gradient at most 1, checked by finite differences), holds to its ball,
+    /// keeps the profile's points and ends in a point where the profile's radius is 0.
+    #[test]
+    fn lathe_is_a_distance_bound_with_a_pointed_tip() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut profiles = vec![ONION.to_vec(), vec![[0.5, -0.5], [0.5, 0.5]], LATHE_DEFAULT.to_vec()];
+        for _ in 0..20 {
+            let n = 2 + (random() * 12.0) as usize;
+            let mut y = -1.0;
+            profiles.push((0..n).map(|_| { y += 0.05 + random(); [if random() < 0.2 { 0.0 } else { 2.0 * random() }, y] }).collect());
+        }
+        for profile in &profiles {
+            let mut node = lathe_node(profile, r#","mirror_x":true,"mirror_blend":0"#);
+            (node.position, node.rotation) = ([0.3, -0.2, 0.1], [0.4, 1.1, -0.3]);
+            let items = compile_nodes(std::slice::from_ref(&node), &mut false);
+            let Item::Shape(shape) = &items[0] else { panic!("a shape") };
+            let Brush::Lathe { points, .. } = &shape.brush else { panic!("a lathe") };
+            assert!(points.len() <= LATHE_POINTS && points.windows(2).all(|w| w[0][1] < w[1][1]) && points.iter().all(|p| p[0] >= 0.0));
+            for p in profile.iter() {
+                assert!(points.iter().any(|q| (q[0] - p[0]).abs() < 1e-12 && (q[1] - p[1]).abs() < 1e-12), "{p:?} kept");
+            }
+            let bound = shape.placement.bound.unwrap();
+            for _ in 0..2000 {
+                let p: V3 = std::array::from_fn(|a| bound.centre[a] + 2.5 * bound.radius * (2.0 * random() - 1.0));
+                assert!(shape.distance(p) >= bound.lower(p), "under its bound at {p:?}");
+            }
+            // The gradient inside the ball the far-away shortcut starts at (twice the profile's), where the field jumps.
+            let Brush::Lathe { middle, reach, .. } = shape.brush else { unreachable!() };
+            let h = 1e-4;
+            for _ in 0..4000 {
+                let p: V3 = std::array::from_fn(|a| (if a == 1 { middle } else { 0.0 }) + 1.1 * reach * (2.0 * random() - 1.0));
+                let g: Vec<f64> = (0..3).map(|a| {
+                    let (mut x, mut y) = (p, p);
+                    x[a] += h;
+                    y[a] -= h;
+                    (shape.brush.distance(x) - shape.brush.distance(y)) / (2.0 * h)
+                }).collect();
+                let length = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                assert!(length < 1.02, "gradient {length} at {p:?} of {profile:?}");
+            }
+        }
+        // The onion's tip: on the surface at the last point, inside just below it, outside just above.
+        let brush = Brush::from_node(&lathe_node(&ONION, "")).unwrap();
+        assert!(brush.distance([0.0, 2.3, 0.0]).abs() < 1e-9);
+        assert!(brush.distance([0.0, 2.25, 0.0]) < 0.0 && brush.distance([0.0, 2.35, 0.0]) > 0.049);
+        // The size scales the profile: X the radius, Y the height.
+        let mut node = lathe_node(&[[1.0, -1.0], [1.0, 1.0]], "");
+        node.scale = [2.0, 3.0, 1.0];
+        let scaled = Brush::from_node(&node).unwrap();
+        assert!(scaled.distance([2.0, 0.0, 0.0]).abs() < 1e-9 && scaled.distance([0.0, 3.0, 0.0]).abs() < 1e-9);
     }
 
     /// `LayerField::distance` with no node skipped: what the skipping must give to the bit.

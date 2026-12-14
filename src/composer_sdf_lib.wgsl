@@ -214,6 +214,39 @@ fn spline_segment(base: u32, p: vec3f) -> f32 {
     return min(best, spline_sphere(base, 0.5 * (lo + hi), p));
 }
 
+// ---- lathes ----
+// A lathe's record (kind 6): its point count and a ball (centre height, radius) in record 8, its polyline (radius,
+// height) two points a record in records 0 to 10 of the slots after its own, 22 points a slot. `sdf_model::lathe_distance` is the same function on the CPU:
+// the exact distance in the (radius, height) half plane to the polyline and its two flat ends.
+
+fn lathe_segment(q: vec2f, a: vec2f, b: vec2f) -> f32 {
+    let e = b - a;
+    let w = q - a;
+    let d = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+    return dot(d, d);
+}
+
+fn lathe(base: u32, p: vec3f) -> f32 {
+    let head = shapes[base + 8u];
+    let q = vec2f(length(p.xz), p.y);
+    let to_bound = length(q - vec2f(0.0, head.y)) - head.z;
+    if (to_bound > head.z) { return to_bound; }
+    let n = u32(head.x);
+    let data = base + STRIDE;
+    var a = shapes[data].xy;
+    var best = lathe_segment(q, vec2f(0.0, a.y), a);
+    var inside = false;
+    for (var i = 1u; i < n; i++) {
+        let pair = shapes[data + (i / 22u) * STRIDE + (i % 22u) / 2u];
+        let b = select(pair.xy, pair.zw, (i & 1u) == 1u);
+        best = min(best, lathe_segment(q, a, b));
+        if (a.y <= q.y && q.y < b.y) { inside = q.x < mix(a.x, b.x, (q.y - a.y) / (b.y - a.y)); }
+        a = b;
+    }
+    best = min(best, lathe_segment(q, a, vec2f(0.0, a.y)));
+    return select(sqrt(best), -sqrt(best), inside);
+}
+
 // ---- shapes ----
 
 fn affine(base: u32, p: vec3f) -> vec3f {
@@ -234,6 +267,7 @@ fn shape_distance(index: u32, point: vec3f) -> f32 {
     let kind = u32(head.x);
     if (kind == 5u) { return spline_segment(base, p); }
     let local = affine(base + 3u, p);
+    if (kind == 6u) { return lathe(base, local); }
     let hs = shapes[base + 7u].xyz;
     let b = shapes[base + 8u];
     let repeat = u32(head.w);
