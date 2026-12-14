@@ -182,3 +182,25 @@ because D–F share `sdf_spec.rs`, `agent_cli.rs` and `meshgraph.rs` with them.
   becomes copies about the parent's axis (radial with a radius > 0 is an error); `--describe` prints every layer
   (describe-build-describe identical). Tests sdf_spec 8, agent_cli 6. Manager checked target/scratch/d15/a.png (4 towers,
   3 struts, lathe dome). Open: layers sharing one assembly come back as separate assemblies (same look). Phase E started.
+- 13:05 Phase E done (d0bda59, 7ef2d02): preview up axis from Load SDF; `--tint NODE:PORT` (colour node) or `--tint
+  r,g,b` as RGB; `.sdf --color`; headless log written as it goes; Remesh under-70% note; `<name>.png` for named
+  OutImages; schema input/output names, Worley/pattern enums, measured noise and pattern ranges; spec `cache` key; noise
+  preview on `headless_gpu`. Tests agent_cli 7, headless 4, editor 28, meshgraph 16. Manager checked tint.png and
+  sdfcol.png (target/scratch/e15) by eye. Open: the R5 note never fired (small graphs reached 96–108% of budget;
+  needs a real under-budget case such as the displaced lighthouse, phase G); `--tint r,g,b` compiles three shaders (54 s
+  vs 13 s at 256); `.sdf --color` shows the owning shape's colour, not the blend.
+- 13:45 Phase F done (d0d2cc5, d493a1a): NoiseGraph `use` Displacement (default; old graphs load as it) or Value
+  (amplitude x density, no flip); `--validate` warns when a displacement-use NoiseGraph feeds a ColorSelect, Mix factor
+  or Bake custom/colour input directly. Bake `color`: a colour input after the custom ones, one RGB map as the last
+  output. Evidence: value-use mask 0..0.794 vs displacement -0.794..0; a 20k-triangle Bake 512 of the lighthouse wrote
+  the old three-map albedo and the colour-input albedo identical (max difference 0; manager checked compare.png). A
+  first, bigger run found the colour reading Surface Measure live instead of from its grid (fixed). Tests bake 5,
+  meshgraph 16, agent_cli 7, graph 18, editor 28. Open: the warning checks direct wires only; adding a custom map after
+  the colour is wired leaves the wire on the wrong port (fails loudly); UI dropdown/checkbox not clicked.
+- 14:05 Phase G done (3519d50 AGENTS.md + README, 294ec7b review doc marked item by item). Mosque now built with
+  lathes (make_spec.py; old one make_spec_ellipsoid.py), onion belt gone, halo thicker (one connected piece, was 50
+  slivers); final.png 4 s, colour view final_col.png. Lighthouse graph on NoiseGraph `use: Value` and the Bake colour
+  input (tint check 78 s at 384; no bake). R5 still unfired (150k remesh of the displaced lighthouse made 103%).
+  R9: the release routine lives in the memory file unattended-runs.md; the agent added AGENTS.md + tools/mcp there and a
+  README line. Manager checked the final sheet by eye. Weekly 87%: G ran before H to make sure the write-up landed.
+  Phase H started (Opus), scoped to the facing-against triangles and a measurement of Auto UV.
