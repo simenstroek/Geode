@@ -67,8 +67,8 @@ pub fn schema() -> Value {
             "axis": "x | y | z: the direction the shape's long (Y) axis points",
             "from": "[x, y, z] start point; with `to` and `radius`: a cylinder between the two points",
             "color": "[r, g, b] 0..1 or \"#rrggbb\"",
-            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"",
-            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}",
+            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it becomes mirrored copies of the group (\"xz\" = 4 groups)",
+            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to)",
             "children": "a list of shapes: makes this a group",
             "profile": "lathe only: [[radius, height], ...], heights increasing",
             "points": "a list of [x, y, z, radius]: makes this a spline (a tube of varying radius through the points); `curvature` 0..1, `spline_behavior` precise|smooth",
@@ -433,6 +433,99 @@ fn preset(name: &str, o: &Map<String, Value>, ctx: &str) -> Result<Node> {
     Ok(group)
 }
 
+/// The shapes of a list entry by entry; `nodes_from` may give several for one.
+fn nodes_list(list: &[Value], what: &str) -> Result<Vec<Node>> {
+    let mut out = Vec::new();
+    for (i, v) in list.iter().enumerate() {
+        out.extend(nodes_from(v, &format!("{what}[{i}]"))?);
+    }
+    Ok(out)
+}
+
+/// One spec entry as one or more nodes. The file has no mirror or repeat that fits these two cases, so they become copies:
+/// `mirror` on a group (a group's frame can only be flipped, not unioned with its flip), and `repeat` on a shape placed
+/// with `from`/`to` (a repeat turns about the shape's own tilted axis, not the parent's).
+fn nodes_from(v: &Value, ctx: &str) -> Result<Vec<Node>> {
+    let o = v.as_object().ok_or(format!("{ctx}: a shape must be an object"))?;
+    if let (Some(from), Some(to), Some(rep)) = (o.get("from"), o.get("to"), o.get("repeat")) {
+        let rep = rep.as_object().ok_or(format!("{ctx}: repeat must be an object"))?;
+        let (a, b) = (vec3(from, &format!("{ctx}: from"))?, vec3(to, &format!("{ctx}: to"))?);
+        let copies: Vec<([f64; 3], [f64; 3])> = if let Some(n) = rep.get("radial") {
+            if rep.get("radius").and_then(Value::as_f64).is_some_and(|r| r != 0.0) {
+                return Err(format!("{ctx}: with from/to the points place the shape: leave out repeat.radius (or use 0); the copies turn about the parent's axis"));
+            }
+            let n = n.as_u64().filter(|n| (1..=256).contains(n)).ok_or(format!("{ctx}: repeat.radial must be a whole number from 1 to 256"))?;
+            let axis = match rep.get("axis").and_then(Value::as_str).unwrap_or("x") {
+                "x" => 0,
+                "y" => 1,
+                "z" => 2,
+                _ => return Err(format!("{ctx}: repeat.axis must be x, y or z")),
+            };
+            let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+            let turn = |p: [f64; 3], k: u64| {
+                let (s, c) = (std::f64::consts::TAU * k as f64 / n as f64).sin_cos();
+                let mut q = p;
+                q[u] = c * p[u] - s * p[w];
+                q[w] = s * p[u] + c * p[w];
+                q
+            };
+            (0..n).map(|k| (turn(a, k), turn(b, k))).collect()
+        } else if let Some(n) = rep.get("linear") {
+            let counts = nums(n, 3, &format!("{ctx}: repeat.linear"))?;
+            let steps = match rep.get("steps") {
+                Some(s) => nums(s, 3, &format!("{ctx}: repeat.steps"))?,
+                None => vec![1.5; 3],
+            };
+            if counts.iter().any(|c| *c < 1.0 || c.fract() != 0.0) || counts.iter().product::<f64>() > 4096.0 {
+                return Err(format!("{ctx}: repeat.linear needs whole counts of at least 1 (at most 4096 copies)"));
+            }
+            let mut out = Vec::new();
+            for i in 0..counts[0] as u32 {
+                for j in 0..counts[1] as u32 {
+                    for k in 0..counts[2] as u32 {
+                        let d = [i as f64 * steps[0], j as f64 * steps[1], k as f64 * steps[2]];
+                        out.push((std::array::from_fn(|c| a[c] + d[c]), std::array::from_fn(|c| b[c] + d[c])));
+                    }
+                }
+            }
+            out
+        } else {
+            return Err(format!("{ctx}: repeat needs \"linear\" or \"radial\""));
+        };
+        let mut out = Vec::new();
+        for (a, b) in copies {
+            let mut one = o.clone();
+            one.remove("repeat");
+            one.insert("from".into(), json!(a));
+            one.insert("to".into(), json!(b));
+            out.extend(nodes_from(&Value::Object(one), ctx)?);
+        }
+        return Ok(out);
+    }
+    let mut node = node_from(v, ctx)?;
+    let flags = ["mirror_x", "mirror_y", "mirror_z"].map(|k| node.flag(k) == Some(true));
+    if node.kind != "group" || !flags.contains(&true) {
+        return Ok(vec![node]);
+    }
+    for k in ["mirror_x", "mirror_y", "mirror_z"] {
+        node.params.remove(k);
+    }
+    let mut out = vec![node];
+    for axis in (0..3).filter(|a| flags[*a]) {
+        for mut n in out.clone() {
+            n.position[axis] = -n.position[axis];
+            n.scale[axis] = -n.scale[axis];
+            // Mirroring turns a rotation about the other two axes the other way (M·Rz·Ry·Rx·M).
+            for other in (0..3).filter(|a| *a != axis) {
+                n.rotation[other] = -n.rotation[other];
+            }
+            n.name = format!("{} mirror {}", n.name, ["x", "y", "z"][axis]);
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
 fn node_from(v: &Value, ctx: &str) -> Result<Node> {
     let o = v.as_object().ok_or(format!("{ctx}: a shape must be an object"))?;
     if let Some(p) = o.get("preset") {
@@ -459,15 +552,7 @@ fn node_from(v: &Value, ctx: &str) -> Result<Node> {
     }
     if let Some(children) = o.get("children") {
         let mut group = crate::composer::new_group();
-        group.children = Some(
-            children
-                .as_array()
-                .ok_or(format!("{ctx}: children must be a list"))?
-                .iter()
-                .enumerate()
-                .map(|(i, c)| node_from(c, &format!("{ctx}.children[{i}]")))
-                .collect::<Result<_>>()?,
-        );
+        group.children = Some(nodes_list(children.as_array().ok_or(format!("{ctx}: children must be a list"))?, &format!("{ctx}.children"))?);
         place(&mut group, o, ctx)?;
         apply_params(&mut group, o, ctx)?;
         return Ok(group);
@@ -556,7 +641,7 @@ pub fn build(spec: &Value) -> Result<SdfFile> {
         _ => return Err("the spec must be an object with a \"shapes\" list".into()),
     };
     let list = shapes.as_array().ok_or("\"shapes\" must be a list")?;
-    let nodes = list.iter().enumerate().map(|(i, s)| node_from(s, &format!("shapes[{i}]"))).collect::<Result<Vec<_>>>()?;
+    let nodes = nodes_list(list, "shapes")?;
     let mut layer = Layer { name: "Layer".into(), assembly: 0, hidden: false, position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], extra: Map::new() };
     for (k, v) in [("roughness", json!(0.3)), ("metallic", json!(0)), ("emissive", json!(0)), ("ior", json!(1)), ("transparency", json!(0)), ("image", json!("")), ("image_opacity", json!(1))] {
         layer.extra.insert(k.into(), v);
@@ -631,46 +716,54 @@ fn describe_node(n: &Node) -> Value {
     Value::Object(o)
 }
 
-/// A file as a spec (the first layer's assembly); `build(&describe(f))` gives the same shapes back.
-pub fn describe(file: &SdfFile) -> Value {
+/// One layer as a spec entry: `shapes` (its assembly's) plus the layer's own keys, flat as `build` reads them in `layers`.
+fn describe_layer(file: &SdfFile, layer: &Layer, flat: bool) -> Map<String, Value> {
     let mut o = Map::new();
-    let layer = file.layers.first();
-    let assembly = layer.and_then(|l| file.assemblies.get(l.assembly)).or(file.assemblies.first());
-    if let Some(a) = assembly {
-        if a.resolution != 6 {
-            o.insert("resolution".into(), a.resolution.into());
-        }
-        o.insert("shapes".into(), Value::Array(a.shapes.iter().map(describe_node).collect()));
-    } else {
-        o.insert("shapes".into(), json!([]));
+    let assembly = file.assemblies.get(layer.assembly).or(file.assemblies.first());
+    o.insert("shapes".into(), assembly.map_or(json!([]), |a| Value::Array(a.shapes.iter().map(describe_node).collect())));
+    let mut lo = Map::new();
+    if layer.name != "Layer" || flat {
+        lo.insert("name".into(), layer.name.clone().into());
     }
-    if let Some(l) = layer {
-        let mut lo = Map::new();
-        if l.name != "Layer" {
-            lo.insert("name".into(), l.name.clone().into());
-        }
-        if l.position != [0.0; 3] {
-            lo.insert("position".into(), json!(l.position));
-        }
-        if l.rotation != [0.0; 3] {
-            lo.insert("rotate".into(), json!(deg(l.rotation)));
-        }
-        if l.scale != [1.0; 3] {
-            lo.insert("scale".into(), json!(l.scale));
-        }
-        for (k, d) in [("roughness", 0.3), ("metallic", 0.0), ("emissive", 0.0), ("ior", 1.0), ("transparency", 0.0)] {
-            if let Some(v) = l.extra.get(k).and_then(Value::as_f64) {
-                if (v - d).abs() > 1e-9 {
-                    lo.insert(k.into(), v.into());
-                }
+    if layer.position != [0.0; 3] {
+        lo.insert("position".into(), json!(layer.position));
+    }
+    if layer.rotation != [0.0; 3] {
+        lo.insert("rotate".into(), json!(deg(layer.rotation)));
+    }
+    if layer.scale != [1.0; 3] {
+        lo.insert("scale".into(), json!(layer.scale));
+    }
+    for (k, d) in [("roughness", 0.3), ("metallic", 0.0), ("emissive", 0.0), ("ior", 1.0), ("transparency", 0.0)] {
+        if let Some(v) = layer.extra.get(k).and_then(Value::as_f64) {
+            if (v - d).abs() > 1e-9 {
+                lo.insert(k.into(), v.into());
             }
         }
-        if !lo.is_empty() {
-            o.insert("layer".into(), Value::Object(lo));
-        }
     }
-    if file.layers.len() > 1 || file.assemblies.len() > 1 {
-        o.insert("about".into(), "only the first layer is described; the file has more layers or assemblies".into());
+    if flat {
+        o.extend(lo);
+    } else if !lo.is_empty() {
+        o.insert("layer".into(), Value::Object(lo));
+    }
+    o
+}
+
+/// A file as a spec: `build(&describe(f))` gives the same shapes back. One layer: `shapes` and `layer`; several: `layers`.
+pub fn describe(file: &SdfFile) -> Value {
+    let resolution = file.assemblies.first().map_or(6, |a| a.resolution);
+    let mut o = if file.layers.len() > 1 {
+        let mut o = Map::new();
+        o.insert("layers".into(), Value::Array(file.layers.iter().map(|l| Value::Object(describe_layer(file, l, true))).collect()));
+        o
+    } else {
+        file.layers.first().map_or_else(|| Map::from_iter([("shapes".to_string(), json!([]))]), |l| describe_layer(file, l, false))
+    };
+    if resolution != 6 {
+        o.insert("resolution".into(), resolution.into());
+    }
+    if file.assemblies.iter().any(|a| a.resolution != resolution) {
+        o.insert("about".into(), "the layers have different resolutions; only the first is kept".into());
     }
     Value::Object(o)
 }
@@ -903,5 +996,51 @@ mod tests {
         assert_eq!(f.assemblies[1].shapes.len(), 2);
         assert_eq!(f.layers[1].extra["roughness"], json!(0.6));
         assert!(build(&json!({"layers": [], "shapes": []})).is_err());
+    }
+    #[test]
+    fn a_mirrored_group_becomes_mirrored_copies() {
+        let f = build(&json!({ "shapes": [{ "name": "tower", "at": [2, 0, 1], "rotate": [0, 30, 0], "mirror": "xz",
+            "children": [{ "brush": "sphere", "at": [0, 1, 0] }] }] })).unwrap();
+        let shapes = &f.assemblies[0].shapes;
+        assert_eq!(shapes.len(), 4);
+        let mut at: Vec<[f64; 2]> = shapes.iter().map(|n| [n.position[0], n.position[2]]).collect();
+        at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(at, [[-2.0, -1.0], [-2.0, 1.0], [2.0, -1.0], [2.0, 1.0]]);
+        assert!(shapes.iter().all(|n| n.params.get("mirror_x").is_none()));
+        // The x copy is the mirror image: its frame is M·F (M flips x).
+        let (m0, m1) = (crate::sdf_model::node_frame(shapes[0].rotation, shapes[0].scale), crate::sdf_model::node_frame(shapes[1].rotation, shapes[1].scale));
+        for i in 0..3 {
+            for j in 0..3 {
+                let flip = if i == 0 { -1.0 } else { 1.0 };
+                assert!((m1[i][j] - flip * m0[i][j]).abs() < 1e-9, "{m0:?} {m1:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_on_a_from_to_cylinder_makes_copies_about_the_parent_axis() {
+        let f = build(&json!({ "shapes": [{ "brush": "cylinder", "from": [1, 0, 0], "to": [1, 1, 0], "radius": 0.1,
+            "repeat": { "radial": 3, "radius": 0, "axis": "y" } }] })).unwrap();
+        let shapes = &f.assemblies[0].shapes;
+        assert_eq!(shapes.len(), 3);
+        for n in shapes {
+            assert!((n.position[0].hypot(n.position[2]) - 1.0).abs() < 1e-9);
+        }
+        assert!((shapes[1].position[0] + 0.5).abs() < 1e-9);
+        let bad = json!({ "shapes": [{ "brush": "cylinder", "from": [1, 0, 0], "to": [1, 1, 0], "radius": 0.1, "repeat": { "radial": 3, "radius": 2 } }] });
+        assert!(build(&bad).unwrap_err().contains("repeat.radius"));
+    }
+
+    #[test]
+    fn describe_keeps_every_layer() {
+        let spec = json!({"layers": [
+            {"name": "Rock", "shapes": [{"brush": "sphere", "at": [0, 0, 0], "size": 2}]},
+            {"name": "Dome", "roughness": 0.6, "shapes": [{"brush": "lathe", "at": [0, 2, 0], "profile": [[0.5, -0.5], [0.6, 0], [0, 0.6]]}]}]});
+        let f = build(&spec).unwrap();
+        let d = describe(&f);
+        assert_eq!(d["layers"].as_array().unwrap().len(), 2);
+        assert_eq!(d["layers"][1]["roughness"], json!(0.6));
+        assert_eq!(d["layers"][1]["shapes"][0]["profile"], json!([[0.5, -0.5], [0.6, 0], [0, 0.6]]));
+        assert!(same(&d, &describe(&build(&d).unwrap())));
     }
 }
