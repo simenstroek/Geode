@@ -91,7 +91,7 @@ pub fn schema() -> Value {
             // The pin names the editor draws (an edge is [from, to, input_port, output_port]); they follow the settings the sample has (a Math node's depend on its op, a Bake's outputs on its channels).
             // A Bake's colour pins exist only when `color` names a map: listed as if it did (named after the setting).
             let pins = match &kind {
-                NodeKind::Bake(b) => NodeKind::Bake(crate::bake::Settings { color: "<color>".into(), ..b.clone() }),
+                NodeKind::Bake(b) => NodeKind::Bake(crate::bake::Settings { color: "Colour".into(), ..b.clone() }),
                 k => k.clone(),
             };
             let input_names: Vec<String> = (0..pins.input_count()).map(|p| crate::editor::input_label(&pins, p).to_string()).collect();
