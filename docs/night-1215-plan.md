@@ -204,3 +204,12 @@ because D–F share `sdf_spec.rs`, `agent_cli.rs` and `meshgraph.rs` with them.
   R9: the release routine lives in the memory file unattended-runs.md; the agent added AGENTS.md + tools/mcp there and a
   README line. Manager checked the final sheet by eye. Weekly 87%: G ran before H to make sure the write-up landed.
   Phase H started (Opus), scoped to the facing-against triangles and a measurement of Auto UV.
+- 14:50 Phase H partly done (f7b68c3, src/remesh.rs): facing-against triangles have two sources. (1) Vertices stranded
+  past the middle of a part thinner than an edge (Newton step follows the far face's gradient, the guards refuse the
+  move): fixed by stepping along the mesh normal when the gradient is over 120 deg from it. Displaced lighthouse 150k:
+  2603 -> 521 facing against, max surface error 0.86 -> 0.065, 0 self-intersections; clean lighthouse 20k: 779 -> 278.
+  (2) Triangles wrapping a thin rim whose centroid lies inside: a measure artefact in `with_surface_error`, not
+  changed. Folded edges on r5 went 5 -> 9. The new test guards watertight/no crossings/<5% but does not fail on the old
+  code. Auto UV profiling (R10) not done (time). Tests remesh::tests 4/4.
+- 14:50 Run done. All phases done or recorded: 0, B, C, D, E, F, G done; H partly (facing fix in, measure and Auto UV
+  open). Nothing pushed or merged; branch night-1215.
