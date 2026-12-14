@@ -167,7 +167,7 @@ fn field_space(v: [f32; 3], z_up: bool) -> [f32; 3] {
 }
 
 /// The orthographic camera that matches the software view (`Preview::paint`) for a field with these bounds.
-fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: [u32; 2], z_up: bool) -> crate::meshexport::MarchCamera {
+pub(crate) fn ray_camera(lo: [f32; 3], hi: [f32; 3], view: [f32; 3], size: [u32; 2], z_up: bool) -> crate::meshexport::MarchCamera {
     let [yaw, pitch, zoom] = view;
     let centre: [f32; 3] = std::array::from_fn(|a| 0.5 * (lo[a] + hi[a]));
     let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;

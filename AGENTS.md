@@ -15,10 +15,17 @@ everything below works without opening the app.
    files, cycles, a missing output node. Exit code 1 on errors.
 4. **Run it:** `geode --headless --mesh-graph FILE.meshgraph` writes the meshes and images (log next to the file as `FILE.log`).
    A `.noisegraph` is run in batches with `--headless GRAPH --batch-out DIR --batch-file MESH` (see `--help` text on error).
-5. **Look at the result:** `geode --preview FILE OUT.png [--size N] [--up y]` renders a `.noisegraph` (a slice), a `.sdf` (front, side,
-   top and a 3/4 iso view, sphere-traced, with an axis gizmo and a scale bar; `--view iso,front` picks panels, `--highlight NAME`
-   tints one shape or group orange) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top). Then read the PNG. Do this after every step that
-   changes geometry; the numbers lie, the picture does not.
+5. **Look at the result:** `geode --preview FILE OUT.png [--size N] [--up y]` renders a `.noisegraph` (a slice, stretched black to
+   white; the printed note gives the real value range), a `.sdf` (front, side, top and a 3/4 iso view, sphere-traced, with an axis
+   gizmo and a scale bar; `--view iso,front` picks panels, `--highlight NAME` tints one shape or group orange, in any layer), a
+   `.meshgraph` (its field ray marched as the Mesh graph tab's field view draws it, in seconds and before any meshing: `--node NAME`
+   draws another field node, `--tint NAME` colours the surface by any node's value, blue 0, green 0.5, red 1, black below 0, magenta
+   above 1, and prints its range on the surface) or a mesh (`.obj`, `.ply`, `.glb`: front, side, top; `--texture MAP.png` draws a baked
+   colour map on it through its UVs). Then read the PNG. Do this after every step that changes geometry; the numbers lie, the picture
+   does not.
+   **Work in the previews, mesh last.** Shape in the `.sdf` preview, then displacement, masks and textures in the `.meshgraph`
+   preview (`--tint` every mask and texture term: a range of 0 to 0 or -1 to 0 is a mistake you would otherwise find after a
+   ten-minute bake). Run Remesh, Auto UVs and Bake once the look is settled.
 6. **Read an existing graph:** `geode --describe FILE` prints it as the same spec format (nodes named kind+id), so you can edit it
    and `--build` it back.
 
@@ -44,7 +51,12 @@ inside others, pieces that float apart).
 - It is an SDF modeler: a capsule is a cylinder with `round` 1, a torus is a rounded cylinder minus a cylinder with a `blend`, a tube is a
   cylinder minus a cylinder. Presets (`capsule`, `torus`, `tube`, `wheel`, `rounded_box`, `disc`) expand to those; add more in `sdf_spec.rs`.
 - Shapes combine front to back, each with a `mode` (add, sub, intersect, paint, ...) and a `blend`. `children` makes a group with its own
-  frame, `points` a spline, `mirror` ("z", "xz") builds one side only. Round everything a little.
+  frame, `points` a spline (a list), `mirror` ("z", "xz") builds one side only. Round everything a little. A polygon's side count is
+  `points` as a number.
+- **Colours are surfaces too.** A `sub` shape paints its own colour onto the surface it carves, and a shape without `color` is grey
+  (0.8): give cuts the colour of what they cut, or masks made from colours (`ColorSelect`) pick up the cut faces.
+- **Layers:** `{"layers": [{"name": "Rock", "shapes": [...]}, {"name": "Tower", "roughness": 0.7, "shapes": [...]}]}` (each entry takes the
+  `layer` keys) makes one file with several layers; `LoadSdf`'s `layer` setting loads one of them.
 
 ## What a mesh graph does
 
@@ -58,6 +70,26 @@ field node colours the field view by its value. The Noise graph tab's mesh expor
 graph"); `Remesh` turns the field into triangles (`LoadMesh` with `chunks: 4` and a heightmap makes a terrain in 4x4
 Nanite chunks; the heightmap can be a `.landscape` project, exported when the graph runs, as the app's Load Landscape node); `AutoUv` (`planar: true` for terrain) unwraps; `Bake` makes normal/occlusion/curvature maps from a field; `OutMesh`
 and `OutImage` write files. A graph needs at least one output node to do anything.
+
+## Noise values, masks and texture maps
+
+- **Noise is signed.** Every `Noise` kind and Worley feature gives -1..1 (plain Worley: F1 is `2 F1 - 1`, F2 is `2 F2 / 1.4 - 1`, so F2 - F1 of two
+  nodes is not a crack width); `normalize: true` maps it to 0..1. Patterns: Bricks `output` `Shape` is -1 on a face, +1 in the joint.
+- **A `NoiseGraph` node in a mesh graph gives minus `amplitude` times the graph's density** (the displacement sign: positive pushes
+  the surface out, because the field is a distance). Used as a mask or a colour, set `amplitude: -1` to get the density as it is.
+  Check with `--preview G.meshgraph out.png --tint NODE`: a texture reading 0 to 0, or -1 to 0, is this.
+- **Units.** `LoadSdf` with `fit` (the default) puts the shape into the 0..1 box, its longest side `size` (0.8) long, so a noise's
+  scale counts cells per unit of that box: a 15 m model is 0.8 units. `fit: false` keeps the file's units.
+- **Masks from colours:** `LoadSdf` output 1 (the shapes' colour) into `ColorSelect`, one per material; `Math` Add/Multiply combine them.
+  The facing of a wall: `Normal` + `Separate` works but costs several extra evaluations of the shape at every sample (a 10x slower
+  field); where walls stand square around a known axis, `Position` - axis compared on x and z is the same and free.
+- **Colour and other maps:** `Bake`'s `custom` is a list of map names; each takes a scalar field at input 2, 3, ... (clamped to 0..1,
+  read on the surface), and the outputs are the `channels` first, then the custom maps. An albedo: `Separate` the `LoadSdf` colour,
+  multiply each channel by a shading term, bake the three as custom maps and `ImageCombine` them. Image files are named
+  `<OutImage name>_<map label>.png`.
+- **Fine displacement and Remesh.** Noise everywhere makes Adaptive Remesh choose a coarser grid, and thin parts (rails, steps)
+  vanish. Remesh the clean shape, `Displace` the mesh by the displacement alone (the field's sign: `amount: -1`), and bake the normal
+  map from the displaced field, so narrow detail (joints, grain) lives in the maps.
 
 ## Quad meshes from `.sdf` files (current work)
 

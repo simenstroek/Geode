@@ -1752,7 +1752,6 @@ impl FieldView {
     }
 
     /// A picture lit by the camera's light, tinted as `surface` (the views shade `surface` themselves).
-    #[cfg(test)]
     pub fn march(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Vec<[f32; 4]> {
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         let mut pixels = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Colour);
@@ -1771,6 +1770,16 @@ impl FieldView {
         let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
         let normals = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Normals);
         normals.iter().zip(self.tints(cam, w, h)).map(|(n, t)| (n[3] > 0.5).then_some(([n[0], n[1], n[2]], t))).collect()
+    }
+
+    /// The lowest and highest value of the tint on the surface the camera sees (None without a tint or a hit).
+    pub fn tint_range(&self, cam: &crate::meshexport::MarchCamera, w: u32, h: u32) -> Option<(f32, f32)> {
+        let tint = self.1.as_ref()?;
+        let d = Displace { amount: 0.0, tile_size: 1.0, prim_size: 1.0, mask: crate::meshmask::PackedMask::NONE };
+        let hits = self.0.ev.march(d, cam, w, h, crate::meshexport::MarchOut::Hits);
+        let at: Vec<[f32; 3]> = hits.iter().filter(|h| h[3] > 0.5).map(|h| [h[0], h[1], h[2]]).collect();
+        let values = tint.ev.distances(d, &at);
+        values.iter().filter(|v| v.is_finite()).fold(None, |r, &v| Some(r.map_or((v, v), |(lo, hi): (f32, f32)| (lo.min(v), hi.max(v)))))
     }
 
     /// The tint's colour at each pixel's hit point (None where there is no tint or no hit).

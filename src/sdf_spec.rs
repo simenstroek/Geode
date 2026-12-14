@@ -84,7 +84,7 @@ pub fn schema() -> Value {
             "rounded_box": "A cube with round 0.3 unless given: at, size.",
             "disc": "A flat cylinder: at, radius, length (thickness), axis.",
         },
-        "layer": "{\"name\", \"roughness\", \"metallic\", \"emissive\", \"ior\", \"transparency\", \"position\", \"rotate\", \"scale\"}: the single layer of the file; all optional.",
+        "layer": "{\"name\", \"roughness\", \"metallic\", \"emissive\", \"ior\", \"transparency\", \"position\", \"rotate\", \"scale\"}: the single layer of the file; all optional. For several layers use \"layers\": [{\"name\": ..., \"shapes\": [...], ...layer keys}, ...] instead of shapes and layer.",
         "example": {
             "shapes": [
                 { "name": "body", "brush": "sphere", "at": [0, 1, 0], "size": [2, 1, 1], "color": "#cc1020", "round": 0.3 },
@@ -439,7 +439,7 @@ fn node_from(v: &Value, ctx: &str) -> Result<Node> {
     let label = o.get("name").and_then(Value::as_str).unwrap_or("?").to_string();
     let ctx = format!("{ctx} ({label})");
     let ctx = ctx.as_str();
-    if let Some(points) = o.get("points") {
+    if let Some(points) = o.get("points").filter(|p| !p.is_number()) {
         let mut spline = crate::composer::new_spline();
         let list = points.as_array().ok_or(format!("{ctx}: points must be a list of [x, y, z, radius]"))?;
         if list.len() < 2 {
@@ -483,9 +483,37 @@ fn node_from(v: &Value, ctx: &str) -> Result<Node> {
 /// A file from a spec (see the module docs); mistakes are rejected with a message naming the shape.
 pub fn build(spec: &Value) -> Result<SdfFile> {
     if let Value::Object(o) = spec {
+        // Several layers: each entry is a one-layer spec of its own ({name, shapes, ...}), in drawing order.
+        if let Some(layers) = o.get("layers") {
+            if o.keys().any(|k| !matches!(k.as_str(), "layers" | "resolution" | "about")) {
+                return Err("a spec with \"layers\" has only layers, resolution and about; put shapes in each layer".into());
+            }
+            let layers = layers.as_array().filter(|l| !l.is_empty()).ok_or("\"layers\" must be a non-empty list")?;
+            let mut file: Option<SdfFile> = None;
+            for (i, entry) in layers.iter().enumerate() {
+                let mut entry = entry.as_object().ok_or(format!("layers[{i}] must be an object"))?.clone();
+                let shapes = entry.remove("shapes").ok_or(format!("layers[{i}] needs a \"shapes\" list"))?;
+                let mut one = Map::new();
+                one.insert("shapes".into(), shapes);
+                one.insert("layer".into(), Value::Object(entry));
+                if let Some(r) = o.get("resolution") {
+                    one.insert("resolution".into(), r.clone());
+                }
+                let mut built = build(&Value::Object(one)).map_err(|e| format!("layers[{i}]: {e}"))?;
+                match &mut file {
+                    None => file = Some(built),
+                    Some(f) => {
+                        built.layers[0].assembly = f.assemblies.len();
+                        f.assemblies.append(&mut built.assemblies);
+                        f.layers.append(&mut built.layers);
+                    }
+                }
+            }
+            return Ok(file.expect("at least one layer"));
+        }
         for k in o.keys() {
             if !matches!(k.as_str(), "shapes" | "resolution" | "layer" | "about") {
-                return Err(format!("unknown key \"{k}\" (the spec has shapes, resolution, layer)"));
+                return Err(format!("unknown key \"{k}\" (the spec has shapes, resolution, layer, or layers)"));
             }
         }
     }
@@ -819,5 +847,17 @@ mod tests {
         let (_, warnings) = analyse(&f);
         assert!(warnings.iter().any(|w| w.contains("hidden ball") && w.contains("buried")), "{warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("separate pieces")), "{warnings:?}");
+    }
+
+    #[test]
+    fn layers_become_layers_of_one_file() {
+        let spec = json!({"layers": [
+            {"name": "Rock", "shapes": [{"brush": "sphere", "at": [0, 0, 0], "size": 2}]},
+            {"name": "Tower", "roughness": 0.6, "shapes": [{"brush": "cube", "at": [0, 1, 0], "size": 1}, {"brush": "sphere", "at": [0, 2, 0], "size": 1}]}]});
+        let f = build(&spec).unwrap();
+        assert_eq!(f.layers.iter().map(|l| (l.name.as_str(), l.assembly)).collect::<Vec<_>>(), [("Rock", 0), ("Tower", 1)]);
+        assert_eq!(f.assemblies[1].shapes.len(), 2);
+        assert_eq!(f.layers[1].extra["roughness"], json!(0.6));
+        assert!(build(&json!({"layers": [], "shapes": []})).is_err());
     }
 }
