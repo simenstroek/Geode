@@ -114,6 +114,16 @@ impl LoadSdfParams {
 }
 
 impl LoadSdfParams {
+    /// Where a point of the file lands in the field (after fitting), when the file can be read.
+    pub fn to_field(&self, p: [f64; 3]) -> Option<[f32; 3]> {
+        let loaded = self.load();
+        let data = loaded.as_ref().as_ref().ok()?;
+        let [ox, oy, oz, scale, cx, cy, cz] = self.shader_params(Some(data));
+        let q = [(p[0] as f32 - cx) * scale, (p[1] as f32 - cy) * scale, (p[2] as f32 - cz) * scale];
+        let rel = if self.z_up { [q[0], -q[2], q[1]] } else { q };
+        Some([ox + rel[0], oy + rel[1], oz + rel[2]])
+    }
+
     /// The box the shape fills in the field's own coordinates (after fitting), when the file can be read.
     pub fn field_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         let loaded = self.load();
@@ -557,6 +567,22 @@ pub(crate) mod tests {
         assert_eq!(&params[..3], &[0.5, 0.5, 0.5]);
         let unfitted = LoadSdfParams { fit: false, ..Default::default() }.shader_params(Some(data));
         assert_eq!(unfitted, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_file_point_lands_where_the_bounds_say() {
+        // The corners of the file's bounds map onto the corners of field_bounds, upright and stood up (z_up).
+        let path = temp_sphere("geode_sdf_node_to_field.sdf");
+        for z_up in [false, true] {
+            let p = LoadSdfParams { file: path.clone(), z_up, ..Default::default() };
+            let loaded = p.load();
+            let (lo, hi) = loaded.as_ref().as_ref().map(|d| d.tight.or(d.scene.bounds).unwrap()).unwrap();
+            let (flo, fhi) = p.field_bounds().unwrap();
+            let (a, b) = (p.to_field(lo).unwrap(), p.to_field(hi).unwrap());
+            for k in 0..3 {
+                assert!((a[k].min(b[k]) - flo[k]).abs() < 1e-5 && (a[k].max(b[k]) - fhi[k]).abs() < 1e-5, "z_up {z_up} axis {k}");
+            }
+        }
     }
 
     fn graph_with_sphere(path: &str, params: LoadSdfParams) -> crate::graph::Graph {

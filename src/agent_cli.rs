@@ -462,7 +462,7 @@ pub fn preview(file: &Path, out: &Path, size: u32, y_up: Option<bool>, view: &Sd
             img
         }
         "meshgraph" => {
-            let (img, text) = preview_mesh_graph(file, size, y_up, view.tint.as_deref(), view.node.as_deref())?;
+            let (img, text) = preview_mesh_graph(file, size, y_up, view)?;
             note = format!("; {text}");
             img
         }
@@ -483,7 +483,8 @@ pub fn preview(file: &Path, out: &Path, size: u32, y_up: Option<bool>, view: &Sd
 /// Bake or Displace node reads, from the front, the side, above and at an angle. `tint` (a node's spec name or label, or
 /// its kind plus id as --describe prints it) colours the surface by that node's value: blue 0, green 0.5, red 1, black
 /// below 0, magenta above 1 (a colour node, or `a,b,c` three value nodes, is drawn as RGB instead); the note gives the value's range on the visible surface.
-fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, tint: Option<&str>, node: Option<&str>) -> Result<(image::RgbImage, String), String> {
+fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, opts: &SdfView) -> Result<(image::RgbImage, String), String> {
+    let (tint, node) = (opts.tint.as_deref(), opts.node.as_deref());
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut graph = Graph::from_json(&crate::portable::load_text(&text, file))?;
     crate::sdf_node::set_base(crate::sdf_node::MESH_GRAPH_BASE, file.parent());
@@ -515,13 +516,33 @@ fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, tint: Option<&
     let base = file.parent().map_or(PathBuf::from("."), |p| p.to_path_buf());
     let view = crate::meshgraph::Runner { device: &device, queue: &queue, cache: &mut cache, base, seed: 0, progress: Default::default(), log: &mut quiet, batch_file: None, max_triangles: None, tags: Default::default() }.view_tints(&graph, node_id, &tints)?;
     let (lo, hi) = view.bounds();
+    // --focus (in the first Load SDF's file units when there is one) and --zoom: the same box moved onto the focus, the
+    // camera backed off so nothing in front of it is cut, and the hit distance shrunk with the pixels.
+    let focus = opts.focus.map(|p| {
+        graph.nodes.values().find_map(|n| if let NodeKind::LoadSdf(l) = &n.kind { l.to_field(p) } else { None }).unwrap_or(p.map(|c| c as f32))
+    });
+    let zoom = opts.zoom.unwrap_or(1.0) as f32;
+    let (lo, hi) = match focus {
+        Some(f) => (std::array::from_fn(|a| f[a] - 0.5 * (hi[a] - lo[a])), std::array::from_fn(|a| f[a] + 0.5 * (hi[a] - lo[a]))),
+        None => (lo, hi),
+    };
+    let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max) * 0.5;
+    let camera = |yaw: f32, pitch: f32, m: u32| {
+        let mut c = crate::meshworkspace::ray_camera(lo, hi, [yaw, pitch, zoom], [m, m], !y_up);
+        let back = 1.5 * radius;
+        c.origin = std::array::from_fn(|a| c.origin[a] - c.direction[a] * back);
+        c.t_max += 2.0 * back;
+        c.hit /= zoom.max(1.0);
+        c.gradient_step /= zoom.max(1.0);
+        c
+    };
     let n = size.clamp(64, 1024);
     // (yaw, pitch) of the Mesh graph tab's view: front (towards -Z for a Y-up field), side (from +X), top, iso.
     let views = [(0.0f32, 0.0f32), (-std::f32::consts::FRAC_PI_2, 0.0), (0.0, 1.5), (-0.75, 0.5)];
     let mut img = image::RgbImage::from_pixel(n * views.len() as u32, n, image::Rgb([24, 28, 36]));
     let mut range: Option<(f32, f32)> = None;
     for (k, (yaw, pitch)) in views.into_iter().enumerate() {
-        let mut cam = crate::meshworkspace::ray_camera(lo, hi, [yaw, pitch, 1.0], [n, n], !y_up);
+        let mut cam = camera(yaw, pitch, n);
         cam.clip = view.trace_box();
         for (i, p) in view.march(&cam, n, n).iter().enumerate() {
             if p[3] > 0.5 {
@@ -529,11 +550,12 @@ fn preview_mesh_graph(file: &Path, size: u32, y_up: Option<bool>, tint: Option<&
                 img.put_pixel(k as u32 * n + i as u32 % n, i as u32 / n, image::Rgb([c(p[0]), c(p[1]), c(p[2])]));
             }
         }
-        let small = crate::meshworkspace::ray_camera(lo, hi, [yaw, pitch, 1.0], [n / 4, n / 4], !y_up);
+        let small = camera(yaw, pitch, n / 4);
         if let Some((a, b)) = view.tint_range(&crate::meshexport::MarchCamera { clip: cam.clip, ..small }, n / 4, n / 4) {
             range = Some(range.map_or((a, b), |(x, y)| (x.min(a), y.max(b))));
         }
     }
+    let (lo, hi) = view.bounds();
     let size_text = format!("panels: front, side, top, iso; field bounds {:.3}..{:.3}, {:.3}..{:.3}, {:.3}..{:.3}", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
     let tint_text = match (tint, range) {
         (Some(t), Some((a, b))) => format!("; {t} on the surface: {a:.3} to {b:.3} (blue 0, green 0.5, red 1, black below 0, magenta above 1; a colour or three values are drawn as RGB 0..1)"),
@@ -574,6 +596,10 @@ pub struct SdfView {
     pub node: Option<String>,
     /// An image drawn on a mesh through its UVs (a baked colour map).
     pub texture: Option<String>,
+    /// The point the views centre on, in the `.sdf`'s units (a mesh graph: the first Load SDF's file units, else the field's).
+    pub focus: Option<[f64; 3]>,
+    /// Magnification about the focus (or the middle); none or 1 frames the whole shape.
+    pub zoom: Option<f64>,
 }
 
 fn unit(v: [f64; 3]) -> [f64; 3] {
@@ -637,8 +663,10 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
         }
         colour
     };
-    let c = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5);
-    let r = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5 * 1.1;
+    let c = opts.focus.unwrap_or([0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5));
+    // `far` keeps the camera and the march outside the whole shape; `r` is the half width of the picture.
+    let far = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5 * 1.1 * if opts.focus.is_some() { 2.0 } else { 1.0 };
+    let r = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 0.5 * 1.1 / opts.zoom.unwrap_or(1.0);
     let n = size.clamp(64, 1024);
     // (name, right, up, toward the viewer). Front looks down -Z, side down -X, top down -Y.
     let iso_back = unit([0.62, 0.5, 0.62]);
@@ -671,7 +699,7 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
             for (_, right, up, back) in &views {
                 for x in 0..n {
                     let (u, v) = ((x as f64 + 0.5) / n as f64 * 2.0 - 1.0, 1.0 - (y as f64 + 0.5) / n as f64 * 2.0);
-                    let origin = [0, 1, 2].map(|a| c[a] + back[a] * r * 3.0 + right[a] * u * r + up[a] * v * r);
+                    let origin = [0, 1, 2].map(|a| c[a] + back[a] * far * 3.0 + right[a] * u * r + up[a] * v * r);
                     let dir = back.map(|b| -b);
                     let (mut t, mut hit) = (0.0, false);
                     for _ in 0..200 {
@@ -681,7 +709,7 @@ fn preview_sdf(file: &Path, size: u32, opts: &SdfView) -> Result<(image::RgbImag
                             break;
                         }
                         t += d.max(r * 1e-4);
-                        if t > r * 6.0 {
+                        if t > far * 6.0 {
                             break;
                         }
                     }
@@ -856,8 +884,8 @@ const HELP: &str = "geode: command line for agents and scripts (run without argu
   --build SPEC.json OUT          write a .noisegraph, .meshgraph, .landscape or .sdf from a name-based spec
   --describe FILE                print a graph, landscape or .sdf as a spec
   --validate FILE                check a file; for a .sdf also bounds, buried shapes and floating pieces
-  --preview FILE OUT.png [--size N] [--up y|z] [--view iso|front|side|back|top|all] [--highlight NAME] [--tint NODE|r,g,b] [--node NODE] [--texture IMG] [--color]
-                                 draw a .noisegraph (prints its range), .sdf, .landscape, .meshgraph (its field ray marched; --tint colours it by a node (a mask ramp, or RGB for a colour node `NAME[:PORT]` or three value nodes `r,g,b`), --node picks the field, --up from the Load SDF unless given; a .sdf: --color draws the shapes' colours) or mesh (--texture: a baked map on its UVs)
+  --preview FILE OUT.png [--size N] [--up y|z] [--view iso|front|side|back|top|all] [--highlight NAME] [--tint NODE|r,g,b] [--node NODE] [--texture IMG] [--color] [--focus x,y,z] [--zoom Z]
+                                 draw a .noisegraph (prints its range), .sdf, .landscape, .meshgraph (its field ray marched; --tint colours it by a node (a mask ramp, or RGB for a colour node `NAME[:PORT]` or three value nodes `r,g,b`), --node picks the field, --up from the Load SDF unless given; a .sdf: --color draws the shapes' colours; .sdf and .meshgraph: --zoom Z magnifies about --focus x,y,z, a point in the .sdf's units) or mesh (--texture: a baked map on its UVs)
   --headless --mesh-graph FILE.meshgraph [--runs N] [--seed S]   run a mesh graph
   --headless --landscape-export P.landscape OUT.png              export a landscape
   --terrain-graph OUT.png CHUNKS.meshgraph                        mesh graph that cuts an exported heightmap into chunks
@@ -957,7 +985,14 @@ pub fn try_run() -> Option<i32> {
             let size = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(384);
             let y_up = args.windows(2).find(|w| w[0] == "--up").map(|w| w[1].eq_ignore_ascii_case("y"));
             let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-            let view = SdfView { view: after("--view"), highlight: after("--highlight"), tint: after("--tint"), node: after("--node"), texture: after("--texture"), color: args.iter().any(|a| a == "--color") };
+            let focus = after("--focus")
+                .map(|t| {
+                    let v: Vec<f64> = t.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("--focus {t}: three numbers x,y,z"))?;
+                    <[f64; 3]>::try_from(v).map_err(|_| format!("--focus {t}: three numbers x,y,z"))
+                })
+                .transpose()?;
+            let zoom = after("--zoom").map(|z| z.parse::<f64>().ok().filter(|z| *z > 0.0).ok_or(format!("--zoom {z}: a number above 0"))).transpose()?;
+            let view = SdfView { view: after("--view"), highlight: after("--highlight"), tint: after("--tint"), node: after("--node"), texture: after("--texture"), color: args.iter().any(|a| a == "--color"), focus, zoom };
             println!("{}", preview(&file, &out, size, y_up, &view)?);
             Ok(0)
         }
