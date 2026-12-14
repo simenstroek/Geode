@@ -28,31 +28,41 @@ Two command-line sessions with Geode 0.38.1. One built an Escher-like lighthouse
 ## Software: what is left, in the order I would do it
 
 1. **A colour bake channel.** `Bake` could take a vector field (LoadSdf output 1, or any colour) and write an RGB map. Today an albedo takes `Separate`, three custom maps and `ImageCombine`, as the other agent also found. The same goes for `--tint` with a vector node: draw it as RGB.
+    **Status: Fixed in d0d2cc5 (Bake `color` input writes one RGB map; verified identical to the three-map albedo) and d0bda59 (`--tint` draws a colour node as RGB).**
 2. **Make the NoiseGraph sign explicit.** A setting `use: displacement | value` on the node, defaulting to displacement for old graphs, with the schema doc saying what each returns. Or at least a `--validate` warning when a NoiseGraph's output feeds `ColorSelect`, `Mix` factors or a Bake custom input with a positive amplitude.
+    **Status: Fixed in d0d2cc5 (`use` Displacement | Value; `--validate` warns on direct wires into ColorSelect, Mix factor, Bake inputs). Open: the warning checks direct wires only.**
 3. **Value ranges in `--schema`:** for each noise kind and feature, and each pattern output. Also list the noise `feature` enum, which is missing. Port names for inputs and outputs too (the other agent's item 6).
+    **Status: Fixed in 7ef2d02 (ranges, Worley `feature` list, pattern outputs, input and output port names).**
 4. **Write the headless log as it goes.** `--timings` prints lines to stdout, but the `.log` file only appears at the end, so a 10-minute run shows nothing in the meantime.
+    **Status: Fixed in 7ef2d02 (the headless log is written line by line).**
 5. **Warn when Remesh lands far under its budget** (235k of 350k, 304k of 500k). It is the sign that the grid went coarse and thin parts may be gone. Say so in the log.
+    **Status: Fixed in 7ef2d02 (the note is in the log when Remesh lands under 70% of budget). Open: it has not fired in a real run; the lighthouse at 150k (field with displacement) reached 103% of budget, so the case is untested end to end.**
 6. **Make the image names readable:** `<name>_<label>.png` gives `lighthouse_albedo_Combined.png` and `teapot_crab_normal_normal_base.png`. Either drop the label when the OutImage has a name, or document it in the schema.
+    **Status: Fixed in 7ef2d02 (a named OutImage writes `<name>.png`; documented in the schema and `AGENTS.md`).**
 7. **Colour in the `.sdf` preview** (the other agent's item 5). The shapes' colours drive masks but cannot be checked. `--preview G.meshgraph --tint` with a ColorSelect node covers this now; a colour mode in the `.sdf` preview would be quicker.
+    **Status: Fixed in d0bda59 (`--preview X.sdf --color`). Open: it shows the owning shape's colour, not the blend.**
 8. **`--describe` of a multi-layer `.sdf`** prints only the first layer. It should print `layers`, now that the spec can build them.
+    **Status: Fixed in 511d8a1 (`--describe` prints every layer; describe, build, describe is identical). Open: layers that shared one assembly come back as separate assemblies (same look).**
 9. **Ship `AGENTS.md` and `tools/mcp` in the release zip**, so an agent with only the download finds them (the other agent's point).
+    **Status: Fixed in 3519d50: `AGENTS.md` and `tools/mcp` added to the release routine (README, and the zip list in the maintainer's release notes). No release was made.**
 10. **Auto UV time:** 144–175 s for 235–265k triangles is the largest single stage. Worth profiling later.
+    **Status: Open: not done in this run (phase H, left for time). Not profiled.**
 
 ## The other agent's notes, checked
 
 | Note | Verdict |
 |---|---|
-| 1. Two Worley nodes disagree in a mesh graph | Not a seed bug: the NoiseGraph sign plus the F1/F2 scaling (traps 1 and 2). |
+| 1. Two Worley nodes disagree in a mesh graph | Not a seed bug: the NoiseGraph sign plus the F1/F2 scaling (traps 1 and 2). **Fixed with R2/R3 (d0d2cc5, 7ef2d02).** |
 | 2. Polygon sides cannot be set | Fixed. |
-| 3. Value ranges undocumented | Documented in `AGENTS.md`; the schema still needs it (software item 3). |
+| 3. Value ranges undocumented | Documented in `AGENTS.md`; the schema still needs it (software item 3). **Fixed in 7ef2d02 (R3).** |
 | 4. Noise preview has no scale | Fixed: the note prints the range. |
-| 5. `.sdf` previews are grey | Open (software item 7); `--tint` on a ColorSelect works around it. |
-| 6. No colour map from a shape | Possible with custom bake maps, now documented in `AGENTS.md`; a direct channel is software item 1. |
+| 5. `.sdf` previews are grey | Open (software item 7); `--tint` on a ColorSelect works around it. **Fixed in d0bda59 (R7).** |
+| 6. No colour map from a shape | Possible with custom bake maps, now documented in `AGENTS.md`; a direct channel is software item 1. **Fixed in d0d2cc5 (R1).** |
 | `LoadSdf` `fit: true` rescales | Documented (units in the 0..1 box). |
-| Doubled image names | Open (software item 6). |
-| Release has no `AGENTS.md`/MCP | Open (software item 9). |
-| ScatterSurface first run 60–70 s without progress | Not checked here. |
-| Triangles facing against the field | Seen here too: 10k of 265k (displaced field meshed), 7.8k of 243k (clean shape meshed). Not tracked down. |
+| Doubled image names | **Fixed in 7ef2d02 (R6).** |
+| Release has no `AGENTS.md`/MCP | **Fixed in 3519d50 (R9).** |
+| ScatterSurface first run 60–70 s without progress | Not checked here. **Open: not checked in this run.** |
+| Triangles facing against the field | Seen here too: 10k of 265k (displaced field meshed), 7.8k of 243k (clean shape meshed). Not tracked down. **Open: not tracked down (phase H not reached). A 150k remesh of the displaced lighthouse shows 2603 of 155k.** |
 
 ## Second build: a mosque with sci-fi elements
 
@@ -71,29 +81,39 @@ used as turned profiles (domes, caps), and radial and linear repeats. New proble
     `ColorSelect` nodes, or apply the masked displacement only near the hit.
     Side note: `preview_noise` (the `.noisegraph` preview) makes its own default wgpu instance, so it runs on DX12 on
     Windows, unlike everything else. It should call `headless_gpu`.
+    **Status: Fixed in 5c16a98: the colour was already read once per point; the cost was the shapes as `var<private>` arrays. The colour-mask mosque now previews in 20 s (it never finished before).**
 12. **The 3D honeycomb (body-centred) pattern is slow in any shader that also reads the shape's colour.** On its own, as a
     tint, it took 2 s; as displacement or multiplied by a mask it never finished. It is the obvious way to get the
     octagon-and-square tiling, so agents will reach for it. Workaround: crossing `Stripes` lines in five directions.
     The schema could mark the neighbour-search patterns as expensive.
+    **Status: Fixed in 5c16a98: honeycomb now costs about the same as bricks next to a colour read.**
 13. **The mesh graph preview defaults to Z-up**, so a Y-up `.sdf` (the spec's own convention) is previewed from below
     unless `--up y` is given. `LoadSdf` knows its file is Y-up (`z_up: false`); the preview should follow it.
+    **Status: Fixed in d0bda59 (the preview takes its up axis from the graph's `LoadSdf`; `--up` overrides).**
 14. **There is no colour view of the albedo before baking.** `--tint` shows one scalar as a ramp; the albedo is three
     nodes. A `--tint r,g,b` taking three nodes would show the real colours.
+    **Status: Fixed in d0bda59 (`--tint NODE:PORT` for a colour, `--tint r,g,b` for three nodes). Note: `r,g,b` compiles three shaders (54 s against 13 s at 256).**
 15. **`mirror` on a group did nothing** (one minaret instead of four); on a single shape it works. Either support it on
     groups or reject it in `sdf_spec`.
+    **Status: Fixed in 511d8a1 (a mirrored group becomes mirrored copies).**
 16. **`repeat` on a shape placed with `from`/`to` did not repeat** (one halo strut instead of three).
+    **Status: Fixed in 511d8a1 (repeat on a `from`/`to` cylinder makes copies about the parent's axis; a radial repeat with a radius above 0 is an error).**
 17. **The spec cannot set a node's preview `cache`.** It is stored in the file and ignored by export, so a spec key would
     cost nothing. Here it would not have helped (item 11 was slow even with the masks cached).
+    **Status: Fixed in 7ef2d02 (a spec node may say `"cache": n`).**
 18. **A spline cannot make a pointed turned shape.** A spline is a chain of spheres, so its widest sphere covers anything
     narrow above it: an onion dome profile came out as a ball, and a widening corbel as a sphere. A real lathe brush (a
     profile turned around Y) would make domes, finials and balusters one shape each. Workaround: an ellipsoid bulb
     smooth-blended (blend about 0.9) into a tall thin ellipsoid tip.
+    **Status: Fixed in a3eceb6, ba6c6ff, e35c180 (the `lathe` brush: monotone cubic profile, exact distance, about 5x a sphere per sample, in the spec and the Composer). Open: the quad mesher's Shape patches skips lathes; picking and +/- of lathe points in the Composer not clicked.**
 19. **The GPU device was lost at about 213 shapes across four `LoadSdf` nodes** (`map march buffer: BufferAsyncError`,
     even on a small march). Removing any group of about four shapes fixed it, so it is a size limit, not a bad shape.
     Every `LoadSdf` embeds its layer's shapes as `var<private>` arrays (`sdf_node::embed`), which each GPU thread may
     copy; four copies of a big scene go past what the driver allows. Fix: put the shapes and ops in one storage buffer
     shared by all the `LoadSdf` nodes. Workaround here: merlons as linear repeats (one shape per run, centred on `at`), down
     to 181 shapes.
+    **Status: Fixed in 5c16a98 (shapes and ops are read from the parameter buffer): 213 shapes preview in 23 s.**
 20. **Fixed: the march now runs in bands of rows** (`MeshEvaluator::march`, 16k pixels per GPU job), so a heavy field
     cannot outlast the driver's time limit in one dispatch. A check in
     `the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its_edge` confirms the bands join.
+    **Status: Fixed in eded834.**
