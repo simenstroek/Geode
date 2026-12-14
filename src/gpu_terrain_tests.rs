@@ -393,6 +393,13 @@ fn the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its
     }
     assert!(inside > 3000, "the terrain fills its square from above: {inside} pixels");
     assert_eq!(outside, 0, "nothing stands past the terrain's edge");
+    // A wide picture is marched in bands of rows (512 wide: 32 rows a band); the second band is those rows marched alone.
+    let both = view.march(&camera([-315.0, 5.0, 1000.0], [2.5, 0.0, 0.0], [0.0, 2.5, 0.0], [0.0, 0.0, -1.0]), 512, 64);
+    let second = view.march(&camera([-315.0, 5.0 + 32.0 * 2.5, 1000.0], [2.5, 0.0, 0.0], [0.0, 2.5, 0.0], [0.0, 0.0, -1.0]), 512, 32);
+    let off = both[512 * 32..].iter().zip(&second).filter(|(a, b)| a != b).count();
+    let worst = both[512 * 32..].iter().zip(&second).map(|(a, b)| (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
+    assert!(off == 0, "the second band starts where the first ends: {off} pixels differ, by up to {worst}; hits {} vs {}", both[512 * 32..].iter().filter(|p| p[3] > 0.5).count(), second.iter().filter(|p| p[3] > 0.5).count());
+    assert!(both.iter().any(|p| p[3] > 0.5), "the bands see the terrain");
     // From the side, level with the ground (looking along +y from beyond the square): the terrain and its copies show.
     let side = view.march(&camera([-315.0, -2000.0, -100.0], [10.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 1.0, 0.0]), n, n);
     let seen = side.iter().filter(|p| p[3] > 0.5).count();

@@ -53,3 +53,47 @@ Two command-line sessions with Geode 0.38.1. One built an Escher-like lighthouse
 | Release has no `AGENTS.md`/MCP | Open (software item 9). |
 | ScatterSurface first run 60–70 s without progress | Not checked here. |
 | Triangles facing against the field | Seen here too: 10k of 265k (displaced field meshed), 7.8k of 243k (clean shape meshed). Not tracked down. |
+
+## Second build: a mosque with sci-fi elements
+
+Layered `.sdf`, noise textures and ray-marched checks, viewed in the mesh graph only (no mesh, as the user asked), on a bigger shape:
+91 shapes in four layers, with groups nested inside groups (pointed arches: a box plus the overlap of two cylinders), splines
+used as turned profiles (domes, caps), and radial and linear repeats. New problems:
+
+11. **The field preview of a big shape plus colour masks does not finish.** `--preview G.meshgraph --node field`, where
+    the field is the shape plus displacement gated by `ColorSelect` masks, ran past 5 minutes using 22 GB of memory, or
+    failed with `map march buffer: BufferAsyncError` (the GPU job killed for running too long). This is on Vulkan, which
+    `headless_gpu` already prefers; it is not a D3D compiler problem. Each layer alone takes about 10 s; the whole file
+    takes minutes. The likely cause: every `ColorSelect` runs the shape interpreter (`surface_color`) again inside the march
+    loop. **The right way here was layers, not masks** (the user's point): one `LoadSdf` per layer, each with its own noise,
+    joined by Min. That previews the whole mosque in 22 s and needs no masks at all. `AGENTS.md` now says so. Still worth
+    fixing for organic shapes, where masks are the tool: read the colour once per point and share it between the
+    `ColorSelect` nodes, or apply the masked displacement only near the hit.
+    Side note: `preview_noise` (the `.noisegraph` preview) makes its own default wgpu instance, so it runs on DX12 on
+    Windows, unlike everything else. It should call `headless_gpu`.
+12. **The 3D honeycomb (body-centred) pattern is slow in any shader that also reads the shape's colour.** On its own, as a
+    tint, it took 2 s; as displacement or multiplied by a mask it never finished. It is the obvious way to get the
+    octagon-and-square tiling, so agents will reach for it. Workaround: crossing `Stripes` lines in five directions.
+    The schema could mark the neighbour-search patterns as expensive.
+13. **The mesh graph preview defaults to Z-up**, so a Y-up `.sdf` (the spec's own convention) is previewed from below
+    unless `--up y` is given. `LoadSdf` knows its file is Y-up (`z_up: false`); the preview should follow it.
+14. **There is no colour view of the albedo before baking.** `--tint` shows one scalar as a ramp; the albedo is three
+    nodes. A `--tint r,g,b` taking three nodes would show the real colours.
+15. **`mirror` on a group did nothing** (one minaret instead of four); on a single shape it works. Either support it on
+    groups or reject it in `sdf_spec`.
+16. **`repeat` on a shape placed with `from`/`to` did not repeat** (one halo strut instead of three).
+17. **The spec cannot set a node's preview `cache`.** It is stored in the file and ignored by export, so a spec key would
+    cost nothing. Here it would not have helped (item 11 was slow even with the masks cached).
+18. **A spline cannot make a pointed turned shape.** A spline is a chain of spheres, so its widest sphere covers anything
+    narrow above it: an onion dome profile came out as a ball, and a widening corbel as a sphere. A real lathe brush (a
+    profile turned around Y) would make domes, finials and balusters one shape each. Workaround: an ellipsoid bulb
+    smooth-blended (blend about 0.9) into a tall thin ellipsoid tip.
+19. **The GPU device was lost at about 213 shapes across four `LoadSdf` nodes** (`map march buffer: BufferAsyncError`,
+    even on a small march). Removing any group of about four shapes fixed it, so it is a size limit, not a bad shape.
+    Every `LoadSdf` embeds its layer's shapes as `var<private>` arrays (`sdf_node::embed`), which each GPU thread may
+    copy; four copies of a big scene go past what the driver allows. Fix: put the shapes and ops in one storage buffer
+    shared by all the `LoadSdf` nodes. Workaround here: merlons as linear repeats (one shape per run, centred on `at`), down
+    to 181 shapes.
+20. **Fixed: the march now runs in bands of rows** (`MeshEvaluator::march`, 16k pixels per GPU job), so a heavy field
+    cannot outlast the driver's time limit in one dispatch. A check in
+    `the_field_view_shows_a_scattered_terrain_from_any_side_and_no_copies_past_its_edge` confirms the bands join.

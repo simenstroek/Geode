@@ -733,6 +733,33 @@ impl MeshEvaluator {
     /// (alpha 0 where nothing was hit).
     /// `out` picks what a hit pixel holds instead of the colour: the point where its ray hit, or the surface normal.
     pub fn march(&self, d: Displace, cam: &MarchCamera, w: u32, h: u32, out: MarchOut) -> Vec<[f32; 4]> {
+        // A band of rows per GPU job: a heavy field marched over the whole picture in one dispatch can outlast the driver's
+        // time limit (about 2 s on Windows), which loses the device ("map march buffer: BufferAsyncError").
+        let rows = (MARCH_BAND_PIXELS / w.max(1)).clamp(1, h.max(1));
+        let mut all = Vec::with_capacity((w as usize) * (h as usize));
+        let mut y0 = 0;
+        while y0 < h {
+            let n = rows.min(h - y0);
+            let o = cam.origin;
+            let band = MarchCamera {
+                origin: std::array::from_fn(|k| o[k] + cam.step_y[k] * y0 as f32),
+                step_x: cam.step_x,
+                step_y: cam.step_y,
+                direction: cam.direction,
+                light: cam.light,
+                t_max: cam.t_max,
+                hit: cam.hit,
+                gradient_step: cam.gradient_step,
+                clip: cam.clip,
+                max_steps: cam.max_steps,
+            };
+            all.extend(self.march_band(d, &band, w, n, out));
+            y0 += n;
+        }
+        all
+    }
+
+    fn march_band(&self, d: Displace, cam: &MarchCamera, w: u32, h: u32, out: MarchOut) -> Vec<[f32; 4]> {
         use wgpu::util::DeviceExt;
         let dev = &self.device;
         let block = Block {
@@ -880,6 +907,9 @@ pub enum MarchOut {
     /// The surface normal there (unit length).
     Normals = 2,
 }
+
+/// Pixels per GPU job in `MeshEvaluator::march` (32 rows of a 512-wide picture).
+const MARCH_BAND_PIXELS: u32 = 1 << 14;
 
 /// An orthographic camera for `MeshEvaluator::march`: the first pixel's ray origin, the world step per pixel along the
 /// picture's x and y, the ray direction, the light direction, how far to trace, and the hit and gradient distances.

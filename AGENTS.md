@@ -80,7 +80,12 @@ and `OutImage` write files. A graph needs at least one output node to do anythin
   Check with `--preview G.meshgraph out.png --tint NODE`: a texture reading 0 to 0, or -1 to 0, is this.
 - **Units.** `LoadSdf` with `fit` (the default) puts the shape into the 0..1 box, its longest side `size` (0.8) long, so a noise's
   scale counts cells per unit of that box: a 15 m model is 0.8 units. `fit: false` keeps the file's units.
-- **Masks from colours:** `LoadSdf` output 1 (the shapes' colour) into `ColorSelect`, one per material; `Math` Add/Multiply combine them.
+- **A noise per part: load the parts as layers.** Put each material in its own `.sdf` layer and give each a `LoadSdf` with
+  `layer` set (fitting still uses the whole file, so the layers line up), its own noise, and join them with `Math` Min. This is
+  the way for architecture and anything else made of separate parts: cheap, exact, and the field preview stays fast.
+- **Masks from colours** are for blending noises across one continuous surface (organic shapes): `LoadSdf` output 1 (the
+  shapes' colour) into `ColorSelect`, one per material; `Math` Add/Multiply combine them. Each `ColorSelect` runs the whole
+  shape again at every sample, so a big shape with several of them can make the field preview take minutes.
   The facing of a wall: `Normal` + `Separate` works but costs several extra evaluations of the shape at every sample (a 10x slower
   field); where walls stand square around a known axis, `Position` - axis compared on x and z is the same and free.
 - **Colour and other maps:** `Bake`'s `custom` is a list of map names; each takes a scalar field at input 2, 3, ... (clamped to 0..1,
