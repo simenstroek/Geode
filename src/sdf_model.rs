@@ -343,19 +343,20 @@ enum Brush {
     Cylinder { half: V3, rounding: f64 },
     Prism { half: V3, rounding: f64, inset: f64 },
     Polygon { half: V3, rounding: f64, inset: f64, points: f64, star: f64 },
-    /// A profile turned around Y: the smoothed polyline `(radius, height)` (see `lathe_polyline`), heights increasing,
+    /// A profile turned around Y: its points `(radius, height, tangent dr/dy, stray)` (see `lathe_curve`), heights increasing,
     /// and a ball round it in the (radius, height) half plane: its centre height and radius.
-    Lathe { points: Vec<[f64; 2]>, middle: f64, reach: f64 },
+    Lathe { points: Vec<[f64; 4]>, middle: f64, reach: f64 },
 }
 
 /// The most points a lathe's profile has.
 pub const LATHE_PROFILE_POINTS: usize = 22;
 
-/// The GPU slots after a lathe's own that hold its polyline, two points a record in records 0 to 10 of each.
-const LATHE_SLOTS: usize = 2;
+/// The profile points a GPU slot after a lathe's own holds, one a record in records 0 to 10.
+const LATHE_SLOT_POINTS: usize = 11;
 
-/// The most points a lathe's polyline has.
-pub const LATHE_POINTS: usize = 22 * LATHE_SLOTS;
+/// Coarse samples a span gets before Newton refines the best one (`composer_sdf_lib.wgsl` uses the same counts).
+const LATHE_SAMPLES: usize = 16;
+const LATHE_NEWTON: usize = 6;
 
 /// A new lathe's profile `[radius, height]` (a dome), in the shape's size units.
 pub const LATHE_DEFAULT: [[f64; 2]; 5] = [[0.5, -0.5], [0.5, -0.1], [0.36, 0.22], [0.14, 0.42], [0.0, 0.5]];
@@ -377,20 +378,37 @@ pub fn lathe_profile(node: &Node) -> Vec<[f64; 2]> {
     points
 }
 
-/// The profile smoothed by a monotone cubic of radius over height (Fritsch–Carlson tangents, so it never overshoots:
-/// the radius stays between its neighbours' and never goes below 0 near a pointed end), sampled into at most
-/// `LATHE_POINTS` points with every profile point kept. Each span gets segments in proportion to how far it turns, so the
-/// polyline's corners all turn about as little (they show as rings in the shading).
+/// The smooth profile as a polyline for drawing its outline in the viewport (the field itself uses the curve).
 pub fn lathe_polyline(profile: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let curve = lathe_curve(profile);
+    let mut out: Vec<[f64; 2]> = curve
+        .windows(2)
+        .flat_map(|w| {
+            let c = lathe_cubic(w[0], w[1]);
+            (0..12).map(move |s| {
+                let t = s as f64 / 12.0;
+                [lathe_at(c, t).max(0.0), w[0][1] + t * (w[1][1] - w[0][1])]
+            })
+        })
+        .collect();
+    out.extend(profile.last().copied());
+    out
+}
+
+/// The profile's points with their tangents dr/dy for a monotone cubic of radius over height (Fritsch–Carlson tangents,
+/// so it never overshoots: each span stays in the box of its two points and the radius never goes below 0 near a
+/// pointed end). Two points make a straight line. The fourth number is how far the span to the next point strays from
+/// its chord at most: the curve minus the chord is t(1-t)((h m0 - D)(1-t) - (h m1 - D)t) (D the change in radius), and
+/// t(1-t)² and t²(1-t) are at most 4/27.
+fn lathe_curve(profile: &[[f64; 2]]) -> Vec<[f64; 4]> {
     let n = profile.len();
-    if n < 3 || n >= LATHE_POINTS {
-        return profile.iter().take(LATHE_POINTS).copied().collect();
-    }
     let slope: Vec<f64> = profile.windows(2).map(|w| (w[1][0] - w[0][0]) / (w[1][1] - w[0][1])).collect();
     let mut tangent = vec![0.0; n];
-    tangent[0] = slope[0];
-    tangent[n - 1] = slope[n - 2];
-    for k in 1..n - 1 {
+    if n >= 2 {
+        tangent[0] = slope[0];
+        tangent[n - 1] = slope[n - 2];
+    }
+    for k in 1..n.saturating_sub(1) {
         let (h0, h1) = (profile[k][1] - profile[k - 1][1], profile[k + 1][1] - profile[k][1]);
         let (d0, d1) = (slope[k - 1], slope[k]);
         if d0 * d1 > 0.0 {
@@ -399,24 +417,77 @@ pub fn lathe_polyline(profile: &[[f64; 2]]) -> Vec<[f64; 2]> {
             tangent[k] = (w0 + w1) / (w0 / d0 + w1 / d1);
         }
     }
-    // The turn of a span: from its start tangent to its chord and on to its end tangent.
-    let turn: Vec<f64> = (0..n - 1).map(|k| (tangent[k].atan() - slope[k].atan()).abs() + (slope[k].atan() - tangent[k + 1].atan()).abs()).collect();
-    let total: f64 = turn.iter().sum();
-    let extra = (LATHE_POINTS - n) as f64;
-    let mut out = Vec::with_capacity(LATHE_POINTS);
-    for k in 0..n - 1 {
-        let ([r0, y0], [r1, y1]) = (profile[k], profile[k + 1]);
-        let h = y1 - y0;
-        let segments = 1 + if total > 0.0 { (extra * turn[k] / total).floor() as usize } else { 0 };
-        for s in 0..segments {
-            let t = s as f64 / segments as f64;
-            let (t2, t3) = (t * t, t * t * t);
-            let r = (2.0 * t3 - 3.0 * t2 + 1.0) * r0 + (t3 - 2.0 * t2 + t) * h * tangent[k] + (-2.0 * t3 + 3.0 * t2) * r1 + (t3 - t2) * h * tangent[k + 1];
-            out.push([r.max(0.0), y0 + t * h]);
-        }
+    (0..n)
+        .map(|k| {
+            let stray = if k + 1 < n {
+                let (h, d) = (profile[k + 1][1] - profile[k][1], profile[k + 1][0] - profile[k][0]);
+                4.0 / 27.0 * ((h * tangent[k] - d).abs() + (h * tangent[k + 1] - d).abs())
+            } else {
+                0.0
+            };
+            [profile[k][0], profile[k][1], tangent[k], stray]
+        })
+        .collect()
+}
+
+/// The radius over a span from point `a` to `b` as a cubic in t (0 at `a`, 1 at `b`): its coefficients of 1, t, t², t³.
+fn lathe_cubic(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let h = b[1] - a[1];
+    [a[0], h * a[2], 3.0 * (b[0] - a[0]) - h * (2.0 * a[2] + b[2]), 2.0 * (a[0] - b[0]) + h * (a[2] + b[2])]
+}
+
+fn lathe_at(c: [f64; 4], t: f64) -> f64 {
+    ((c[3] * t + c[2]) * t + c[1]) * t + c[0]
+}
+
+/// The squared distance from `q` (`y` from the span's start) to a span's curve at t, half its slope over t, and the
+/// slope's derivative.
+fn lathe_probe(c: [f64; 4], h: f64, x: f64, y: f64, t: f64) -> [f64; 3] {
+    let (r, w) = (lathe_at(c, t) - x, t * h - y);
+    let dr = (3.0 * c[3] * t + 2.0 * c[2]) * t + c[1];
+    [r * r + w * w, r * dr + w * h, dr * dr + r * (6.0 * c[3] * t + 2.0 * c[2]) + h * h]
+}
+
+/// The minimum of the squared distance in a bracket whose slope goes from falling at `lo` to rising at `hi`: Newton
+/// steps that stay in the bracket, else halving it (where the slope's derivative is not positive).
+fn lathe_bracket(c: [f64; 4], h: f64, x: f64, y: f64, mut lo: f64, mut hi: f64) -> f64 {
+    let mut t = 0.5 * (lo + hi);
+    for _ in 0..LATHE_NEWTON {
+        let [_, s, bend] = lathe_probe(c, h, x, y, t);
+        if s < 0.0 { lo = t } else { hi = t }
+        let newton = t - s / bend;
+        t = if bend > 0.0 && newton >= lo && newton <= hi { newton } else { 0.5 * (lo + hi) };
     }
-    out.push(profile[n - 1]);
-    out
+    lathe_probe(c, h, x, y, t)[0]
+}
+
+/// The squared distance from `q` to the curve of one span. Where the squared distance is convex over the whole span (q
+/// not past the curve's centre of bending: its second derivative over two, r'² + h² + (r - x) r'', is positive, as r
+/// stays between the span's end radii and r'' is linear in t), it has one minimum, at an end or in between. Else
+/// the samples, and every minimum two of them bracket. A minimum moving from one bracket to the next passes through a
+/// sample, so the result is continuous.
+fn lathe_span_distance_squared(q: [f64; 2], a: [f64; 4], b: [f64; 4]) -> f64 {
+    let c = lathe_cubic(a, b);
+    let (h, x, y) = (b[1] - a[1], q[0], q[1] - a[1]);
+    let [start, falling, _] = lathe_probe(c, h, x, y, 0.0);
+    // (r - x) r'' at its lowest: r - x between its end values, r'' linear in t, so at a corner.
+    let (u, v) = ([a[0] - x, b[0] - x], [2.0 * c[2], 2.0 * c[2] + 6.0 * c[3]]);
+    let convex = h * h + (u[0] * v[0]).min(u[0] * v[1]).min(u[1] * v[0]).min(u[1] * v[1]) > 0.0;
+    if convex {
+        let [end, rising, _] = lathe_probe(c, h, x, y, 1.0);
+        return if falling >= 0.0 { start } else if rising <= 0.0 { end } else { lathe_bracket(c, h, x, y, 0.0, 1.0) };
+    }
+    let (mut best, mut falling) = (start, falling < 0.0);
+    for i in 1..=LATHE_SAMPLES {
+        let hi = i as f64 / LATHE_SAMPLES as f64;
+        let [d, s, _] = lathe_probe(c, h, x, y, hi);
+        best = best.min(d);
+        if falling && s >= 0.0 {
+            best = best.min(lathe_bracket(c, h, x, y, (i - 1) as f64 / LATHE_SAMPLES as f64, hi));
+        }
+        falling = s < 0.0;
+    }
+    best
 }
 
 /// The squared distance from `q` to the segment from `a` to `b`.
@@ -427,18 +498,30 @@ fn segment_distance_squared(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (w[0] - e[0] * t).powi(2) + (w[1] - e[1] * t).powi(2)
 }
 
-/// The exact distance to the solid a polyline `(radius, height)` makes turned around Y: the distance in the half plane
-/// (radius, height) to the polyline and the two flat ends (the axis is inside, not a surface), negative inside.
-fn lathe_distance(points: &[[f64; 2]], p: V3) -> f64 {
+/// The distance to the solid the profile curve (see `lathe_curve`) makes turned around Y: the distance in the half plane
+/// (radius, height) to the curve and the two flat ends (the axis is inside, not a surface), negative inside.
+fn lathe_distance(points: &[[f64; 4]], p: V3) -> f64 {
     let q = [p[0].hypot(p[2]), p[1]];
     let (first, last) = (points[0], points[points.len() - 1]);
-    let mut best = segment_distance_squared(q, [0.0, first[1]], first).min(segment_distance_squared(q, last, [0.0, last[1]]));
+    let mut best = segment_distance_squared(q, [0.0, first[1]], [first[0], first[1]]).min(segment_distance_squared(q, [last[0], last[1]], [0.0, last[1]]));
     let mut inside = false;
+    // The chords (a span strays from its chord by at most its stray) and the radius at q's height bound the distance
+    // from above (and give the sign) ...
     for w in points.windows(2) {
         let (a, b) = (w[0], w[1]);
-        best = best.min(segment_distance_squared(q, a, b));
+        best = best.min((segment_distance_squared(q, [a[0], a[1]], [b[0], b[1]]).sqrt() + a[3]).powi(2));
         if a[1] <= q[1] && q[1] < b[1] {
-            inside = q[0] < a[0] + (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]);
+            let r = lathe_at(lathe_cubic(a, b), (q[1] - a[1]) / (b[1] - a[1]));
+            inside = q[0] < r;
+            best = best.min((q[0] - r).powi(2));
+        }
+    }
+    // ... and from below, so only the spans that can be nearer are searched.
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let near = (segment_distance_squared(q, [a[0], a[1]], [b[0], b[1]]).sqrt() - a[3]).max(0.0);
+        if near * near < best {
+            best = best.min(lathe_span_distance_squared(q, a, b));
         }
     }
     if inside { -best.sqrt() } else { best.sqrt() }
@@ -481,9 +564,13 @@ impl Brush {
             },
             // The size scales the profile: X the radius, Y the height (Z is ignored, as for a polygon).
             "lathe" => {
-                let points = lathe_polyline(&lathe_profile(node).iter().map(|p| [p[0] * 2.0 * half[0], p[1] * 2.0 * half[1]]).collect::<Vec<_>>());
+                let points = lathe_curve(&lathe_profile(node).iter().map(|p| [p[0] * 2.0 * half[0], p[1] * 2.0 * half[1]]).collect::<Vec<_>>());
                 let middle = 0.5 * (points[0][1] + points[points.len() - 1][1]);
-                let reach = points.iter().map(|p| p[0].hypot(p[1] - middle)).fold(0.0, f64::max);
+                // Round each span's box (the curve stays in it), not only the points.
+                let reach = points
+                    .windows(2)
+                    .map(|w| w[0][0].max(w[1][0]).hypot((w[0][1] - middle).abs().max((w[1][1] - middle).abs())))
+                    .fold(points[0][0].hypot(points[0][1] - middle), f64::max);
                 Brush::Lathe { points, middle, reach }
             }
             _ => return None,
@@ -507,15 +594,13 @@ impl Brush {
         }
     }
 
-    /// A lathe's points as the GPU slots after the shape's own hold them: `(r, y, r, y)` per record, 22 points a slot,
-    /// each slot's record 11 zero (it is read as the slot's selection mark).
+    /// A lathe's points as the GPU slots after the shape's own hold them: `(r, y, tangent, stray)` per record, 11
+    /// points a slot, each slot's record 11 zero (it is read as the slot's selection mark).
     fn gpu_data(&self) -> Vec<[f32; 4]> {
         let Brush::Lathe { points, .. } = self else { return Vec::new() };
-        let mut slots = vec![[0.0f32; 4]; points.len().div_ceil(22) * GPU_SHAPE_STRIDE];
+        let mut slots = vec![[0.0f32; 4]; points.len().div_ceil(LATHE_SLOT_POINTS) * GPU_SHAPE_STRIDE];
         for (k, p) in points.iter().enumerate() {
-            let record = &mut slots[k / 22 * GPU_SHAPE_STRIDE + k % 22 / 2];
-            record[2 * (k % 2)] = p[0] as f32;
-            record[2 * (k % 2) + 1] = p[1] as f32;
+            slots[k / LATHE_SLOT_POINTS * GPU_SHAPE_STRIDE + k % LATHE_SLOT_POINTS] = p.map(|v| v as f32);
         }
         slots
     }
@@ -2698,7 +2783,7 @@ mod speed_tests {
             let items = compile_nodes(std::slice::from_ref(&node), &mut false);
             let Item::Shape(shape) = &items[0] else { panic!("a shape") };
             let Brush::Lathe { points, .. } = &shape.brush else { panic!("a lathe") };
-            assert!(points.len() <= LATHE_POINTS && points.windows(2).all(|w| w[0][1] < w[1][1]) && points.iter().all(|p| p[0] >= 0.0));
+            assert!(points.len() <= LATHE_PROFILE_POINTS && points.windows(2).all(|w| w[0][1] < w[1][1]) && points.iter().all(|p| p[0] >= 0.0));
             for p in profile.iter() {
                 assert!(points.iter().any(|q| (q[0] - p[0]).abs() < 1e-12 && (q[1] - p[1]).abs() < 1e-12), "{p:?} kept");
             }
@@ -2718,7 +2803,13 @@ mod speed_tests {
                     y[a] -= h;
                     (shape.brush.distance(x) - shape.brush.distance(y)) / (2.0 * h)
                 }).collect();
-                let length = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                let mut length = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                // On a crease (where two parts of the profile are equally near) each axis can see another part: there,
+                // the change along the gradient itself.
+                if length >= 1.02 {
+                    let u: Vec<f64> = g.iter().map(|v| h * v / length).collect();
+                    length = (shape.brush.distance(std::array::from_fn(|a| p[a] + u[a])) - shape.brush.distance(std::array::from_fn(|a| p[a] - u[a]))).abs() / (2.0 * h);
+                }
                 assert!(length < 1.02, "gradient {length} at {p:?} of {profile:?}");
             }
         }
@@ -2731,6 +2822,71 @@ mod speed_tests {
         node.scale = [2.0, 3.0, 1.0];
         let scaled = Brush::from_node(&node).unwrap();
         assert!(scaled.distance([2.0, 0.0, 0.0]).abs() < 1e-9 && scaled.distance([0.0, 3.0, 0.0]).abs() < 1e-9);
+    }
+
+    /// The exact distance to a polyline turned around Y (what lathes evaluated before the curve), as a reference.
+    fn polyline_distance(points: &[[f64; 2]], p: V3) -> f64 {
+        let q = [p[0].hypot(p[2]), p[1]];
+        let (first, last) = (points[0], points[points.len() - 1]);
+        let mut best = segment_distance_squared(q, [0.0, first[1]], first).min(segment_distance_squared(q, last, [0.0, last[1]]));
+        let mut inside = false;
+        for w in points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            best = best.min(segment_distance_squared(q, a, b));
+            if a[1] <= q[1] && q[1] < b[1] {
+                inside = q[0] < a[0] + (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]);
+            }
+        }
+        if inside { -best.sqrt() } else { best.sqrt() }
+    }
+
+    /// A lathe's distance is the distance to its smooth curve: the same as to the curve sampled densely (400 points a
+    /// span), near the surface, in the pockets between ring bumps and far away.
+    #[test]
+    fn lathe_follows_its_curve() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let bumps: Vec<[f64; 2]> = (0..22).map(|k| [if k % 2 == 0 { 1.0 } else { 1.1 }, 0.1 * k as f64]).collect();
+        let amphora = [[0.0, -0.51], [0.03, -0.44], [0.012, -0.42], [0.045, -0.41], [0.098, -0.37], [0.13, -0.29], [0.168, -0.25], [0.198, -0.16], [0.19, -0.11], [0.225, -0.06], [0.22, 0.04], [0.21, 0.19], [0.16, 0.33], [0.09, 0.39], [0.085, 0.43], [0.11, 0.47], [0.115, 0.49], [0.10, 0.51]];
+        let mut worst: f64 = 0.0;
+        for profile in [ONION.to_vec(), LATHE_DEFAULT.to_vec(), bumps, amphora.to_vec()] {
+            let brush = Brush::from_node(&lathe_node(&profile, "")).unwrap();
+            let Brush::Lathe { points, .. } = &brush else { unreachable!() };
+            let mut dense = Vec::new();
+            for w in points.windows(2) {
+                let c = lathe_cubic(w[0], w[1]);
+                dense.extend((0..400).map(|i| {
+                    let t = i as f64 / 400.0;
+                    // The span stays within its stray of its chord (the culling relies on it).
+                    assert!((lathe_at(c, t) - w[0][0] - t * (w[1][0] - w[0][0])).abs() <= w[0][3] + 1e-12);
+                    [lathe_at(c, t), w[0][1] + t * (w[1][1] - w[0][1])]
+                }));
+            }
+            let last = points[points.len() - 1];
+            dense.push([last[0], last[1]]);
+            let (r_most, y0, y1) = (profile.iter().map(|p| p[0]).fold(0.0, f64::max), profile[0][1], last[1]);
+            for i in 0..20000 {
+                // Half the points within a tenth of the size of the surface, the rest anywhere round it.
+                let (r, y) = if i % 2 == 0 {
+                    let k = (random() * (dense.len() - 1) as f64) as usize;
+                    let s = 0.1 * r_most.max(y1 - y0);
+                    (dense[k][0] + s * (2.0 * random() - 1.0), dense[k][1] + s * (2.0 * random() - 1.0))
+                } else {
+                    (1.5 * r_most * random(), y0 - 0.3 + (y1 - y0 + 0.6) * random())
+                };
+                let angle = 6.283 * random();
+                let p = [r.max(0.0) * angle.cos(), y, r.max(0.0) * angle.sin()];
+                let (got, want) = (brush.distance(p), polyline_distance(&dense, p));
+                worst = worst.max((got - want).abs());
+                assert!((got - want).abs() < 1e-5, "{got} against {want} at {p:?} of {profile:?}");
+            }
+        }
+        eprintln!("worst difference from the dense polyline {worst:e}");
     }
 
     /// `LayerField::distance` with no node skipped: what the skipping must give to the bit.

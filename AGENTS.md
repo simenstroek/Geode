@@ -57,7 +57,7 @@ inside others, pieces that float apart).
 - **Turned shapes (domes, onions, finials, vases): the `lathe` brush**, `{"brush": "lathe", "at": [0, mid, 0], "profile": [[radius, height], ...]}`:
   a profile (heights increasing, 2 to 22 points) turned around the local Y, the radius running through the points as a smooth curve that
   never overshoots; radius 0 at an end makes a point. Heights are relative to `at`, so put `at` at the profile's middle. Add a point or two
-  at the widest part, or the curve goes flat there. About 5x a sphere per sample, 1/7 of a spline. This replaces the old way, an ellipsoid
+  at the widest part, or the curve goes flat there. The distance is to the true curve (smooth at any zoom); per sample about half a spline's cost. This replaces the old way, an ellipsoid
   plus a tip and a cut (a flat belt, no point), and spline chains for turned shapes.
 - `mirror` works on groups too (the spec expands them into mirrored copies), and `repeat` on a shape placed with `from`/`to` repeats it
   about the parent's axis. A spec asking for something the file cannot hold is an error, never silently dropped.
