@@ -1391,7 +1391,10 @@ mod tests {
               "profile": [[1.9, -2.3], [2.1, -1.9], [2.65, -1.3], [2.7, -0.7], [2.3, -0.1], [1.6, 0.4], [0.9, 0.8], [0.45, 1.2], [0.2, 1.7], [0.0, 2.3]], "size": 0.4 },
             { "name": "g", "at": [0, 1, -1], "size": 1.5, "children": [
                 { "brush": "lathe", "at": [0, 0, 0], "size": [1, 2, 1], "mode": "sub", "profile": [[0.3, -0.2], [0.3, 0.2]] },
-                { "brush": "lathe", "at": [0.5, 0, 0] } ] }
+                { "brush": "lathe", "at": [0.5, 0, 0] } ] },
+            // Ring bumps: 22 points (both data slots), the curve between them.
+            { "brush": "lathe", "at": [-1.5, 0, 0.5], "rotate": [0, 0, 15],
+              "profile": (0..22).map(|k| [if k % 2 == 0 { 0.5 } else { 0.55 }, 0.05 * k as f64 - 0.5]).collect::<Vec<_>>() }
         ]});
         let file = crate::sdf_spec::build(&spec).unwrap();
         let field = LayerField::for_assembly(&file, 0).unwrap();

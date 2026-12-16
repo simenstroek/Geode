@@ -215,15 +215,87 @@ fn spline_segment(base: u32, p: vec3f) -> f32 {
 }
 
 // ---- lathes ----
-// A lathe's record (kind 6): its point count and a ball (centre height, radius) in record 8, its polyline (radius,
-// height) two points a record in records 0 to 10 of the slots after its own, 22 points a slot. `sdf_model::lathe_distance` is the same function on the CPU:
-// the exact distance in the (radius, height) half plane to the polyline and its two flat ends.
+// A lathe's record (kind 6): its point count and a ball (centre height, radius) in record 8, its profile points
+// (radius, height, tangent dr/dy, how far the span to the next strays from its chord) one a record in records 0 to 10 of the slots after its own, 11 points a slot. Between
+// two points the radius is a monotone cubic of the height, which stays in the box of the two points.
+// `sdf_model::lathe_distance` is the same function on the CPU: the distance in the (radius, height) half plane to that
+// curve and its two flat ends.
+
+const LATHE_SAMPLES: u32 = 16u;
+const LATHE_NEWTON: u32 = 6u;
 
 fn lathe_segment(q: vec2f, a: vec2f, b: vec2f) -> f32 {
     let e = b - a;
     let w = q - a;
     let d = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
     return dot(d, d);
+}
+
+fn lathe_point(data: u32, i: u32) -> vec4f {
+    return shapes[data + (i / 11u) * STRIDE + i % 11u];
+}
+
+// The radius over a span from point a to b as a cubic in t (0 at a, 1 at b): coefficients of 1, t, t², t³.
+fn lathe_cubic(a: vec3f, b: vec3f) -> vec4f {
+    let h = b.y - a.y;
+    return vec4f(a.x, h * a.z, 3.0 * (b.x - a.x) - h * (2.0 * a.z + b.z), 2.0 * (a.x - b.x) + h * (a.z + b.z));
+}
+
+fn lathe_at(c: vec4f, t: f32) -> f32 {
+    return ((c.w * t + c.z) * t + c.y) * t + c.x;
+}
+
+// The squared distance from (x, y) (y from the span's start) to a span's curve at t, half its slope over t, and the
+// slope's derivative.
+fn lathe_probe(c: vec4f, h: f32, x: f32, y: f32, t: f32) -> vec3f {
+    let r = lathe_at(c, t) - x;
+    let w = t * h - y;
+    let dr = (3.0 * c.w * t + 2.0 * c.z) * t + c.y;
+    return vec3f(r * r + w * w, r * dr + w * h, dr * dr + r * (6.0 * c.w * t + 2.0 * c.z) + h * h);
+}
+
+// The minimum of the squared distance in a bracket whose slope goes from falling at lo to rising at hi: Newton steps
+// that stay in the bracket, else halving it.
+fn lathe_bracket(c: vec4f, h: f32, x: f32, y: f32, lo_start: f32, hi_start: f32) -> f32 {
+    var lo = lo_start;
+    var hi = hi_start;
+    var t = 0.5 * (lo + hi);
+    for (var k = 0u; k < LATHE_NEWTON; k++) {
+        let s = lathe_probe(c, h, x, y, t);
+        if (s.y < 0.0) { lo = t; } else { hi = t; }
+        let newton = t - s.y / s.z;
+        t = select(0.5 * (lo + hi), newton, s.z > 0.0 && newton >= lo && newton <= hi);
+    }
+    return lathe_probe(c, h, x, y, t).x;
+}
+
+// The squared distance to one span: where it is convex over the span, its one minimum; else the samples and every
+// minimum two of them bracket (see `sdf_model::lathe_span_distance_squared`).
+fn lathe_span(q: vec2f, a: vec3f, b: vec3f) -> f32 {
+    let c = lathe_cubic(a, b);
+    let h = b.y - a.y;
+    let x = q.x;
+    let y = q.y - a.y;
+    let start = lathe_probe(c, h, x, y, 0.0);
+    // (r - x) r'' at its lowest: r - x between its end values, r'' linear in t, so at a corner.
+    let u = vec2f(a.x - x, b.x - x);
+    let v = vec2f(2.0 * c.z, 2.0 * c.z + 6.0 * c.w);
+    if (h * h + min(min(u.x * v.x, u.x * v.y), min(u.y * v.x, u.y * v.y)) > 0.0) {
+        if (start.y >= 0.0) { return start.x; }
+        let end = lathe_probe(c, h, x, y, 1.0);
+        if (end.y <= 0.0) { return end.x; }
+        return lathe_bracket(c, h, x, y, 0.0, 1.0);
+    }
+    var best = start.x;
+    var falling = start.y < 0.0;
+    for (var i = 1u; i <= LATHE_SAMPLES; i++) {
+        let hi = f32(i) / f32(LATHE_SAMPLES);
+        let s = lathe_probe(c, h, x, y, hi);
+        best = min(best, s.x);
+        if (falling && s.y >= 0.0) { best = min(best, lathe_bracket(c, h, x, y, f32(i - 1u) / f32(LATHE_SAMPLES), hi)); }
+        falling = s.y < 0.0;
+    }
+    return best;
 }
 
 fn lathe(base: u32, p: vec3f) -> f32 {
@@ -233,17 +305,32 @@ fn lathe(base: u32, p: vec3f) -> f32 {
     if (to_bound > head.z) { return to_bound; }
     let n = u32(head.x);
     let data = base + STRIDE;
-    var a = shapes[data].xy;
-    var best = lathe_segment(q, vec2f(0.0, a.y), a);
+    let first = lathe_point(data, 0u);
+    let last = lathe_point(data, n - 1u);
+    var best = min(lathe_segment(q, vec2f(0.0, first.y), first.xy), lathe_segment(q, last.xy, vec2f(0.0, last.y)));
     var inside = false;
+    // The chords (a span strays from its chord by at most its point's w) and the radius at q's height bound the
+    // distance from above (and give the sign) ...
+    var a = first;
     for (var i = 1u; i < n; i++) {
-        let pair = shapes[data + (i / 22u) * STRIDE + (i % 22u) / 2u];
-        let b = select(pair.xy, pair.zw, (i & 1u) == 1u);
-        best = min(best, lathe_segment(q, a, b));
-        if (a.y <= q.y && q.y < b.y) { inside = q.x < mix(a.x, b.x, (q.y - a.y) / (b.y - a.y)); }
+        let b = lathe_point(data, i);
+        let far = sqrt(lathe_segment(q, a.xy, b.xy)) + a.w;
+        best = min(best, far * far);
+        if (a.y <= q.y && q.y < b.y) {
+            let r = lathe_at(lathe_cubic(a.xyz, b.xyz), (q.y - a.y) / (b.y - a.y));
+            inside = q.x < r;
+            best = min(best, (q.x - r) * (q.x - r));
+        }
         a = b;
     }
-    best = min(best, lathe_segment(q, a, vec2f(0.0, a.y)));
+    // ... and from below, so only the spans that can be nearer are searched.
+    a = first;
+    for (var i = 1u; i < n; i++) {
+        let b = lathe_point(data, i);
+        let near = max(sqrt(lathe_segment(q, a.xy, b.xy)) - a.w, 0.0);
+        if (near * near < best) { best = min(best, lathe_span(q, a.xyz, b.xyz)); }
+        a = b;
+    }
     return select(sqrt(best), -sqrt(best), inside);
 }
 
