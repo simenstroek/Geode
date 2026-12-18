@@ -103,11 +103,26 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     Node { name: label.to_string(), hidden: false, kind: "shape".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: None }
 }
 
+/// A group's mirror and repeat settings (the names of a shape's, without the mirror blend: a group's images are united
+/// with it).
+pub(crate) fn insert_group_copy_defaults(params: &mut Map<String, Value>) {
+    for key in ["mirror_x", "mirror_y", "mirror_z"] {
+        params.entry(key).or_insert(false.into());
+    }
+    params.entry("repeat_mode").or_insert("linear".into());
+    params.entry("linear_repeats").or_insert(Value::from(vec![1, 1, 1]));
+    params.entry("steps").or_insert(Value::from(vec![1.5, 1.5, 1.5]));
+    params.entry("radial_repeats").or_insert(1.into());
+    params.entry("radius").or_insert(1.5.into());
+    params.entry("repeat_axis").or_insert("x".into());
+}
+
 pub(crate) fn new_group() -> Node {
     let mut params = Map::new();
     for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.02.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
         params.insert(key.to_string(), value);
     }
+    insert_group_copy_defaults(&mut params);
     Node { name: "Group".into(), hidden: false, kind: "group".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(vec![]) }
 }
 
@@ -2398,6 +2413,36 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     edited
 }
 
+/// The repeat settings: linear (counts and steps) or radial (count, radius, axis).
+fn repetition_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
+    let mut edited = false;
+    ui.separator();
+    ui.label("Repetition");
+    edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
+    if node.text("repeat_mode") == Some("radial") {
+        edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
+        edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
+        edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
+    } else {
+        let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
+        let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
+        mark(is_mixed("linear_repeats"));
+        if vec3(ui, "Count", &mut counts, 0.1) {
+            node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
+            touched("linear_repeats");
+            edited = true;
+        }
+        mark(is_mixed("steps"));
+        if vec3(ui, "Steps", &mut steps, 0.01) {
+            node.set("steps", Value::from(steps.to_vec()));
+            touched("steps");
+            edited = true;
+        }
+    }
+
+    edited
+}
+
 /// The mirror toggles and, when one is on, the mirror blend.
 fn symmetry_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
     let mut edited = false;
@@ -2408,7 +2453,7 @@ fn symmetry_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
             }
         });
     });
-    if node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false) {
+    if node.kind != "group" && (node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false)) {
         edited |= param_number(ui, node, "mirror_blend", "Mirror blend", 0.0, 0.005, Some(0.0..=10.0));
     }
     edited
@@ -2460,6 +2505,15 @@ impl Composer {
         // and whatever is changed on it is then copied to the others.
         let paths = self.selected_paths();
         let multi = paths.len() > 1;
+        // A group from an older file has no mirror or repeat settings yet: give it the defaults (no change to its shape).
+        let assembly_index = self.assembly_index();
+        for path in &paths {
+            if let Some(node) = self.file.assemblies.get_mut(assembly_index).and_then(|a| node_at_mut(&mut a.shapes, path))
+                && node.kind == "group"
+            {
+                insert_group_copy_defaults(&mut node.params);
+            }
+        }
         let others: Vec<Node> = paths.iter().skip(1).filter_map(|p| node_at(self.shapes(), p).cloned()).collect();
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else {
@@ -2605,32 +2659,13 @@ impl Composer {
                 if brush == "lathe" {
                     edited |= profile_rows(ui, node);
                 } else {
-                    ui.separator();
-                    ui.label("Repetition");
-                    edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
-                    if node.text("repeat_mode") == Some("radial") {
-                        edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
-                        edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
-                        edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
-                    } else {
-                        let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
-                        let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
-                        mark(is_mixed("linear_repeats"));
-                        if vec3(ui, "Count", &mut counts, 0.1) {
-                            node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
-                            touched("linear_repeats");
-                            edited = true;
-                        }
-                        mark(is_mixed("steps"));
-                        if vec3(ui, "Steps", &mut steps, 0.01) {
-                            node.set("steps", Value::from(steps.to_vec()));
-                            touched("steps");
-                            edited = true;
-                        }
-                    }
+                    edited |= repetition_rows(ui, node);
                 }
             }
-            // Shapes and splines have mirrors; a group does not.
+            // A group repeats and mirrors its whole subtree (a mirror there has no blend: the images are united).
+            if is_group {
+                edited |= repetition_rows(ui, node);
+            }
             if node.params.contains_key("mirror_x") && shows("mirror_x") {
                 ui.separator();
                 edited |= symmetry_rows(ui, node);
@@ -4667,6 +4702,22 @@ mod ui_tests {
         assert_eq!(h.state().shapes()[0].flag("mirror_x"), Some(true));
         // A blend width appears once a mirror is on.
         h.get_by_label("Mirror blend");
+    }
+
+    #[test]
+    fn a_group_has_mirror_and_repeat_settings_without_a_mirror_blend() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add sphere");
+        click(&mut h, "Wrap in group");
+        assert_eq!(h.state().shapes()[0].kind, "group");
+        h.state_mut().select_only(Some(vec![0]));
+        h.run();
+        h.get_by_label("Repetition");
+        click(&mut h, "X");
+        assert_eq!(h.state().shapes()[0].flag("mirror_x"), Some(true));
+        assert!(h.query_by_label("Mirror blend").is_none(), "a group's images are united: no blend");
+        assert_eq!(h.state().shapes()[0].text("repeat_mode"), Some("linear"));
     }
 
     /// Drags from `from` to `to` with the primary button, in small steps.

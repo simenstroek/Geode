@@ -1450,6 +1450,56 @@ mod tests {
         assert!(near > 200, "{near} points near the surface");
     }
 
+    /// A group's mirror and repeat (linear and radial, in a turned and scaled group, next to a shape) give the same
+    /// distances on the GPU as on the CPU, around the surface and far from it, with and without bounds tests.
+    #[test]
+    fn group_copies_match_on_the_gpu() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let lopsided = |at: [f64; 3]| serde_json::json!({ "brush": "cube", "at": at, "size": [0.5, 0.2, 0.1], "round": 0.02, "blend": 0 });
+        let spec = serde_json::json!({ "shapes": [
+            { "brush": "sphere", "at": [0, 0, 0], "size": 1 },
+            { "name": "bay", "at": [0.5, 0.3, -1.0], "rotate": [10, 25, 5], "size": 0.8, "mirror": "xz", "blend": 0,
+              "repeat": { "linear": [3, 2, 1], "steps": [0.7, 0.6, 1.0] }, "children": [lopsided([0.3, 0.0, 0.1]),
+                { "brush": "cylinder", "at": [0, 0.3, 0], "size": [0.2, 0.4, 0.2], "mode": "sub", "blend": 0 }] },
+            { "name": "ring", "at": [-2.5, 0.5, 0.5], "rotate": [0, 40, 0], "blend": 0,
+              "repeat": { "radial": 5, "radius": 0.8, "axis": "y" }, "children": [lopsided([0.0, 0.0, 0.0])] },
+            { "name": "wheel", "at": [2.5, 0.0, 1.5], "blend": 0.1, "mirror": "y",
+              "repeat": { "radial": 4, "radius": 0.6, "axis": "z" }, "children": [lopsided([0.0, 0.5, 0.0])] }
+        ]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let field = LayerField::for_assembly(&file, 0).unwrap();
+        assert!(!field.has_unsupported);
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        for (culled, id) in [(false, 1u64), (true, 2u64)] {
+            let scene = if culled { crate::sdf_model::file_scene_marked_culled(&crate::sdf_model::layer_fields(&file), usize::MAX, &[]) } else { field.gpu_scene(None) };
+            assert!(view.upload_for_test(&gpu.queue, &scene, id));
+            let (lo, hi) = scene.bounds.unwrap();
+            let mut state = 0x9E3779B97F4A7C15u64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) as f64 / (1u64 << 53) as f64
+            };
+            let points: Vec<[f32; 3]> = (0..8000).map(|_| [0, 1, 2].map(|k| (lo[k] - 1.0 + (hi[k] - lo[k] + 2.0) * next()) as f32)).collect();
+            let gpu_d = view.evaluate_points(&gpu.device, &gpu.queue, &scene, &points);
+            let mut near = 0;
+            for (p, g) in points.iter().zip(gpu_d) {
+                let c = field.assembly_distance([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();
+                // With bounds tests a far node's value is its box's distance: compare where the surface is near.
+                if culled && c.abs() > 0.3 {
+                    continue;
+                }
+                assert!((c - g as f64).abs() < 1e-3 + 1e-4 * c.abs(), "culled {culled}: cpu {c} gpu {g} at {p:?}");
+                near += (c.abs() < 0.2) as usize;
+            }
+            assert!(near > 200, "{near} points near the surface");
+        }
+    }
+
     /// GPU cost per point sample of one shape: a 10-point lathe onion against an ellipsoid and a 10-point spline of the
     /// same outline. Each is timed as 40 stacked copies minus one copy (the dispatch and readback), over 8192 points in
     /// the onion's box.
