@@ -333,6 +333,8 @@ pub struct MeshCache {
     values_used: u64,
     /// What the last run wrote at its first mesh output, as the view shows it (not read back from the file).
     pub last_shown: Option<Shown>,
+    /// The mesh the last run's first Bake baked onto: shown when no mesh output is (a trim sheet's plane, say).
+    baked_shown: Option<Shown>,
     /// What the last run wrote at each mesh and image output, (node, port): "4503 tri, UV", "1024² RGBA" (wire labels).
     /// Shared on its own: a run holds the cache, and the labels are read while it goes.
     pub summaries: std::sync::Arc<std::sync::Mutex<BTreeMap<(NodeId, usize), String>>>,
@@ -571,6 +573,39 @@ pub fn expand_tags(name: &str, batch_stem: Option<&str>, seed: u32, t: &RunTags)
         .replace("{timestamp}", &t.timestamp)
         .replace("{date}", date)
         .replace("{time}", time)
+}
+
+/// A loaded mesh's triangles, with smooth normals, without its UVs.
+fn source_raw(s: &crate::mesh::Mesh) -> RawMesh {
+    let mut m = RawMesh { normals: vec![[0.0; 3]; s.positions.len()], positions: s.positions.clone(), triangles: s.triangles.clone(), ..Default::default() };
+    m.recompute_normals();
+    m
+}
+
+/// A loaded mesh with its own UVs as a mesh with UVs: a vertex per (position, UV) pair, the normals smooth across UV seams.
+/// None when the file has no UVs.
+fn source_uv(s: &crate::mesh::Mesh) -> Option<crate::uvgen::UvMesh> {
+    if s.uvs.len() != s.triangles.len() || s.triangles.is_empty() {
+        return None;
+    }
+    let smooth = source_raw(s).normals;
+    let mut index: std::collections::HashMap<(u32, [u32; 2]), u32> = std::collections::HashMap::new();
+    let mut uv = crate::uvgen::UvMesh { positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), triangles: Vec::with_capacity(s.triangles.len()), source: Vec::new(), patch_edges: Vec::new(), quad_id: Vec::new() };
+    for (t, corners) in s.triangles.iter().zip(&s.uvs) {
+        let tri = [0, 1, 2].map(|k| {
+            let (p, c) = (t[k], corners[k]);
+            *index.entry((p, [c[0].to_bits(), c[1].to_bits()])).or_insert_with(|| {
+                uv.positions.push(s.positions[p as usize]);
+                uv.normals.push(smooth[p as usize]);
+                // Files keep V up; a UvMesh keeps it down (see `UvMesh::write_obj`).
+                uv.uvs.push([c[0], 1.0 - c[1]]);
+                uv.source.push(p);
+                (uv.positions.len() - 1) as u32
+            })
+        });
+        uv.triangles.push(tri);
+    }
+    Some(uv)
 }
 
 /// The smart tags output names understand, for hints.
@@ -1202,6 +1237,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             self.cache.meshes.remove(&key);
         }
         self.cache.last_shown = None;
+        self.cache.baked_shown = None;
         self.cache.preview_faces = None;
         let lowered = lowered_mesh(graph, &self.base)?;
         let outputs: Vec<NodeId> = graph.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::OutMesh(_) | NodeKind::OutImage(_)) && !n.muted).map(|(id, _)| *id).collect();
@@ -1215,7 +1251,14 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
         let terrain = graph.nodes.values().any(|n| matches!(&n.kind, NodeKind::LoadMesh(p) if crate::landscape_field::is_heightmap(&p.path)));
         for out in outputs {
             let Some((src, port)) = graph.input_from(out, 0) else { return Err(format!("output node {out} has nothing connected")) };
-            let value = self.value(graph, &lowered, src, &mut memo, &mut fields)?;
+            let value = match self.value(graph, &lowered, src, &mut memo, &mut fields)? {
+                // A loaded mesh is written as it is: with its own UVs when it has them.
+                Value::Source(m) => match source_uv(&m) {
+                    Some(uv) => Value::Uv(uv),
+                    None => Value::Mesh(source_raw(&m)),
+                },
+                v => v,
+            };
             match (&graph.nodes[&out].kind, value) {
                 (NodeKind::OutMesh(o), Value::Uv(mut uv)) => {
                     if o.centre && !terrain {
@@ -1280,6 +1323,10 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 (NodeKind::OutMesh(_), _) => return Err(format!("output node {out} needs a mesh")),
                 _ => return Err(format!("output node {out} needs an image from a Bake node")),
             }
+        }
+        if self.cache.last_shown.is_none() {
+            self.cache.last_shown = self.cache.baked_shown.take();
+            self.cache.preview_faces = self.cache.last_shown.as_ref().and_then(Shown::marked_faces);
         }
         self.end_grids();
         self.trim_values(graph);
@@ -1359,12 +1406,18 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     fn mesh_in(&mut self, original: &Graph, lowered: &Graph, src: NodeId, memo: &mut BTreeMap<NodeId, Value>, fields: &mut Fields, id: NodeId, name: &str) -> Result<RawMesh, String> {
         match self.value(original, lowered, src, memo, fields)? {
             Value::Mesh(m) => Ok(m),
-            Value::Source(s) => {
-                let mut m = RawMesh { normals: vec![[0.0; 3]; s.positions.len()], positions: s.positions.clone(), triangles: s.triangles.clone(), ..Default::default() };
-                m.recompute_normals();
-                Ok(m)
-            }
+            Value::Source(s) => Ok(source_raw(&s)),
             _ => Err(format!("node {id} ({name}) needs a mesh without UVs: put it before Auto UVs")),
+        }
+    }
+
+    /// The mesh with UVs node `src` made (Auto UVs, Transfer UVs), or a loaded mesh file with its own UVs; and whether
+    /// it is a loaded file (a mesh not made from the field, such as a trim sheet's plane).
+    fn uv_in(&mut self, original: &Graph, lowered: &Graph, src: NodeId, memo: &mut BTreeMap<NodeId, Value>, fields: &mut Fields, id: NodeId, name: &str) -> Result<(crate::uvgen::UvMesh, bool), String> {
+        match self.value(original, lowered, src, memo, fields)? {
+            Value::Uv(u) => Ok((u, false)),
+            Value::Source(s) => source_uv(&s).map(|u| (u, true)).ok_or_else(|| format!("node {id} ({name}): the loaded mesh has no UVs; put Auto UVs after the Load Mesh")),
+            _ => Err(format!("node {id} ({name}) needs a mesh with UVs: a Load Mesh with UVs, or Auto UVs before it")),
         }
     }
 
@@ -1536,7 +1589,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             }
             NodeKind::AutoUv(params) => {
                 let (src, _) = input(0)?;
-                let Value::Mesh(mesh) = self.value(original, lowered, src, memo, fields)? else { return Err(format!("node {id} (Auto UVs) needs a mesh")) };
+                let mesh = self.mesh_in(original, lowered, src, memo, fields, id, "Auto UVs")?;
                 let mut uv = match (params.planar, self.cache.chunk_box) {
                     (true, Some((x0, y0, size))) => {
                         (self.log)("planar UVs from above");
@@ -1596,8 +1649,24 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
             NodeKind::Bake(settings) => {
                 let (mesh_src, _) = input(0)?;
                 let field_src = input(1)?;
-                let Value::Uv(uv) = self.value(original, lowered, mesh_src, memo, fields)? else { return Err(format!("node {id} (Bake) needs a mesh with UVs: put Auto UVs before it")) };
+                let (uv, loaded) = self.uv_in(original, lowered, mesh_src, memo, fields, id, "Bake")?;
                 let field = self.field_for(original, lowered, field_src, true, false, fields)?;
+                // Auto: a loaded mesh (not made from the field) takes the field along its normals, as a trim sheet bakes.
+                let mut settings = settings.clone();
+                if settings.projection == crate::bake::Projection::Auto {
+                    settings.projection = if loaded { crate::bake::Projection::Rays } else { crate::bake::Projection::Nearest };
+                }
+                if settings.projection == crate::bake::Projection::Rays {
+                    if settings.reach <= 0.0 {
+                        // Far enough to start outside everything the field has.
+                        settings.reach = (0..3).map(|a| (field.hi[a] - field.lo[a]).powi(2)).sum::<f32>().sqrt();
+                    }
+                    (self.log)(&format!("projecting along the mesh's normals, from {:.3} out", settings.reach));
+                }
+                if self.cache.baked_shown.is_none() {
+                    self.cache.baked_shown = Some(Shown::Uv(uv.clone()));
+                }
+                let settings = &settings;
                 // Custom maps: the fields wired into the extra inputs.
                 let mut custom_fields = Vec::new();
                 for j in 0..settings.custom.len() {

@@ -82,11 +82,41 @@ pub struct Settings {
     /// Name of an RGB map taken from a colour (vector, 0 to 1) field wired into the input after the custom ones; it is the
     /// last output. Empty: no colour input.
     pub color: String,
+    /// How a texel of the mesh finds the field's surface.
+    pub projection: Projection,
+    /// Rays: how far out along the mesh's normal the rays start, and how far in they look (world units; 0: the field's
+    /// whole box).
+    pub reach: f32,
+}
+
+/// How a texel of the baked mesh finds the field's surface it takes its values from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Projection {
+    /// Rays for a loaded mesh (a trim sheet's plane), the nearest point for a mesh made from the field.
+    #[default]
+    Auto,
+    /// The nearest point of the surface: for a mesh made from the field itself (Remesh, Quad Mesh), which lies on it.
+    Nearest,
+    /// A ray along the mesh's normal, from `reach` out to `reach` in, takes the first surface it meets; a texel whose ray
+    /// meets none keeps the mesh's own normal. For a low mesh the field sits on, as a trim sheet or a cage bakes.
+    Rays,
+}
+
+impl Projection {
+    pub const ALL: [Projection; 3] = [Projection::Auto, Projection::Nearest, Projection::Rays];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Projection::Auto => "Auto",
+            Projection::Nearest => "Nearest point",
+            Projection::Rays => "Rays along the normal",
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 2048, padding: 8, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Curvature, Channel::Depth], custom: Vec::new(), green_up: false, samples: 2, color: String::new() }
+        Settings { size: 2048, padding: 8, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Curvature, Channel::Depth], custom: Vec::new(), green_up: false, samples: 2, color: String::new(), projection: Projection::Auto, reach: 0.0 }
     }
 }
 
@@ -354,6 +384,36 @@ fn downsample(im: Image, k: usize, valid: &[bool]) -> Image {
     Image { size: n as u32, data, ..im }
 }
 
+/// Each texel's ray along its normal (`frame.0`), from `reach` out to `reach` in, sphere-traced to the first surface: the
+/// point it meets, or None.
+fn cast_along_normals(field: &mut dyn Field, base: &[V3], frame: &[(V3, V3, V3)], reach: f32) -> Vec<Option<V3>> {
+    const STEPS: usize = 192;
+    let (eps, min_step) = (2e-5 * reach, 1e-4 * reach);
+    let origin: Vec<V3> = base.iter().zip(frame).map(|(b, f)| add(*b, scale(f.0, reach))).collect();
+    let mut along = vec![0.0f32; base.len()];
+    let mut out = vec![None; base.len()];
+    let mut active: Vec<usize> = (0..base.len()).collect();
+    for _ in 0..STEPS {
+        if active.is_empty() {
+            break;
+        }
+        let d = field.distance(&active.iter().map(|&i| sub(origin[i], scale(frame[i].0, along[i]))).collect::<Vec<_>>());
+        let mut next = Vec::new();
+        for (&i, dd) in active.iter().zip(d) {
+            if dd < eps {
+                out[i] = Some(sub(origin[i], scale(frame[i].0, along[i])));
+            } else {
+                along[i] += dd.max(min_step);
+                if along[i] <= 2.0 * reach {
+                    next.push(i);
+                }
+            }
+        }
+        active = next;
+    }
+    out
+}
+
 fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field], mut color: Option<ColorField>, settings: &Settings, progress: &dyn Fn(usize, usize)) -> Result<(Vec<Image>, Vec<bool>), String> {
     let size = settings.size.max(16) as usize;
     if mesh.triangles.is_empty() {
@@ -403,12 +463,19 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
             base.push(p);
             frame.push((n, tt, scale(cross(n, tt), if sign < 0.0 { -1.0 } else { 1.0 })));
         }
-        // Onto the true surface: Newton steps along the gradient.
-        let mut p = base.clone();
-        let max_step = 0.25 * radius;
+        // Rays: each texel's ray along its normal finds where on the surface it starts; a miss stays on the mesh.
+        let hits = if settings.projection == Projection::Rays { cast_along_normals(field, &base, &frame, settings.reach.max(radius)) } else { vec![None; base.len()] };
+        let rays = settings.projection == Projection::Rays;
+        let mut p: Vec<V3> = if rays { base.iter().zip(&hits).map(|(b, hit)| hit.unwrap_or(*b)).collect() } else { base.clone() };
+        let hit: Vec<bool> = hits.iter().map(|h| !rays || h.is_some()).collect();
+        // Onto the true surface: Newton steps along the gradient (a ray's hit is close already; a miss stays put).
+        let max_step = if rays { 0.01 * radius } else { 0.25 * radius };
         let mut grad = field.gradient(&p);
         for _ in 0..3 {
-            for (q, s) in p.iter_mut().zip(&grad) {
+            for ((q, s), &on) in p.iter_mut().zip(&grad).zip(&hit) {
+                if !on {
+                    continue;
+                }
                 let g = [s[1], s[2], s[3]];
                 let g2 = dot(g, g);
                 if g2 > 1e-12 && s[0].is_finite() {
@@ -419,7 +486,7 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
             }
             grad = field.gradient(&p);
         }
-        let normal: Vec<V3> = grad.iter().zip(&frame).map(|(s, f)| if dot([s[1], s[2], s[3]], [s[1], s[2], s[3]]) > 1e-12 { unit([s[1], s[2], s[3]]) } else { f.0 }).collect();
+        let normal: Vec<V3> = grad.iter().zip(&frame).zip(&hit).map(|((s, f), &on)| if on && dot([s[1], s[2], s[3]], [s[1], s[2], s[3]]) > 1e-12 { unit([s[1], s[2], s[3]]) } else { f.0 }).collect();
         // Probes along the normal and around the point, for the channels that need the field beyond the surface.
         let occlusion = if has(Channel::Occlusion) {
             // Rays over the hemisphere (cosine weighted, turned a little differently for every texel so there is no
@@ -496,7 +563,8 @@ fn bake_raw(mesh: &UvMesh, field: &mut dyn Field, customs: &mut [&mut dyn Field]
             around
                 .chunks(6)
                 .zip(&grad)
-                .map(|(row, s)| 0.5 * (row.iter().sum::<f32>() - 6.0 * s[0]) / (e * e) * radius)
+                .zip(&hit)
+                .map(|((row, s), &on)| if on { 0.5 * (row.iter().sum::<f32>() - 6.0 * s[0]) / (e * e) * radius } else { 0.0 })
                 .collect()
         } else {
             Vec::new()
@@ -746,7 +814,7 @@ mod tests {
     #[test]
     fn a_pit_is_darker_than_the_open_surface_but_not_black() {
         let mesh = sphere_uv(3);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Occlusion], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Occlusion], custom: Vec::new(), green_up: false, samples: 1, color: String::new(), ..Default::default() };
         let ao = &bake(&mesh, &mut Bumpy(-1.0), &mut [], None, &settings, &|_, _| {}).unwrap()[0];
         let v: Vec<f32> = ao.data.iter().cloned().filter(|v| *v > 0.0).collect();
         let (mean, darkest) = (v.iter().sum::<f32>() / v.len() as f32, v.iter().cloned().fold(1.0, f32::min));
@@ -768,7 +836,7 @@ mod tests {
     #[test]
     fn a_smooth_sphere_bakes_a_flat_normal_map_and_open_occlusion() {
         let mesh = sphere_uv(3);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Position, Channel::Thickness, Channel::Curvature, Channel::NormalWs], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Occlusion, Channel::Position, Channel::Thickness, Channel::Curvature, Channel::NormalWs], custom: Vec::new(), green_up: false, samples: 1, color: String::new(), ..Default::default() };
         let images = bake(&mesh, &mut Bumpy(0.0), &mut [], None, &settings, &|_, _| {}).unwrap();
         let get = |c: Channel| images.iter().find(|i| i.channel == Some(c)).unwrap();
         // Normal map: tangent-space z (blue) near 1 on a sphere sampled by a fine low-poly one.
@@ -805,7 +873,7 @@ mod tests {
     #[test]
     fn bumps_show_up_in_the_normal_map_and_the_height() {
         let mesh = sphere_uv(2);
-        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Depth], custom: Vec::new(), green_up: false, samples: 1, color: String::new() };
+        let settings = Settings { size: 128, padding: 4, channels: vec![Channel::Normal, Channel::Depth], custom: Vec::new(), green_up: false, samples: 1, color: String::new(), ..Default::default() };
         let images = bake(&mesh, &mut Bumpy(0.05), &mut [], None, &settings, &|_, _| {}).unwrap();
         let n = images.iter().find(|i| i.channel == Some(Channel::Normal)).unwrap();
         let blues: Vec<f32> = n.data.chunks(3).map(|p| p[2]).filter(|b| *b > 0.0).collect();

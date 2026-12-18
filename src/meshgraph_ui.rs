@@ -222,7 +222,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
         }
         NodeKind::Bake(b) => {
             let d = crate::bake::Settings::default();
-            ui.weak("Maps sampled from the field onto the mesh's UVs. Input 1 is the mesh, input 2 the field. One image output per map.");
+            ui.weak("Maps sampled from the field onto the mesh's UVs. Input 1 is the mesh (Auto UVs, or a Load Mesh with its own UVs), input 2 the field. One image output per map.");
             crate::setting_ui(ui, "size", |ui| egui::ComboBox::from_id_salt("bake size").selected_text(format!("{0} × {0}", b.size)).show_ui(ui, |ui| {
                 for n in [512u32, 1024, 2048, 4096] {
                     ui.selectable_value(&mut b.size, n, format!("{n} × {n}"));
@@ -244,6 +244,18 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 }
             });
             crate::setting_ui(ui, "green_up", |ui| ui.checkbox(&mut b.green_up, "normal map green up (Blender, Unity, glTF)"));
+            crate::setting_ui(ui, "projection", |ui| {
+                egui::ComboBox::from_id_salt("bake projection").selected_text(format!("projection: {}", b.projection.label())).show_ui(ui, |ui| {
+                    for p in crate::bake::Projection::ALL {
+                        ui.selectable_value(&mut b.projection, p, p.label());
+                    }
+                })
+                .response
+                .on_hover_text("How each texel finds the field's surface. Nearest point: for a mesh made from the field (Remesh, Quad Mesh). Rays along the normal: for a mesh the field sits on, such as a trim sheet's plane from Load Mesh; where a ray meets nothing the mesh's own normal stays. Auto: rays for a Load Mesh's mesh, else the nearest point.");
+            });
+            if b.projection != crate::bake::Projection::Nearest {
+                crate::setting(ui, "reach", &mut b.reach, d.reach, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.0..=1.0e6).speed(0.01).prefix("ray reach ")).on_hover_text("Rays start this far out along the mesh's normal and look as far in (field units). 0: far enough for the field's whole box. Make it smaller to skip shapes that sit far above the surface."));
+            }
             ui.separator();
             ui.weak("Custom maps: a field wired into an extra input is baked as a map (values 0 to 1), for example a mask you blend surfaces with.");
             crate::setting_ui(ui, "custom", |ui| {

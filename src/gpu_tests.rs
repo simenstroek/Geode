@@ -2980,6 +2980,39 @@ fn a_noise_graph_node_works_in_the_landscape() {
     }
 }
 
+/// A trim sheet bake: a ball baked onto a loaded plane that has its own UVs (no Auto UVs, no mesh output). The rays along
+/// the plane's normal find the ball where it sits on the plane and nothing beyond it, so the middle is flat-on, the
+/// texels over the ball's side tilt, and the corners keep the plane's own normal. The view shows the plane.
+#[test]
+fn a_field_bakes_onto_a_loaded_plane_with_its_own_uvs() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let dir = std::env::temp_dir().join("geode-trim-bake-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plane.obj"), "v -1 0 -1\nv -1 0 1\nv 1 0 1\nv 1 0 -1\nvt 0 1\nvt 0 0\nvt 1 0\nvt 1 1\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n").unwrap();
+    let (mut g, ball) = ball_graph();
+    let plane = g.add(NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { path: "plane.obj".into(), resolution: 32, ..Default::default() }), [0.0; 2]);
+    let bake = g.add(NodeKind::Bake(crate::bake::Settings { size: 64, padding: 2, samples: 1, channels: vec![crate::bake::Channel::Normal], ..Default::default() }), [0.0; 2]);
+    let out = g.add(NodeKind::OutImage(crate::meshgraph::OutParams { folder: "out".into(), name: "plane".into(), image: crate::bake::ImageFormat::Png8, ..Default::default() }), [0.0; 2]);
+    g.connect_from(plane, 1, bake, 0);
+    g.connect(ball, bake, 1);
+    g.connect(bake, out, 0);
+    let mut cache = crate::meshgraph::MeshCache::default();
+    let mut log = Vec::new();
+    let mut note = |s: &str| log.push(s.to_string());
+    let written = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(&g).unwrap();
+    assert!(matches!(cache.last_shown, Some(crate::meshgraph::Shown::Uv(_))), "the view shows the baked plane");
+    assert_eq!(written, vec![dir.join("out").join("plane_normal_base.png")]);
+    let map = image::open(&written[0]).unwrap().to_rgb8();
+    let at = |x: u32, y: u32| map.get_pixel(x, y).0.map(|c| c as f32 / 255.0);
+    let flat = |c: [f32; 3]| (c[0] - 0.5).abs() < 0.06 && (c[1] - 0.5).abs() < 0.06 && c[2] > 0.95;
+    assert!(flat(at(32, 32)), "the top of the ball faces up: {:?}", at(32, 32));
+    assert!(flat(at(3, 3)) && flat(at(60, 60)), "the corners keep the plane's normal: {:?} {:?}", at(3, 3), at(60, 60));
+    // 0.3 along x from the middle: the ball's normal there leans 0.6 that way.
+    let side = at(32 + 10, 32);
+    assert!((side[0] - 0.5).abs() > 0.2 && (side[1] - 0.5).abs() < 0.08, "the ball's side tilts along x: {side:?}");
+}
+
 /// A ball of radius 0.5 as a graph: |p| - 0.5.
 fn ball_graph() -> (Graph, crate::graph::NodeId) {
     use crate::graph::MathOp;
