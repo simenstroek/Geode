@@ -67,7 +67,7 @@ pub fn schema() -> Value {
             "axis": "x | y | z: the direction the shape's long (Y) axis points",
             "from": "[x, y, z] start point; with `to` and `radius`: a cylinder between the two points",
             "color": "[r, g, b] 0..1 or \"#rrggbb\"",
-            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it unites the group with its reflections (\"xz\" = 4 images)",
+            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it keeps the positive side of the plane and mirrors that, so build one side (\"xz\" = 4 images)",
             "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to); on a group every copy of the group is evaluated (linear: centred on `at`, steps in the group's units; radial: each copy `radius` from `at`, turned about `axis`; odd linear copies are not flipped, unlike a shape's); the Composer shows the group's own Repetition and Symmetry settings, at most 4096 copies in all (more and they are ignored)",
             "children": "a list of shapes: makes this a group",
             "profile": "lathe only: [[radius, height], ...], heights increasing",
