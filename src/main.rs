@@ -380,6 +380,8 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         fieldclip::install(&cc.egui_ctx);
+        // egui closes the window on Ctrl+Q; that is also Ctrl held with the Composer's Q key (transform with coarse snapping).
+        cc.egui_ctx.options_mut(|o| o.quit_shortcuts.clear());
         // `geode path.noisegraph` opens that graph.
         // `geode [graph.noisegraph] [--mesh file.obj] [--open-mesh-export] [--batch-out DIR --batch-file FILE ...] [--mask KIND ...]`
         let mut args = std::env::args().skip(1);

@@ -645,7 +645,7 @@ pub struct Composer {
     tool: Tool,
     space: Space,
     snap: bool,
-    /// Ctrl and Alt as held this frame: coarse and fine snapping steps while dragging.
+    /// Ctrl and Shift as held this frame: coarse and fine snapping steps while dragging.
     snap_keys: (bool, bool),
     /// Draw the shapes in the colours stored in the file.
     show_colors: bool,
@@ -2192,7 +2192,7 @@ enum Snap {
 }
 
 /// Snapping while dragging: the global toggle rounds to the usual step (0.05, 15 degrees); Ctrl held rounds to a coarse
-/// step (0.1, 45 degrees) and Alt to a fine one (0.01, 15 degrees) whether or not the toggle is on.
+/// step (0.1, 45 degrees) and Shift to a fine one (0.01, 15 degrees) whether or not the toggle is on.
 #[derive(Clone, Copy)]
 struct Snapper {
     on: bool,
@@ -3361,8 +3361,8 @@ impl Composer {
             (Some(g), Some(at)) if grabbed_lathe.is_none() && response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
             _ => None,
         };
-        if grabbed.is_some() && ui.input(|i| i.modifiers.shift) {
-            // Shift-drag on a handle leaves the original where it was and drags a copy (Alt is for fine snapping).
+        if grabbed.is_some() && ui.input(|i| i.modifiers.alt) {
+            // Alt-drag leaves the original where it was and drags a copy.
             self.duplicate_selected();
         }
         if let Some((axis, start)) = grabbed
@@ -3519,7 +3519,7 @@ impl Composer {
 
     /// The transform key (Q) held with a node selected and no button down: moving the pointer moves the node in the view's
     /// plane, turns it about the view's direction, or scales it, by the tool. Letting go of the key or a left click keeps
-    /// it; a right click or Escape puts it back. Ctrl and Alt snap as in any drag.
+    /// it; a right click or Escape puts it back. Ctrl and Shift snap as in any drag.
     fn shift_transform(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, blocked: bool, geometry: Option<GizmoGeometry>) {
         let (shift, buttons, keep, cancel, pointer) = ui.input(|i| {
             (
@@ -3618,7 +3618,7 @@ impl Composer {
             Hint::key(Key::PieFunction, "function"),
             Hint::key(Key::PieDetails, "details"),
             Hint::key(Key::PieMain, "all menus"),
-            Hint::key(Key::ComposerSnap, "snap on/off (Ctrl coarse, Alt fine)"),
+            Hint::key(Key::ComposerSnap, "snap on/off (Ctrl coarse, Shift fine)"),
         ];
         if self.selection.is_some() {
             hints.insert(7, Hint::key(Key::ComposerTransform, shift_does));
@@ -3943,7 +3943,7 @@ impl Composer {
             if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
                 self.space = Space::Global;
             }
-            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text(format!("Move and scale in steps of 0.05, rotate in steps of 15 degrees ({}). While dragging, Ctrl snaps to 0.1 and 45 degrees and Alt to 0.01 and 15 degrees", crate::keymap::text(Key::ComposerSnap))).clicked() {
+            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text(format!("Move and scale in steps of 0.05, rotate in steps of 15 degrees ({}). While dragging, Ctrl snaps to 0.1 and 45 degrees and Shift to 0.01 and 15 degrees", crate::keymap::text(Key::ComposerSnap))).clicked() {
                 self.snap = !self.snap;
             }
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
@@ -3980,7 +3980,7 @@ impl Composer {
     pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
-        self.snap_keys = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
+        self.snap_keys = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
         let pie_was_open = self.pie.is_some();
         let pie_key = self.pie_keys(&ctx);
         if !pie_was_open && !pie_key && self.is_placing() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -4997,7 +4997,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn shift_dragging_a_handle_moves_a_copy() {
+    fn alt_dragging_a_handle_moves_a_copy() {
         let mut h = harness();
         h.run();
         click(&mut h, "Add cube");
@@ -5008,7 +5008,7 @@ mod ui_tests {
         let tip = view_projection(c, [0, 1, 2].map(|k| g.origin[k] + g.axes[0][k] * g.length));
         let grab = origin + (tip - origin) * 0.5;
         let to = grab + (tip - origin) * 0.5;
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
         h.run();
         drag(&mut h, grab, to);
         let shapes = h.state().shapes();
@@ -5106,7 +5106,7 @@ mod ui_tests {
 
     #[test]
     fn ctrl_and_alt_snap_a_drag_coarsely_and_finely_and_v_turns_snapping_on() {
-        for (modifiers, step) in [(egui::Modifiers::COMMAND, 0.1), (egui::Modifiers::ALT, 0.01)] {
+        for (modifiers, step) in [(egui::Modifiers::COMMAND, 0.1), (egui::Modifiers::SHIFT, 0.01)] {
             let mut h = harness();
             h.run();
             click(&mut h, "Add cube");
