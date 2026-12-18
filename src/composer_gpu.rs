@@ -342,6 +342,8 @@ pub struct ComposerGpu {
     /// The opaque reference into the raster targets; a see-through one's depth, then its colour over the picture.
     reference_pipeline: wgpu::RenderPipeline,
     forward_pipelines: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    /// The selected shapes' outline over the finished picture (`fs_outline`).
+    outline_pipeline: wgpu::RenderPipeline,
     reference_uniforms: wgpu::Buffer,
     reference_group: wgpu::BindGroup,
     reference_buffers: Option<(u64, wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -612,6 +614,17 @@ impl ComposerGpu {
                 cache: None,
             }),
         );
+        let outline_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("composer outline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("composer outline"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 })),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_outline"), compilation_options: Default::default(), targets: &blended }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let reference_uniforms = buffer("composer reference uniforms", std::mem::size_of::<ReferenceUniforms>() as u64, wgpu::BufferUsages::UNIFORM);
         let reference_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composer reference"),
@@ -677,6 +690,7 @@ impl ComposerGpu {
             taa_pipeline,
             reference_pipeline,
             forward_pipelines,
+            outline_pipeline,
             reference_uniforms,
             reference_group,
             reference_buffers: None,
@@ -1122,6 +1136,21 @@ impl ComposerGpu {
             pass.set_bind_group(1, &self.reference_group, &[]);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
+        // The selected shapes' outline, over everything (in each averaged frame too, so it is smoothed with them). The
+        // forward group reads this picture's distances as `previous_distance`.
+        if uniforms.params[3] > 0.5 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("composer outline"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.pictures[next].1, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_pipeline);
+            pass.set_bind_group(0, &t.forward_groups[next], &[]);
+            pass.draw(0..3, 0..1);
+        }
         if sample {
             // Averaged into the shown picture: the exact frame and those before at 1 - 1 / n, this one at 1 / n.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1518,6 +1547,35 @@ mod file_tests {
         gpu.queue.submit([encoder.finish()]);
         let ([w, h], pixels) = view.read_picture(&gpu.device, &gpu.queue);
         image::RgbaImage::from_raw(w, h, pixels).unwrap().save(out).unwrap();
+    }
+
+    /// A selected subtracted shape (the Mug's Inside) is outlined in orange over the picture, where the tint alone would
+    /// show only the cut it makes. GEODE_OUT_DIR: the pictures as outline_on.png and outline_off.png.
+    #[test]
+    fn a_selected_subtracted_shape_is_outlined() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let fields = layer_fields(&SdfFile::load(std::path::Path::new("examples/SDFs/Mug.sdf")).unwrap());
+        let scene = file_scene_marked_culled(&fields, 0, &[vec![1]]);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 2.2, target, ortho: false };
+        let picture = |selected: bool| {
+            let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, Uniforms::new(&camera, 1.0, &scene, selected), None, None, [400, 400]);
+            gpu.queue.submit([encoder.finish()]);
+            view.read_picture(&gpu.device, &gpu.queue).1
+        };
+        let (on, off) = (picture(true), picture(false));
+        if let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+            image::RgbaImage::from_raw(400, 400, on.clone()).unwrap().save(format!("{dir}/outline_on.png")).unwrap();
+            image::RgbaImage::from_raw(400, 400, off.clone()).unwrap().save(format!("{dir}/outline_off.png")).unwrap();
+        }
+        let orange = |p: &[u8]| p[0] > 180 && p[1] > 90 && p[1] < 190 && p[2] < 110;
+        // Outline pixels over the background: orange now, and the plain background colour of that row without the selection.
+        let over_background = (0..400 * 400).filter(|&i| orange(&on[i * 4..i * 4 + 4]) && off[i * 4..i * 4 + 3] == off[(i / 400) * 400 * 4..(i / 400) * 400 * 4 + 3]).count();
+        assert!(over_background > 100, "{over_background} outline pixels over the background");
     }
 
     /// After an orbit, the view takes quarter frames: the first is close to the whole picture, and within four it is the

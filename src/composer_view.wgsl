@@ -900,6 +900,77 @@ fn light(direction: vec3f, n: vec3f, albedo: vec3f, shadow: f32, tinted: bool) -
     return min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
 }
 
+// ---- the selected shapes' outline ----
+
+// The most selected shapes the outline follows (the first ones in the scene).
+const OUTLINE_SHAPES: u32 = 16u;
+// The outline's half width in pixels, and how much of it shows where the shape is behind or inside the picture's surface.
+const OUTLINE_WIDTH: f32 = 1.25;
+const OUTLINE_HIDDEN: f32 = 0.5;
+// The faint fill over the part of a selected shape that is hidden behind or inside the picture's surface.
+const OUTLINE_FILL: f32 = 0.14;
+
+// Over the finished picture: the silhouette of the selected shapes on their own (each with its own rounding, mirrors and
+// repeats, not as they join the rest), so a subtracted, intersected or buried shape shows where it is. The ray is marched
+// against those shapes only; the closest it passes to them, in pixels (the distance over the distance along the ray, with
+// the estimate between steps of soft shadows), is the outline. Dimmer where that point is behind the picture's surface,
+// and a faint fill where the ray meets the shape behind it.
+@fragment
+fn fs_outline(in: VsOut) -> @location(0) vec4f {
+    var picked: array<u32, OUTLINE_SHAPES>;
+    var count = 0u;
+    for (var i = 0u; i < u.counts.y && count < OUTLINE_SHAPES; i++) {
+        if (shapes[i * STRIDE + 11u].x > 0.5) {
+            picked[count] = i;
+            count++;
+        }
+    }
+    if (count == 0u) { discard; }
+    let direction = view_ray(in.pos.xy);
+    let origin = u.eye.xyz;
+    let pixel_size = 2.0 * u.params.y / u.frame.y;
+    let scene_t = textureLoad(previous_distance, vec2i(in.pos.xy), 0).r;
+    let far = u.params.z;
+    var t = 0.0;
+    var previous = 1e30;
+    var closest = 1e30;
+    var closest_t = 0.0;
+    var hit = -1.0;
+    for (var step = 0; step < 160; step++) {
+        let p = origin + direction * t;
+        var d = 1e30;
+        for (var k = 0u; k < count; k++) {
+            d = min(d, shape_distance(picked[k], p));
+        }
+        if (d < 0.0004 * (1.0 + lens(t))) {
+            hit = t;
+            break;
+        }
+        // How close the ray came between this step and the one before (Aaltonen's soft shadow estimate).
+        let y = select(0.0, d * d / (2.0 * previous), previous < 1e29);
+        let across = sqrt(max(d * d - y * y, 0.0));
+        let ratio = across / max(t - y, 1e-6);
+        if (ratio < closest) {
+            closest = ratio;
+            closest_t = t;
+        }
+        previous = d;
+        t += max(d * 0.9, 0.0002 * (1.0 + lens(t)));
+        if (t > far) { break; }
+    }
+    let orange = vec3f(0.98, 0.58, 0.18);
+    if (hit >= 0.0) {
+        // Inside the silhouette: a fill only where the picture's surface is in front of the shape.
+        if (hit > scene_t * 1.0005) { return vec4f(orange, OUTLINE_FILL); }
+        discard;
+    }
+    let pixels = closest / pixel_size;
+    let alpha = 1.0 - smoothstep(OUTLINE_WIDTH - 0.75, OUTLINE_WIDTH + 0.75, pixels);
+    if (alpha <= 0.0) { discard; }
+    let hidden = closest_t > scene_t * 1.0005;
+    return vec4f(orange, alpha * select(1.0, OUTLINE_HIDDEN, hidden));
+}
+
 // ---- a see-through reference, lit like the opaque one ----
 
 // composer_reference.wgsl's uniforms (its camera is this view's; the model matrix and the opacity are its own).
