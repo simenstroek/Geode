@@ -1464,6 +1464,9 @@ mod tests {
             { "name": "bay", "at": [0.5, 0.3, -1.0], "rotate": [10, 25, 5], "size": 0.8, "mirror": "xz", "blend": 0,
               "repeat": { "linear": [3, 2, 1], "steps": [0.7, 0.6, 1.0] }, "children": [lopsided([0.3, 0.0, 0.1]),
                 { "brush": "cylinder", "at": [0, 0.3, 0], "size": [0.2, 0.4, 0.2], "mode": "sub", "blend": 0 }] },
+            { "name": "sill", "at": [0.2, -1.2, 2.5], "rotate": [0, 15, 0], "mirror": "x", "blend": 0, "children": [
+                { "brush": "cube", "size": [1.2, 0.3, 0.4], "round": 0.02, "blend": 0 },
+                { "brush": "cube", "at": [0.4, 0.1, 0], "size": [0.4, 0.2, 0.5], "mode": "sub", "round": 0.02, "blend": 0 }] },
             { "name": "ring", "at": [-2.5, 0.5, 0.5], "rotate": [0, 40, 0], "blend": 0,
               "repeat": { "radial": 5, "radius": 0.8, "axis": "y" }, "children": [lopsided([0.0, 0.0, 0.0])] },
             { "name": "wheel", "at": [2.5, 0.0, 1.5], "blend": 0.1, "mirror": "y",
@@ -1484,8 +1487,8 @@ mod tests {
                 state ^= state << 17;
                 (state >> 11) as f64 / (1u64 << 53) as f64
             };
-            let points: Vec<[f32; 3]> = (0..8000).map(|_| [0, 1, 2].map(|k| (lo[k] - 1.0 + (hi[k] - lo[k] + 2.0) * next()) as f32)).collect();
-            let gpu_d = view.evaluate_points(&gpu.device, &gpu.queue, &scene, &points);
+            let points: Vec<[f32; 3]> = (0..24000).map(|_| [0, 1, 2].map(|k| (lo[k] - 1.0 + (hi[k] - lo[k] + 2.0) * next()) as f32)).collect();
+            let gpu_d: Vec<f32> = points.chunks(8000).flat_map(|chunk| view.evaluate_points(&gpu.device, &gpu.queue, &scene, chunk)).collect();
             let mut near = 0;
             for (p, g) in points.iter().zip(gpu_d) {
                 let c = field.assembly_distance([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();

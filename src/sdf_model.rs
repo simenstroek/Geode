@@ -1237,8 +1237,11 @@ struct Group {
     scale: f64,
     children: Vec<Item>,
     /// The mirror image(s) of the whole group about the parent's planes through its origin: one sign per axis for each
-    /// image (the group itself first). The images are united with it: a group mirrored about X is the group and its reflection.
+    /// image (the group itself first). The images are united, each counting only on its own side of the planes.
     flips: Vec<[f64; 3]>,
+    /// Which axes are mirrored. An image is the group's side of the plane folded over, like a shape's mirror: each image
+    /// counts only on its own side, so what the group has past the plane is dropped and its mirror image stands in.
+    mirrored: [bool; 3],
     /// The repeat's copies in the group's own frame, `(offset, turn, copy)` (a single identity when there is no repeat).
     /// Unlike a shape's, odd linear cells are not flipped.
     placements: Vec<(V3, M3, u32)>,
@@ -1271,6 +1274,7 @@ impl Group {
             scale: if node.scale[0] == 0.0 { 1.0 } else { node.scale[0].abs() },
             children,
             flips,
+            mirrored: mirror,
             placements,
         }
     }
@@ -1278,6 +1282,9 @@ impl Group {
     /// The children's coordinates for every copy at `p` (the parent's frame): reflect, into the group's frame, into the copy.
     fn each_local(&self, p: V3, mut f: impl FnMut(V3)) {
         for flip in &self.flips {
+            if (0..3).any(|a| self.mirrored[a] && flip[a] * p[a] < 0.0) {
+                continue;
+            }
             let q = [p[0] * flip[0], p[1] * flip[1], p[2] * flip[2]];
             let g = into_frame(&self.rotation, sub(q, self.position)).map(|v| v / self.scale);
             for (offset, turn, _) in &self.placements {
@@ -1996,6 +2003,10 @@ pub const GPU_SHAPE_STRIDE: usize = 12;
 /// The op type of a bounds test (see `Flattener::cull`); it takes three entries, then the node's ops.
 const CULL_OP: f32 = 4.0;
 
+/// The op type of a half-space gate: `[GATE_OP, n, 0, 0]`, a plane `[nx, ny, nz, c]`, then `n` ops. Where `n . p + c` is
+/// below 0 the ops are skipped and a far distance stands in. It holds a group's mirror image to its own side of the plane.
+const GATE_OP: f32 = 8.0;
+
 /// The record kind of a spline segment (`brush_distance` kinds are 0 to 4).
 const SPLINE_GPU_KIND: f32 = 5.0;
 
@@ -2012,6 +2023,7 @@ impl GpuScene {
             match self.ops[i][0] as u32 {
                 // A bounds test: two entries holding its box follow.
                 4 => i += 2,
+                8 => i += 1,
                 0 => {
                     top += 1;
                     deepest = deepest.max(top);
@@ -2174,10 +2186,17 @@ impl Flattener<'_> {
                             let (copy_slack, copy_fit) = (self.slack, self.fit);
                             (self.slack, self.fit) = (outer.max(copy_slack), outer_fit.min(copy_fit));
                             if emitted {
+                                if any && self.cull {
+                                    self.cull_node(copy_before, copy_spheres, copy_slack, copy_fit, Mode::Add, 0.0);
+                                }
+                                // The plane in the parent's frame is `parent = down.m · world + down.c`; keep the side the image is on.
+                                for axis in (0..3).filter(|a| group.mirrored[*a]) {
+                                    let f = group.flips[flip][axis];
+                                    let count = (self.scene.ops.len() - copy_before) as f32;
+                                    let plane = [(f * down.m[axis][0]) as f32, (f * down.m[axis][1]) as f32, (f * down.m[axis][2]) as f32, (f * down.c[axis]) as f32];
+                                    self.scene.ops.splice(copy_before..copy_before, [[GATE_OP, count, 0.0, 0.0], plane]);
+                                }
                                 if any {
-                                    if self.cull {
-                                        self.cull_node(copy_before, copy_spheres, copy_slack, copy_fit, Mode::Add, 0.0);
-                                    }
                                     self.scene.ops.push([1.0, Mode::Add.code(), 0.0, 0.0]);
                                 }
                                 any = true;

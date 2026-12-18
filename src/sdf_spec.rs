@@ -44,7 +44,7 @@ pub fn schema() -> Value {
             "Cylinder, prism and polygon run along their local Y axis: `size` = [diameter, length, diameter]. Use `axis` (x|y|z) to point that axis elsewhere, or `from` and `to` (two points) with `radius` to put a cylinder between them (with round 1 the ends are sphere centres, i.e. a capsule from point to point).",
             "Shapes combine front to back in list order; each shape's `mode` (add, sub, intersect, paint, ...) applies to everything before it in its group. `blend` is the smooth (or chamfer) width of that join.",
             "A capsule is a cylinder with round 1. A torus is a cylinder with round 1 minus a smaller cylinder with a blend (preset \"torus\"). A hollow tube is a cylinder minus a cylinder (preset \"tube\").",
-            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin. A shape's mirror folds the coordinate to its absolute value: put the shape on the POSITIVE side only (x > 0 for mirror x), a shape placed on the negative side vanishes. A group's mirror is the group united with its reflection, so it works wherever the group is.",
+            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin. A shape's mirror folds the coordinate to its absolute value: put the shape on the POSITIVE side only (x > 0 for mirror x), a shape placed on the negative side vanishes. A group's mirror also keeps the positive side of the plane and mirrors it (what the group has past the plane is dropped, so a cut is not refilled by the reflection); the group itself may sit anywhere.",
             "Prefer rounding every shape a little (`round`, `blend`): hard primitives look like blocks.",
             "After every change run `geode --preview` and read the picture; `geode --validate` also reports bounds, shapes buried inside others and pieces that float apart.",
         ],
@@ -975,7 +975,7 @@ mod tests {
         assert_eq!(f.layers[1].extra["roughness"], json!(0.6));
         assert!(build(&json!({"layers": [], "shapes": []})).is_err());
     }
-    /// A group's mirror is the group united with its reflection about the parent's planes, also for a group turned and
+    /// A group's mirror is its positive side folded about the parent's planes, also for a group turned and
     /// moved off the plane.
     #[test]
     fn a_mirrored_group_is_united_with_its_reflection() {
@@ -1003,6 +1003,21 @@ mod tests {
                     assert!((m - m2).abs() < 1e-9, "not symmetric about x at {p:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_mirrored_group_is_cut_at_the_plane() {
+        // A base that crosses the plane with a carve on the positive side: the image must not refill the carve.
+        let sill = json!({ "name": "sill", "mirror": "x", "blend": 0, "children": [
+            { "brush": "cube", "size": [2.0, 0.4, 1.0], "round": 0, "blend": 0 },
+            { "brush": "cube", "at": [0.5, 0.1, 0], "size": [0.6, 0.3, 0.4], "mode": "sub", "round": 0, "blend": 0 }] });
+        let f = crate::sdf_model::LayerField::for_assembly(&build(&json!({ "shapes": [sill] })).unwrap(), 0).unwrap();
+        for p in [[0.5, 0.1, 0.0], [-0.5, 0.1, 0.0]] {
+            assert!(f.assembly_distance(p).unwrap() > 0.0, "{p:?} should be in the carve");
+        }
+        for p in [[0.5, -0.1, 0.0], [-0.5, -0.1, 0.0], [0.05, 0.1, 0.0], [-0.05, 0.1, 0.0]] {
+            assert!(f.assembly_distance(p).unwrap() < 0.0, "{p:?} should be solid");
         }
     }
 

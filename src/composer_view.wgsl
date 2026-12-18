@@ -234,7 +234,10 @@ fn owner_shape(p: vec3f) -> u32 {
     for (var i = 0u; i < sdf_op_count(); i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 4u) {
+        if (kind == 8u) {
+            let plane = ops[i + 1u];
+            if (dot(plane.xyz, p) + plane.w < 0.0) { stack[top] = 1e10; owners[top] = 0u; top++; i += 1u + u32(op.y); } else { i += 1u; }
+        } else if (kind == 4u) {
             i += 2u;
         } else if (kind == 0u) {
             stack[top] = shape_distance(u32(op.y), p);
