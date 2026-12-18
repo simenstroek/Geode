@@ -68,7 +68,7 @@ pub fn schema() -> Value {
             "from": "[x, y, z] start point; with `to` and `radius`: a cylinder between the two points",
             "color": "[r, g, b] 0..1 or \"#rrggbb\"",
             "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it becomes mirrored copies of the group (\"xz\" = 4 groups)",
-            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to)",
+            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to); on a group the repeat is made as one inner group per copy (linear: centred on `at`, steps in the group's units; radial: each copy `radius` from `at`, turned about `axis`; odd linear copies are not flipped, unlike a shape's) and the file shows the copies",
             "children": "a list of shapes: makes this a group",
             "profile": "lathe only: [[radius, height], ...], heights increasing",
             "points": "a list of [x, y, z, radius]: makes this a spline (a tube of varying radius through the points); `curvature` 0..1, `spline_behavior` precise|smooth",
@@ -503,6 +503,9 @@ fn nodes_from(v: &Value, ctx: &str) -> Result<Vec<Node>> {
         return Ok(out);
     }
     let mut node = node_from(v, ctx)?;
+    if node.kind == "group" && node.params.contains_key("repeat_mode") {
+        node = repeat_group(node, ctx)?;
+    }
     let flags = ["mirror_x", "mirror_y", "mirror_z"].map(|k| node.flag(k) == Some(true));
     if node.kind != "group" || !flags.contains(&true) {
         return Ok(vec![node]);
@@ -524,6 +527,72 @@ fn nodes_from(v: &Value, ctx: &str) -> Result<Vec<Node>> {
         }
     }
     Ok(out)
+}
+
+/// A group's `repeat` as copies: the group keeps its frame, mode and blend and holds one inner group per copy (the file
+/// has no repeat for groups). Copies are placed as a shape's repeat places them, in the group's own frame: a linear
+/// repeat is centred on the group's `at` with `steps` in the group's units, a radial one puts each copy at `radius` from
+/// `at` and turns it about `axis`. Unlike a shape's linear repeat, odd copies are not flipped.
+fn repeat_group(mut group: Node, ctx: &str) -> Result<Node> {
+    let get = |g: &Node, k: &str| g.params.get(k).cloned();
+    let mode = get(&group, "repeat_mode").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let mut copies: Vec<([f64; 3], [f64; 3])> = Vec::new(); // (position, rotation in radians) in the group's frame
+    if mode == "radial" {
+        let n = get(&group, "radial_repeats").and_then(|v| v.as_u64()).filter(|n| (1..=256).contains(n)).ok_or(format!("{ctx}: repeat.radial must be a whole number from 1 to 256"))?;
+        let radius = get(&group, "radius").and_then(|v| v.as_f64()).unwrap_or(1.5);
+        let axis = match get(&group, "repeat_axis").and_then(|v| v.as_str().map(String::from)).as_deref() {
+            Some("y") => 1,
+            Some("z") => 2,
+            _ => 0,
+        };
+        for k in 0..n {
+            let angle = std::f64::consts::TAU * k as f64 / n as f64;
+            let (s, c) = angle.sin_cos();
+            // The shape repeat's plane is (z, y), (z, x) or (y, x) for axis x, y, z: the copy sits at `radius` along the first.
+            let (position, turn) = match axis {
+                0 => ([0.0, radius * s, radius * c], -angle),
+                1 => ([radius * s, 0.0, radius * c], angle),
+                _ => ([radius * s, radius * c, 0.0], -angle),
+            };
+            let mut rotation = [0.0; 3];
+            rotation[axis] = turn;
+            copies.push((position, rotation));
+        }
+    } else {
+        let counts = nums(&get(&group, "linear_repeats").unwrap_or(json!([1, 1, 1])), 3, &format!("{ctx}: repeat.linear"))?;
+        let steps = nums(&get(&group, "steps").unwrap_or(json!([1.5, 1.5, 1.5])), 3, &format!("{ctx}: repeat.steps"))?;
+        if counts.iter().any(|c| *c < 1.0 || c.fract() != 0.0) || counts.iter().product::<f64>() > 4096.0 {
+            return Err(format!("{ctx}: repeat.linear needs whole counts of at least 1 (at most 4096 copies)"));
+        }
+        for i in 0..counts[0] as u32 {
+            for j in 0..counts[1] as u32 {
+                for k in 0..counts[2] as u32 {
+                    let at = [(i, 0), (j, 1), (k, 2)].map(|(n, a)| (n as f64 - 0.5 * (counts[a] - 1.0)) * steps[a]);
+                    copies.push((at, [0.0; 3]));
+                }
+            }
+        }
+    }
+    for k in ["repeat_mode", "linear_repeats", "steps", "radial_repeats", "radius", "repeat_axis"] {
+        group.params.remove(k);
+    }
+    let body = group.children.take().unwrap_or_default();
+    group.children = Some(
+        copies
+            .into_iter()
+            .enumerate()
+            .map(|(i, (position, rotation))| {
+                let mut copy = crate::composer::new_group();
+                copy.name = format!("{} copy {}", group.name, i + 1);
+                copy.position = position;
+                copy.rotation = rotation;
+                copy.params.insert("blend".into(), 0.0.into());
+                copy.children = Some(body.clone());
+                copy
+            })
+            .collect(),
+    );
+    Ok(group)
 }
 
 fn node_from(v: &Value, ctx: &str) -> Result<Node> {
@@ -1029,6 +1098,36 @@ mod tests {
         assert!((shapes[1].position[0] + 0.5).abs() < 1e-9);
         let bad = json!({ "shapes": [{ "brush": "cylinder", "from": [1, 0, 0], "to": [1, 1, 0], "radius": 0.1, "repeat": { "radial": 3, "radius": 2 } }] });
         assert!(build(&bad).unwrap_err().contains("repeat.radius"));
+    }
+
+    /// A group's repeat gives the same field as the same repeat on a shape (checked with a lopsided box, so a copy turned
+    /// the wrong way shows), and the group keeps its own frame.
+    #[test]
+    fn repeat_on_a_group_matches_repeat_on_a_shape() {
+        let field = |spec: &Value| crate::sdf_model::LayerField::for_assembly(&build(spec).unwrap(), 0).unwrap();
+        let box_ = json!({ "brush": "cube", "at": [0, 0, 0], "size": [0.5, 0.2, 0.1], "round": 0, "blend": 0 });
+        let repeats = [
+            json!({ "radial": 5, "radius": 1.0, "axis": "x" }),
+            json!({ "radial": 5, "radius": 1.0, "axis": "y" }),
+            json!({ "radial": 5, "radius": 1.0, "axis": "z" }),
+            json!({ "linear": [3, 2, 1], "steps": [1.0, 0.8, 1.0] }),
+        ];
+        for repeat in repeats {
+            let mut shape = box_.clone();
+            shape["repeat"] = repeat.clone();
+            let group = json!({ "children": [box_.clone()], "repeat": repeat, "blend": 0 });
+            let (a, b) = (field(&json!({ "shapes": [shape] })), field(&json!({ "shapes": [group] })));
+            for i in 0..9 {
+                for j in 0..9 {
+                    for k in 0..9 {
+                        let p = [-1.4 + 0.35 * i as f64, -1.4 + 0.35 * j as f64, -1.4 + 0.35 * k as f64];
+                        let (da, db) = (a.assembly_distance(p).unwrap(), b.assembly_distance(p).unwrap());
+                        // A linear shape repeat flips odd cells; the box is symmetric, so only turned copies can differ.
+                        assert!((da - db).abs() < 1e-6, "{repeat} at {p:?}: shape {da}, group {db}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
