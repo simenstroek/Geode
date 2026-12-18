@@ -1578,6 +1578,37 @@ mod file_tests {
         assert!(over_background > 100, "{over_background} outline pixels over the background");
     }
 
+    /// A selected shape in a scaled group is outlined round its edge, not over the whole picture: the outline measures
+    /// the shape in world units, with the group's scale.
+    #[test]
+    fn a_shape_in_a_scaled_group_is_outlined_at_its_edge() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let file = SdfFile::from_json(r#"{"version": [0, 6, 1], "environment": {"color": [0.3, 0.3, 0.3]}, "assemblies": [{"resolution": 5, "shapes": [
+            {"name": "g", "hidden": false, "type": "group", "position": [0,0,0], "rotation": [0,0,0], "scale": [0.35,0.35,0.35],
+             "color": [0.8,0.8,0.8], "mode": "add", "blend": 0.02, "children": [
+                {"name": "c", "hidden": false, "type": "shape", "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1],
+                 "color": [0.8,0.8,0.8], "mode": "add", "brush": "cube", "round": 0.1, "linear_repeats": [1,1,1]}]}]}],
+            "layers": [{"name": "L", "assembly": 0, "hidden": false, "position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1]}]}"#).unwrap();
+        let fields = layer_fields(&file);
+        let scene = file_scene_marked_culled(&fields, 0, &[vec![0, 0]]);
+        let (lo, hi) = scene.bounds.unwrap();
+        let target = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0);
+        let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let camera = crate::composer_render::Camera { yaw: 0.45, pitch: 0.35, distance: size * 3.0, target, ortho: false };
+        let mut view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        view.render(&gpu.device, &gpu.queue, &mut encoder, &scene, 1, Uniforms::new(&camera, 1.0, &scene, true), None, None, [400, 400]);
+        gpu.queue.submit([encoder.finish()]);
+        let on = view.read_picture(&gpu.device, &gpu.queue).1;
+        if let Ok(dir) = std::env::var("GEODE_OUT_DIR") {
+            image::RgbaImage::from_raw(400, 400, on.clone()).unwrap().save(format!("{dir}/outline_scaled.png")).unwrap();
+        }
+        let orange = |p: &[u8]| p[0] > 180 && p[1] > 90 && p[1] < 190 && p[2] < 110;
+        let corner = (0..400 * 400).filter(|&i| (i % 400 < 40 || i % 400 >= 360) && i / 400 < 40).filter(|&i| orange(&on[i * 4..i * 4 + 4])).count();
+        let all = (0..400 * 400).filter(|&i| orange(&on[i * 4..i * 4 + 4])).count();
+        assert!(corner == 0 && all > 100 && all < 400 * 400 / 4, "{all} orange pixels, {corner} of them in the top corners");
+    }
+
     /// After an orbit, the view takes quarter frames: the first is close to the whole picture, and within four it is the
     /// whole picture; then it averages in jittered frames (antialiasing, SAMPLES in all), after which it asks for no more and
     /// keeps the picture. A changed scene draws every pixel at once. Also with a reference model, opaque and see-through

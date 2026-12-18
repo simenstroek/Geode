@@ -151,12 +151,18 @@ fn gradient_at(p: vec3f, t: f32) -> vec3f {
     return (k0 * map(p + k0 * h) + k1 * map(p + k1 * h) + k2 * map(p + k2 * h) + k3 * map(p + k3 * h)) / (4.0 * h);
 }
 
+// A shape's distance on its own in world units: `shape_distance` is in its group's units, and the group scales that the
+// march applies as ops are the reciprocal of the length of a row of its frame (groups scale evenly).
+fn shape_world_distance(index: u32, p: vec3f) -> f32 {
+    return shape_distance(index, p) / length(shapes[index * STRIDE].xyz);
+}
+
 fn selected_distance(p: vec3f) -> f32 {
     var best = 1e30;
     let count = u.counts.y;
     for (var i = 0u; i < count; i++) {
         if (shapes[i * STRIDE + 11u].x > 0.5) {
-            best = min(best, abs(shape_distance(i, p)));
+            best = min(best, abs(shape_world_distance(i, p)));
         }
     }
     return best;
@@ -940,7 +946,7 @@ fn fs_outline(in: VsOut) -> @location(0) vec4f {
         let p = origin + direction * t;
         var d = 1e30;
         for (var k = 0u; k < count; k++) {
-            d = min(d, shape_distance(picked[k], p));
+            d = min(d, shape_world_distance(picked[k], p));
         }
         if (d < 0.0004 * (1.0 + lens(t))) {
             hit = t;
