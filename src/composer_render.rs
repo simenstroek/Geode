@@ -155,3 +155,42 @@ pub fn pick(fields: &[LayerField], camera: &Camera, ndc: [f64; 2], aspect: f64) 
     }
     best.map(|(_, layer, path)| (layer, path))
 }
+
+/// Where the ray through a point of the view first meets a visible surface.
+pub fn hit(fields: &[LayerField], camera: &Camera, ndc: [f64; 2], aspect: f64) -> Option<V3> {
+    let (origin, direction) = camera.ray(ndc, aspect);
+    let far = camera.eye_distance() + camera.distance * 2.0 + 60.0;
+    march(fields, origin, direction, far, camera.half_tan() / (FIELD_OF_VIEW * 0.5).tan()).map(|(_, p)| p)
+}
+
+/// The distance to the nearest visible surface, and the layer it belongs to.
+pub fn nearest(fields: &[LayerField], p: V3) -> Option<(f64, usize)> {
+    fields.iter().enumerate().filter(|(_, f)| !f.hidden).filter_map(|(layer, f)| f.distance(p).map(|d| (d, layer))).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The surface normal at `p`, from the field's slope over `step` either side. Straight up where the field is flat.
+pub fn normal(fields: &[LayerField], p: V3, step: f64) -> V3 {
+    let d = |q: V3| nearest(fields, q).map_or(0.0, |(d, _)| d);
+    let g: V3 = std::array::from_fn(|k| {
+        let (mut a, mut b) = (p, p);
+        a[k] += step;
+        b[k] -= step;
+        d(a) - d(b)
+    });
+    if dot(g, g) < 1e-24 { [0.0, 1.0, 0.0] } else { normalized(g) }
+}
+
+/// Where the ray through a point of the view meets the level plane through the camera's target (an empty scene's
+/// ground), or the plane facing the camera there when looking along the horizon.
+pub fn ground(camera: &Camera, ndc: [f64; 2], aspect: f64) -> (V3, V3) {
+    let (origin, direction) = camera.ray(ndc, aspect);
+    if direction[1].abs() > 0.05 {
+        let t = (camera.target[1] - origin[1]) / direction[1];
+        if t > 0.0 {
+            return (add_scaled(origin, direction, t), [0.0, if direction[1] < 0.0 { 1.0 } else { -1.0 }, 0.0]);
+        }
+    }
+    let (forward, ..) = camera.basis();
+    let t = dot([camera.target[0] - origin[0], camera.target[1] - origin[1], camera.target[2] - origin[2]], forward) / dot(direction, forward).max(1e-6);
+    (add_scaled(origin, direction, t), forward.map(|v| -v))
+}

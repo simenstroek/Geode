@@ -79,6 +79,7 @@ mod composer_gpu;
 mod composer_layer_mesh;
 mod composer_reference;
 mod keymap;
+mod pie;
 use keymap::{Action, pressed};
 mod composer_render;
 mod sdf_file;
@@ -1776,6 +1777,9 @@ impl eframe::App for App {
                 let _p = profile::scope("composer: tab");
                 self.composer.fast_drag = self.prefs.fast_drag;
                 self.composer.show(ui, self.rs.target_format, &mut self.pv);
+                if std::mem::take(&mut self.composer.wants_preferences) {
+                    self.prefs_open = true;
+                }
                 return;
             }
             meshworkspace::Workspace::Landscape => {

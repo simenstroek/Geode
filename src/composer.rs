@@ -13,6 +13,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "composer_pie.rs"]
+mod pie_menus;
+#[path = "composer_place.rs"]
+mod place;
+
 const BRUSHES: [(&str, &str); 6] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon"), ("lathe", "Lathe")];
 const MODES: [(&str, &str); 9] = [
     ("add", "Add"),
@@ -287,6 +292,15 @@ fn axis_rotation(axis: usize, angle: f64) -> M3 {
 }
 
 /// Euler angles `(x, y, z)` whose `Rz · Ry · Rx` is `m`.
+/// The rotation by `angle` about the direction `axis` (Rodrigues).
+fn axis_angle(axis: V3, angle: f64) -> M3 {
+    let l = dot(axis, axis).sqrt().max(1e-12);
+    let [x, y, z] = axis.map(|v| v / l);
+    let (s, c) = angle.sin_cos();
+    let t = 1.0 - c;
+    [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+}
+
 fn euler_from_matrix(m: &M3) -> V3 {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     if y.cos().abs() > 1e-6 {
@@ -332,6 +346,8 @@ struct Drag {
     view: Camera,
     /// The other selected nodes, which follow the dragged one.
     others: Vec<Follower>,
+    /// Held Shift, not a button: the pointer drives it with no button down (see `shift_transform`).
+    modal: bool,
 }
 
 /// A selected node that moves with the one being dragged, as it was when the drag began.
@@ -419,6 +435,94 @@ pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[
 
 /// The radius of an axis letter's button.
 const AXIS_BUTTON: f32 = 9.0;
+
+/// One entry of the view's hint: keys, each drawn as a key cap ("/" and "–" between them as plain text), and what they
+/// do. An entry without keys is a status line, drawn first in brighter text.
+#[derive(Clone, Debug, PartialEq)]
+struct Hint {
+    keys: Vec<String>,
+    label: String,
+}
+
+impl Hint {
+    fn new(keys: &[&str], label: impl Into<String>) -> Hint {
+        Hint { keys: keys.iter().map(|k| k.to_string()).collect(), label: label.into() }
+    }
+
+    /// The action's first binding, one cap per key ("Ctrl+D": Ctrl, D).
+    fn key(action: Key, label: impl Into<String>) -> Hint {
+        let text = crate::keymap::text(action);
+        let first = text.split(" / ").next().unwrap_or_default();
+        Hint { keys: first.split('+').filter(|k| !k.is_empty()).map(str::to_string).collect(), label: label.into() }
+    }
+
+    fn status(text: impl Into<String>) -> Hint {
+        Hint { keys: Vec::new(), label: text.into() }
+    }
+}
+
+const HINT_FONT: f32 = 11.5;
+const CAP_FONT: f32 = 10.5;
+const HINT_ROW: f32 = 22.0;
+const HINT_GAP: f32 = 16.0;
+
+fn is_cap(key: &str) -> bool {
+    !matches!(key, "/" | "–")
+}
+
+/// The view's hints at its bottom right, keys drawn as key caps, on a dark translucent frame so they read over any
+/// shape; in more rows when they do not fit across.
+fn draw_hint(painter: &egui::Painter, rect: egui::Rect, hints: &[Hint]) {
+    let text = egui::Color32::from_gray(200);
+    let bright = egui::Color32::from_gray(235);
+    let caps = egui::Color32::from_gray(225);
+    let layout = |s: &str, size: f32, color| painter.layout_no_wrap(s.to_string(), egui::FontId::proportional(size), color);
+    // Each entry as pieces: (galley, is a cap), and its width.
+    let entries: Vec<(Vec<(std::sync::Arc<egui::Galley>, bool)>, f32)> = hints
+        .iter()
+        .map(|h| {
+            let mut pieces: Vec<_> = h.keys.iter().map(|k| (layout(k, CAP_FONT, caps), is_cap(k))).collect();
+            pieces.push((layout(&h.label, HINT_FONT, if h.keys.is_empty() { bright } else { text }), false));
+            let width = pieces.iter().map(|(g, cap)| g.size().x + if *cap { 10.0 } else { 0.0 }).sum::<f32>() + 4.0 * (pieces.len() - 1) as f32;
+            (pieces, width)
+        })
+        .collect();
+    let room = (rect.width() - 48.0).max(120.0);
+    let mut rows: Vec<(Vec<usize>, f32)> = vec![(Vec::new(), 0.0)];
+    for (i, (_, width)) in entries.iter().enumerate() {
+        let row = rows.last_mut().unwrap();
+        let next = if row.0.is_empty() { *width } else { row.1 + HINT_GAP + width };
+        if next > room && !row.0.is_empty() {
+            rows.push((vec![i], *width));
+        } else {
+            row.0.push(i);
+            row.1 = next;
+        }
+    }
+    let widest = rows.iter().map(|r| r.1).fold(0.0, f32::max);
+    let size = egui::vec2(widest, rows.len() as f32 * HINT_ROW);
+    let min = rect.right_bottom() + egui::vec2(-16.0, -12.0) - size;
+    painter.rect_filled(egui::Rect::from_min_size(min, size).expand2(egui::vec2(8.0, 4.0)), 5.0, egui::Color32::from_black_alpha(170));
+    for (r, (row, _)) in rows.iter().enumerate() {
+        let y = min.y + (r as f32 + 0.5) * HINT_ROW;
+        let mut x = min.x;
+        for &i in row {
+            for (galley, cap) in &entries[i].0 {
+                let w = galley.size().x;
+                if *cap {
+                    let key = egui::Rect::from_min_size(egui::pos2(x, y - 8.5), egui::vec2(w + 10.0, 17.0));
+                    painter.rect(key, 3.0, egui::Color32::from_white_alpha(10), egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Inside);
+                    painter.galley(egui::pos2(x + 5.0, y - galley.size().y / 2.0), galley.clone(), caps);
+                    x += w + 10.0 + 4.0;
+                } else {
+                    painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley.clone(), text);
+                    x += w + 4.0;
+                }
+            }
+            x += HINT_GAP - 4.0;
+        }
+    }
+}
 
 /// Where `draw_axis_indicator` puts each axis's letter.
 fn axis_letters(rect: egui::Rect, screen: [[f64; 2]; 3]) -> [egui::Pos2; 3] {
@@ -516,7 +620,7 @@ pub struct Composer {
     fields: Option<Arc<Vec<LayerField>>>,
     /// Further selected nodes, in the order they were added; `selection` is the first one and holds the gizmo.
     also: Vec<Vec<usize>>,
-    scene_cache: Option<((u64, Vec<Vec<usize>>, usize, Vec<usize>), Arc<GpuScene>)>,
+    scene_cache: Option<((u64, Vec<Vec<usize>>, usize, Vec<usize>, Option<String>), Arc<GpuScene>)>,
     /// Per layer: drawn as a mesh while it is not the one edited (the grid icon in its row). For this session only.
     /// Per layer: drawn as a mesh while another layer is edited, and the mesh's samples along its longest side.
     mesh_layers: Vec<(bool, usize)>,
@@ -561,6 +665,20 @@ pub struct Composer {
     reference_settings_pending: Option<ReferenceSettings>,
     reference_serial: u64,
     pub status: String,
+    /// The open pie menu.
+    pie: Option<crate::pie::Pie<pie_menus::Menu>>,
+    /// Place mode: the shape a click in the view adds.
+    place: Option<place::Place>,
+    /// A press that closed a pie menu (or ended a drag in one): the view ignores the pointer until every button is up.
+    pointer_blocked: bool,
+    /// The Space menu's Preferences button was clicked; the app opens them and clears this.
+    pub wants_preferences: bool,
+    /// Where the pointer was when Shift went down with a node selected; moving from there starts a Shift transform.
+    shift_anchor: Option<egui::Pos2>,
+    /// A Shift transform was kept or cancelled with a click or Escape: the next waits for Shift to be let go.
+    shift_spent: bool,
+    /// The document before the Shift transform, for cancelling it.
+    shift_before: Option<SdfFile>,
 }
 
 impl Default for Composer {
@@ -614,6 +732,13 @@ impl Default for Composer {
             reference_settings_pending: None,
             reference_serial: 0,
             status: String::new(),
+            pie: None,
+            place: None,
+            pointer_blocked: false,
+            wants_preferences: false,
+            shift_anchor: None,
+            shift_spent: false,
+            shift_before: None,
         }
     }
 }
@@ -1465,13 +1590,25 @@ impl Composer {
     /// The shape tree flattened for the GPU, rebuilt when the document or the selection changed. Layers drawn as meshes
     /// are left out of it.
     fn scene(&mut self) -> Arc<GpuScene> {
-        let key = (self.version, self.selected_paths(), self.layer, self.meshed_layers());
+        let ghost = self.place_ghost();
+        let ghost_key = ghost.as_ref().map(|(layer, node)| format!("{layer}{}", serde_json::to_string(node).unwrap_or_default()));
+        let key = (self.version, self.selected_paths(), self.layer, self.meshed_layers(), ghost_key);
+        let mut marked = key.1.clone();
         if let Some((cached, scene)) = &self.scene_cache
             && *cached == key
         {
             return scene.clone();
         }
         let mut fields = self.fields();
+        // The shape being placed is drawn (marked) as if it were in its layer, but is not in the document.
+        if let Some((layer, node)) = ghost {
+            let mut file = self.file.clone();
+            if let Some(shapes) = file.layers.get(layer).and_then(|l| file.assemblies.get_mut(l.assembly)).map(|a| &mut a.shapes) {
+                shapes.push(node);
+                marked = if layer == self.layer { vec![vec![shapes.len() - 1]] } else { Vec::new() };
+            }
+            fields = Arc::new(layer_fields(&file));
+        }
         if !key.3.is_empty() {
             let mut marched = (*fields).clone();
             for &layer in &key.3 {
@@ -1481,10 +1618,10 @@ impl Composer {
             }
             fields = Arc::new(marched);
         }
-        let mut scene = file_scene_marked_culled(&fields, self.layer, &key.1);
+        let mut scene = file_scene_marked_culled(&fields, self.layer, &marked);
         if scene.ops.len() > crate::composer_gpu::MAX_OPS {
             // The bounds tests do not fit: draw without them.
-            scene = file_scene_marked(&fields, self.layer, &key.1);
+            scene = file_scene_marked(&fields, self.layer, &marked);
         }
         let scene = Arc::new(scene);
         self.scene_serial += 1;
@@ -2968,9 +3105,19 @@ impl Composer {
         let rect = ui.available_rect_before_wrap();
         self.last_view = rect;
         crate::library::set_view_rect(rect);
-        let response = ui.interact(rect, ui.scope_id().with("composer view"), egui::Sense::click_and_drag());
+        // While a pie menu is open, or a press closed one, the view leaves the pointer alone.
+        if self.pointer_blocked && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.pointer_blocked = false;
+        }
+        let blocked = self.pie.is_some() || self.pointer_blocked;
+        let sense = if blocked { egui::Sense::hover() } else { egui::Sense::click_and_drag() };
+        let response = ui.interact(rect, ui.scope_id().with("composer view"), sense);
         let ctx = ui.ctx().clone();
         let size = rect.size();
+        let placing = self.is_placing();
+        if placing && !blocked {
+            self.update_place_spot(rect, response.hover_pos());
+        }
         self.update_layer_meshes(&ctx);
         self.camera.ortho = self.ortho || self.axis_view;
         let scene = self.scene();
@@ -2988,7 +3135,7 @@ impl Composer {
         }
 
         // The gizmo under the pointer, or a drag in progress.
-        let geometry = self.gizmo_geometry(rect);
+        let geometry = if placing { None } else { self.gizmo_geometry(rect) };
         let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
         let hovered_axis = match (geometry, pointer, &self.drag) {
             (Some(g), Some(p), None) => self.hit_handle(&g, p - rect.min, size),
@@ -2999,14 +3146,14 @@ impl Composer {
             _ => None,
         };
         // A selected lathe's profile points: dragging one reshapes the profile. They come before the gizmo.
-        let lathe = self.lathe_handles(size);
+        let lathe = if placing { None } else { self.lathe_handles(size) };
         let hovered_lathe = match (pointer, &self.drag) {
             (Some(p), None) => Self::hit_lathe(&lathe, p - rect.min),
             _ => None,
         };
         let hovered_axis = hovered_axis.filter(|_| hovered_lathe.is_none());
         // A spline's control points: the selected one's dot moves it and its ring sizes it; the others select.
-        let handles = self.point_handles(size);
+        let handles = if placing { Vec::new() } else { self.point_handles(size) };
         let hovered_point = match (pointer, &self.drag) {
             (Some(p), None) => self.hit_point(&handles, p - rect.min),
             _ => None,
@@ -3045,6 +3192,7 @@ impl Composer {
                     geometry: GizmoGeometry { origin, axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
                     view: self.camera,
                     others,
+                    modal: false,
                 });
             }
         }
@@ -3068,6 +3216,7 @@ impl Composer {
                 geometry: GizmoGeometry { origin: Self::lathe_world(&frame, node.scale, p), axes: IDENTITY, length: 1.0, parent: Xf { t: [0.0; 3], r: IDENTITY, s: 1.0 } },
                 view: self.camera,
                 others: Vec::new(),
+                modal: false,
             });
         }
         let grabbed = match (geometry, press) {
@@ -3095,10 +3244,14 @@ impl Composer {
                 geometry: g,
                 view: self.camera,
                 others,
+                modal: false,
             });
         }
+        self.shift_transform(ui, rect, &response, blocked || placing, geometry);
         if let Some(drag) = self.drag.clone() {
-            if response.dragged_by(egui::PointerButton::Primary) {
+            if drag.modal {
+                ctx.set_cursor_icon(egui::CursorIcon::Move);
+            } else if response.dragged_by(egui::PointerButton::Primary) {
                 if let Some(p) = response.interact_pointer_pos() {
                     self.apply_drag(&drag, p - rect.min.to_vec2(), size);
                 }
@@ -3120,18 +3273,25 @@ impl Composer {
                 self.camera.target[axis] += (-right[axis] * delta.x as f64 + up[axis] * delta.y as f64) * per_pixel;
             }
         }
-        if response.hovered() {
+        if response.hovered() && placing {
+            let events = ui.input(|i| i.events.clone());
+            self.place_wheel(&events);
+        } else if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.camera.distance = (self.camera.distance * (1.0 - scroll as f64 * 0.002)).clamp(0.2, 500.0);
             }
         }
-        if response.double_clicked() {
+        if response.double_clicked() && !placing {
             self.frame_pending = true;
         }
         // Ctrl-click adds to the selection or takes out of it (Shift-drag pans, so Shift is not used here).
         let adding = ui.input(|i| i.modifiers.command);
-        if response.clicked_by(egui::PointerButton::Primary)
+        if placing && response.clicked_by(egui::PointerButton::Primary) && axis_letter.is_none() {
+            self.place_here();
+        } else if placing && response.clicked_by(egui::PointerButton::Secondary) {
+            self.stop_placing();
+        } else if response.clicked_by(egui::PointerButton::Primary)
             && let Some(axis) = axis_letter
         {
             self.look_down(axis, true);
@@ -3166,7 +3326,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, self.selection.is_some() && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 });
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, (self.selection.is_some() || self.place.is_some()) && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 });
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let meshes: Vec<_> = self.meshed_layers().iter().filter_map(|l| self.layer_meshes.get(l).and_then(|e| e.mesh.clone())).collect();
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -3195,13 +3355,9 @@ impl Composer {
         if !capturing {
             self.draw_orientation(&painter, rect, axis_letter);
         }
-        painter.text(
-            rect.right_bottom() + egui::vec2(-10.0, -8.0),
-            egui::Align2::RIGHT_BOTTOM,
-            "drag: orbit  ·  shift-drag / right-drag: pan  ·  wheel: zoom  ·  F: frame all  ·  C: frame selection  ·  1 3 7: front, right, top  ·  W E R: tools",
-            egui::FontId::proportional(11.0),
-            if capturing { egui::Color32::TRANSPARENT } else { egui::Color32::from_gray(120) },
-        );
+        if !capturing {
+            draw_hint(&painter, rect, &self.hint());
+        }
         let active = self.drag.as_ref().map(|d| d.axis);
         if let Some(g) = geometry.filter(|_| !capturing) {
             self.draw_gizmo(&painter, rect, &g, hovered_axis.or(active));
@@ -3221,6 +3377,114 @@ impl Composer {
         if hovered_axis.is_some() || hovered_point.is_some() || hovered_lathe.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
+    }
+
+    /// Shift held with a node selected and no button down: moving the pointer moves the node in the view's plane, turns
+    /// it about the view's direction, or scales it, by the tool. Letting go of Shift or a left click keeps it; a right
+    /// click or Escape puts it back. A button pressed before the pointer moves leaves Shift-drag to pan.
+    fn shift_transform(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, blocked: bool, geometry: Option<GizmoGeometry>) {
+        let (shift, buttons, keep, cancel, pointer) = ui.input(|i| {
+            (
+                i.modifiers.shift_only(),
+                i.pointer.any_down(),
+                i.pointer.button_pressed(egui::PointerButton::Primary),
+                i.pointer.button_pressed(egui::PointerButton::Secondary) || i.key_pressed(egui::Key::Escape),
+                i.pointer.latest_pos(),
+            )
+        });
+        if !shift {
+            self.shift_anchor = None;
+            self.shift_spent = false;
+        }
+        if let Some(drag) = self.drag.clone().filter(|d| d.modal) {
+            if cancel {
+                if let Some(before) = self.shift_before.take() {
+                    self.file = before;
+                    self.touch();
+                }
+                self.drag = None;
+                (self.pointer_blocked, self.shift_spent) = (true, true);
+            } else if keep || !shift {
+                self.drag = None;
+                self.shift_before = None;
+                (self.pointer_blocked, self.shift_spent) = (keep, shift);
+            } else if let Some(p) = pointer {
+                self.apply_drag(&drag, p - rect.min.to_vec2(), rect.size());
+            }
+            return;
+        }
+        if !shift || buttons || blocked || self.shift_spent || self.drag.is_some() || ui.ctx().egui_wants_keyboard_input() {
+            if buttons {
+                self.shift_anchor = None;
+            }
+            return;
+        }
+        let Some(p) = response.hover_pos() else { return };
+        let Some(anchor) = self.shift_anchor else {
+            self.shift_anchor = Some(p);
+            return;
+        };
+        if p.distance(anchor) <= 3.0 {
+            return;
+        }
+        let (Some(g), Some(path)) = (geometry, self.selection.clone()) else { return };
+        let Some(node) = node_at(self.shapes(), &path) else { return };
+        let (position, rotation, scale) = (node.position, euler_matrix(node.rotation), node.scale);
+        let others = self.followers();
+        self.shift_before = Some(self.file.clone());
+        self.shift_anchor = None;
+        let drag = Drag { axis: 3, tool: self.tool, start_pointer: anchor - rect.min.to_vec2(), start_position: position, start_rotation: rotation, start_scale: scale, geometry: g, view: self.camera, others, modal: true };
+        self.apply_drag(&drag, p - rect.min.to_vec2(), rect.size());
+        self.drag = Some(drag);
+    }
+
+    /// The hint at the foot of the view, for what is going on.
+    fn hint(&self) -> Vec<Hint> {
+        if self.pie.as_ref().is_some_and(|p| p.is_dragging()) {
+            return vec![Hint::new(&["Move"], "change the value"), Hint::new(&["Click"], "keep it"), Hint::new(&["Esc", "/", "RMB"], "put it back")];
+        }
+        if let Some(pie) = &self.pie {
+            return if pie.is_hover_mode() {
+                vec![Hint::new(&["Release"], "choose the lit option (a number: drag it)"), Hint::new(&["Esc"], "close")]
+            } else {
+                vec![
+                    Hint::new(&["Click"], "choose"),
+                    Hint::new(&["1", "–", "9"], "option by number"),
+                    Hint::new(&["Drag"], "change a value"),
+                    Hint::new(&["Click"], "type a value"),
+                    Hint::new(&["Esc"], "close"),
+                ]
+            };
+        }
+        if let Some(hint) = self.place_hint() {
+            return hint;
+        }
+        let shift_does = match self.tool {
+            Tool::Move => "move in the view",
+            Tool::Rotate => "turn in the view",
+            Tool::Scale => "scale",
+        };
+        if self.drag.as_ref().is_some_and(|d| d.modal) {
+            return vec![Hint::status(format!("Shift: {shift_does}")), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
+        }
+        let mut hints = vec![
+            Hint::new(&["Drag"], "orbit"),
+            Hint::new(&["Shift", "Drag", "/", "RMB"], "pan"),
+            Hint::new(&["Wheel"], "zoom"),
+            Hint::key(Key::ComposerFrameAll, "frame all"),
+            Hint::key(Key::ComposerFrameSelection, "frame selection"),
+            Hint::new(&["1", "3", "7"], "front, right, top"),
+            Hint::new(&["W", "E", "R"], "tools"),
+            Hint::key(Key::PieAdd, "add"),
+            Hint::key(Key::PieShape, "shape"),
+            Hint::key(Key::PieFunction, "function"),
+            Hint::key(Key::PieDetails, "details"),
+            Hint::key(Key::PieMain, "all menus"),
+        ];
+        if self.selection.is_some() {
+            hints.insert(7, Hint::new(&["Shift", "Move"], shift_does));
+        }
+        hints
     }
 
     /// Where each axis points on screen, as `draw_axis_indicator` takes it.
@@ -3298,6 +3562,12 @@ impl Composer {
     fn hit_handle(&self, g: &GizmoGeometry, pointer: egui::Vec2, size: egui::Vec2) -> Option<usize> {
         let p = egui::pos2(pointer.x, pointer.y);
         if self.tool == Tool::Move {
+            // The white dot in the middle moves in the view's plane.
+            if let Some(c) = self.camera.project(g.origin, [size.x, size.y])
+                && (p - egui::pos2(c[0], c[1])).length() < 7.0
+            {
+                return Some(3);
+            }
             for axis in 0..3 {
                 if let Some(corners) = self.plane_corners(g, axis, size)
                     && inside_quad(&corners, p)
@@ -3377,7 +3647,15 @@ impl Composer {
                 let lit = highlighted == Some(3);
                 painter.rect_filled(egui::Rect::from_center_size(center, egui::vec2(11.0, 11.0)), 2.0, if lit { egui::Color32::WHITE } else { egui::Color32::from_gray(210) });
             } else {
-                painter.circle_filled(center, 3.5, egui::Color32::WHITE);
+                let lit = highlighted == Some(3);
+                if lit && self.tool == Tool::Rotate {
+                    // Turning about the view's direction: a ring around the middle.
+                    painter.circle_stroke(center, 46.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+                }
+                painter.circle_filled(center, if lit { 5.5 } else { 3.5 }, egui::Color32::WHITE);
+                if lit && self.tool == Tool::Move {
+                    painter.circle_stroke(center, 9.0, egui::Stroke::new(1.5, egui::Color32::WHITE));
+                }
             }
         }
     }
@@ -3421,8 +3699,9 @@ impl Composer {
             self.touch();
             return;
         }
-        if drag.tool == Tool::Move && drag.axis >= 4 {
-            let normal = g.axes[drag.axis - 4];
+        if drag.tool == Tool::Move && drag.axis >= 3 {
+            // A plane square moves in its plane; the middle (axis 3), in the view's plane through the shape.
+            let normal = if drag.axis == 3 { drag.view.basis().0 } else { g.axes[drag.axis - 4] };
             let plane_hit = |at: egui::Pos2| -> Option<V3> {
                 let ndc = [2.0 * at.x as f64 / size.x as f64 - 1.0, 1.0 - 2.0 * at.y as f64 / size.y as f64];
                 let (from, direction) = drag.view.ray(ndc, size.x as f64 / size.y as f64);
@@ -3471,6 +3750,14 @@ impl Composer {
                     delta += std::f64::consts::TAU;
                 }
                 let (forward, ..) = drag.view.basis();
+                if drag.axis == 3 {
+                    // About the view's direction, so the shape turns on screen as the pointer goes round it.
+                    let angle = snapped(delta, 15f64.to_radians());
+                    let turn = axis_angle(into_frame(&g.parent.r, forward), angle);
+                    node.rotation = euler_from_matrix(&mat_mul(&turn, &drag.start_rotation));
+                    self.touch();
+                    return;
+                }
                 let angle = if dot(g.axes[drag.axis], forward) < 0.0 { -delta } else { delta };
                 let angle = snapped(angle, 15f64.to_radians());
                 let rotated = mat_mul(&drag.start_rotation, &axis_rotation(drag.axis, angle));
@@ -3527,7 +3814,7 @@ impl Composer {
                 self.show_patches = !self.show_patches;
             }
             ui.separator();
-            if crate::icons::button(ui, "frame", "Frame", None, true).on_hover_text("Fit the view to the scene (F)").clicked() {
+            if crate::icons::button(ui, "frame", "Frame", None, true).on_hover_text(format!("Fit the view to the scene ({})", crate::keymap::text(Key::ComposerFrameAll))).clicked() {
                 self.frame_pending = true;
             }
             let reference_button = crate::icons::button(ui, "reference", "Reference model", Some(self.reference.is_some()), true).on_hover_text("A mesh to model on top of, such as a character from ZBrush: shown in the viewport, never saved or exported");
@@ -3554,7 +3841,13 @@ impl Composer {
     pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
-        if !ctx.egui_wants_keyboard_input() {
+        let pie_was_open = self.pie.is_some();
+        let pie_key = self.pie_keys(&ctx);
+        if !pie_was_open && !pie_key && self.is_placing() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop_placing();
+        }
+        // While a pie menu is open its number keys choose options, and the view's shortcuts wait.
+        if !ctx.egui_wants_keyboard_input() && !pie_was_open && !pie_key {
             ctx.input(|i| {
                 for (action, tool) in [(Key::ToolMove, Tool::Move), (Key::ToolRotate, Tool::Rotate), (Key::ToolScale, Tool::Scale)] {
                     if pressed(i, action) {
@@ -3667,7 +3960,9 @@ impl Composer {
             let _p = crate::profile::scope("composer: viewport");
             self.viewport(ui, format)
         });
-        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        self.pie_ui(&ctx, pv);
+        // A number dragged in a pie menu moves with the button up: one undo step when it is clicked.
+        let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.pie.as_ref().is_some_and(|p| p.is_dragging()) || self.drag.as_ref().is_some_and(|d| d.modal);
         self.commit_if_settled(pointer_down);
     }
 }
@@ -3881,7 +4176,7 @@ mod tests {
             start_rotation: IDENTITY,
             start_scale: [1.0; 3],
             geometry: g,
-            view: c.camera, others: Vec::new(),
+            view: c.camera, others: Vec::new(), modal: false,
         };
         // Dragging by half the handle's length on screen moves half of its world length.
         let pointer = egui::pos2(start[0], start[1]) + handle * 0.5;
@@ -3908,7 +4203,7 @@ mod tests {
             start_rotation: IDENTITY,
             start_scale: [1.0; 3],
             geometry: g,
-            view: c.camera, others: Vec::new(),
+            view: c.camera, others: Vec::new(), modal: false,
         };
         // A quarter turn around the centre of the gizmo on screen.
         c.apply_drag(&drag, center + egui::vec2(0.0, 100.0), size);
@@ -4967,5 +5262,463 @@ mod ui_tests {
         assert_eq!((layers[0].name.as_str(), layers[0].position), ("First", [0.0; 3]));
         assert_eq!((layers[1].name.as_str(), layers[1].position, layers[1].scale), ("Second", [4.0, 0.0, 0.0], [2.0; 3]));
         assert_eq!(layers[1].children().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod pie_tests {
+    use super::*;
+    use crate::pie::slot_direction;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use pie_menus::Menu;
+
+    fn harness() -> Harness<'static, Composer> {
+        Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, composer: &mut Composer| {
+                let mut pv = crate::Preview::default();
+                composer.toolbar(ui, &mut pv);
+                composer.show(ui, wgpu::TextureFormat::Rgba8Unorm, &mut pv);
+            },
+            Composer::default(),
+        )
+    }
+
+    fn click_at(h: &mut Harness<'static, Composer>, pos: egui::Pos2, button: egui::PointerButton) {
+        h.hover_at(pos);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+            h.run();
+        }
+    }
+
+    fn centre(h: &Harness<'static, Composer>) -> egui::Pos2 {
+        h.state().last_view.center()
+    }
+
+    fn menu(h: &Harness<'static, Composer>) -> Option<Menu> {
+        h.state().pie.as_ref().map(|p| p.menu)
+    }
+
+    /// A composer with one shape of `brush`, selected, and the pointer over the middle of the view.
+    fn with_shape(brush: &str) -> Harness<'static, Composer> {
+        let mut h = harness();
+        h.run();
+        h.get_by_label(&format!("Add {brush}")).click();
+        h.run();
+        let c = centre(&h);
+        h.hover_at(c + egui::vec2(-300.0, 200.0));
+        h.run();
+        h
+    }
+
+    /// Clicks option `index` of the open pie (by place: a toolbar or inspector widget may share its name).
+    fn click_item(h: &mut Harness<'static, Composer>, index: usize) {
+        let at = h.state().pie.as_ref().expect("a pie is open").item_rects()[index].left_center() + egui::vec2(12.0, 0.0);
+        click_at(h, at, egui::PointerButton::Primary);
+    }
+
+    fn tap(h: &mut Harness<'static, Composer>, key: egui::Key) {
+        h.key_press(key);
+        h.run();
+    }
+
+    /// Holds `key`, moves the pointer toward option `index` of `count`, and lets go.
+    fn flick(h: &mut Harness<'static, Composer>, key: egui::Key, index: usize, count: usize) {
+        let from = h.state().last_view.center();
+        h.hover_at(from);
+        h.run();
+        h.key_down(key);
+        h.run();
+        assert!(h.state().pie.is_some(), "the pie opens on {key:?}");
+        for step in 1..=4 {
+            h.hover_at(from + slot_direction(index, count) * 30.0 * step as f32);
+            h.run();
+        }
+        assert!(h.state().pie.as_ref().unwrap().is_hover_mode());
+        h.key_up(key);
+        h.run();
+    }
+
+    #[test]
+    fn tapping_a_opens_the_add_menu_and_clicking_an_option_starts_placing_it() {
+        let mut h = harness();
+        h.run();
+        h.hover_at(centre(&h));
+        h.run();
+        tap(&mut h, egui::Key::A);
+        assert_eq!(menu(&h), Some(Menu::Add));
+        assert!(!h.state().pie.as_ref().unwrap().is_hover_mode(), "a tap leaves the menu open");
+        h.run();
+        assert_eq!(menu(&h), Some(Menu::Add), "it stays open after the key is up");
+        h.get_by_label("Cube").click();
+        h.run();
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().place.as_ref().and_then(|p| p.node.text("brush")), Some("cube"));
+    }
+
+    #[test]
+    fn holding_s_and_letting_go_toward_an_option_runs_it() {
+        let mut h = with_shape("cube");
+        // Shape menu: sphere, cube, cylinder, prism, polygon, lathe.
+        flick(&mut h, egui::Key::S, 2, BRUSHES.len());
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().shapes()[0].text("brush"), Some("cylinder"));
+        assert_eq!(h.state().shapes()[0].name, "Cylinder");
+    }
+
+    #[test]
+    fn the_same_key_escape_and_another_pie_key_close_or_switch_the_menu() {
+        let mut h = with_shape("cube");
+        h.hover_at(centre(&h));
+        h.run();
+        tap(&mut h, egui::Key::A);
+        tap(&mut h, egui::Key::A);
+        assert_eq!(menu(&h), None, "the same key closes it");
+        tap(&mut h, egui::Key::Z);
+        assert_eq!(menu(&h), Some(Menu::Function));
+        tap(&mut h, egui::Key::Escape);
+        assert_eq!(menu(&h), None, "Escape closes it");
+        tap(&mut h, egui::Key::D);
+        tap(&mut h, egui::Key::Space);
+        assert_eq!(menu(&h), Some(Menu::Main), "another pie key opens its menu instead");
+        // Its number keys choose options, and do not turn the view (1 is also "look at the front").
+        let yaw = h.state().camera.yaw;
+        tap(&mut h, egui::Key::Num2);
+        assert_eq!(menu(&h), Some(Menu::Shape), "2 is the Shape submenu");
+        assert_eq!(h.state().camera.yaw, yaw);
+    }
+
+    #[test]
+    fn a_held_key_s_repeats_do_not_close_the_menu() {
+        let mut h = with_shape("cube");
+        h.hover_at(centre(&h));
+        h.run();
+        h.key_down(egui::Key::A);
+        h.run();
+        for _ in 0..3 {
+            h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: true, modifiers: Default::default() });
+            h.run();
+        }
+        assert_eq!(menu(&h), Some(Menu::Add));
+        h.key_up(egui::Key::A);
+        h.run();
+        assert_eq!(menu(&h), Some(Menu::Add), "let go without moving: it stays open");
+    }
+
+    #[test]
+    fn letting_go_on_a_number_drags_it_and_a_click_keeps_it_as_one_undo_step() {
+        let mut h = with_shape("sphere");
+        // Function menu for "add": nine operations, blend range, blend edge.
+        flick(&mut h, egui::Key::Z, MODES.len(), MODES.len() + 2);
+        assert!(h.state().pie.as_ref().is_some_and(|p| p.is_dragging()));
+        // 100 points to the right at 0.002 a point.
+        let from = h.state().last_view.center() + slot_direction(MODES.len(), MODES.len() + 2) * 120.0;
+        h.hover_at(from + egui::vec2(100.0, 0.0));
+        h.run();
+        let blend = h.state().shapes()[0].number("blend").unwrap();
+        assert!((blend - 0.22).abs() < 1e-6, "{blend}");
+        assert!(h.state().undo.len() == 1, "nothing is committed while dragging");
+        click_at(&mut h, from + egui::vec2(100.0, 0.0), egui::PointerButton::Primary);
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().selection, Some(vec![0]), "the click that kept the value did not reach the view");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(h.state().shapes().len(), 1);
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+    }
+
+    #[test]
+    fn escape_puts_a_dragged_number_back() {
+        let mut h = with_shape("cube");
+        flick(&mut h, egui::Key::Z, MODES.len(), MODES.len() + 2);
+        let c = centre(&h);
+        h.hover_at(c + egui::vec2(250.0, 0.0));
+        h.run();
+        tap(&mut h, egui::Key::Escape);
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+    }
+
+    #[test]
+    fn a_click_outside_closes_the_menu_and_leaves_the_selection() {
+        let mut h = with_shape("cube");
+        h.hover_at(centre(&h));
+        h.run();
+        tap(&mut h, egui::Key::D);
+        assert_eq!(menu(&h), Some(Menu::Details));
+        let corner = h.state().last_view.left_top() + egui::vec2(20.0, 60.0);
+        click_at(&mut h, corner, egui::PointerButton::Primary);
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().selection, Some(vec![0]));
+    }
+
+    #[test]
+    fn a_click_in_the_middle_closes_the_menu() {
+        let mut h = with_shape("cube");
+        let c = centre(&h);
+        h.hover_at(c);
+        h.run();
+        tap(&mut h, egui::Key::S);
+        assert_eq!(menu(&h), Some(Menu::Shape));
+        click_at(&mut h, c, egui::PointerButton::Primary);
+        assert_eq!(menu(&h), None);
+        assert_eq!(h.state().shapes()[0].text("brush"), Some("cube"));
+        assert_eq!(h.state().selection, Some(vec![0]));
+    }
+
+    #[test]
+    fn the_details_menu_edits_the_selected_shape() {
+        let mut h = with_shape("cube");
+        h.hover_at(centre(&h));
+        h.run();
+        tap(&mut h, egui::Key::D);
+        click_item(&mut h, 0);
+        assert_eq!(h.state().shapes()[0].flag("chamfer"), Some(true));
+        assert_eq!(menu(&h), Some(Menu::Details), "a click on a switch keeps the menu open");
+        // Chamfer, round, bevel, thickness, cone, repeats.
+        h.get_by_label("Repeats: linear").click();
+        h.run();
+        assert_eq!(h.state().shapes()[0].text("repeat_mode"), Some("radial"));
+    }
+
+    fn projected(c: &Composer, p: V3) -> egui::Pos2 {
+        let rect = c.last_view;
+        let q = c.camera.project(p, [rect.width(), rect.height()]).expect("in front of the camera");
+        rect.min + egui::vec2(q[0], q[1])
+    }
+
+    #[test]
+    fn a_click_in_place_mode_puts_the_shape_on_the_surface_and_selects_it() {
+        let mut h = with_shape("sphere");
+        let sphere = h.state().file.clone();
+        h.state_mut().start_placing("cube");
+        h.run();
+        let at = projected(h.state(), [0.3, 0.2, 0.0]);
+        h.hover_at(at);
+        h.run();
+        assert!(h.state().place_ghost().is_some(), "the shape follows the pointer");
+        assert_eq!(h.state().shapes().len(), 1, "the ghost is not in the document");
+        click_at(&mut h, at, egui::PointerButton::Primary);
+        let c = h.state();
+        assert_eq!(c.shapes().len(), 2);
+        let placed = &c.shapes()[1];
+        assert_eq!(placed.text("brush"), Some("cube"));
+        assert_eq!(c.selection, Some(vec![1]));
+        let d = layer_fields(&sphere)[0].distance(placed.position).unwrap();
+        assert!(d.abs() < 0.01, "on the sphere's surface: {d}");
+        // Standing along the normal: its +Y points away from the sphere's centre.
+        let up = column(&euler_matrix(placed.rotation), 1);
+        let out = placed.position.map(|v| v / dot(placed.position, placed.position).sqrt());
+        assert!(dot(up, out) > 0.95, "{up:?} {out:?}");
+        assert!(c.is_placing(), "place mode goes on");
+    }
+
+    #[test]
+    fn in_an_empty_scene_a_shape_is_placed_on_the_ground() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().start_placing("sphere");
+        let at = centre(&h) + egui::vec2(0.0, 40.0);
+        click_at(&mut h, at, egui::PointerButton::Primary);
+        assert_eq!(h.state().shapes().len(), 1);
+        assert!(h.state().shapes()[0].position[1].abs() < 1e-6);
+    }
+
+    fn wheel(h: &mut Harness<'static, Composer>, modifiers: egui::Modifiers) {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers });
+        // egui eases scrolling out over several frames.
+        h.run_steps(20);
+    }
+
+    #[test]
+    fn the_wheel_sizes_and_with_shift_ctrl_alt_changes_blend_form_and_operation() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().start_placing("sphere");
+        h.hover_at(centre(&h));
+        h.run();
+        let distance = h.state().camera.distance;
+        let size = h.state().place.as_ref().unwrap().size;
+        wheel(&mut h, egui::Modifiers::NONE);
+        assert!(h.state().place.as_ref().unwrap().size > size);
+        assert_eq!(h.state().camera.distance, distance, "the wheel does not zoom while placing");
+        wheel(&mut h, egui::Modifiers::SHIFT);
+        assert!(h.state().place.as_ref().unwrap().node.number("blend").unwrap() > 0.02);
+        wheel(&mut h, egui::Modifiers::COMMAND);
+        assert_eq!(h.state().place.as_ref().unwrap().node.text("brush"), Some("lathe"), "wheel up goes back round the list");
+        wheel(&mut h, egui::Modifiers::ALT);
+        assert_eq!(h.state().place.as_ref().unwrap().node.text("mode"), Some("shell"));
+        assert!(h.state().hint()[0].label.starts_with("Placing Lathe (Shell"), "{:?}", h.state().hint());
+    }
+
+    #[test]
+    fn escape_and_a_right_click_stop_placing() {
+        let mut h = with_shape("sphere");
+        h.state_mut().start_placing("cube");
+        h.run();
+        tap(&mut h, egui::Key::Escape);
+        assert!(!h.state().is_placing());
+        h.state_mut().start_placing("cube");
+        let at = centre(&h) + egui::vec2(300.0, -200.0);
+        click_at(&mut h, at, egui::PointerButton::Secondary);
+        assert!(!h.state().is_placing());
+        assert_eq!(h.state().shapes().len(), 1);
+    }
+
+    fn shift(h: &mut Harness<'static, Composer>, down: bool) {
+        h.event(egui::Event::ModifiersChanged(if down { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }));
+        h.run();
+    }
+
+    /// A cube at the origin, selected, with `tool`; the pointer at the cube's middle.
+    fn cube_with(tool: Tool) -> (Harness<'static, Composer>, egui::Pos2) {
+        let mut h = with_shape("cube");
+        h.state_mut().tool = tool;
+        h.run();
+        let middle = projected(h.state(), [0.0; 3]);
+        h.hover_at(middle);
+        h.run();
+        (h, middle)
+    }
+
+    /// Depth along the view and the screen point of `p`.
+    fn on_screen(c: &Composer, p: V3) -> (f64, egui::Pos2) {
+        let (forward, ..) = c.camera.basis();
+        let eye = c.camera.eye();
+        (dot([0, 1, 2].map(|k| p[k] - eye[k]), forward), projected(c, p))
+    }
+
+    #[test]
+    fn dragging_the_move_gizmo_s_middle_dot_moves_in_the_view_plane() {
+        let (mut h, middle) = cube_with(Tool::Move);
+        let (depth, _) = on_screen(h.state(), [0.0; 3]);
+        let to = middle + egui::vec2(60.0, 25.0);
+        drag_to(&mut h, middle, to);
+        let p = h.state().shapes()[0].position;
+        let (d, at) = on_screen(h.state(), p);
+        assert!((d - depth).abs() < 1e-6, "stays at its depth: {d} {depth}");
+        // Measured in this frame's view (the panels beside it may have changed its width a little).
+        let moved = at - on_screen(h.state(), [0.0; 3]).1;
+        assert!((moved - (to - middle)).length() < 1.0, "follows the pointer: {moved:?}");
+    }
+
+    fn drag_to(h: &mut Harness<'static, Composer>, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run();
+        h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.run();
+        for step in 1..=10 {
+            h.hover_at(from + (to - from) * step as f32 / 10.0);
+            h.run();
+        }
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run();
+    }
+
+    #[test]
+    fn holding_shift_and_moving_moves_the_shape_in_the_view_and_letting_go_keeps_it() {
+        let (mut h, middle) = cube_with(Tool::Move);
+        let start = middle + egui::vec2(-80.0, 40.0);
+        h.hover_at(start);
+        h.run();
+        let undo = h.state().undo.len();
+        shift(&mut h, true);
+        let to = start + egui::vec2(50.0, -30.0);
+        h.hover_at(to);
+        h.run();
+        assert!(h.state().drag.as_ref().is_some_and(|d| d.modal));
+        let (_, at) = on_screen(h.state(), h.state().shapes()[0].position);
+        let moved = at - on_screen(h.state(), [0.0; 3]).1;
+        assert!((moved - egui::vec2(50.0, -30.0)).length() < 1.0, "{moved:?}");
+        assert_eq!(h.state().undo.len(), undo, "nothing is committed while it moves");
+        shift(&mut h, false);
+        assert!(h.state().drag.is_none());
+        assert_eq!(h.state().undo.len(), undo + 1);
+        let moved = h.state().shapes()[0].position;
+        h.hover_at(to + egui::vec2(40.0, 0.0));
+        h.run();
+        assert_eq!(h.state().shapes()[0].position, moved, "the pointer no longer moves it");
+    }
+
+    #[test]
+    fn shift_with_rotate_turns_the_shape_on_screen_the_way_the_pointer_goes_round() {
+        let (mut h, _) = cube_with(Tool::Rotate);
+        let middle = projected(h.state(), [0.0; 3]);
+        let start = middle + egui::vec2(100.0, 0.0);
+        h.hover_at(start);
+        h.run();
+        shift(&mut h, true);
+        // A quarter turn clockwise on screen: from right of the middle to below it.
+        for step in 1..=6 {
+            let middle = projected(h.state(), [0.0; 3]);
+            let a = std::f32::consts::FRAC_PI_2 * step as f32 / 6.0;
+            h.hover_at(middle + egui::vec2(a.cos(), a.sin()) * 100.0);
+            h.run();
+        }
+        let c = h.state();
+        let r = euler_matrix(c.shapes()[0].rotation);
+        let (forward, right, _) = c.camera.basis();
+        let f = rotate(&r, forward);
+        assert!(dot(f, forward) > 0.999, "turned about the view's direction");
+        // What pointed right on screen now points down.
+        let tip = rotate(&r, right);
+        let (_, a) = on_screen(c, [0.0; 3]);
+        let (_, b) = on_screen(c, tip.map(|v| v * 0.5));
+        let d = (b - a).normalized();
+        assert!(d.y > 0.99, "{d:?}");
+    }
+
+    #[test]
+    fn shift_with_scale_grows_to_the_right_and_a_right_click_puts_it_back() {
+        let (mut h, middle) = cube_with(Tool::Scale);
+        let start = middle + egui::vec2(-50.0, 60.0);
+        h.hover_at(start);
+        h.run();
+        shift(&mut h, true);
+        h.hover_at(start + egui::vec2(100.0, 0.0));
+        h.run();
+        let s = h.state().shapes()[0].scale;
+        assert!((s[0] - std::f64::consts::E).abs() < 1e-6 && s[0] == s[1] && s[1] == s[2], "{s:?}");
+        let undo = h.state().undo.len();
+        click_at(&mut h, start + egui::vec2(100.0, 0.0), egui::PointerButton::Secondary);
+        assert_eq!(h.state().shapes()[0].scale, [1.0; 3]);
+        assert_eq!(h.state().undo.len(), undo, "a cancel leaves no undo step");
+        h.hover_at(start + egui::vec2(140.0, 0.0));
+        h.run();
+        assert_eq!(h.state().shapes()[0].scale, [1.0; 3], "still holding Shift does not start again");
+    }
+
+    #[test]
+    fn shift_drag_with_the_button_down_still_pans() {
+        let (mut h, middle) = cube_with(Tool::Move);
+        let start = middle + egui::vec2(-150.0, 100.0);
+        h.hover_at(start);
+        h.run();
+        shift(&mut h, true);
+        let target = h.state().camera.target;
+        h.event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });
+        h.run();
+        for step in 1..=10 {
+            h.hover_at(start + egui::vec2(6.0 * step as f32, 0.0));
+            h.run();
+        }
+        assert_ne!(h.state().camera.target, target);
+        assert_eq!(h.state().shapes()[0].position, [0.0; 3]);
+    }
+
+    #[test]
+    fn the_space_menu_switches_view_options_and_asks_for_the_preferences() {
+        let mut h = harness();
+        h.run();
+        h.hover_at(centre(&h));
+        h.run();
+        tap(&mut h, egui::Key::Space);
+        click_item(&mut h, 5);
+        assert!(h.state().show_patches);
+        h.get_by_label("Preferences…").click();
+        h.run();
+        assert!(h.state().wants_preferences);
+        assert_eq!(menu(&h), None);
     }
 }
