@@ -645,6 +645,8 @@ pub struct Composer {
     tool: Tool,
     space: Space,
     snap: bool,
+    /// Ctrl and Alt as held this frame: coarse and fine snapping steps while dragging.
+    snap_keys: (bool, bool),
     /// Draw the shapes in the colours stored in the file.
     show_colors: bool,
     show_patches: bool,
@@ -732,6 +734,7 @@ impl Default for Composer {
             tool: Tool::Move,
             space: Space::Local,
             snap: false,
+            snap_keys: (false, false),
             show_colors: true,
             show_patches: false,
             fields: None,
@@ -1862,8 +1865,8 @@ impl Composer {
         let Some(path) = self.selection.clone() else { return };
         let Some((outer, _, r, s)) = self.point_frame(&path) else { return };
         let per_pixel = drag.view.units_per_pixel(drag.geometry.origin, size.y);
-        let snap = self.snap;
-        let snapped = |value: f64, step: f64| if snap { (value / step).round() * step } else { value };
+        let snapper = self.snapper();
+        let snapped = |value: f64, kind: Snap| snapper.to(value, kind);
         let center = drag.view.project(drag.geometry.origin, [size.x, size.y]).map(|c| egui::pos2(c[0], c[1]));
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
@@ -1873,12 +1876,12 @@ impl Composer {
             let world: V3 = [0, 1, 2].map(|k| (right[k] * d.x as f64 - up[k] * d.y as f64) * per_pixel);
             let in_parent = into_frame(&outer.r, world).map(|v| v / outer.s.abs().max(1e-9));
             let in_spline = into_frame(&r, in_parent);
-            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + in_spline[k] / if s[k].abs() < 1e-9 { 1.0 } else { s[k] }, 0.05));
+            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + in_spline[k] / if s[k].abs() < 1e-9 { 1.0 } else { s[k] }, Snap::Length));
         } else {
             let Some(center) = center else { return };
             let grabbed = (drag.start_pointer - center).length().max(1.0) as f64;
             let factor = (pointer - center).length() as f64 / grabbed;
-            let size = snapped((drag.start_scale[0].abs() * factor).max(0.001), 0.05).max(0.001);
+            let size = snapped((drag.start_scale[0].abs() * factor).max(0.001), Snap::Length).max(0.001);
             node.scale = [size; 3];
         }
         self.touch();
@@ -1947,8 +1950,8 @@ impl Composer {
         let d = pointer - drag.start_pointer;
         let world: V3 = [0, 1, 2].map(|a| (right[a] * d.x as f64 - up[a] * d.y as f64) * per_pixel);
         let local = into_frame(&r, into_frame(&parent.r, world).map(|v| v / parent.s.abs().max(1e-9)));
-        let snap = self.snap;
-        let snapped = |value: f64| if snap { (value / 0.025).round() * 0.025 } else { value };
+        let snapper = self.snapper();
+        let snapped = |value: f64| snapper.to(value, Snap::Lathe);
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
         let mut profile = crate::sdf_model::lathe_profile(node);
@@ -2178,6 +2181,43 @@ fn field_row<R>(ui: &mut egui::Ui, label: &str, reset: Option<(bool, &str)>, add
         (result, clicked)
     })
     .inner
+}
+
+/// What a snapped drag rounds: lengths (moves, scales), angles, or a lathe point.
+#[derive(Clone, Copy)]
+enum Snap {
+    Length,
+    Angle,
+    Lathe,
+}
+
+/// Snapping while dragging: the global toggle rounds to the usual step (0.05, 15 degrees); Ctrl held rounds to a coarse
+/// step (0.1, 45 degrees) and Alt to a fine one (0.01, 15 degrees) whether or not the toggle is on.
+#[derive(Clone, Copy)]
+struct Snapper {
+    on: bool,
+    coarse: bool,
+    fine: bool,
+}
+
+impl Snapper {
+    fn to(self, value: f64, kind: Snap) -> f64 {
+        let (usual, coarse, fine) = match kind {
+            Snap::Length => (0.05, 0.1, 0.01),
+            Snap::Angle => (15f64.to_radians(), 45f64.to_radians(), 15f64.to_radians()),
+            Snap::Lathe => (0.025, 0.1, 0.01),
+        };
+        let step = if self.coarse {
+            coarse
+        } else if self.fine {
+            fine
+        } else if self.on {
+            usual
+        } else {
+            return value;
+        };
+        (value / step).round() * step
+    }
 }
 
 fn drag_value<'a>(value: &'a mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> egui::DragValue<'a> {
@@ -2777,6 +2817,10 @@ impl Composer {
         true
     }
 
+    fn snapper(&self) -> Snapper {
+        Snapper { on: self.snap, coarse: self.snap_keys.0, fine: self.snap_keys.1 }
+    }
+
     fn rows(&self) -> Vec<Row> {
         fn walk(nodes: &[Node], collapsed: &HashSet<Vec<usize>>, path: &mut Vec<usize>, out: &mut Vec<Row>) {
             for (index, node) in nodes.iter().enumerate() {
@@ -3317,8 +3361,8 @@ impl Composer {
             (Some(g), Some(at)) if grabbed_lathe.is_none() && response.drag_started_by(egui::PointerButton::Primary) => self.hit_handle(&g, at - rect.min, size).map(|axis| (axis, at)),
             _ => None,
         };
-        if grabbed.is_some() && ui.input(|i| i.modifiers.alt) {
-            // Alt-drag leaves the original where it was and drags a copy.
+        if grabbed.is_some() && ui.input(|i| i.modifiers.shift) {
+            // Shift-drag on a handle leaves the original where it was and drags a copy (Alt is for fine snapping).
             self.duplicate_selected();
         }
         if let Some((axis, start)) = grabbed
@@ -3473,13 +3517,13 @@ impl Composer {
         }
     }
 
-    /// Shift held with a node selected and no button down: moving the pointer moves the node in the view's plane, turns
-    /// it about the view's direction, or scales it, by the tool. Letting go of Shift or a left click keeps it; a right
-    /// click or Escape puts it back. A button pressed before the pointer moves leaves Shift-drag to pan.
+    /// The transform key (Q) held with a node selected and no button down: moving the pointer moves the node in the view's
+    /// plane, turns it about the view's direction, or scales it, by the tool. Letting go of the key or a left click keeps
+    /// it; a right click or Escape puts it back. Ctrl and Alt snap as in any drag.
     fn shift_transform(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, blocked: bool, geometry: Option<GizmoGeometry>) {
         let (shift, buttons, keep, cancel, pointer) = ui.input(|i| {
             (
-                i.modifiers.shift_only(),
+                crate::keymap::held_with_any_modifiers(i, Key::ComposerTransform),
                 i.pointer.any_down(),
                 i.pointer.button_pressed(egui::PointerButton::Primary),
                 i.pointer.button_pressed(egui::PointerButton::Secondary) || i.key_pressed(egui::Key::Escape),
@@ -3559,7 +3603,7 @@ impl Composer {
             Tool::Scale => "scale",
         };
         if self.drag.as_ref().is_some_and(|d| d.modal) {
-            return vec![Hint::status(format!("Shift: {shift_does}")), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
+            return vec![Hint::status(format!("{}: {shift_does}", crate::keymap::text(Key::ComposerTransform))), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
         }
         let mut hints = vec![
             Hint::new(&["Drag"], "orbit"),
@@ -3574,9 +3618,10 @@ impl Composer {
             Hint::key(Key::PieFunction, "function"),
             Hint::key(Key::PieDetails, "details"),
             Hint::key(Key::PieMain, "all menus"),
+            Hint::key(Key::ComposerSnap, "snap on/off (Ctrl coarse, Alt fine)"),
         ];
         if self.selection.is_some() {
-            hints.insert(7, Hint::new(&["Shift", "Move"], shift_does));
+            hints.insert(7, Hint::key(Key::ComposerTransform, shift_does));
         }
         hints
     }
@@ -3772,16 +3817,16 @@ impl Composer {
         let view = [size.x, size.y];
         let origin = self.camera.project(g.origin, view).map(|p| egui::pos2(p[0], p[1]));
         let Some(path) = self.selection.clone() else { return };
+        let snapper = self.snapper();
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
         let is_group = node.kind == "group";
-        let snap = self.snap;
-        let snapped = |value: f64, step: f64| if snap { (value / step).round() * step } else { value };
+        let snapped = |value: f64, kind: Snap| snapper.to(value, kind);
         if drag.tool == Tool::Scale && drag.axis == 3 {
             // Dragging right grows, left shrinks; 100 pixels is a factor of e.
             let factor = ((pointer.x - drag.start_pointer.x) as f64 / 100.0).exp();
             for axis in 0..3 {
-                node.scale[axis] = snapped((drag.start_scale[axis].abs() * factor).max(0.001), 0.05).max(0.001);
+                node.scale[axis] = snapped((drag.start_scale[axis].abs() * factor).max(0.001), Snap::Length).max(0.001);
             }
             if is_group {
                 let uniform = node.scale[0];
@@ -3809,7 +3854,7 @@ impl Composer {
             let (Some(start), Some(now)) = (plane_hit(drag.start_pointer), plane_hit(pointer)) else { return };
             let world = [0, 1, 2].map(|k| (now[k] - start[k]) / g.parent.s.max(1e-9));
             let local = into_frame(&g.parent.r, world);
-            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + local[k], 0.05));
+            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + local[k], Snap::Length));
             self.touch();
             return;
         }
@@ -3823,13 +3868,13 @@ impl Composer {
                 let parent_units = along / g.parent.s.max(1e-9);
                 if drag.tool == Tool::Move {
                     let direction = into_frame(&g.parent.r, g.axes[drag.axis]);
-                    node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + direction[k] * parent_units, 0.05));
+                    node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + direction[k] * parent_units, Snap::Length));
                 } else if is_group {
                     let factor = (along / g.length).exp();
                     node.scale = drag.start_scale.map(|s| (s.abs() * factor).max(0.001) * s.signum());
                 } else {
                     let start = drag.start_scale[drag.axis];
-                    node.scale[drag.axis] = snapped((start.abs() + 2.0 * parent_units).max(0.001), 0.05).max(0.001) * signs(drag.start_scale)[drag.axis];
+                    node.scale[drag.axis] = snapped((start.abs() + 2.0 * parent_units).max(0.001), Snap::Length).max(0.001) * signs(drag.start_scale)[drag.axis];
                 }
             }
             Tool::Rotate => {
@@ -3846,14 +3891,14 @@ impl Composer {
                 let (forward, ..) = drag.view.basis();
                 if drag.axis == 3 {
                     // About the view's direction, so the shape turns on screen as the pointer goes round it.
-                    let angle = snapped(delta, 15f64.to_radians());
+                    let angle = snapped(delta, Snap::Angle);
                     let turn = axis_angle(into_frame(&g.parent.r, forward), angle);
                     node.rotation = euler_from_matrix(&mat_mul(&turn, &drag.start_rotation));
                     self.touch();
                     return;
                 }
                 let angle = if dot(g.axes[drag.axis], forward) < 0.0 { -delta } else { delta };
-                let angle = snapped(angle, 15f64.to_radians());
+                let angle = snapped(angle, Snap::Angle);
                 let rotated = mat_mul(&drag.start_rotation, &axis_rotation(drag.axis, angle));
                 node.rotation = euler_from_matrix(&rotated);
             }
@@ -3898,7 +3943,7 @@ impl Composer {
             if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
                 self.space = Space::Global;
             }
-            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
+            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text(format!("Move and scale in steps of 0.05, rotate in steps of 15 degrees ({}). While dragging, Ctrl snaps to 0.1 and 45 degrees and Alt to 0.01 and 15 degrees", crate::keymap::text(Key::ComposerSnap))).clicked() {
                 self.snap = !self.snap;
             }
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
@@ -3935,6 +3980,7 @@ impl Composer {
     pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
+        self.snap_keys = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
         let pie_was_open = self.pie.is_some();
         let pie_key = self.pie_keys(&ctx);
         if !pie_was_open && !pie_key && self.is_placing() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -3958,6 +4004,9 @@ impl Composer {
             }
             if delete {
                 self.delete_selected();
+            }
+            if ctx.input(|i| pressed(i, Key::ComposerSnap)) {
+                self.snap = !self.snap;
             }
             let (duplicate, group) = ctx.input(|i| (pressed(i, Key::Duplicate), pressed(i, Key::Group)));
             if duplicate {
@@ -4948,7 +4997,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn alt_dragging_a_handle_moves_a_copy() {
+    fn shift_dragging_a_handle_moves_a_copy() {
         let mut h = harness();
         h.run();
         click(&mut h, "Add cube");
@@ -4959,7 +5008,7 @@ mod ui_tests {
         let tip = view_projection(c, [0, 1, 2].map(|k| g.origin[k] + g.axes[0][k] * g.length));
         let grab = origin + (tip - origin) * 0.5;
         let to = grab + (tip - origin) * 0.5;
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.run();
         drag(&mut h, grab, to);
         let shapes = h.state().shapes();
@@ -5053,6 +5102,38 @@ mod ui_tests {
         let x = h.state().shapes()[0].position[0];
         assert!(x > 0.05, "moved: {x}");
         assert!(((x / 0.05).round() * 0.05 - x).abs() < 1e-9, "{x} is a multiple of 0.05");
+    }
+
+    #[test]
+    fn ctrl_and_alt_snap_a_drag_coarsely_and_finely_and_v_turns_snapping_on() {
+        for (modifiers, step) in [(egui::Modifiers::COMMAND, 0.1), (egui::Modifiers::ALT, 0.01)] {
+            let mut h = harness();
+            h.run();
+            click(&mut h, "Add cube");
+            h.run();
+            let c = h.state();
+            let g = c.gizmo_geometry(c.last_view).unwrap();
+            let origin = view_projection(c, g.origin);
+            let tip = view_projection(c, [0, 1, 2].map(|k| g.origin[k] + g.axes[0][k] * g.length));
+            let grab = origin + (tip - origin) * 0.5;
+            assert!(!h.state().snap, "snapping is off");
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.run();
+            drag(&mut h, grab, grab + (tip - origin) * 0.37);
+            let x = h.state().shapes()[0].position[0];
+            assert!(x.abs() > 0.05, "moved: {x}");
+            assert!(((x / step).round() * step - x).abs() < 1e-9, "{x} is a multiple of {step}");
+        }
+        let mut h = harness();
+        h.run();
+        h.hover_at(h.state().last_view.center());
+        h.run();
+        h.key_press(egui::Key::V);
+        h.run();
+        assert!(h.state().snap, "V turns snapping on");
+        h.key_press(egui::Key::V);
+        h.run();
+        assert!(!h.state().snap, "and off");
     }
 
     #[test]
@@ -5757,6 +5838,16 @@ mod pie_tests {
         assert_eq!(h.state().shapes().len(), 1);
     }
 
+    /// The transform key (Q) down or up.
+    fn q(h: &mut Harness<'static, Composer>, down: bool) {
+        if down {
+            h.key_down(egui::Key::Q);
+        } else {
+            h.key_up(egui::Key::Q);
+        }
+        h.run();
+    }
+
     fn shift(h: &mut Harness<'static, Composer>, down: bool) {
         h.event(egui::Event::ModifiersChanged(if down { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }));
         h.run();
@@ -5808,13 +5899,13 @@ mod pie_tests {
     }
 
     #[test]
-    fn holding_shift_and_moving_moves_the_shape_in_the_view_and_letting_go_keeps_it() {
+    fn holding_q_and_moving_moves_the_shape_in_the_view_and_letting_go_keeps_it() {
         let (mut h, middle) = cube_with(Tool::Move);
         let start = middle + egui::vec2(-80.0, 40.0);
         h.hover_at(start);
         h.run();
         let undo = h.state().undo.len();
-        shift(&mut h, true);
+        q(&mut h, true);
         let to = start + egui::vec2(50.0, -30.0);
         h.hover_at(to);
         h.run();
@@ -5823,7 +5914,7 @@ mod pie_tests {
         let moved = at - on_screen(h.state(), [0.0; 3]).1;
         assert!((moved - egui::vec2(50.0, -30.0)).length() < 1.0, "{moved:?}");
         assert_eq!(h.state().undo.len(), undo, "nothing is committed while it moves");
-        shift(&mut h, false);
+        q(&mut h, false);
         assert!(h.state().drag.is_none());
         assert_eq!(h.state().undo.len(), undo + 1);
         let moved = h.state().shapes()[0].position;
@@ -5833,13 +5924,30 @@ mod pie_tests {
     }
 
     #[test]
-    fn shift_with_rotate_turns_the_shape_on_screen_the_way_the_pointer_goes_round() {
+    fn ctrl_held_with_q_snaps_the_transform_to_coarse_steps() {
+        let (mut h, middle) = cube_with(Tool::Move);
+        let start = middle + egui::vec2(-80.0, 40.0);
+        h.hover_at(start);
+        h.run();
+        q(&mut h, true);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+        h.run();
+        h.hover_at(start + egui::vec2(53.0, -31.0));
+        h.run();
+        assert!(h.state().drag.as_ref().is_some_and(|d| d.modal), "Ctrl does not end the transform");
+        let p = h.state().shapes()[0].position;
+        assert!(p.iter().any(|v| v.abs() > 0.05), "moved: {p:?}");
+        assert!(p.iter().all(|v| ((v / 0.1).round() * 0.1 - v).abs() < 1e-9), "{p:?} in steps of 0.1");
+    }
+
+    #[test]
+    fn q_with_rotate_turns_the_shape_on_screen_the_way_the_pointer_goes_round() {
         let (mut h, _) = cube_with(Tool::Rotate);
         let middle = projected(h.state(), [0.0; 3]);
         let start = middle + egui::vec2(100.0, 0.0);
         h.hover_at(start);
         h.run();
-        shift(&mut h, true);
+        q(&mut h, true);
         // A quarter turn clockwise on screen: from right of the middle to below it.
         for step in 1..=6 {
             let middle = projected(h.state(), [0.0; 3]);
@@ -5861,12 +5969,12 @@ mod pie_tests {
     }
 
     #[test]
-    fn shift_with_scale_grows_to_the_right_and_a_right_click_puts_it_back() {
+    fn q_with_scale_grows_to_the_right_and_a_right_click_puts_it_back() {
         let (mut h, middle) = cube_with(Tool::Scale);
         let start = middle + egui::vec2(-50.0, 60.0);
         h.hover_at(start);
         h.run();
-        shift(&mut h, true);
+        q(&mut h, true);
         h.hover_at(start + egui::vec2(100.0, 0.0));
         h.run();
         let s = h.state().shapes()[0].scale;
@@ -5877,7 +5985,7 @@ mod pie_tests {
         assert_eq!(h.state().undo.len(), undo, "a cancel leaves no undo step");
         h.hover_at(start + egui::vec2(140.0, 0.0));
         h.run();
-        assert_eq!(h.state().shapes()[0].scale, [1.0; 3], "still holding Shift does not start again");
+        assert_eq!(h.state().shapes()[0].scale, [1.0; 3], "still holding Q does not start again");
     }
 
     #[test]
