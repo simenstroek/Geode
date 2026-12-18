@@ -76,7 +76,7 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     };
     put("mode", "add".into());
     put("chamfer", false.into());
-    put("blend", 0.02.into());
+    put("blend", 0.0.into());
     put("blend_strength", 0.0.into());
     for key in ["mirror_x", "mirror_y", "mirror_z"] {
         put(key, false.into());
@@ -84,7 +84,7 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     put("mirror_blend", 0.into());
     put("brush", brush.into());
     put("bevel", 0.0.into());
-    put("round", 0.1.into());
+    put("round", 0.0.into());
     put("thickness", 1.into());
     put("cone", 0.into());
     put("star", 0.into());
@@ -119,11 +119,27 @@ pub(crate) fn insert_group_copy_defaults(params: &mut Map<String, Value>) {
 
 pub(crate) fn new_group() -> Node {
     let mut params = Map::new();
-    for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.02.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
+    for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.0.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
         params.insert(key.to_string(), value);
     }
     insert_group_copy_defaults(&mut params);
     Node { name: "Group".into(), hidden: false, kind: "group".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(vec![]) }
+}
+
+/// A new group around `children`: it takes over how the first one combines with what came before (its mode and the
+/// blend that goes with it), and that member itself becomes additive. The others keep their modes.
+pub(crate) fn group_around(mut children: Vec<Node>) -> Node {
+    let mut group = new_group();
+    if let Some(first) = children.first_mut() {
+        for key in ["mode", "blend", "blend_strength", "chamfer"] {
+            if let Some(value) = first.params.get(key) {
+                group.params.insert(key.into(), value.clone());
+            }
+        }
+        first.set("mode", Value::from("add"));
+    }
+    group.children = Some(children);
+    group
 }
 
 const BEHAVIOURS: [(&str, &str); 2] = [("precise", "Precise"), ("smooth", "Smooth")];
@@ -143,7 +159,7 @@ pub(crate) fn new_spline() -> Node {
     };
     put("mode", "add".into());
     put("chamfer", false.into());
-    put("blend", 0.02.into());
+    put("blend", 0.0.into());
     put("blend_strength", 0.0.into());
     for key in ["mirror_x", "mirror_y", "mirror_z"] {
         put(key, false.into());
@@ -1310,9 +1326,7 @@ impl Composer {
             return;
         }
         let inner = list.remove(index);
-        let mut group = new_group();
-        group.children = Some(vec![inner]);
-        list.insert(index, group);
+        list.insert(index, group_around(vec![inner]));
         let mut new_path = parent;
         new_path.push(index);
         new_path.push(0);
@@ -1376,9 +1390,7 @@ impl Composer {
                             return;
                         }
                         let existing = list.remove(index);
-                        let mut group = new_group();
-                        group.children = Some(vec![existing, node]);
-                        list.insert(index, group);
+                        list.insert(index, group_around(vec![existing, node]));
                         let mut path = parent;
                         path.push(index);
                         path.push(1);
@@ -2182,8 +2194,33 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Op
 
 /// `number` with a reset button: returns (edited, reset clicked).
 fn number_reset(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>, reset: Option<(bool, &str)>) -> (bool, bool) {
+    number_snap(ui, label, value, speed, range, reset, None)
+}
+
+/// `number_reset` where Ctrl-click rounds the value to `snap.0` and Alt-click to `snap.1`.
+fn number_snap(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>, reset: Option<(bool, &str)>, snap: Option<(f64, f64)>) -> (bool, bool) {
     let height = ui.spacing().interact_size.y;
-    field_row(ui, label, reset, |ui, name, width| ui.add_sized([width, height], drag_value(value, speed, range)).labelled_by(name).changed())
+    field_row(ui, label, reset, |ui, name, width| {
+        let response = ui.add_sized([width, height], drag_value(value, speed, range)).labelled_by(name);
+        let rounded = snap.is_some_and(|(coarse, fine)| snap_on_click(ui, &response, value, coarse, fine));
+        response.changed() || rounded
+    })
+}
+
+/// A click on a number field while Ctrl (to `coarse`) or Alt (to `fine`) is held rounds the value to that step instead of
+/// opening the field for typing. Whether it rounded.
+fn snap_on_click(ui: &mut egui::Ui, response: &egui::Response, value: &mut f64, coarse: f64, fine: f64) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let modifiers = ui.input(|i| i.modifiers);
+    let step = if modifiers.command { coarse } else if modifiers.alt { fine } else { return false };
+    // Rounded again to a few decimals, so 0.3 is 0.3 and not 0.30000000000000004.
+    *value = ((*value / step).round() * step * 1e6).round() / 1e6;
+    if let Some(id) = ui.memory(|m| m.focused()) {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    true
 }
 
 fn vec3(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64) -> bool {
@@ -2205,7 +2242,7 @@ fn vec3_reset(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64, 
 
 /// `vec3_reset` for the components of a setting (`key.0` to `key.2`): a component whose values differ between the
 /// selected nodes is drawn in yellow. Returns which components were edited, and whether reset was clicked.
-fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], speed: f64, reset: Option<(bool, &str)>) -> ([bool; 3], bool) {
+fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], speed: f64, reset: Option<(bool, &str)>, snap: (f64, f64)) -> ([bool; 3], bool) {
     let mixed = [0, 1, 2].map(|k| is_mixed(&format!("{key}.{k}")));
     mark(mixed.iter().any(|m| *m));
     let height = ui.spacing().interact_size.y;
@@ -2218,7 +2255,9 @@ fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], s
                     if mixed[k] {
                         ui.visuals_mut().override_text_color = Some(crate::tone::WARNING);
                     }
-                    ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name).changed()
+                    let response = ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name);
+                    let rounded = snap_on_click(ui, &response, component, snap.0, snap.1);
+                    response.changed() || rounded
                 })
                 .inner;
         }
@@ -2365,7 +2404,7 @@ fn flip_row(ui: &mut egui::Ui, mirrored: bool) -> Option<usize> {
 /// signs are a flip (see `flip_node`), which editing and resetting the scale keep. `uniform` shows one scale field.
 fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale: &mut V3, uniform: bool) -> bool {
     let mut edited = false;
-    let (changed, reset) = vec3_keyed(ui, "Position", "position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")));
+    let (changed, reset) = vec3_keyed(ui, "Position", "position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")), (0.1, 0.01));
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         touched(&format!("position.{k}"));
         edited = true;
@@ -2376,7 +2415,7 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
         edited = true;
     }
     let mut degrees = rotation.map(f64::to_degrees);
-    let (changed, reset) = vec3_keyed(ui, "Rotation", "rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")));
+    let (changed, reset) = vec3_keyed(ui, "Rotation", "rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")), (45.0, 15.0));
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         rotation[k] = degrees[k].to_radians();
         touched(&format!("rotation.{k}"));
@@ -2394,11 +2433,11 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     let (changed, reset) = if uniform {
         let mut single = size[0];
         mark((0..3).any(|k| is_mixed(&format!("scale.{k}"))));
-        let (changed, reset) = number_reset(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)));
+        let (changed, reset) = number_snap(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)), Some((0.1, 0.01)));
         size = [single; 3];
         ([changed; 3], reset)
     } else {
-        vec3_keyed(ui, "Scale", "scale", &mut size, 0.01, Some((!unit, tip)))
+        vec3_keyed(ui, "Scale", "scale", &mut size, 0.01, Some((!unit, tip)), (0.1, 0.01))
     };
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         scale[k] = size[k].abs().max(0.001) * flips[k];
@@ -2542,7 +2581,7 @@ impl Composer {
             ui.heading(if multi { format!("{count} points") } else { "Point".to_string() });
             ui.weak("A control point of its spline. In the view, drag its dot to move it and its ring to size it.");
             let at_origin = node.position == [0.0; 3];
-            let (changed, reset) = vec3_keyed(ui, "Position", "position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")));
+            let (changed, reset) = vec3_keyed(ui, "Position", "position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")), (0.1, 0.01));
             for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
                 touched(&format!("position.{k}"));
                 edited = true;
@@ -4108,6 +4147,31 @@ mod tests {
     }
 
     #[test]
+    fn new_shapes_start_sharp_and_a_new_group_takes_the_first_member_s_operation() {
+        let shape = new_shape("cube");
+        assert_eq!((shape.number("blend"), shape.number("round")), (Some(0.0), Some(0.0)));
+        let mut c = Composer::default();
+        let mut cut = new_shape("cube");
+        cut.set("mode", Value::from("sub"));
+        cut.set("blend", Value::from(0.05));
+        c.add_node(cut);
+        c.group_selected();
+        let group = &c.file.assemblies[0].shapes[0];
+        assert_eq!((group.text("mode"), group.number("blend")), (Some("sub"), Some(0.05)));
+        assert_eq!(group.children.as_ref().unwrap()[0].text("mode"), Some("add"));
+        // Dropping one shape on another wraps both: the one that was there first decides, the other keeps its mode.
+        let mut c = Composer::default();
+        let mut first = new_shape("cube");
+        first.set("mode", Value::from("intersect"));
+        let mut second = new_shape("sphere");
+        second.set("mode", Value::from("sub"));
+        let group = group_around(vec![first, second]);
+        let kids = group.children.as_ref().unwrap();
+        assert_eq!((group.text("mode"), kids[0].text("mode"), kids[1].text("mode")), (Some("intersect"), Some("add"), Some("sub")));
+        c.add_node(group);
+    }
+
+    #[test]
     fn a_uniform_negative_group_scale_reads_as_before() {
         // Old files may hold a group scale of (-s, -s, -s): a point reflection, as it was before flips existed.
         let mut c = Composer::default();
@@ -4668,6 +4732,36 @@ mod ui_tests {
         }
         assert!((position[0].left() - round[0].left()).abs() < 0.5, "every field starts at the same x");
         assert!((position[2].right() - round[0].right()).abs() < 0.5, "and ends at the same x");
+    }
+
+    #[test]
+    fn ctrl_and_alt_click_round_a_transform_value() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        {
+            let node = &mut h.state_mut().file.assemblies[0].shapes[0];
+            node.position = [0.123, 0.0, 0.0];
+            node.rotation = [20.0_f64.to_radians(), 0.0, 0.0];
+        }
+        h.run();
+        use egui::accesskit::Role;
+        h.get_all_by_role_and_label(Role::SpinButton, "Position").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert_eq!(h.state().shapes()[0].position[0], 0.1, "Ctrl rounds to 0.1");
+        h.state_mut().file.assemblies[0].shapes[0].position[0] = 0.123;
+        h.run();
+        h.get_all_by_role_and_label(Role::SpinButton, "Position").next().unwrap().click_modifiers(egui::Modifiers::ALT);
+        h.run();
+        assert_eq!(h.state().shapes()[0].position[0], 0.12, "Alt rounds to 0.01");
+        h.get_all_by_role_and_label(Role::SpinButton, "Rotation").next().unwrap().click_modifiers(egui::Modifiers::ALT);
+        h.run();
+        assert!((h.state().shapes()[0].rotation[0].to_degrees() - 15.0).abs() < 1e-6, "Alt rounds a rotation to 15 degrees: {}", h.state().shapes()[0].rotation[0].to_degrees());
+        h.state_mut().file.assemblies[0].shapes[0].rotation[0] = 20.0_f64.to_radians();
+        h.run();
+        h.get_all_by_role_and_label(Role::SpinButton, "Rotation").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert!((h.state().shapes()[0].rotation[0].to_degrees()).abs() < 1e-6, "Ctrl rounds a rotation to 45 degrees (20 goes to 0)");
     }
 
     #[test]
@@ -5468,7 +5562,7 @@ mod pie_tests {
         h.hover_at(from + egui::vec2(100.0, 0.0));
         h.run();
         let blend = h.state().shapes()[0].number("blend").unwrap();
-        assert!((blend - 0.22).abs() < 1e-6, "{blend}");
+        assert!((blend - 0.2).abs() < 1e-6, "{blend}");
         assert!(h.state().undo.len() == 1, "nothing is committed while dragging");
         click_at(&mut h, from + egui::vec2(100.0, 0.0), egui::PointerButton::Primary);
         assert_eq!(menu(&h), None);
@@ -5476,7 +5570,7 @@ mod pie_tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         h.run();
         assert_eq!(h.state().shapes().len(), 1);
-        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.0));
     }
 
     #[test]
@@ -5488,7 +5582,7 @@ mod pie_tests {
         h.run();
         tap(&mut h, egui::Key::Escape);
         assert_eq!(menu(&h), None);
-        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.0));
     }
 
     #[test]
@@ -5595,7 +5689,7 @@ mod pie_tests {
         assert!(h.state().place.as_ref().unwrap().size > size);
         assert_eq!(h.state().camera.distance, distance, "the wheel does not zoom while placing");
         wheel(&mut h, egui::Modifiers::SHIFT);
-        assert!(h.state().place.as_ref().unwrap().node.number("blend").unwrap() > 0.02);
+        assert!(h.state().place.as_ref().unwrap().node.number("blend").unwrap() > 0.0);
         wheel(&mut h, egui::Modifiers::COMMAND);
         assert_eq!(h.state().place.as_ref().unwrap().node.text("brush"), Some("lathe"), "wheel up goes back round the list");
         wheel(&mut h, egui::Modifiers::ALT);
