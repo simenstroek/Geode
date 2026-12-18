@@ -574,7 +574,7 @@ pub fn expand_tags(name: &str, batch_stem: Option<&str>, seed: u32, t: &RunTags)
 }
 
 /// The smart tags output names understand, for hints.
-pub const TAG_HELP: &str = "{name} (the batch mesh's name, else the graph's), {graph}, {seed}, {index} (run number), {count}, {timestamp}, {date}, {time}";
+pub const TAG_HELP: &str = "{name} (the batch mesh's name, else the graph's), {graph}, {map} (images: the map's name), {seed}, {index} (run number), {count}, {timestamp}, {date}, {time}";
 
 impl Runner<'_> {
     fn resolve(&self, p: &str) -> PathBuf {
@@ -1262,8 +1262,17 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                 }
                 (NodeKind::OutImage(o), Value::Images(images)) => {
                     let Some(image) = images.get(port) else { return Err(format!("output node {out} reads image {port}, which the Bake node does not produce")) };
-                    // A named output is written as `<name>.<ext>`; the image's own label is only the fallback for an empty name.
-                    let path = if o.name.is_empty() { self.output_path(&OutParams { name: image.label.to_string(), ..o.clone() }, "", o.image.extension()) } else { self.output_path(o, "", o.image.extension()) };
+                    // `<name>_<map>.<ext>` (T_Rock_normal_base.png), or the map where a `{map}` tag puts it; an empty name is the map alone.
+                    let path = if o.name.is_empty() {
+                        self.output_path(&OutParams { name: image.label.to_string(), ..o.clone() }, "", o.image.extension())
+                    } else if o.name.contains("{map}") {
+                        self.output_path(&OutParams { name: o.name.replace("{map}", &image.label), ..o.clone() }, "", o.image.extension())
+                    } else {
+                        self.output_path(o, &format!("_{}", image.label), o.image.extension())
+                    };
+                    if written.contains(&path) {
+                        return Err(format!("two outputs would both write {}; give them different names", path.display()));
+                    }
                     image.write(&path, o.image)?;
                     (self.log)(&format!("wrote {}", path.display()));
                     written.push(path);

@@ -355,7 +355,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 ui.label("name");
                 ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(140.0));
             }));
-            ui.weak(if image { "A map's name is added to the file name: name_normal_base.png." } else { "An existing file with the same name is overwritten." });
+            ui.weak(if image { "A map's name is added to the file name: name_normal_base.png, or put where a {map} tag is." } else { "An existing file with the same name is overwritten." });
             ui.weak(format!("Smart tags in the name: {}.", crate::meshgraph::TAG_HELP)).on_hover_text("Tags are replaced when the graph runs. In a batch (Run on files, or Run several times) {index}, {seed} or {timestamp} keep each run's files apart.");
             true
         }

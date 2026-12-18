@@ -130,7 +130,7 @@ pub fn schema() -> Value {
             "Relative file paths in nodes are relative to the graph file's folder.",
             "Edges are [from, to, input_port, output_port]; each node lists `input_names` (in port order) and `output_names` (a node with one output has no choice; Noise, Pattern and Grid have Value and Displacement, LoadSdf Distance and Colour, Separate X, Y and Z, a Bake one per channel).",
             "A node may say \"cache\": n next to its kind ({\"Noise\": {...}, \"cache\": 0}): preview bakes its value on a tile (0 = automatic resolution); export ignores it. Only Noise, Math, Remap, Mix, Curve, Grid and Pattern nodes.",
-            "OutImage writes `<folder>/<name>.<ext>` exactly (the image's own label is not added; an empty name uses the label); OutMesh writes `<name>.obj` (or .ply, .glb). One OutImage per map.",
+            "OutImage writes `<folder>/<name>_<map>.<ext>` (map: normal_base, ambient_occlusion...; a `{map}` tag in the name puts it there instead; an empty name is the map alone); OutMesh writes `<name>.obj` (or .ply, .glb). One OutImage per map.",
         ],
     })
 }

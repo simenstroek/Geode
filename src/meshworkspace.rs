@@ -1737,15 +1737,18 @@ impl crate::App {
             if !map_view && !self.mesh_ws.show_uv {
                 draw_view_axes(&painter, view_rect, self.mesh_ws.yaw, self.mesh_ws.pitch, z_up);
             }
-            // The maps the run wrote, along the bottom over the view.
+            // The maps the run wrote, stacked down the right side over the view (below the surface menu), each name under its
+            // picture and right-aligned to it; a column that runs out of height continues to its left.
             if !self.mesh_ws.thumbnails.is_empty() {
-                let strip = 120.0;
-                let mut x = rect.left() + 8.0;
-                for (name, tex) in &self.mesh_ws.thumbnails {
-                    let img = egui::Rect::from_min_size(egui::pos2(x, rect.bottom() - strip + 4.0), egui::vec2(96.0, 96.0));
+                let (size, label, gap) = (96.0, 14.0, 8.0);
+                let (top, bottom) = (rect.top() + 64.0, rect.bottom() - 8.0);
+                let per_column = (((bottom - top) / (size + label + gap)).floor() as usize).max(1);
+                for (k, (name, tex)) in self.mesh_ws.thumbnails.iter().enumerate() {
+                    let (column, row) = ((k / per_column) as f32, (k % per_column) as f32);
+                    let min = egui::pos2(rect.right() - 8.0 - size - column * (size + 3.0 * gap), top + row * (size + label + gap));
+                    let img = egui::Rect::from_min_size(min, egui::vec2(size, size));
                     painter.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                    let hit = ui.interact(img, ui.scope_id().with(("map thumbnail", x as i32)), egui::Sense::click()).on_hover_text("Click to look at this map full size");
-                    let k = ((x - rect.left() - 8.0) / 104.0).round() as usize;
+                    let hit = ui.interact(img, ui.scope_id().with(("map thumbnail", k)), egui::Sense::click()).on_hover_text(format!("{name}\nClick to look at this map full size"));
                     if hit.clicked() {
                         self.mesh_ws.map_index = k.min(self.mesh_ws.map_files.len().saturating_sub(1));
                         self.mesh_ws.show_map = true;
@@ -1754,8 +1757,7 @@ impl crate::App {
                     if map_view && k == self.mesh_ws.map_index {
                         painter.rect_stroke(img.expand(2.0), 0.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(120, 190, 255)), egui::StrokeKind::Outside);
                     }
-                    painter.text(img.left_bottom() + egui::vec2(0.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(10.0), egui::Color32::from_gray(170));
-                    x += 104.0;
+                    painter.text(img.right_bottom() + egui::vec2(0.0, 2.0), egui::Align2::RIGHT_TOP, name, egui::FontId::proportional(10.0), egui::Color32::from_gray(170));
                 }
             }
             let has_maps = !self.mesh_ws.map_files.is_empty();
