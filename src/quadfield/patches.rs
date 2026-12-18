@@ -1661,6 +1661,8 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
     // The last says that the cut leaves a patch of five corners, which is cut once more.
     let mut plans: Vec<CutPlan> = Vec::new();
     let mut kinds: HashMap<u32, &'static str> = HashMap::default();
+    // The bend points that `bend_cut` starts from: a corner of the piece they turn in only.
+    let mut bends: HashSet<u32> = HashSet::default();
     let mut failed = 0;
     // All cuts are chosen on the uncut layout, so that two patches choose the same middle for a side they share.
     {
@@ -1719,6 +1721,15 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
             };
             let at_corner = |i: usize| gkey(v[corners[i] as usize], size);
             let reflex = (0..k).filter(|&i| inward(i)).min_by_key(|&i| (at_corner(i), i));
+            // A side that bends inwards where no corner is (a rounded inward corner) is cut from the bend first.
+            if !stage_off("bend") {
+                if let Some((p, q, on_corner)) = bend_cut(v, triangles, faces, &border, &sides, &corners, size, normal, on_surface) {
+                    kinds.insert(id, "cut-bend");
+                    bends.insert(p);
+                    plans.push((id, (!on_corner).then_some(q), (p, q), false));
+                    continue;
+                }
+            }
             if k == 5 {
                 // Each corner could be cut to the middle of the side across from it; the shortest of those cuts is taken.
                 let cuts: Vec<(f64, usize, u32)> = (0..5).filter_map(|i| middle((i + 2) % 5).map(|m| (step(corners[i], m), i, m))).collect();
@@ -1875,12 +1886,17 @@ fn four_corners(v: &mut Vec<V3>, triangles: &mut Vec<[u32; 3]>, labels: &mut Vec
                     break;
                 }
                 let border = layout.loops(&trial, piece).remove(0);
-                let corners: Vec<u32> = border.into_iter().filter(|a| extra == Some(*a) || corners_of[&id].contains(a)).collect();
+                let corners: Vec<u32> = border.iter().copied().filter(|a| extra == Some(*a) || corners_of[&id].contains(a) || (bends.contains(a) && turns_at(v, &border, *a, size))).collect();
                 sizes.push(corners.len());
                 new.push((next + n as u32, corners));
             }
             sizes.sort_unstable();
-            sound &= sizes == if partial { vec![4, 5] } else { vec![4, 4] };
+            sound &= if kinds.get(&id) == Some(&"cut-bend") {
+                // What another bend leaves of five corners is cut by the next call.
+                sizes.iter().all(|n| (3..=5).contains(n))
+            } else {
+                sizes == if partial { vec![4, 5] } else { vec![4, 4] }
+            };
             if sound {
                 if partial {
                     leftover.extend(new.iter().filter(|c| c.1.len() == 5).map(|c| c.0));
@@ -2046,6 +2062,114 @@ fn obstructed(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], a: u32, b: u32,
     let (origin, across) = cut_plane(v, a, b, normal, on_surface);
     let r = cut_route(v, triangles, faces, a, b, origin, across, size);
     r.is_none_or(|r| r.1 > HUGGING)
+}
+
+/// The least inward turn (degrees) of a bend of a side for `bend_cut`, and the most of the side's length it may take: a
+/// long gentle arc is a curved side, not a corner.
+const BEND_TURN: f64 = 60.0;
+const BEND_SHARE: f64 = 0.3;
+
+/// Where a side of the patch turns inwards with no corner there (a rounded inward corner, as a blend leaves), the cut
+/// from the bend that carries one of its two straight runs on into the patch. The inward corner parts into a right angle
+/// and a straight line and the far end meets the border square, where a cut from a corner would split a right angle
+/// into two wedges. Of all such cuts the shortest that runs through the patch: (bend point, far end, whether the far
+/// end is a corner, snapped to within `4 * size`).
+#[allow(clippy::too_many_arguments)]
+fn bend_cut(v: &[V3], triangles: &[[u32; 3]], faces: &[usize], border: &[u32], sides: &[Vec<u32>], corners: &[u32], size: f64, normal: &dyn Fn(V3) -> V3, on_surface: &dyn Fn(V3) -> V3) -> Option<(u32, u32, bool)> {
+    let n = border.len();
+    let mut best: Option<((i64, [i64; 3], [i64; 3]), (u32, u32, bool))> = None;
+    for side in sides {
+        let points: Vec<V3> = side.iter().map(|&a| v[a as usize]).collect();
+        let mut along = vec![0.0];
+        for w in points.windows(2) {
+            along.push(along[along.len() - 1] + len(sub(w[1], w[0])));
+        }
+        let total = along[along.len() - 1];
+        if total < 12.0 * size {
+            continue;
+        }
+        let position = |x: f64| {
+            let j = along.partition_point(|&a| a < x).clamp(1, points.len() - 1);
+            let t = ((x - along[j - 1]) / (along[j] - along[j - 1]).max(1e-12)).clamp(0.0, 1.0);
+            add(mul(points[j - 1], 1.0 - t), mul(points[j], t))
+        };
+        // The side resampled every `size` or so, its direction there, and how far it has turned (inwards negative).
+        let count = (total / size) as usize;
+        let samples: Vec<V3> = (0..=count).map(|i| position(i as f64 * total / count as f64)).collect();
+        let tangent = |i: usize| unit(sub(samples[(i + 2).min(count)], samples[i.saturating_sub(2)]));
+        let mut theta = vec![0.0; count + 1];
+        for i in 1..=count {
+            let (a, b) = (tangent(i - 1), tangent(i));
+            theta[i] = theta[i - 1] + dot(cross(a, b), normal(samples[i])).atan2(dot(a, b));
+        }
+        let margin = 3;
+        let longest = ((BEND_SHARE * count as f64) as usize).max(4);
+        let least = BEND_TURN.to_radians();
+        let mut i = margin;
+        while i + margin < count {
+            let Some(mut end) = (i + 1..=(i + longest).min(count - margin)).find(|&j| theta[i] - theta[j] >= least) else {
+                i += 1;
+                continue;
+            };
+            let mut start = i;
+            while start + 1 < end && theta[start + 1] - theta[end] >= least {
+                start += 1;
+            }
+            // Out to where it stops turning inwards at a quarter of its pace.
+            let pace = 0.25 * (theta[start] - theta[end]) / (end - start) as f64;
+            while start > margin && theta[start - 1] - theta[start] > pace {
+                start -= 1;
+            }
+            while end + margin < count && theta[end] - theta[end + 1] > pace {
+                end += 1;
+            }
+            let half = 0.5 * (theta[start] + theta[end]);
+            let middle = (start..=end).min_by(|&a, &b| (theta[a] - half).abs().total_cmp(&(theta[b] - half).abs())).unwrap();
+            let p = *side.iter().min_by(|&&a, &&b| len(sub(v[a as usize], samples[middle])).total_cmp(&len(sub(v[b as usize], samples[middle])))).unwrap();
+            let from = v[p as usize];
+            // On along the run before the bend, or back along the run after it.
+            for d in [tangent(start.saturating_sub(2)), mul(tangent((end + 2).min(count)), -1.0)] {
+                let across = unit(cross(normal(from), d));
+                let mut hit: Option<(f64, u32)> = None;
+                for j in 0..n {
+                    let (a, b) = (border[j], border[(j + 1) % n]);
+                    let (x, y) = (dot(sub(v[a as usize], from), across), dot(sub(v[b as usize], from), across));
+                    if x * y > 0.0 || x == y {
+                        continue;
+                    }
+                    let crossing = add(v[a as usize], mul(sub(v[b as usize], v[a as usize]), x / (x - y)));
+                    let ahead = dot(sub(crossing, from), d);
+                    if ahead > 4.0 * size && hit.is_none_or(|h| ahead < h.0) {
+                        hit = Some((ahead, if x.abs() < y.abs() { a } else { b }));
+                    }
+                }
+                let Some((_, mut q)) = hit else { continue };
+                let corner = corners.iter().copied().find(|&c| len(sub(v[c as usize], v[q as usize])) < 4.0 * size);
+                if let Some(c) = corner {
+                    q = c;
+                }
+                if obstructed(v, triangles, faces, p, q, size, normal, on_surface) {
+                    continue;
+                }
+                let key = (steps(len(sub(v[q as usize], from)), 0.2 * size), gkey(from, size), gkey(v[q as usize], size));
+                if best.as_ref().is_none_or(|b| key < b.0) {
+                    best = Some((key, (p, q, corner.is_some())));
+                }
+            }
+            i = end + 1;
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Whether the loop `border` turns by more than 45 degrees at its point `a`, measured over `4 * size` either way.
+fn turns_at(v: &[V3], border: &[u32], a: u32, size: f64) -> bool {
+    let n = border.len();
+    let Some(i) = border.iter().position(|&b| b == a) else { return false };
+    let c = v[a as usize];
+    let reach = |step: usize| (1..n).map(|k| v[border[(i + k * step) % n] as usize]).find(|&p| len(sub(p, c)) > 4.0 * size);
+    let (Some(before), Some(after)) = (reach(n - 1), reach(1)) else { return false };
+    dot(unit(sub(c, before)), unit(sub(after, c))) < std::f64::consts::FRAC_1_SQRT_2
 }
 
 /// Of the cuts from corner `i` to a point of side `j` (`ways`; side `j` runs from corner `j` to the next), the one that
