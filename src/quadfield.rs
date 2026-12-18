@@ -43,6 +43,11 @@ fn stage_off(name: &str) -> bool {
     OFF.get_or_init(|| std::env::var("GEODE_OFF").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default()).iter().any(|s| s == name)
 }
 
+/// A number from the environment, for measuring a rule at other values (the default when unset).
+fn knob(name: &str, default: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
 /// Constraint weight of a guide of full strength: on a shape's own surface, and on an intersection curve.
 const SURFACE_WEIGHT: f64 = 0.02;
 const CURVE_WEIGHT: f64 = 0.2;

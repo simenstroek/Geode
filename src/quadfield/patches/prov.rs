@@ -10,11 +10,11 @@ use std::cell::RefCell;
 
 /// What can make a patch border. The first group are label changes ("natural": the owning shape, its face, one of its axis
 /// planes, a stretch tile, a ring or grid cell of `rings.rs`); the second are cuts made by a stage.
-pub(super) const KINDS: [&str; 15] = ["shape", "face", "axis", "tile", "ring", "split", "strips", "cut5", "cut5-aimed", "cut6", "cut6-aimed", "cut-second", "join", "runs", "other"];
+pub(super) const KINDS: [&str; 16] = ["shape", "face", "axis", "tile", "ring", "split", "strips", "cut5", "cut5-aimed", "cut6", "cut6-aimed", "cut-second", "join", "runs", "other", "cut-iso"];
 /// Picture colours of `KINDS`.
-pub(in crate::quadfield) const INK: [[u8; 3]; 15] = [
+pub(in crate::quadfield) const INK: [[u8; 3]; 16] = [
     [10, 10, 10], [30, 70, 230], [0, 170, 60], [0, 180, 190], [150, 100, 0],
-    [255, 140, 0], [170, 0, 210], [235, 0, 0], [255, 0, 160], [150, 0, 0], [255, 120, 120], [250, 215, 0], [120, 120, 120], [120, 120, 120], [120, 120, 120],
+    [255, 140, 0], [170, 0, 210], [235, 0, 0], [255, 0, 160], [150, 0, 0], [255, 120, 120], [250, 215, 0], [120, 120, 120], [120, 120, 120], [120, 120, 120], [120, 255, 0],
 ];
 
 thread_local! {

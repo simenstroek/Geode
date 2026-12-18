@@ -1723,7 +1723,7 @@ fn fill_one(p: usize, patch: &Patch, border_points: &[V3], points: &[Vec<u32>], 
     Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
 }
 
-pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a (dyn Fn(V3) -> V3 + Sync), normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>, whole: &[bool], entering: &(dyn Fn(usize) + Sync), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
+pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tris: f64, project: &'a (dyn Fn(V3) -> V3 + Sync), normal: Option<&'a (dyn Fn(V3) -> V3 + Sync)>, whole: &[bool], skip: &[bool], entering: &(dyn Fn(usize) + Sync), note: &dyn Fn(&str)) -> (Quads<'a>, Vec<bool>) {
     let lines: Vec<Vec<V3>> = arcs.iter().map(|a| a.iter().map(|&i| v[i as usize]).collect()).collect();
     let wanted: Vec<f64> = lines.iter().map(|l| l.windows(2).map(|w| len(sub(w[1], w[0]))).sum::<f64>() / target).collect();
     let solve_started = std::time::Instant::now();
@@ -1800,7 +1800,7 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
     // Every patch is filled on its own, side by side, in a `Quads` that holds only its border (as a mirrored reading is in
     // `patch_canon`), and the results are joined in patch order below.
     let started = std::time::Instant::now();
-    let mut alone: Vec<Option<Alone>> = patches.par_iter().enumerate().map(|(p, patch)| fill_one(p, patch, &out.positions, &points, tris, project, normal, whole.get(p).copied().unwrap_or(false), entering)).collect();
+    let mut alone: Vec<Option<Alone>> = patches.par_iter().enumerate().map(|(p, patch)| if skip.get(p).copied().unwrap_or(false) { None } else { fill_one(p, patch, &out.positions, &points, tris, project, normal, whole.get(p).copied().unwrap_or(false), entering) }).collect();
     let sides_of = |patch: &Patch| sides_of(patch, &points);
     let mut ways = [0; 5];
     let mut way_time = [0.0f64; 5];
@@ -1810,7 +1810,11 @@ pub fn fill<'a>(v: &[V3], arcs: &[Vec<u32>], patches: &[Patch], target: f64, tri
         if crate::sdf_quads::stop() {
             return false;
         }
-        let Some(one) = alone.get_mut(p).and_then(Option::take) else { return false };
+        let Some(one) = alone.get_mut(p).and_then(Option::take) else {
+            // An empty span keeps `spans` one per patch.
+            out.spans.push((out.quads.len(), out.quads.len(), None));
+            return false;
+        };
         let sides = sides_of(patch);
         let first = out.quads.len();
         let first_point = out.positions.len();
@@ -2112,7 +2116,7 @@ mod tests {
             let arcs: Vec<Vec<u32>> = (0..corners as u32).map(|k| vec![k, (k + 1) % corners as u32]).collect();
             let patch: Patch = (0..corners).map(|k| vec![(k, false)]).collect();
             let same = |p| p;
-            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, None, &[], &|_| {}, &|_| {});
+            let (out, filled) = fill(&v, &arcs, &[patch], 0.2, 0.0, &same, None, &[], &[], &|_| {}, &|_| {});
             assert_eq!(filled, [true], "{corners}");
             let mut sides: HashMap<(u32, u32), i32> = HashMap::new();
             for q in &out.quads {

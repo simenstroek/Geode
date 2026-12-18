@@ -714,6 +714,25 @@ mod tests {
         }
     }
 
+    /// GEODE_SDF, GEODE_SYM (axes, e.g. "z" or "xz"), GEODE_LAYOUT_EDGE: Shape patches of the whole file and of its mirrored
+    /// half, timed, with their face counts. For measuring what the mode saves; it checks that both close.
+    #[test]
+    #[ignore]
+    fn shape_patches_of_a_file_whole_and_mirrored() {
+        let Ok(path) = std::env::var("GEODE_SDF") else { return };
+        let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+        let edge: f64 = std::env::var("GEODE_LAYOUT_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.05);
+        let planes: Vec<(usize, f64)> = std::env::var("GEODE_SYM").unwrap_or("z".into()).chars().filter_map(|c| "xyz".find(c)).map(|axis| (axis, 0.0)).collect();
+        let mut log = |line: &str| eprintln!("{line}");
+        let started = std::time::Instant::now();
+        let whole = crate::quadfield::shape_patches_file_mirrored(&file, edge, "", true, 2.5, 60, true, &[], &mut log, &|_| {}).unwrap().1.len();
+        let whole_time = started.elapsed().as_secs_f64();
+        let started = std::time::Instant::now();
+        let half = half_file(&file, &planes, Nudge::Inside).unwrap();
+        let mirrored = crate::quadfield::shape_patches_file_mirrored(&half, edge, "", true, 2.5, 60, true, &planes, &mut log, &|_| {}).unwrap().1.len();
+        eprintln!("SYMTIME whole {whole} faces in {whole_time:.1} s; mirrored {planes:?} {mirrored} faces in {:.1} s", started.elapsed().as_secs_f64());
+    }
+
     #[test]
     fn field_aligned_mirrored_is_closed_and_symmetric() {
         let file = load("boxcyl.sdf");
