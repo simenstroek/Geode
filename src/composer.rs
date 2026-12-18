@@ -2760,6 +2760,23 @@ impl Composer {
         self.version += 1;
     }
 
+    /// Selects the row `delta` places down the outliner from the selected one (up when negative), stopping at the ends. With
+    /// nothing selected, down picks the first row and up the last.
+    fn step_selection(&mut self, delta: i32) -> bool {
+        let rows: Vec<Row> = self.rows().into_iter().filter(|r| r.supported).collect();
+        if rows.is_empty() {
+            return false;
+        }
+        let at = self.selection.as_ref().and_then(|s| rows.iter().position(|r| r.path == *s));
+        let next = match at {
+            Some(k) => (k as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize,
+            None if delta < 0 => rows.len() - 1,
+            None => 0,
+        };
+        self.select_only(Some(rows[next].path.clone()));
+        true
+    }
+
     fn rows(&self) -> Vec<Row> {
         fn walk(nodes: &[Node], collapsed: &HashSet<Vec<usize>>, path: &mut Vec<usize>, out: &mut Vec<Row>) {
             for (index, node) in nodes.iter().enumerate() {
@@ -2991,6 +3008,9 @@ impl Composer {
                                 label = label.weak();
                             }
                             let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
+                            if selected && ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("composer reveal selection"))).is_some() {
+                                response.scroll_to_me(None);
+                            }
                             if response.double_clicked() && row.supported {
                                 self.renaming = Some((target, row.label.clone()));
                             } else if response.clicked() {
@@ -3949,6 +3969,10 @@ impl Composer {
             if frame {
                 self.frame_pending = true;
             }
+            let (up, down) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+            if (up != down) && self.step_selection(if down { 1 } else { -1 }) {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("composer reveal selection"), true));
+            }
             // Looking straight down an axis: 1 front, 3 right, 7 top.
             for (action, axis) in [(Key::ViewFront, 2), (Key::ViewRight, 0), (Key::ViewTop, 1)] {
                 if ctx.input(|i| pressed(i, action)) {
@@ -4762,6 +4786,28 @@ mod ui_tests {
         h.get_all_by_role_and_label(Role::SpinButton, "Rotation").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
         h.run();
         assert!((h.state().shapes()[0].rotation[0].to_degrees()).abs() < 1e-6, "Ctrl rounds a rotation to 45 degrees (20 goes to 0)");
+    }
+
+    #[test]
+    fn up_and_down_arrows_step_the_selection_through_the_outliner() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add sphere");
+        click(&mut h, "Add cube");
+        h.state_mut().select_only(Some(vec![0]));
+        h.run();
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![1]));
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![1]), "it stops at the last row");
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![0]));
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![0]), "and at the first");
     }
 
     #[test]
