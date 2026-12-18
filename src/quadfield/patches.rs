@@ -1366,7 +1366,11 @@ fn fold(v: &[V3], triangles: &[[u32; 3]], labels: Option<&[Label]>, strict: bool
         for p in todo {
             let free = |n: u32, joined: &HashMap<u32, Vec<u32>>| !held.contains(&(p, n)) && joined.get(&n).is_none_or(|with| with.iter().all(|&q| !held.contains(&(p, q))));
             let mut candidates: Vec<(f64, u32)> = shared[&p].iter().filter(|(n, _)| !thin.contains(n) && free(**n, &joined) && same_place(p, **n) && facing.is_none_or(|f| dot(unit(normal[&p]), unit(normal[n])) >= f)).map(|(&n, &l)| (l, n)).collect();
-            candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(rank(p, a.1).cmp(&rank(p, b.1))).then(a.1.cmp(&b.1)));
+            if super::knob("GEODE_FOLD_RANK", 0.0) > 0.5 {
+                candidates.sort_by(|a, b| rank(p, a.1).cmp(&rank(p, b.1)).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
+            } else {
+                candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(rank(p, a.1).cmp(&rank(p, b.1))).then(a.1.cmp(&b.1)));
+            }
             let best = match &layout {
                 None => candidates.first().map(|c| c.1),
                 Some(layout) => {
@@ -2967,8 +2971,8 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // Patches narrower than a share of the quad edge join a neighbour across a label border too (never across a sharp
     // one): a strip that holds only a row of squashed quads.
     let narrow_edges = super::knob("GEODE_FOLD_EDGE", 0.0);
-    if narrow_edges > 0.0 && !stage_off("fold") {
-        let (narrow, left) = fold(&v, &triangles, Some(&labels), false, &mut patch, narrow_edges * target, &curved, Some(size), Some(super::knob("GEODE_FOLD_FACING", NARROW_FACING)));
+    if narrow_edges > 0.0 && !stage_off("fold") && !stage_off("prefold") {
+        let (narrow, left) = fold(&v, &triangles, Some(&labels), super::knob("GEODE_FOLD_STRICT", 0.0) > 0.5, &mut patch, narrow_edges * target, &curved, Some(size), Some(super::knob("GEODE_FOLD_FACING", NARROW_FACING)));
         note(&format!("  {narrow} patches narrower than {narrow_edges} edge folded into neighbours, {left} left"));
     }
     lap("to fold thin patches");
@@ -3026,7 +3030,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
         if narrow_edges <= 0.0 || stage_off("fold") || stage_off("refold") {
             break;
         }
-        let (narrow, _) = fold(&v, &triangles, Some(&labels), false, &mut patch, narrow_edges * target, &curved, Some(size), Some(super::knob("GEODE_FOLD_FACING", NARROW_FACING)));
+        let (narrow, _) = fold(&v, &triangles, Some(&labels), super::knob("GEODE_FOLD_STRICT", 0.0) > 0.5, &mut patch, narrow_edges * target, &curved, Some(size), Some(super::knob("GEODE_FOLD_FACING", NARROW_FACING)));
         if narrow == 0 {
             break;
         }

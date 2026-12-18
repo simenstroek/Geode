@@ -618,3 +618,34 @@ dropping once step 3 makes counts follow length (that is what faceted 07's cap w
   outside case of the groove's short walls (`p_dev\emboss_0.1*.png`).
   Left: the two wall cells beside the left slots' inner ends are cut diagonally (5 corners, curved enough for the aimed
   cut), their mirror images on the right are not.
+
+## 2026-12-18: edge-based fold and join, iso cuts, symmetry caps (unattended session)
+
+Asked: collapse borders shorter than the edge; make the thin-strip fold depend on the edge; symmetry discards work; the
+thin bridge in TopoChallenge; the diagonal cuts on TopoChallenge's disc. Harness: every TopoTest at 0.05 / 0.08 / 0.1, plus
+TopoChallenge at 0.05 / 0.1 and TopoChallenge02 at 0.02 / 0.03 / 0.05. Canaries for quick rounds: TopoTest09 0.08 / 0.1,
+TopoChallenge 0.1, TopoChallenge02 0.02 / 0.05.
+
+**Landed (d545f02), on by default.** Symmetry: the mirror caps' patches are no longer filled and relaxed, only to be dropped
+by the mirroring. Each is left as one face of its border. TopoChallenge (z) at 0.05: the mirrored half takes 12 s instead of
+21 s (the whole model 19 s), with the same mesh. A fix with it: `fill` gave an unfilled patch no span, so every span after
+it belonged to the wrong patch.
+
+**Measured, left off (env switches, default 0).** With all of them off, the output is the same as main on every harness
+row.
+- `GEODE_ISO=1`, 5/6-corner and second cuts along the owner shape's axis planes (prov `cut-iso`). Changes TopoChallenge
+  only: 282 -> 280 patches at 0.05, bad 4.14 -> 4.23 % at 0.1. In the pictures only the bore changes; the disc's diagonals
+  stay. Most refusals are "0 crossings": the axis plane through the corner never reaches the opposite side.
+- `GEODE_JOIN_EDGE=0.5`, merge junctions closer than half an edge. TopoChallenge 0.1 bad 4.23 -> 3.77; TopoChallenge02
+  0.02 / 0.03 bad 4.00 / 3.41 -> 3.79 / 3.07. But TopoTest01 0.1 bad 0.45 -> 0.91, and TopoChallenge02 0.05 gets 5 flips and
+  26 crossings (from 0 / 0).
+- `GEODE_FOLD_EDGE=0.5`, fold patches narrower than half an edge, again after the corner cuts (the bend cut leaves the
+  fig 1 sliver after the first fold). Neighbour rule: across any border (`GEODE_FOLD_STRICT=0`) it fixes fig 1
+  (TopoChallenge02 0.02 bad 4.00 -> 1.24, crossings 36 -> 22). It wrecks TopoTest09 0.1: 332 -> 210 patches, 74 flips,
+  1170 crossings. With the refold only (`GEODE_OFF=prefold`) it is still 48 flips and 500 crossings. Ranking same-face
+  neighbours first (`GEODE_FOLD_RANK=1`) changes nothing there. Strict (same face and tile only) is safe on TopoTest09
+  at 0.3 / 0.4 / 0.5 / 0.75 but does not help fig 1 (36 crossings stay). At 0.5 TopoChallenge02 0.05 gets 4 flips and
+  24 crossings.
+- Edge-based rules would also end "the patch count is the same at every edge".
+
+Not done: the thin bridge (3); a rule for the disc's diagonals (4, 5).
