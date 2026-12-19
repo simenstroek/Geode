@@ -649,3 +649,16 @@ row.
 - Edge-based rules would also end "the patch count is the same at every edge".
 
 Not done: the thin bridge (3); a rule for the disc's diagonals (4, 5).
+
+## 2026-12-19: do the Quad Mesh settings still matter? (harness, exe after the 0.41.1 merge)
+
+Each setting changed alone against the defaults (out/o_*), every TopoTest at 0.05/0.08/0.1, TopoChallenge, TopoChallenge02.
+
+- merge narrower (`fold_narrow`) 0: worse nearly everywhere (TopoTest04 0.1 bad 0.06 -> 1.06, TopoTest09 0.1 3.85 -> 4.96).
+  20: worse too (TopoTest01 0.05 bad 0.11 -> 2.42, 7 flips, 37 crossings; more patches on TopoTest04/09/TopoChallenge). 2.5 stays.
+- cut long strips (`cut_strips`) off: mixed. Better on TopoTest09 (0.1 bad 3.85 -> 2.94) and TopoTest04 (fewer flips),
+  worse on TopoTest07 (0.1 0.88 -> 1.75) and TopoChallenge. Stays a setting.
+- fill 5+ sides whole (`tile_fill`) off: worse everywhere that changes (TopoTest09 0.1 bad 3.85 -> 6.44 and 9 flips,
+  TopoChallenge02 0.03 3.41 -> 7.06). Never better: a candidate to drop as a setting.
+- relax rounds 0: worse everywhere (TopoTest05 0.1 4.24 -> 6.08, TopoChallenge 0.1 4.14 -> 6.08). Never better.
+- TopoTest04 has 88-169 flipped quads in the baseline itself.
