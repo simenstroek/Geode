@@ -498,7 +498,11 @@ fn patch_layout_of_a_file() {
         simple: std::env::var("GEODE_LAYOUT_FILL").map_or(d.simple, |v| match v.as_str() { "ring" => 1, "span" => 2, "cut" => 3, "rules" => 4, _ => 0 }),
         mirror: Vec::new(),
     };
-    let fields: Vec<_> = crate::sdf_model::layer_fields(&file).into_iter().filter(|f| !f.hidden).collect();
+    let mut fields: Vec<_> = crate::sdf_model::layer_fields(&file).into_iter().filter(|f| !f.hidden).collect();
+    // Measured against the surface the mesher made: its Shell walls as thick as it meshed them.
+    if let Some(least) = crate::sdf_mesh::thinnest_meshable_wall(&fields) {
+        fields.iter_mut().for_each(|f| _ = f.thicken_shells(least));
+    }
     let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
     // For QuadWild (GEODE_LAYOUT_EXPORT): a closed, even mesh, and as its feature lines the sides where the owning
     // primitive or face changes and the surface really turns there (not across a smooth blend).

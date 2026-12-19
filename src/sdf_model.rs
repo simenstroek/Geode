@@ -1576,6 +1576,55 @@ impl LayerField {
         self.scale[0].abs()
     }
 
+    /// How thick every Shell wall (of a shape, spline or group) is, in world units: `2 (radius + SHELL_MIN_HALF)` in the
+    /// frame the Shell is joined in, times that frame's scale and the layer's.
+    pub fn shell_walls(&self) -> Vec<f64> {
+        fn walk(items: &[Item], scale: f64, out: &mut Vec<f64>) {
+            for item in items {
+                let at = item.placement();
+                if at.mode == Mode::Shell {
+                    out.push(2.0 * (at.strength + SHELL_MIN_HALF) * scale);
+                }
+                if let Item::Group(group) = item {
+                    walk(&group.children, scale * group.scale.abs(), out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, self.layer_scale(), &mut out);
+        out
+    }
+
+    /// Thickens every Shell wall thinner than `least` (world units) to `least`, for a mesher that cannot resolve a thinner
+    /// sheet. How many walls changed.
+    pub fn thicken_shells(&mut self, least: f64) -> usize {
+        fn walk(items: &mut [Item], scale: f64, least: f64) -> usize {
+            let mut changed = 0;
+            for item in items {
+                let child_scale = match item {
+                    Item::Group(group) => Some(scale * group.scale.abs()),
+                    _ => None,
+                };
+                let at = match item {
+                    Item::Shape(shape) => &mut shape.placement,
+                    Item::Group(group) => &mut group.placement,
+                    Item::Spline(spline) => &mut spline.placement,
+                    Item::Skipped => continue,
+                };
+                if at.mode == Mode::Shell && 2.0 * (at.strength + SHELL_MIN_HALF) * scale < least {
+                    at.strength = least / (2.0 * scale) - SHELL_MIN_HALF;
+                    changed += 1;
+                }
+                if let (Item::Group(group), Some(child_scale)) = (item, child_scale) {
+                    changed += walk(&mut group.children, child_scale, least);
+                }
+            }
+            changed
+        }
+        let scale = self.layer_scale();
+        walk(&mut self.items, scale, least)
+    }
+
     /// The path and mode of every node of the tree, groups included (hidden and unsupported nodes are left out).
     pub fn node_modes(&self) -> Vec<(Vec<usize>, Mode)> {
         fn walk(items: &[Item], prefix: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, Mode)>) {

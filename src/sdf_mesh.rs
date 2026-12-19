@@ -47,23 +47,29 @@ pub fn raw_mesh_symmetric(fields: &[crate::sdf_model::LayerField], resolution: u
     Ok(mesh)
 }
 
-/// The samples along the longest side so that the thinnest sheet of these layers is at least `SHEET_STEPS` samples thick:
-/// `resolution`, or more (up to `MOST_RESOLUTION`) where a Shell wall (`2 (strength + SHELL_MIN_HALF)` thick) is thinner than that.
-/// Thinner, the mesher tears the sheet and its rims, and its two sides run together. Only Shell walls: thin added shapes
+/// The proxy samples along the longest side that a Shell wall needs: at least `SHEET_STEPS` across it. Thinner, the mesher
+/// tears the sheet and its rims, and its two sides run together.
+const SHEET_STEPS: f64 = 3.0;
+/// The finest proxy `resolution_for_sheets` asks for.
+const MOST_RESOLUTION: usize = 1000;
+
+/// The longest side of the layers' bounds and its padding, as `raw_mesh_core` samples it.
+fn padded_longest(fields: &[crate::sdf_model::LayerField]) -> Option<f64> {
+    let (lo, hi) = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k]))))?;
+    Some((0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6) * 1.06)
+}
+
+/// The thinnest Shell wall the finest proxy (`MOST_RESOLUTION`) still holds, in world units.
+pub fn thinnest_meshable_wall(fields: &[crate::sdf_model::LayerField]) -> Option<f64> {
+    padded_longest(fields).map(|longest| SHEET_STEPS * longest / MOST_RESOLUTION as f64)
+}
+
+/// The samples along the longest side so that the thinnest Shell wall (of a shape or a group) of these layers is at least
+/// `SHEET_STEPS` samples thick: `resolution`, or more, up to `MOST_RESOLUTION`. Only Shell walls: thin added shapes
 /// (DemoCharacterOutfit01's cuffs) gave a finer proxy that resolved shallow reliefs into more narrow patches and tangles.
 pub fn resolution_for_sheets(fields: &[crate::sdf_model::LayerField], resolution: usize) -> usize {
-    use crate::sdf_model::Mode;
-    const SHEET_STEPS: f64 = 3.0;
-    const MOST_RESOLUTION: usize = 1000;
-    let thinnest = fields.iter().flat_map(|f| f.primitives_with_polygons()).filter_map(|s| match s.mode {
-        Mode::Shell => Some(2.0 * (s.strength + crate::sdf_model::SHELL_MIN_HALF * s.scale)),
-        _ => None,
-    }).filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
-    let Some((lo, hi)) = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k])))) else {
-        return resolution;
-    };
-    // As in `raw_mesh_core`: the longest side and its padding.
-    let longest = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6) * 1.06;
+    let thinnest = fields.iter().flat_map(|f| f.shell_walls()).filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
+    let Some(longest) = padded_longest(fields) else { return resolution };
     let wanted = (SHEET_STEPS * longest / thinnest).ceil();
     if wanted.is_finite() && wanted > resolution as f64 { (wanted as usize).min(MOST_RESOLUTION).max(resolution) } else { resolution }
 }
@@ -249,6 +255,20 @@ mod tests {
         assert_eq!(res(false), 64);
         // 3 samples across 0.02 over about 2.1 units.
         assert!((300..=340).contains(&res(true)), "{}", res(true));
+    }
+
+    #[test]
+    fn a_shell_thinner_than_the_finest_proxy_is_meshed_thicker() {
+        let mut fields = layer_fields(&shell_file(true));
+        let walls = fields[0].shell_walls();
+        assert_eq!(walls.len(), 1);
+        assert!((walls[0] - 0.02).abs() < 1e-9, "{walls:?}");
+        // About 3 samples of 1000 over 2.1 units: 0.0064, under the 0.02 wall, so nothing changes.
+        let least = thinnest_meshable_wall(&fields).unwrap();
+        assert!((0.005..0.008).contains(&least), "{least}");
+        assert_eq!(fields[0].thicken_shells(least), 0);
+        assert_eq!(fields[0].thicken_shells(0.05), 1);
+        assert!((fields[0].shell_walls()[0] - 0.05).abs() < 1e-9);
     }
 
     #[test]

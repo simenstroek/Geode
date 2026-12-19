@@ -2558,7 +2558,14 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     progress(0);
     // Patches are laid out without chamfers. shortcut: the quads stay on that sharp surface too, until a projection step
     // puts them back on the real one.
-    let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
+    let mut fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
+    // A Shell wall thinner than the finest proxy holds would vanish from it (and its layer with it): it is meshed that thick.
+    if let Some(least) = crate::sdf_mesh::thinnest_meshable_wall(&fields).map(|w| w.max(knob("GEODE_SHELL_EDGE", 0.0) * o.edge.unwrap_or(0.0))) {
+        let thickened: usize = fields.iter_mut().map(|f| f.thicken_shells(least)).sum();
+        if thickened > 0 {
+            note(&format!("  {thickened} Shell walls thinner than the proxy can hold meshed {least:.4} thick"));
+        }
+    }
     if fields.is_empty() && !layer.is_empty() {
         let names: Vec<String> = crate::sdf_model::layer_fields(file).into_iter().map(|f| f.name).collect();
         return Err(format!("this .sdf file has no layer called {layer} (its layers: {})", names.join(", ")));
