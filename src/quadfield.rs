@@ -32,7 +32,7 @@ pub(crate) fn set_patch(patch: usize) {
     PATCH.with(|p| p.set(patch));
 }
 mod simple;
-pub use patches::{shape_layout_file_mirrored, shape_patches_file_mirrored};
+pub use patches::{shape_layout_file_mirrored, shape_patches_file_mirrored, RELAX_ROUNDS, TILE_FILL};
 use guide::Guides;
 
 type V3 = [f64; 3];

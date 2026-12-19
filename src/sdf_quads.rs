@@ -2156,18 +2156,13 @@ pub struct QuadMeshParams {
     pub cut_strips: bool,
     /// Shape patches only: patches narrower than this many triangles of the intermediate mesh join a neighbour.
     pub fold_narrow: f32,
-    /// Shape patches only: rounds of relaxing the points inside each patch towards square quads (0: off). Border points never move.
-    pub relax_rounds: u32,
-    /// Shape patches only: patches of five corners or more that lie flat are filled whole by the searched filler
-    /// (`quadfield/fill/tile.rs`) instead of being cut into four-cornered ones first.
-    pub tile_fill: bool,
     /// Mesh one half (quarter, eighth) of the file's shapes and mirror it (see `symmetry.rs`).
     pub symmetry: crate::symmetry::SymmetryParams,
 }
 
 impl Default for QuadMeshParams {
     fn default() -> Self {
-        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::ShapePatches, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, relax_rounds: 60, tile_fill: true, symmetry: Default::default() }
+        QuadMeshParams { file: String::new(), layer: String::new(), edge: 0.1, method: QuadMethod::ShapePatches, pure: false, patch_directions: true, show_patches: false, cut_strips: true, fold_narrow: 2.5, symmetry: Default::default() }
     }
 }
 
@@ -2235,11 +2230,6 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
 The unit is the triangle of the fine mesh the patches are built on: about 1/200 of the model across, whatever the edge length, so the same value merges the same patches at every edge. The log prints the width this comes to. 0 merges nothing.";
             crate::param_row(ui, "fold_narrow", "merge narrower", fold_tip, &mut p.fold_narrow, d.fold_narrow, |ui, v| {
                 crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).suffix(" fine triangles")).on_hover_text(fold_tip);
-            });
-            crate::param_bool(ui, "tile_fill", "fill 5+ sides whole", "Fill flat patches of five corners or more in one piece, searching straight cuts between their border points for the squarest quads, instead of first cutting them into four-cornered patches. Flat four-cornered patches whose opposite sides differ use the same search. Curved patches (bending over 35 degrees) are always cut. Slower: up to a quarter of a second per such patch.", &mut p.tile_fill, d.tile_fill);
-            let relax_tip = "Rounds of moving the points inside each patch so the quads get squarer and more even. Points on patch borders never move. Stops early once nothing moves. 0: only a light smoothing.";
-            crate::param_row(ui, "relax_rounds", "relax rounds", relax_tip, &mut p.relax_rounds, d.relax_rounds, |ui, v| {
-                crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).range(0..=500).speed(0.5)).on_hover_text(relax_tip);
             });
         }
         QuadMethod::FieldAligned => {

@@ -1489,12 +1489,12 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
                         crate::sdf_quads::QuadMethod::Patches => crate::sdf_quads::mesh_file(&file, edge, &p.layer, &|q| q, self.log, &tick)?,
                         crate::sdf_quads::QuadMethod::ShapePatches if p.show_patches => {
                             // The "faces" are lines of two points, for the wireframe only: nothing writes them out.
-                            let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
+                            let (mesh, lines) = crate::quadfield::shape_layout_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, crate::quadfield::RELAX_ROUNDS, crate::quadfield::TILE_FILL, &planes, self.log, &tick)?;
                             self.cache.faces.insert(id, lines.into());
                             mesh
                         }
                         crate::sdf_quads::QuadMethod::ShapePatches => {
-                            let (mut mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &planes, self.log, &tick)?;
+                            let (mut mesh, faces, borders) = crate::quadfield::shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, crate::quadfield::RELAX_ROUNDS, crate::quadfield::TILE_FILL, &planes, self.log, &tick)?;
                             mesh.patch_edges = borders.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
                             self.cache.faces.insert(id, faces.into());
                             self.cache.borders.insert(id, borders.into());

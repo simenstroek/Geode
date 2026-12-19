@@ -18,6 +18,11 @@ type Fixed = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHa
 type HashMap<K, V> = std::collections::HashMap<K, V, Fixed>;
 type HashSet<K> = std::collections::HashSet<K, Fixed>;
 
+/// Rounds of relaxing the inside of each patch. Fixed, not a node setting: 0 was worse on every harness model.
+pub const RELAX_ROUNDS: usize = 60;
+/// Flat patches of five corners or more are filled whole. Fixed, not a node setting: off was worse wherever it changed anything.
+pub const TILE_FILL: bool = true;
+
 /// The knobs of the pipeline; the defaults are what the scoreboard measures.
 pub(super) struct Options {
     /// The quad size in the file's units; None: the bounds' diagonal over `quads`.
@@ -59,7 +64,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: 60, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: true, mirror: Vec::new() }
+        Options { strips: true, edge: None, quads: 100.0, resolution: 420, decimate: None, relax: 5, thin: 2.5, chunk: 0.0, tris: 0.0, rounds: 30, relax_rounds: RELAX_ROUNDS, primitives: false, no_split: false, patches_only: false, show_bad: false, join: false, diagnose: false, simple: 0, tile_fill: TILE_FILL, mirror: Vec::new() }
     }
 }
 
@@ -4179,7 +4184,7 @@ mod repeat_tests {
     fn a_second_run_on_the_same_thread_makes_the_same_quads() {
         let file = SdfFile::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shape_quads/box.sdf"))).unwrap();
         let p = crate::sdf_quads::QuadMeshParams::default();
-        let options = Options { edge: Some(0.1), strips: p.cut_strips, thin: p.fold_narrow as f64, relax_rounds: p.relax_rounds as usize, tile_fill: p.tile_fill, ..Default::default() };
+        let options = Options { edge: Some(0.1), strips: p.cut_strips, thin: p.fold_narrow as f64, ..Default::default() };
         let once = || run(&file, &p.layer, &options, &mut |_, _, _, _| false, &|_| {}, &|_| {}).unwrap().unwrap();
         let (first, second) = (once(), once());
         assert_eq!(first.faces, second.faces);

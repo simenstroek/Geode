@@ -1148,7 +1148,7 @@ fn exact_and_guessed_pairing_pictures() {
     let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
     let edge: f64 = std::env::var("GEODE_QUAD_EDGE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
     let p = crate::sdf_quads::QuadMeshParams::default();
-    let (raw, faces, _) = shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, p.relax_rounds as usize, p.tile_fill, &[], &mut |_| {}, &|_| {}).unwrap();
+    let (raw, faces, _) = shape_patches_file_mirrored(&file, edge, &p.layer, p.cut_strips, p.fold_narrow as f64, Options::default().relax_rounds, Options::default().tile_fill, &[], &mut |_| {}, &|_| {}).unwrap();
     let exact = PolyMesh::from_triangles(&raw);
     let guess = PolyMesh::from_triangles(&crate::surface::RawMesh { quad_id: Vec::new(), ..raw.clone() });
     let first = crate::polymesh::best_first_only(&raw);
