@@ -1479,12 +1479,12 @@ pub fn props(ui: &mut eframe::egui::Ui, p: &mut SplineTreeParams) {
     if p.ivy.on {
         ivy_ui(ui, &mut p.ivy);
     } else {
-    crate::setting_ui(ui, "levels", |ui| {
-        level_ui(ui, "Roots", &mut p.roots, 0);
-        level_ui(ui, "Trunk", &mut p.trunk, 1);
-        for (i, l) in p.branches.iter_mut().enumerate() {
-            level_ui(ui, &format!("Branches {}", i + 1), l, 2);
-        }
+    crate::setting_ui(ui, "roots", |ui| level_ui(ui, "Roots", &mut p.roots, 0));
+    crate::setting_ui(ui, "trunk", |ui| level_ui(ui, "Trunk", &mut p.trunk, 1));
+    for (i, l) in p.branches.iter_mut().enumerate() {
+        crate::setting_ui(ui, &format!("branches/{i}"), |ui| level_ui(ui, &format!("Branches {}", i + 1), l, 2));
+    }
+    crate::setting_ui(ui, "branches", |ui| {
         ui.horizontal(|ui| {
             if p.branches.len() < MAX_LEVELS && ui.button("Add level").clicked() {
                 let last = p.branches.last().cloned().unwrap_or_default();

@@ -54,7 +54,7 @@ A constant: `value` is a number (float) or `[x, y, z]` (vector).
 
 ### `math`
 `fn` is one of `add`, `subtract`, `multiply`, `divide`, `min`, `max`, `power`, `smooth_min`,
-`smooth_max`, `dot`, `absolute`, `ridge`, `floor`, `fract`, `sine`, `sqrt`, `modulo`, `greater`, `lerp`, `inverse_lerp`, `clamp`. Operands `a` and `b` are
+`smooth_max`, `dot`, `distance`, `length`, `absolute`, `ridge`, `floor`, `fract`, `sine`, `sqrt`, `modulo`, `greater`, `lerp`, `inverse_lerp`, `clamp`. Operands `a` and `b` are
 either `{"node": id}` or a number. The result is a vector if either operand is a vector, and
 then both operands are converted to vectors and the op applies per component.
 
@@ -65,6 +65,8 @@ then both operands are converted to vectors and the op applies per component.
   otherwise `h = max(k − |a − b|, 0) / k` and the result is `min(a, b) − h³·k/6` (Blender's polynomial
   smooth minimum). `smooth_max(a, b, k) = −smooth_min(−a, −b, k)`.
 - `dot` converts both operands to vectors and returns the float `a·b`. Its `type` is `float`.
+- `distance` and `length` convert their operands to vectors and return a float, like `dot`: `|a − b|` and `|a|`
+  (`length` is unary: `b` is ignored).
 - `absolute` and `ridge` are unary (`b` is ignored): `|a|` and `1 − |a|`, per component.
 - `floor`, `fract`, `sine` and `sqrt` are unary, per component: `floor(a)`, `a − floor(a)`, `sin(a)` (radians) and
   `sqrt(max(a, 0))`.

@@ -87,9 +87,13 @@ impl SymmetryParams {
 pub fn ui(ui: &mut eframe::egui::Ui, p: &mut SymmetryParams, supported: Result<(), &str>) {
     if let Err(why) = supported {
         let tip = format!("Not available for this node. {why}");
+        // Drawn like a setting row, but not one (the node has no symmetry setting to edit).
         ui.add_enabled_ui(false, |ui| {
-            let mut none = Symmetry::None;
-            crate::param_choice(ui, "symmetry/mode", "symmetry", &tip, &mut none, Symmetry::None, &[(Symmetry::None, Symmetry::None.label())]);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0 + ui.spacing().item_spacing.x);
+                crate::param_label(ui, "symmetry", &tip);
+                eframe::egui::ComboBox::from_id_salt("symmetry unavailable").selected_text(Symmetry::None.label()).width(ui.available_width() - 8.0).show_ui(ui, |_| {});
+            });
         })
         .response
         .on_disabled_hover_text(tip);
