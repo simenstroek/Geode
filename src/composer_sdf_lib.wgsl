@@ -60,7 +60,8 @@ fn combine(mode: u32, a: f32, b: f32, k: f32, r: f32, chamfer: bool) -> f32 {
         case 6u: { return uni(b, inter(a, b - r, k, chamfer), k, chamfer); }
         case 7u: { return sub(sub(b + r, a, k, chamfer), b, k, chamfer); }
         default: {
-            let radius = r + 0.01;
+            // SHELL_MIN_HALF in sdf_model.rs.
+            let radius = r + 0.0005;
             return inter(a, abs(b + radius) - radius, k, chamfer);
         }
     }

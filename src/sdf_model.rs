@@ -226,6 +226,10 @@ fn subtract_chamfer(a: f64, b: f64, k: f64) -> f64 {
     intersect_chamfer(-a, b, k)
 }
 
+/// Half the thinnest Shell wall: at radius 0 a Shell is 1 mm thick (in metres; in the units of the group it is in). SDF Modeler
+/// uses 0.01 (a 2 cm wall); Geode goes thinner on purpose, for printed parts and small details.
+pub const SHELL_MIN_HALF: f64 = 0.0005;
+
 /// One blend: `a` is the shape being added, `b` what is accumulated so far, `k` the blend width and `r` the radius of
 /// the modes that have one.
 fn combine(mode: Mode, a: f64, b: f64, k: f64, r: f64, chamfer: bool) -> f64 {
@@ -242,7 +246,7 @@ fn combine(mode: Mode, a: f64, b: f64, k: f64, r: f64, chamfer: bool) -> f64 {
         Mode::Emboss => union(b, intersect(a, b - r)),
         Mode::Deboss => subtract(subtract(b + r, a), b),
         Mode::Shell => {
-            let radius = r + 0.01;
+            let radius = r + SHELL_MIN_HALF;
             intersect(a, (b + radius).abs() - radius)
         }
     }
@@ -2727,7 +2731,20 @@ mod tests {
         let mut checked = 0;
         for folder in sample_folders() {
             for name in ["robot", "fried_egg", "icon", "bricks", "mech", "headphones", "mouse", "horse"] {
-                let Ok(file) = SdfFile::load(&folder.join(format!("{name}.sdf"))) else { continue };
+                let Ok(mut file) = SdfFile::load(&folder.join(format!("{name}.sdf"))) else { continue };
+                // SDF Modeler's thinnest Shell wall is 0.02, Geode's 0.001: its radii, as Geode reads them, are larger.
+                fn as_sdf_modeler(nodes: &mut [crate::sdf_file::Node]) {
+                    for node in nodes {
+                        if node.text("mode") == Some("shell") {
+                            let radius = node.number("blend_strength").unwrap_or(0.0);
+                            node.set("blend_strength", serde_json::Value::from(radius + 0.01 - SHELL_MIN_HALF));
+                        }
+                        if let Some(children) = node.children.as_mut() {
+                            as_sdf_modeler(children);
+                        }
+                    }
+                }
+                file.assemblies.iter_mut().for_each(|a| as_sdf_modeler(&mut a.shapes));
                 for (index, layer) in layer_fields(&file).iter().enumerate() {
                     let ply = folder.join(if index == 0 { format!("{name}.ply") } else { format!("{name} - {index}.ply") });
                     if layer.has_unsupported || !ply.exists() {

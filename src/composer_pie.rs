@@ -251,7 +251,7 @@ impl Composer {
                             set_brush(n, brush);
                         }
                     }),
-                    (Menu::Function, mode) => self.edit_pie_subjects(|n| n.set("mode", Value::from(mode))),
+                    (Menu::Function, mode) => self.edit_pie_subjects(|n| _ = super::set_mode(n, mode)),
                     (Menu::Details, "repeat_mode") => {
                         let radial = self.pie_subject().is_some_and(|n| n.text("repeat_mode") == Some("radial"));
                         let next = if radial { "linear" } else { "radial" };

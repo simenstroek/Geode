@@ -69,6 +69,24 @@ fn new_layer(name: &str, assembly: usize) -> Layer {
     Layer { name: name.to_string(), assembly, hidden: false, position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], extra }
 }
 
+/// The radius a shape gets when it becomes a Shell with radius 0: a wall of 2 (0.01 + `SHELL_MIN_HALF`), about 2 cm in metres.
+pub(crate) const SHELL_RADIUS: f64 = 0.01;
+
+/// Sets the node's operation. Becoming a Shell with radius 0 gives it `SHELL_RADIUS` (radius 0 would be a 1 mm wall), and leaving
+/// Shell with that radius untouched puts it back to 0, so the other modes with a radius do not inherit it. True when the radius changed.
+pub(crate) fn set_mode(node: &mut Node, mode: &str) -> bool {
+    let was_shell = node.text("mode") == Some("shell");
+    node.set("mode", Value::from(mode));
+    let radius = node.number("blend_strength").unwrap_or(0.0);
+    let new_radius = match (was_shell, mode == "shell") {
+        (false, true) if radius == 0.0 => SHELL_RADIUS,
+        (true, false) if radius == SHELL_RADIUS => 0.0,
+        _ => return false,
+    };
+    node.set("blend_strength", Value::from(new_radius));
+    true
+}
+
 pub(crate) fn new_shape(brush: &str) -> Node {
     let mut params = Map::new();
     let mut put = |key: &str, value: Value| {
@@ -2704,7 +2722,9 @@ impl Composer {
             if shows("mode") {
                 mark(is_mixed("mode"));
                 if let Some(mode) = labelled_block(ui, "Operation", ICON_LINE, |ui| icon_choice(ui, node.text("mode").unwrap_or("add"), &MODES, crate::icons::mode_icon, Some(crate::icons::mode_color))) {
-                    node.set("mode", Value::from(mode));
+                    if set_mode(node, &mode) {
+                        touched("blend_strength");
+                    }
                     touched("mode");
                     edited = true;
                 }
@@ -3132,7 +3152,11 @@ impl Composer {
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
                     if let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) {
-                        node.set(key, Value::from(value));
+                        if key == "mode" {
+                            set_mode(node, &value);
+                        } else {
+                            node.set(key, Value::from(value));
+                        }
                         self.touch();
                     }
                 }
@@ -4217,6 +4241,20 @@ mod tests {
                 assert!((after - d).abs() < 1e-9, "axis {axis} at {p:?}: {after} != {d}");
             }
         }
+    }
+
+    #[test]
+    fn becoming_a_shell_at_radius_0_gives_a_radius_and_leaving_takes_it_back() {
+        let mut node = new_shape("sphere");
+        assert!(set_mode(&mut node, "shell"));
+        assert_eq!(node.number("blend_strength"), Some(SHELL_RADIUS));
+        assert!(set_mode(&mut node, "push"));
+        assert_eq!(node.number("blend_strength"), Some(0.0));
+        // A radius of its own stays, either way.
+        node.set("blend_strength", Value::from(0.3));
+        assert!(!set_mode(&mut node, "shell"));
+        assert!(!set_mode(&mut node, "add"));
+        assert_eq!((node.text("mode"), node.number("blend_strength")), (Some("add"), Some(0.3)));
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub fn raw_mesh_symmetric(fields: &[crate::sdf_model::LayerField], resolution: u
 }
 
 /// The samples along the longest side so that the thinnest sheet of these layers is at least `SHEET_STEPS` samples thick:
-/// `resolution`, or more (up to `MOST_RESOLUTION`) where a Shell wall (`2 (strength + 0.01)` thick) is thinner than that.
+/// `resolution`, or more (up to `MOST_RESOLUTION`) where a Shell wall (`2 (strength + SHELL_MIN_HALF)` thick) is thinner than that.
 /// Thinner, the mesher tears the sheet and its rims, and its two sides run together. Only Shell walls: thin added shapes
 /// (DemoCharacterOutfit01's cuffs) gave a finer proxy that resolved shallow reliefs into more narrow patches and tangles.
 pub fn resolution_for_sheets(fields: &[crate::sdf_model::LayerField], resolution: usize) -> usize {
@@ -56,7 +56,7 @@ pub fn resolution_for_sheets(fields: &[crate::sdf_model::LayerField], resolution
     const SHEET_STEPS: f64 = 3.0;
     const MOST_RESOLUTION: usize = 1000;
     let thinnest = fields.iter().flat_map(|f| f.primitives_with_polygons()).filter_map(|s| match s.mode {
-        Mode::Shell => Some(2.0 * (s.strength + 0.01 * s.scale)),
+        Mode::Shell => Some(2.0 * (s.strength + crate::sdf_model::SHELL_MIN_HALF * s.scale)),
         _ => None,
     }).filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
     let Some((lo, hi)) = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| ([0, 1, 2].map(|k| a.0[k].min(b.0[k])), [0, 1, 2].map(|k| a.1[k].max(b.1[k])))) else {
@@ -235,7 +235,8 @@ mod tests {
             "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}"#);
         let mut shapes = vec![shape("add", "sphere", 2.0)];
         if shell {
-            shapes.push(shape("shell", "cube", 1.5));
+            // Radius 0.0095: a 0.02 wall (2 (0.0095 + SHELL_MIN_HALF)).
+            shapes.push(shape("shell", "cube", 1.5).replace(r#""blend_strength":0,"#, r#""blend_strength":0.0095,"#));
         }
         let json = format!(r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{}]}}],
             "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#, shapes.join(","));

@@ -180,7 +180,7 @@ impl Composer {
                     set_brush(&mut place.node, &brush);
                 } else {
                     let mode = cycled(&MODES, place.node.text("mode").unwrap_or("add"), -whole);
-                    place.node.set("mode", Value::from(mode));
+                    super::set_mode(&mut place.node, &mode);
                 }
             } else if modifiers.shift {
                 let blend = place.node.number("blend").unwrap_or(0.02);
