@@ -662,3 +662,21 @@ Each setting changed alone against the defaults (out/o_*), every TopoTest at 0.0
   TopoChallenge02 0.03 3.41 -> 7.06). Never better: a candidate to drop as a setting.
 - relax rounds 0: worse everywhere (TopoTest05 0.1 4.24 -> 6.08, TopoChallenge 0.1 4.14 -> 6.08). Never better.
 - TopoTest04 has 88-169 flipped quads in the baseline itself.
+
+## 2026-12-19: Scifi Panel Shapes 02 (Shell walls), unattended weekend session
+
+The Shell minimum wall went from 2 cm to 1 mm. Its shelled body is a group Shell under a 13.6 group scale: a 1.4 cm wall
+on a model about 30 units across, far under the proxy's cell (0.13 at resolution 420).
+
+- Before: group Shells were not seen by the proxy resolution; at 1 mm the body vanished (0.3: 43 of 79 patches, the layer
+  lost). With the old 2 cm walls: 266 patches, flipped 181, crossing 555.
+- Now: a Shell wall thinner than 3 samples of the finest proxy (resolution 1000) is meshed that thick (0.178 here), and
+  group Shells count for the resolution. The layout test measures against the same thickened surface.
+  0.5: p 383, open 0, flip 104, bad 13.07, cross 445. 0.3: p 394, open 0, flip 121, bad 8.81, cross 538 (138 s).
+  0.2: p 396, open 0, flip 200, bad 6.32, cross 939 (365 s). 0.1: p 399, open 0, flip 379, bad 3.75, cross 1757 (736 s).
+- 0.1 ran out of memory before: the searched filler took flat patches of 200-275 border points. It now takes at most 160
+  border segments (no harness change). The 0.1 fill still spends minutes on some 4-sided patches (transition rows and
+  wedges): a speed follow-up.
+- GEODE_SHELL_EDGE=1 (walls at least one edge): crossings 538 -> 290 and bad 8.8 -> 4.0 at 0.3, but 18 open. Off.
+- TopoChallenge.sdf changed in the library at 02:43 (not by this session): its harness rows moved (0.1 p 279 -> 349),
+  the same with the morning's exe.
