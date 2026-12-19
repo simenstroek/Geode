@@ -44,7 +44,7 @@ pub fn schema() -> Value {
             "Cylinder, prism and polygon run along their local Y axis: `size` = [diameter, length, diameter]. Use `axis` (x|y|z) to point that axis elsewhere, or `from` and `to` (two points) with `radius` to put a cylinder between them (with round 1 the ends are sphere centres, i.e. a capsule from point to point).",
             "Shapes combine front to back in list order; each shape's `mode` (add, sub, intersect, paint, ...) applies to everything before it in its group. `blend` is the smooth (or chamfer) width of that join.",
             "A capsule is a cylinder with round 1. A torus is a cylinder with round 1 minus a smaller cylinder with a blend (preset \"torus\"). A hollow tube is a cylinder minus a cylinder (preset \"tube\").",
-            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin: put the shape on the POSITIVE side only (x > 0 for mirror x) and mirror it: a shape placed on the negative side vanishes, because the coordinate is folded to its absolute value.",
+            "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin. A shape's mirror folds the coordinate to its absolute value: put the shape on the POSITIVE side only (x > 0 for mirror x), a shape placed on the negative side vanishes. A group's mirror also keeps the positive side of the plane and mirrors it (what the group has past the plane is dropped, so a cut is not refilled by the reflection); the group itself may sit anywhere.",
             "Prefer rounding every shape a little (`round`, `blend`): hard primitives look like blocks.",
             "After every change run `geode --preview` and read the picture; `geode --validate` also reports bounds, shapes buried inside others and pieces that float apart.",
         ],
@@ -67,8 +67,8 @@ pub fn schema() -> Value {
             "axis": "x | y | z: the direction the shape's long (Y) axis points",
             "from": "[x, y, z] start point; with `to` and `radius`: a cylinder between the two points",
             "color": "[r, g, b] 0..1 or \"#rrggbb\"",
-            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it becomes mirrored copies of the group (\"xz\" = 4 groups)",
-            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to)",
+            "mirror": "\"x\", \"y\", \"z\" or a combination such as \"xz\"; on a group (or preset made of several shapes) it keeps the positive side of the plane and mirrors that, so build one side (\"xz\" = 4 images)",
+            "repeat": "{\"linear\": [nx, ny, nz], \"steps\": [sx, sy, sz]} or {\"radial\": n, \"radius\": r, \"axis\": \"x|y|z\"}; a shape placed with from/to is copied about the PARENT's axis instead (repeat.radius must be 0 or left out; linear steps shift from and to); on a group every copy of the group is evaluated (linear: centred on `at`, steps in the group's units; radial: each copy `radius` from `at`, turned about `axis`; odd linear copies are not flipped, unlike a shape's); the Composer shows the group's own Repetition and Symmetry settings, at most 4096 copies in all (more and they are ignored)",
             "children": "a list of shapes: makes this a group",
             "profile": "lathe only: [[radius, height], ...], heights increasing",
             "points": "a list of [x, y, z, radius]: makes this a spline (a tube of varying radius through the points); `curvature` 0..1, `spline_behavior` precise|smooth",
@@ -442,9 +442,8 @@ fn nodes_list(list: &[Value], what: &str) -> Result<Vec<Node>> {
     Ok(out)
 }
 
-/// One spec entry as one or more nodes. The file has no mirror or repeat that fits these two cases, so they become copies:
-/// `mirror` on a group (a group's frame can only be flipped, not unioned with its flip), and `repeat` on a shape placed
-/// with `from`/`to` (a repeat turns about the shape's own tilted axis, not the parent's).
+/// One spec entry as one or more nodes. A `repeat` on a shape placed with `from`/`to` becomes copies (a shape's repeat
+/// turns about its own tilted axis, not the parent's).
 fn nodes_from(v: &Value, ctx: &str) -> Result<Vec<Node>> {
     let o = v.as_object().ok_or(format!("{ctx}: a shape must be an object"))?;
     if let (Some(from), Some(to), Some(rep)) = (o.get("from"), o.get("to"), o.get("repeat")) {
@@ -502,28 +501,7 @@ fn nodes_from(v: &Value, ctx: &str) -> Result<Vec<Node>> {
         }
         return Ok(out);
     }
-    let mut node = node_from(v, ctx)?;
-    let flags = ["mirror_x", "mirror_y", "mirror_z"].map(|k| node.flag(k) == Some(true));
-    if node.kind != "group" || !flags.contains(&true) {
-        return Ok(vec![node]);
-    }
-    for k in ["mirror_x", "mirror_y", "mirror_z"] {
-        node.params.remove(k);
-    }
-    let mut out = vec![node];
-    for axis in (0..3).filter(|a| flags[*a]) {
-        for mut n in out.clone() {
-            n.position[axis] = -n.position[axis];
-            n.scale[axis] = -n.scale[axis];
-            // Mirroring turns a rotation about the other two axes the other way (M·Rz·Ry·Rx·M).
-            for other in (0..3).filter(|a| *a != axis) {
-                n.rotation[other] = -n.rotation[other];
-            }
-            n.name = format!("{} mirror {}", n.name, ["x", "y", "z"][axis]);
-            out.push(n);
-        }
-    }
-    Ok(out)
+    Ok(vec![node_from(v, ctx)?])
 }
 
 fn node_from(v: &Value, ctx: &str) -> Result<Node> {
@@ -997,23 +975,49 @@ mod tests {
         assert_eq!(f.layers[1].extra["roughness"], json!(0.6));
         assert!(build(&json!({"layers": [], "shapes": []})).is_err());
     }
+    /// A group's mirror is its positive side folded about the parent's planes, also for a group turned and
+    /// moved off the plane.
     #[test]
-    fn a_mirrored_group_becomes_mirrored_copies() {
-        let f = build(&json!({ "shapes": [{ "name": "tower", "at": [2, 0, 1], "rotate": [0, 30, 0], "mirror": "xz",
-            "children": [{ "brush": "sphere", "at": [0, 1, 0] }] }] })).unwrap();
-        let shapes = &f.assemblies[0].shapes;
-        assert_eq!(shapes.len(), 4);
-        let mut at: Vec<[f64; 2]> = shapes.iter().map(|n| [n.position[0], n.position[2]]).collect();
-        at.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_eq!(at, [[-2.0, -1.0], [-2.0, 1.0], [2.0, -1.0], [2.0, 1.0]]);
-        assert!(shapes.iter().all(|n| n.params.get("mirror_x").is_none()));
-        // The x copy is the mirror image: its frame is M·F (M flips x).
-        let (m0, m1) = (crate::sdf_model::node_frame(shapes[0].rotation, shapes[0].scale), crate::sdf_model::node_frame(shapes[1].rotation, shapes[1].scale));
-        for i in 0..3 {
-            for j in 0..3 {
-                let flip = if i == 0 { -1.0 } else { 1.0 };
-                assert!((m1[i][j] - flip * m0[i][j]).abs() < 1e-9, "{m0:?} {m1:?}");
+    fn a_mirrored_group_is_united_with_its_reflection() {
+        let field = |spec: &Value| crate::sdf_model::LayerField::for_assembly(&build(spec).unwrap(), 0).unwrap();
+        let tower = |mirror: &str| json!({ "name": "tower", "at": [2, 0, 1], "rotate": [0, 30, 0], "mirror": mirror, "blend": 0,
+            "children": [{ "brush": "cube", "at": [0.3, 0.5, 0.1], "size": [0.6, 1.0, 0.4], "round": 0, "blend": 0 }] });
+        let f = build(&json!({ "shapes": [tower("xz")] })).unwrap();
+        let group = &f.assemblies[0].shapes[0];
+        assert_eq!(f.assemblies[0].shapes.len(), 1);
+        assert_eq!((group.flag("mirror_x"), group.flag("mirror_y"), group.flag("mirror_z")), (Some(true), Some(false), Some(true)));
+        // The same four towers written out: each reflection is the tower with its position and turn reflected.
+        let plain = |x: f64, z: f64, turn: f64| json!({ "at": [x, 0, z], "rotate": [0, turn, 0], "blend": 0,
+            "children": [{ "brush": "cube", "at": [0.3, 0.5, 0.1], "size": [0.6, 1.0, 0.4], "round": 0, "blend": 0 }] });
+        let mirrored = field(&json!({ "shapes": [tower("xz")] }));
+        let single = field(&json!({ "shapes": [plain(2.0, 1.0, 30.0)] }));
+        // On the unmirrored side the field is the single tower's or nearer.
+        for i in 0..9 {
+            for j in 0..9 {
+                for k in 0..9 {
+                    let p = [-3.0 + 0.75 * i as f64, -0.5 + 0.2 * j as f64, -3.0 + 0.75 * k as f64];
+                    let (m, s) = (mirrored.assembly_distance(p).unwrap(), single.assembly_distance(p).unwrap());
+                    assert!(m <= s + 1e-9, "{p:?}: mirrored {m} is farther than the single tower {s}");
+                    let reflected = [-p[0], p[1], p[2]];
+                    let m2 = mirrored.assembly_distance(reflected).unwrap();
+                    assert!((m - m2).abs() < 1e-9, "not symmetric about x at {p:?}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn a_mirrored_group_is_cut_at_the_plane() {
+        // A base that crosses the plane with a carve on the positive side: the image must not refill the carve.
+        let sill = json!({ "name": "sill", "mirror": "x", "blend": 0, "children": [
+            { "brush": "cube", "size": [2.0, 0.4, 1.0], "round": 0, "blend": 0 },
+            { "brush": "cube", "at": [0.5, 0.1, 0], "size": [0.6, 0.3, 0.4], "mode": "sub", "round": 0, "blend": 0 }] });
+        let f = crate::sdf_model::LayerField::for_assembly(&build(&json!({ "shapes": [sill] })).unwrap(), 0).unwrap();
+        for p in [[0.5, 0.1, 0.0], [-0.5, 0.1, 0.0]] {
+            assert!(f.assembly_distance(p).unwrap() > 0.0, "{p:?} should be in the carve");
+        }
+        for p in [[0.5, -0.1, 0.0], [-0.5, -0.1, 0.0], [0.05, 0.1, 0.0], [-0.05, 0.1, 0.0]] {
+            assert!(f.assembly_distance(p).unwrap() < 0.0, "{p:?} should be solid");
         }
     }
 
@@ -1029,6 +1033,36 @@ mod tests {
         assert!((shapes[1].position[0] + 0.5).abs() < 1e-9);
         let bad = json!({ "shapes": [{ "brush": "cylinder", "from": [1, 0, 0], "to": [1, 1, 0], "radius": 0.1, "repeat": { "radial": 3, "radius": 2 } }] });
         assert!(build(&bad).unwrap_err().contains("repeat.radius"));
+    }
+
+    /// A group's repeat gives the same field as the same repeat on a shape (checked with a lopsided box, so a copy turned
+    /// the wrong way shows), and the group keeps its own frame.
+    #[test]
+    fn repeat_on_a_group_matches_repeat_on_a_shape() {
+        let field = |spec: &Value| crate::sdf_model::LayerField::for_assembly(&build(spec).unwrap(), 0).unwrap();
+        let box_ = json!({ "brush": "cube", "at": [0, 0, 0], "size": [0.5, 0.2, 0.1], "round": 0, "blend": 0 });
+        let repeats = [
+            json!({ "radial": 5, "radius": 1.0, "axis": "x" }),
+            json!({ "radial": 5, "radius": 1.0, "axis": "y" }),
+            json!({ "radial": 5, "radius": 1.0, "axis": "z" }),
+            json!({ "linear": [3, 2, 1], "steps": [1.0, 0.8, 1.0] }),
+        ];
+        for repeat in repeats {
+            let mut shape = box_.clone();
+            shape["repeat"] = repeat.clone();
+            let group = json!({ "children": [box_.clone()], "repeat": repeat, "blend": 0 });
+            let (a, b) = (field(&json!({ "shapes": [shape] })), field(&json!({ "shapes": [group] })));
+            for i in 0..9 {
+                for j in 0..9 {
+                    for k in 0..9 {
+                        let p = [-1.4 + 0.35 * i as f64, -1.4 + 0.35 * j as f64, -1.4 + 0.35 * k as f64];
+                        let (da, db) = (a.assembly_distance(p).unwrap(), b.assembly_distance(p).unwrap());
+                        // A linear shape repeat flips odd cells; the box is symmetric, so only turned copies can differ.
+                        assert!((da - db).abs() < 1e-6, "{repeat} at {p:?}: shape {da}, group {db}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

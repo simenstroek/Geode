@@ -158,9 +158,15 @@ fn accumulate_owner(items: &[Item], p: V3) -> Option<(f64, Vec<usize>)> {
     for (index, item) in items.iter().enumerate() {
         let found = match item {
             Item::Group(group) => {
-                let local = into_frame(&group.rotation, sub(p, group.position));
-                let local = local.map(|v| v / group.scale);
-                accumulate_owner(&group.children, local).map(|(d, path)| (d * group.scale.abs(), path))
+                let mut best: Option<(f64, Vec<usize>)> = None;
+                group.each_local(p, |c| {
+                    if let Some(found) = accumulate_owner(&group.children, c)
+                        && best.as_ref().is_none_or(|b| found.0 < b.0)
+                    {
+                        best = Some(found);
+                    }
+                });
+                best.map(|(d, path)| (d * group.scale.abs(), path))
             }
             _ => item.distance(p).map(|d| (d, Vec::new())),
         };
@@ -840,9 +846,24 @@ impl Bound {
         let fit = bounds.iter().map(|b| b.fit).fold(1.0, f64::min);
         let slack = bounds.iter().map(|b| b.slack).fold(0.0, f64::max) + shown.iter().skip(1).map(|c| 0.25 * c.placement().blend.max(0.0)).sum::<f64>();
         let s = group.scale.abs();
-        let m = &group.rotation;
-        let turned: V3 = std::array::from_fn(|i| group.position[i] + s * (m[i][0] * centre[0] + m[i][1] * centre[1] + m[i][2] * centre[2]));
         let radius = s * radius;
+        // One ball per copy of the group, in the parent's frame, then a ball around them.
+        let mut balls: Vec<V3> = Vec::new();
+        for flip in 0..group.flips.len() {
+            for placement in 0..group.placements.len() {
+                let (position, frame) = group.copy_frame(flip, placement);
+                balls.push(std::array::from_fn(|i| position[i] + s * (frame[i][0] * centre[0] + frame[i][1] * centre[1] + frame[i][2] * centre[2])));
+            }
+        }
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for b in &balls {
+            (0..3).for_each(|k| {
+                lo[k] = lo[k].min(b[k]);
+                hi[k] = hi[k].max(b[k]);
+            });
+        }
+        let turned: V3 = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+        let radius = balls.iter().map(|b| ((b[0] - turned[0]).powi(2) + (b[1] - turned[1]).powi(2) + (b[2] - turned[2]).powi(2)).sqrt() + radius).fold(0.0, f64::max);
         Some(Bound { centre: turned, radius: radius + 1e-9 * (radius + turned.iter().map(|c| c.abs()).sum::<f64>()), fit, slack: s * slack })
     }
 }
@@ -895,6 +916,52 @@ struct Shape {
     mirror: [bool; 3],
     mirror_blend: f64,
     color: [f32; 3],
+}
+
+impl Repeat {
+    /// Where the copies lie, `(offset, turn, copy id)`, in the repeating thing's own frame (`parent = offset + turn · local`),
+    /// numbered as `Shape::local` numbers them. `flip_odd`: odd linear cells are mirrored (a shape's repeat does that, so
+    /// its cells join without a seam; a group's copies are not).
+    fn placements(&self, flip_odd: bool) -> Vec<(V3, M3, u32)> {
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // In the brush's frame before the repeat: the offset and turn of each copy.
+        let mut copies: Vec<(V3, M3, u32)> = Vec::new();
+        match self {
+            Repeat::None => copies.push(([0.0; 3], identity, 0)),
+            Repeat::Linear { steps, counts } => {
+                let ids = |axis: usize| 0..(counts[axis].max(1.0) as u32);
+                for z in ids(2) {
+                    for y in ids(1) {
+                        for x in ids(0) {
+                            let id = [x, y, z];
+                            let offset = [0, 1, 2].map(|a| steps[a] * id[a] as f64 - 0.5 * steps[a] * (counts[a] - 1.0));
+                            let mut turn = identity;
+                            for a in 0..3 {
+                                if flip_odd && id[a] & 1 == 1 {
+                                    turn[a][a] = -1.0;
+                                }
+                            }
+                            copies.push((offset, turn, 8 * (x + 31 * y + 961 * z)));
+                        }
+                    }
+                }
+            }
+            Repeat::Radial { radius, count, axis } => {
+                for k in 0..(*count as usize).max(1) {
+                    let (sin, cos) = (TAU * k as f64 / count).sin_cos();
+                    let turn = match axis {
+                        0 => [[1.0, 0.0, 0.0], [0.0, cos, sin], [0.0, -sin, cos]],
+                        1 => [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                        _ => [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
+                    };
+                    let off = if *axis == 2 { [0.0, *radius, 0.0] } else { [0.0, 0.0, *radius] };
+                    let at = [0, 1, 2].map(|i| (0..3).map(|j| turn[i][j] * off[j]).sum::<f64>());
+                    copies.push((at, turn, 8 * k as u32));
+                }
+            }
+        }
+        copies
+    }
 }
 
 impl Shape {
@@ -970,43 +1037,7 @@ impl Shape {
     /// Where the copies of the shape lie, in its parent's frame, numbered as `local` numbers them: each copy's
     /// `(centre, frame, copy)` with `parent = centre + frame · brush` (outside a mirror's blend band).
     fn copies(&self) -> Vec<(V3, M3, u32)> {
-        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        // In the brush's frame before the repeat: the offset and turn of each copy.
-        let mut copies: Vec<(V3, M3, u32)> = Vec::new();
-        match &self.repeat {
-            Repeat::None => copies.push(([0.0; 3], identity, 0)),
-            Repeat::Linear { steps, counts } => {
-                let ids = |axis: usize| 0..(counts[axis].max(1.0) as u32);
-                for z in ids(2) {
-                    for y in ids(1) {
-                        for x in ids(0) {
-                            let id = [x, y, z];
-                            let offset = [0, 1, 2].map(|a| steps[a] * id[a] as f64 - 0.5 * steps[a] * (counts[a] - 1.0));
-                            let mut turn = identity;
-                            for a in 0..3 {
-                                if id[a] & 1 == 1 {
-                                    turn[a][a] = -1.0;
-                                }
-                            }
-                            copies.push((offset, turn, 8 * (x + 31 * y + 961 * z)));
-                        }
-                    }
-                }
-            }
-            Repeat::Radial { radius, count, axis } => {
-                for k in 0..(*count as usize).max(1) {
-                    let (sin, cos) = (TAU * k as f64 / count).sin_cos();
-                    let turn = match axis {
-                        0 => [[1.0, 0.0, 0.0], [0.0, cos, sin], [0.0, -sin, cos]],
-                        1 => [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
-                        _ => [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
-                    };
-                    let off = if *axis == 2 { [0.0, *radius, 0.0] } else { [0.0, 0.0, *radius] };
-                    let at = [0, 1, 2].map(|i| (0..3).map(|j| turn[i][j] * off[j]).sum::<f64>());
-                    copies.push((at, turn, 8 * k as u32));
-                }
-            }
-        }
+        let copies = self.repeat.placements(true);
         // Into the parent's frame: `parent = position + rotation · (offset + turn · brush)`.
         let mut placed: Vec<(V3, M3, u32)> = copies
             .into_iter()
@@ -1205,6 +1236,85 @@ struct Group {
     rotation: M3,
     scale: f64,
     children: Vec<Item>,
+    /// The mirror image(s) of the whole group about the parent's planes through its origin: one sign per axis for each
+    /// image (the group itself first). The images are united, each counting only on its own side of the planes.
+    flips: Vec<[f64; 3]>,
+    /// Which axes are mirrored. An image is the group's side of the plane folded over, like a shape's mirror: each image
+    /// counts only on its own side, so what the group has past the plane is dropped and its mirror image stands in.
+    mirrored: [bool; 3],
+    /// The repeat's copies in the group's own frame, `(offset, turn, copy)` (a single identity when there is no repeat).
+    /// Unlike a shape's, odd linear cells are not flipped.
+    placements: Vec<(V3, M3, u32)>,
+}
+
+/// Most copies a group's mirror and repeat make together.
+const GROUP_COPY_LIMIT: usize = 4096;
+
+impl Group {
+    fn from_node(node: &Node, children: Vec<Item>) -> Group {
+        let mut mirror = [node.flag("mirror_x").unwrap_or(false), node.flag("mirror_y").unwrap_or(false), node.flag("mirror_z").unwrap_or(false)];
+        let mut repeat = Repeat::from_node(node);
+        let mut placements = repeat.placements(false);
+        if placements.len() * (1 << mirror.iter().filter(|m| **m).count()) > GROUP_COPY_LIMIT {
+            (mirror, repeat) = ([false; 3], Repeat::None);
+            placements = repeat.placements(false);
+        }
+        let mut flips = vec![[1.0; 3]];
+        for axis in (0..3).filter(|a| mirror[*a]) {
+            for k in 0..flips.len() {
+                let mut f = flips[k];
+                f[axis] = -1.0;
+                flips.push(f);
+            }
+        }
+        Group {
+            placement: Placement::from_node(node),
+            position: node.position,
+            rotation: node_frame(node.rotation, node.scale),
+            scale: if node.scale[0] == 0.0 { 1.0 } else { node.scale[0].abs() },
+            children,
+            flips,
+            mirrored: mirror,
+            placements,
+        }
+    }
+
+    /// The children's coordinates for every copy at `p` (the parent's frame): reflect, into the group's frame, into the copy.
+    fn each_local(&self, p: V3, mut f: impl FnMut(V3)) {
+        for flip in &self.flips {
+            if (0..3).any(|a| self.mirrored[a] && flip[a] * p[a] < 0.0) {
+                continue;
+            }
+            let q = [p[0] * flip[0], p[1] * flip[1], p[2] * flip[2]];
+            let g = into_frame(&self.rotation, sub(q, self.position)).map(|v| v / self.scale);
+            for (offset, turn, _) in &self.placements {
+                f(into_frame(turn, sub(g, *offset)));
+            }
+        }
+    }
+
+    /// `(position, frame)` of copy `(flip, placement)` in the parent's frame: `parent = position + frame · (scale · child)`.
+    fn copy_frame(&self, flip: usize, placement: usize) -> (V3, M3) {
+        let (offset, turn, _) = &self.placements[placement];
+        let f = self.flips[flip];
+        let moved: V3 = std::array::from_fn(|i| f[i] * (self.position[i] + (0..3).map(|j| self.rotation[i][j] * self.scale * offset[j]).sum::<f64>()));
+        let mut frame = multiply(&self.rotation, turn);
+        for (i, row) in frame.iter_mut().enumerate() {
+            *row = row.map(|v| v * f[i]);
+        }
+        (moved, frame)
+    }
+
+    /// The distance of the children, in the group's units (before its scale), the nearest copy's.
+    fn children_distance(&self, p: V3) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        self.each_local(p, |c| {
+            if let Some(d) = accumulate(&self.children, c) {
+                best = Some(best.map_or(d, |b| b.min(d)));
+            }
+        });
+        best
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1233,11 +1343,7 @@ impl Item {
             Item::Skipped => None,
             Item::Shape(shape) => Some(shape.distance(p)),
             Item::Spline(spline) => Some(spline.distance(p)),
-            Item::Group(group) => {
-                let local = into_frame(&group.rotation, sub(p, group.position));
-                let local = [local[0] / group.scale, local[1] / group.scale, local[2] / group.scale];
-                accumulate(&group.children, local).map(|d| d * group.scale.abs())
-            }
+            Item::Group(group) => group.children_distance(p).map(|d| d * group.scale.abs()),
         }
     }
 }
@@ -1289,13 +1395,7 @@ fn compile_nodes(nodes: &[Node], has_unsupported: &mut bool) -> Vec<Item> {
                     color: node.color.map(|c| c.clamp(0.0, 1.0) as f32),
                 }));
             }
-            "group" => items.push(Item::Group(Group {
-                placement: Placement::from_node(node),
-                position: node.position,
-                rotation: node_frame(node.rotation, node.scale),
-                scale: if node.scale[0] == 0.0 { 1.0 } else { node.scale[0].abs() },
-                children: compile_nodes(node.children(), has_unsupported),
-            })),
+            "group" => items.push(Item::Group(Group::from_node(node, compile_nodes(node.children(), has_unsupported)))),
             "spline" => {
                 let segments = spline_segments(node);
                 if segments.is_empty() {
@@ -1403,22 +1503,22 @@ impl LayerField {
     /// The distance of one node alone (its subtree, for a group) at `p` in the assembly's frame, group frames along
     /// `path` applied. `path` indexes the file's tree; `None` for a hidden or unsupported node.
     pub fn node_distance(&self, path: &[usize], p: V3) -> Option<f64> {
-        let mut items = &self.items;
-        let mut p = p;
-        let mut scale = 1.0;
-        for (depth, &index) in path.iter().enumerate() {
-            let item = items.get(index)?;
+        fn walk(items: &[Item], path: &[usize], p: V3) -> Option<f64> {
+            let item = items.get(*path.first()?)?;
             // A control point stands for its spline.
-            if depth + 1 == path.len() || matches!(item, Item::Spline(_)) {
-                return item.distance(p).map(|d| d * scale);
+            if path.len() == 1 || matches!(item, Item::Spline(_)) {
+                return item.distance(p);
             }
             let Item::Group(group) = item else { return None };
-            let local = into_frame(&group.rotation, sub(p, group.position));
-            p = [local[0] / group.scale, local[1] / group.scale, local[2] / group.scale];
-            scale *= group.scale.abs();
-            items = &group.children;
+            let mut best: Option<f64> = None;
+            group.each_local(p, |c| {
+                if let Some(d) = walk(&group.children, &path[1..], c) {
+                    best = Some(best.map_or(d, |b| b.min(d)));
+                }
+            });
+            best.map(|d| d * group.scale.abs())
         }
-        None
+        walk(&self.items, path, p)
     }
 
     /// A shape's own coordinates at `p` (the assembly's frame) and the copy of its mirrors and repeats `p` is in (see
@@ -1430,23 +1530,28 @@ impl LayerField {
 
     /// `shape_copy` and the distance of the copy's own brush at its coordinates (in brush units; negative inside).
     pub fn shape_copy_and_distance(&self, path: &[usize], p: V3) -> Option<(V3, u32, f64)> {
-        let mut items = &self.items;
-        let mut p = p;
-        for (depth, &index) in path.iter().enumerate() {
-            match items.get(index)? {
-                Item::Shape(shape) if depth + 1 == path.len() => {
+        fn walk(items: &[Item], path: &[usize], p: V3) -> Option<(V3, u32, f64)> {
+            match items.get(*path.first()?)? {
+                Item::Shape(shape) if path.len() == 1 => {
                     let (q, copy) = shape.local(p);
-                    return Some((q, copy, shape.brush.distance(q)));
+                    Some((q, copy, shape.brush.distance(q)))
                 }
                 Item::Group(group) => {
-                    let local = into_frame(&group.rotation, sub(p, group.position));
-                    p = [local[0] / group.scale, local[1] / group.scale, local[2] / group.scale];
-                    items = &group.children;
+                    // The nearest group copy's.
+                    let mut best: Option<(V3, u32, f64)> = None;
+                    group.each_local(p, |c| {
+                        if let Some(found) = walk(&group.children, &path[1..], c)
+                            && best.is_none_or(|b| found.2 < b.2)
+                        {
+                            best = Some(found);
+                        }
+                    });
+                    best
                 }
-                _ => return None,
+                _ => None,
             }
         }
-        None
+        walk(&self.items, path, p)
     }
 
     /// A point of the file's coordinates in the assembly's own frame (the reverse of `to_file`).
@@ -1836,10 +1941,18 @@ impl LayerField {
                         }
                     }
                     Item::Group(group) => {
-                        let scaled = group.position;
-                        let rotation = multiply(g_rotation, &group.rotation);
-                        let position = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k] * g_scale).sum::<f64>());
-                        walk(&group.children, prefix, (&rotation, position, g_scale * group.scale.abs()), out);
+                        for flip in 0..group.flips.len() {
+                            for placement in 0..group.placements.len() {
+                                let (scaled, frame) = group.copy_frame(flip, placement);
+                                let rotation = multiply(g_rotation, &frame);
+                                let position = [0, 1, 2].map(|i| g_position[i] + (0..3).map(|k| g_rotation[i][k] * scaled[k] * g_scale).sum::<f64>());
+                                let first = out.len();
+                                walk(&group.children, prefix, (&rotation, position, g_scale * group.scale.abs()), out);
+                                // Copies of the group number their shapes' copies apart.
+                                let number = (flip * group.placements.len() + placement) as u32;
+                                out[first..].iter_mut().for_each(|p| p.copy = p.copy.wrapping_add(number << 24));
+                            }
+                        }
                     }
                     Item::Spline(spline) => {
                         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -1890,6 +2003,10 @@ pub const GPU_SHAPE_STRIDE: usize = 12;
 /// The op type of a bounds test (see `Flattener::cull`); it takes three entries, then the node's ops.
 const CULL_OP: f32 = 4.0;
 
+/// The op type of a half-space gate: `[GATE_OP, n, 0, 0]`, a plane `[nx, ny, nz, c]`, then `n` ops. Where `n . p + c` is
+/// below 0 the ops are skipped and a far distance stands in. It holds a group's mirror image to its own side of the plane.
+const GATE_OP: f32 = 8.0;
+
 /// The record kind of a spline segment (`brush_distance` kinds are 0 to 4).
 const SPLINE_GPU_KIND: f32 = 5.0;
 
@@ -1906,6 +2023,7 @@ impl GpuScene {
             match self.ops[i][0] as u32 {
                 // A bounds test: two entries holding its box follow.
                 4 => i += 2,
+                8 => i += 1,
                 0 => {
                     top += 1;
                     deepest = deepest.max(top);
@@ -2032,30 +2150,59 @@ impl Flattener<'_> {
                     Some(&spline.placement)
                 }
                 Item::Group(group) => {
-                    let inverse = transpose(&group.rotation);
-                    let mut m = [[0.0; 3]; 3];
-                    for (i, row) in m.iter_mut().enumerate() {
-                        for (j, cell) in row.iter_mut().enumerate() {
-                            *cell = inverse[i][j] / group.scale;
+                    let mut any = false;
+                    // One pass over the children for each copy (mirror image and repeat), united with the earlier ones.
+                    for flip in 0..group.flips.len() {
+                        for placement in 0..group.placements.len() {
+                            let (position, frame) = group.copy_frame(flip, placement);
+                            let inverse = transpose(&frame);
+                            let mut m = [[0.0; 3]; 3];
+                            for (i, row) in m.iter_mut().enumerate() {
+                                for (j, cell) in row.iter_mut().enumerate() {
+                                    *cell = inverse[i][j] / group.scale;
+                                }
+                            }
+                            // The child's point is `M_g · (parent point − copy position)`, and the parent's point is itself
+                            // `down.m · world + down.c`.
+                            let mut combined = [[0.0; 3]; 3];
+                            for i in 0..3 {
+                                for j in 0..3 {
+                                    combined[i][j] = (0..3).map(|k| m[i][k] * down.m[k][j]).sum();
+                                }
+                            }
+                            let offset_in_parent = [down.c[0] - position[0], down.c[1] - position[1], down.c[2] - position[2]];
+                            let c = [
+                                m[0][0] * offset_in_parent[0] + m[0][1] * offset_in_parent[1] + m[0][2] * offset_in_parent[2],
+                                m[1][0] * offset_in_parent[0] + m[1][1] * offset_in_parent[1] + m[1][2] * offset_in_parent[2],
+                                m[2][0] * offset_in_parent[0] + m[2][1] * offset_in_parent[1] + m[2][2] * offset_in_parent[2],
+                            ];
+                            let inner_down = Down { m: combined, c };
+                            let inner_up = Up { t: apply_up(&up, position), r: multiply(&up.r, &frame), s: up.s * group.scale };
+                            let copy_before = self.scene.ops.len();
+                            let copy_spheres = self.boxes.len();
+                            let outer = std::mem::take(&mut self.slack);
+                            let outer_fit = std::mem::replace(&mut self.fit, 1.0);
+                            let emitted = self.emit(&group.children, inner_down, inner_up, path, selected_here);
+                            let (copy_slack, copy_fit) = (self.slack, self.fit);
+                            (self.slack, self.fit) = (outer.max(copy_slack), outer_fit.min(copy_fit));
+                            if emitted {
+                                if any && self.cull {
+                                    self.cull_node(copy_before, copy_spheres, copy_slack, copy_fit, Mode::Add, 0.0);
+                                }
+                                // The plane in the parent's frame is `parent = down.m · world + down.c`; keep the side the image is on.
+                                for axis in (0..3).filter(|a| group.mirrored[*a]) {
+                                    let f = group.flips[flip][axis];
+                                    let count = (self.scene.ops.len() - copy_before) as f32;
+                                    let plane = [(f * down.m[axis][0]) as f32, (f * down.m[axis][1]) as f32, (f * down.m[axis][2]) as f32, (f * down.c[axis]) as f32];
+                                    self.scene.ops.splice(copy_before..copy_before, [[GATE_OP, count, 0.0, 0.0], plane]);
+                                }
+                                if any {
+                                    self.scene.ops.push([1.0, Mode::Add.code(), 0.0, 0.0]);
+                                }
+                                any = true;
+                            }
                         }
                     }
-                    // The child's point is `M_g · (parent point − group position)`, and the parent's point is itself
-                    // `down.m · world + down.c`.
-                    let mut combined = [[0.0; 3]; 3];
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            combined[i][j] = (0..3).map(|k| m[i][k] * down.m[k][j]).sum();
-                        }
-                    }
-                    let offset_in_parent = [down.c[0] - group.position[0], down.c[1] - group.position[1], down.c[2] - group.position[2]];
-                    let c = [
-                        m[0][0] * offset_in_parent[0] + m[0][1] * offset_in_parent[1] + m[0][2] * offset_in_parent[2],
-                        m[1][0] * offset_in_parent[0] + m[1][1] * offset_in_parent[1] + m[1][2] * offset_in_parent[2],
-                        m[2][0] * offset_in_parent[0] + m[2][1] * offset_in_parent[1] + m[2][2] * offset_in_parent[2],
-                    ];
-                    let inner_down = Down { m: combined, c };
-                    let inner_up = Up { t: apply_up(&up, group.position), r: multiply(&up.r, &group.rotation), s: up.s * group.scale };
-                    let any = self.emit(&group.children, inner_down, inner_up, path, selected_here);
                     if any && (group.scale.abs() - 1.0).abs() > 1e-9 {
                         self.scene.ops.push([3.0, group.scale.abs() as f32, 0.0, 0.0]);
                     }
@@ -2899,8 +3046,13 @@ mod speed_tests {
                     Item::Shape(shape) => Some(shape.distance(p)),
                     Item::Spline(spline) => Some(spline.distance(p)),
                     Item::Group(group) => {
-                        let local = into_frame(&group.rotation, sub(p, group.position));
-                        items(&group.children, local.map(|v| v / group.scale)).map(|d| d * group.scale.abs())
+                        let mut best: Option<f64> = None;
+                        group.each_local(p, |c| {
+                            if let Some(d) = items(&group.children, c) {
+                                best = Some(best.map_or(d, |b| b.min(d)));
+                            }
+                        });
+                        best.map(|d| d * group.scale.abs())
                     }
                 };
                 let Some(d) = d else { continue };

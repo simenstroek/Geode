@@ -76,7 +76,7 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     };
     put("mode", "add".into());
     put("chamfer", false.into());
-    put("blend", 0.02.into());
+    put("blend", 0.0.into());
     put("blend_strength", 0.0.into());
     for key in ["mirror_x", "mirror_y", "mirror_z"] {
         put(key, false.into());
@@ -84,7 +84,7 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     put("mirror_blend", 0.into());
     put("brush", brush.into());
     put("bevel", 0.0.into());
-    put("round", 0.1.into());
+    put("round", 0.0.into());
     put("thickness", 1.into());
     put("cone", 0.into());
     put("star", 0.into());
@@ -103,12 +103,43 @@ pub(crate) fn new_shape(brush: &str) -> Node {
     Node { name: label.to_string(), hidden: false, kind: "shape".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: None }
 }
 
+/// A group's mirror and repeat settings (the names of a shape's, without the mirror blend: a group's images are united
+/// with it).
+pub(crate) fn insert_group_copy_defaults(params: &mut Map<String, Value>) {
+    for key in ["mirror_x", "mirror_y", "mirror_z"] {
+        params.entry(key).or_insert(false.into());
+    }
+    params.entry("repeat_mode").or_insert("linear".into());
+    params.entry("linear_repeats").or_insert(Value::from(vec![1, 1, 1]));
+    params.entry("steps").or_insert(Value::from(vec![1.5, 1.5, 1.5]));
+    params.entry("radial_repeats").or_insert(1.into());
+    params.entry("radius").or_insert(1.5.into());
+    params.entry("repeat_axis").or_insert("x".into());
+}
+
 pub(crate) fn new_group() -> Node {
     let mut params = Map::new();
-    for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.02.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
+    for (key, value) in [("mode", Value::from("add")), ("chamfer", false.into()), ("blend", 0.0.into()), ("blend_strength", 0.0.into()), ("tint", false.into())] {
         params.insert(key.to_string(), value);
     }
+    insert_group_copy_defaults(&mut params);
     Node { name: "Group".into(), hidden: false, kind: "group".into(), position: [0.0; 3], rotation: [0.0; 3], scale: [1.0; 3], color: [0.8; 3], params, children: Some(vec![]) }
+}
+
+/// A new group around `children`: it takes over how the first one combines with what came before (its mode and the
+/// blend that goes with it), and that member itself becomes additive. The others keep their modes.
+pub(crate) fn group_around(mut children: Vec<Node>) -> Node {
+    let mut group = new_group();
+    if let Some(first) = children.first_mut() {
+        for key in ["mode", "blend", "blend_strength", "chamfer"] {
+            if let Some(value) = first.params.get(key) {
+                group.params.insert(key.into(), value.clone());
+            }
+        }
+        first.set("mode", Value::from("add"));
+    }
+    group.children = Some(children);
+    group
 }
 
 const BEHAVIOURS: [(&str, &str); 2] = [("precise", "Precise"), ("smooth", "Smooth")];
@@ -128,7 +159,7 @@ pub(crate) fn new_spline() -> Node {
     };
     put("mode", "add".into());
     put("chamfer", false.into());
-    put("blend", 0.02.into());
+    put("blend", 0.0.into());
     put("blend_strength", 0.0.into());
     for key in ["mirror_x", "mirror_y", "mirror_z"] {
         put(key, false.into());
@@ -614,6 +645,8 @@ pub struct Composer {
     tool: Tool,
     space: Space,
     snap: bool,
+    /// Ctrl and Shift as held this frame: coarse and fine snapping steps while dragging.
+    snap_keys: (bool, bool),
     /// Draw the shapes in the colours stored in the file.
     show_colors: bool,
     show_patches: bool,
@@ -701,6 +734,7 @@ impl Default for Composer {
             tool: Tool::Move,
             space: Space::Local,
             snap: false,
+            snap_keys: (false, false),
             show_colors: true,
             show_patches: false,
             fields: None,
@@ -1295,9 +1329,7 @@ impl Composer {
             return;
         }
         let inner = list.remove(index);
-        let mut group = new_group();
-        group.children = Some(vec![inner]);
-        list.insert(index, group);
+        list.insert(index, group_around(vec![inner]));
         let mut new_path = parent;
         new_path.push(index);
         new_path.push(0);
@@ -1361,9 +1393,7 @@ impl Composer {
                             return;
                         }
                         let existing = list.remove(index);
-                        let mut group = new_group();
-                        group.children = Some(vec![existing, node]);
-                        list.insert(index, group);
+                        list.insert(index, group_around(vec![existing, node]));
                         let mut path = parent;
                         path.push(index);
                         path.push(1);
@@ -1835,8 +1865,8 @@ impl Composer {
         let Some(path) = self.selection.clone() else { return };
         let Some((outer, _, r, s)) = self.point_frame(&path) else { return };
         let per_pixel = drag.view.units_per_pixel(drag.geometry.origin, size.y);
-        let snap = self.snap;
-        let snapped = |value: f64, step: f64| if snap { (value / step).round() * step } else { value };
+        let snapper = self.snapper();
+        let snapped = |value: f64, kind: Snap| snapper.to(value, kind);
         let center = drag.view.project(drag.geometry.origin, [size.x, size.y]).map(|c| egui::pos2(c[0], c[1]));
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
@@ -1846,12 +1876,12 @@ impl Composer {
             let world: V3 = [0, 1, 2].map(|k| (right[k] * d.x as f64 - up[k] * d.y as f64) * per_pixel);
             let in_parent = into_frame(&outer.r, world).map(|v| v / outer.s.abs().max(1e-9));
             let in_spline = into_frame(&r, in_parent);
-            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + in_spline[k] / if s[k].abs() < 1e-9 { 1.0 } else { s[k] }, 0.05));
+            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + in_spline[k] / if s[k].abs() < 1e-9 { 1.0 } else { s[k] }, Snap::Length));
         } else {
             let Some(center) = center else { return };
             let grabbed = (drag.start_pointer - center).length().max(1.0) as f64;
             let factor = (pointer - center).length() as f64 / grabbed;
-            let size = snapped((drag.start_scale[0].abs() * factor).max(0.001), 0.05).max(0.001);
+            let size = snapped((drag.start_scale[0].abs() * factor).max(0.001), Snap::Length).max(0.001);
             node.scale = [size; 3];
         }
         self.touch();
@@ -1920,8 +1950,8 @@ impl Composer {
         let d = pointer - drag.start_pointer;
         let world: V3 = [0, 1, 2].map(|a| (right[a] * d.x as f64 - up[a] * d.y as f64) * per_pixel);
         let local = into_frame(&r, into_frame(&parent.r, world).map(|v| v / parent.s.abs().max(1e-9)));
-        let snap = self.snap;
-        let snapped = |value: f64| if snap { (value / 0.025).round() * 0.025 } else { value };
+        let snapper = self.snapper();
+        let snapped = |value: f64| snapper.to(value, Snap::Lathe);
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
         let mut profile = crate::sdf_model::lathe_profile(node);
@@ -2153,6 +2183,43 @@ fn field_row<R>(ui: &mut egui::Ui, label: &str, reset: Option<(bool, &str)>, add
     .inner
 }
 
+/// What a snapped drag rounds: lengths (moves, scales), angles, or a lathe point.
+#[derive(Clone, Copy)]
+enum Snap {
+    Length,
+    Angle,
+    Lathe,
+}
+
+/// Snapping while dragging: the global toggle rounds to the usual step (0.05, 15 degrees); Ctrl held rounds to a coarse
+/// step (0.1, 45 degrees) and Shift to a fine one (0.01, 15 degrees) whether or not the toggle is on.
+#[derive(Clone, Copy)]
+struct Snapper {
+    on: bool,
+    coarse: bool,
+    fine: bool,
+}
+
+impl Snapper {
+    fn to(self, value: f64, kind: Snap) -> f64 {
+        let (usual, coarse, fine) = match kind {
+            Snap::Length => (0.05, 0.1, 0.01),
+            Snap::Angle => (15f64.to_radians(), 45f64.to_radians(), 15f64.to_radians()),
+            Snap::Lathe => (0.025, 0.1, 0.01),
+        };
+        let step = if self.coarse {
+            coarse
+        } else if self.fine {
+            fine
+        } else if self.on {
+            usual
+        } else {
+            return value;
+        };
+        (value / step).round() * step
+    }
+}
+
 fn drag_value<'a>(value: &'a mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>) -> egui::DragValue<'a> {
     let widget = crate::numexpr::drag(value).speed(speed);
     match range {
@@ -2167,8 +2234,33 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Op
 
 /// `number` with a reset button: returns (edited, reset clicked).
 fn number_reset(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>, reset: Option<(bool, &str)>) -> (bool, bool) {
+    number_snap(ui, label, value, speed, range, reset, None)
+}
+
+/// `number_reset` where Ctrl-click rounds the value to `snap.0` and Alt-click to `snap.1`.
+fn number_snap(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: Option<std::ops::RangeInclusive<f64>>, reset: Option<(bool, &str)>, snap: Option<(f64, f64)>) -> (bool, bool) {
     let height = ui.spacing().interact_size.y;
-    field_row(ui, label, reset, |ui, name, width| ui.add_sized([width, height], drag_value(value, speed, range)).labelled_by(name).changed())
+    field_row(ui, label, reset, |ui, name, width| {
+        let response = ui.add_sized([width, height], drag_value(value, speed, range)).labelled_by(name);
+        let rounded = snap.is_some_and(|(coarse, fine)| snap_on_click(ui, &response, value, coarse, fine));
+        response.changed() || rounded
+    })
+}
+
+/// A click on a number field while Ctrl (to `coarse`) or Alt (to `fine`) is held rounds the value to that step instead of
+/// opening the field for typing. Whether it rounded.
+fn snap_on_click(ui: &mut egui::Ui, response: &egui::Response, value: &mut f64, coarse: f64, fine: f64) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let modifiers = ui.input(|i| i.modifiers);
+    let step = if modifiers.command { coarse } else if modifiers.alt { fine } else { return false };
+    // Rounded again to a few decimals, so 0.3 is 0.3 and not 0.30000000000000004.
+    *value = ((*value / step).round() * step * 1e6).round() / 1e6;
+    if let Some(id) = ui.memory(|m| m.focused()) {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    true
 }
 
 fn vec3(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64) -> bool {
@@ -2190,7 +2282,7 @@ fn vec3_reset(ui: &mut egui::Ui, label: &str, value: &mut [f64; 3], speed: f64, 
 
 /// `vec3_reset` for the components of a setting (`key.0` to `key.2`): a component whose values differ between the
 /// selected nodes is drawn in yellow. Returns which components were edited, and whether reset was clicked.
-fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], speed: f64, reset: Option<(bool, &str)>) -> ([bool; 3], bool) {
+fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], speed: f64, reset: Option<(bool, &str)>, snap: (f64, f64)) -> ([bool; 3], bool) {
     let mixed = [0, 1, 2].map(|k| is_mixed(&format!("{key}.{k}")));
     mark(mixed.iter().any(|m| *m));
     let height = ui.spacing().interact_size.y;
@@ -2203,7 +2295,9 @@ fn vec3_keyed(ui: &mut egui::Ui, label: &str, key: &str, value: &mut [f64; 3], s
                     if mixed[k] {
                         ui.visuals_mut().override_text_color = Some(crate::tone::WARNING);
                     }
-                    ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name).changed()
+                    let response = ui.add_sized([each, height], crate::numexpr::drag(component).speed(speed)).labelled_by(name);
+                    let rounded = snap_on_click(ui, &response, component, snap.0, snap.1);
+                    response.changed() || rounded
                 })
                 .inner;
         }
@@ -2350,7 +2444,7 @@ fn flip_row(ui: &mut egui::Ui, mirrored: bool) -> Option<usize> {
 /// signs are a flip (see `flip_node`), which editing and resetting the scale keep. `uniform` shows one scale field.
 fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale: &mut V3, uniform: bool) -> bool {
     let mut edited = false;
-    let (changed, reset) = vec3_keyed(ui, "Position", "position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")));
+    let (changed, reset) = vec3_keyed(ui, "Position", "position", position, 0.01, Some((*position != [0.0; 3], "Reset position to 0, 0, 0")), (0.1, 0.01));
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         touched(&format!("position.{k}"));
         edited = true;
@@ -2361,7 +2455,7 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
         edited = true;
     }
     let mut degrees = rotation.map(f64::to_degrees);
-    let (changed, reset) = vec3_keyed(ui, "Rotation", "rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")));
+    let (changed, reset) = vec3_keyed(ui, "Rotation", "rotation", &mut degrees, 0.5, Some((*rotation != [0.0; 3], "Reset rotation to 0, 0, 0")), (45.0, 15.0));
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         rotation[k] = degrees[k].to_radians();
         touched(&format!("rotation.{k}"));
@@ -2379,11 +2473,11 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     let (changed, reset) = if uniform {
         let mut single = size[0];
         mark((0..3).any(|k| is_mixed(&format!("scale.{k}"))));
-        let (changed, reset) = number_reset(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)));
+        let (changed, reset) = number_snap(ui, "Scale", &mut single, 0.01, Some(0.001..=1000.0), Some((!unit, tip)), Some((0.1, 0.01)));
         size = [single; 3];
         ([changed; 3], reset)
     } else {
-        vec3_keyed(ui, "Scale", "scale", &mut size, 0.01, Some((!unit, tip)))
+        vec3_keyed(ui, "Scale", "scale", &mut size, 0.01, Some((!unit, tip)), (0.1, 0.01))
     };
     for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
         scale[k] = size[k].abs().max(0.001) * flips[k];
@@ -2398,6 +2492,36 @@ fn transform_rows(ui: &mut egui::Ui, position: &mut V3, rotation: &mut V3, scale
     edited
 }
 
+/// The repeat settings: linear (counts and steps) or radial (count, radius, axis).
+fn repetition_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
+    let mut edited = false;
+    ui.separator();
+    ui.label("Repetition");
+    edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
+    if node.text("repeat_mode") == Some("radial") {
+        edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
+        edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
+        edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
+    } else {
+        let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
+        let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
+        mark(is_mixed("linear_repeats"));
+        if vec3(ui, "Count", &mut counts, 0.1) {
+            node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
+            touched("linear_repeats");
+            edited = true;
+        }
+        mark(is_mixed("steps"));
+        if vec3(ui, "Steps", &mut steps, 0.01) {
+            node.set("steps", Value::from(steps.to_vec()));
+            touched("steps");
+            edited = true;
+        }
+    }
+
+    edited
+}
+
 /// The mirror toggles and, when one is on, the mirror blend.
 fn symmetry_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
     let mut edited = false;
@@ -2408,7 +2532,7 @@ fn symmetry_rows(ui: &mut egui::Ui, node: &mut Node) -> bool {
             }
         });
     });
-    if node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false) {
+    if node.kind != "group" && (node.flag("mirror_x").unwrap_or(false) || node.flag("mirror_y").unwrap_or(false) || node.flag("mirror_z").unwrap_or(false)) {
         edited |= param_number(ui, node, "mirror_blend", "Mirror blend", 0.0, 0.005, Some(0.0..=10.0));
     }
     edited
@@ -2460,6 +2584,15 @@ impl Composer {
         // and whatever is changed on it is then copied to the others.
         let paths = self.selected_paths();
         let multi = paths.len() > 1;
+        // A group from an older file has no mirror or repeat settings yet: give it the defaults (no change to its shape).
+        let assembly_index = self.assembly_index();
+        for path in &paths {
+            if let Some(node) = self.file.assemblies.get_mut(assembly_index).and_then(|a| node_at_mut(&mut a.shapes, path))
+                && node.kind == "group"
+            {
+                insert_group_copy_defaults(&mut node.params);
+            }
+        }
         let others: Vec<Node> = paths.iter().skip(1).filter_map(|p| node_at(self.shapes(), p).cloned()).collect();
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else {
@@ -2488,7 +2621,7 @@ impl Composer {
             ui.heading(if multi { format!("{count} points") } else { "Point".to_string() });
             ui.weak("A control point of its spline. In the view, drag its dot to move it and its ring to size it.");
             let at_origin = node.position == [0.0; 3];
-            let (changed, reset) = vec3_keyed(ui, "Position", "position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")));
+            let (changed, reset) = vec3_keyed(ui, "Position", "position", &mut node.position, 0.01, Some((!at_origin, "Reset position to 0, 0, 0")), (0.1, 0.01));
             for (k, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
                 touched(&format!("position.{k}"));
                 edited = true;
@@ -2605,32 +2738,13 @@ impl Composer {
                 if brush == "lathe" {
                     edited |= profile_rows(ui, node);
                 } else {
-                    ui.separator();
-                    ui.label("Repetition");
-                    edited |= param_choice(ui, node, "repeat_mode", "Mode", &[("linear", "Linear"), ("radial", "Radial")]);
-                    if node.text("repeat_mode") == Some("radial") {
-                        edited |= param_number(ui, node, "radial_repeats", "Count", 1.0, 0.1, Some(1.0..=128.0));
-                        edited |= param_number(ui, node, "radius", "Radius", 1.5, 0.01, None);
-                        edited |= param_choice(ui, node, "repeat_axis", "Axis", &[("x", "X"), ("y", "Y"), ("z", "Z")]);
-                    } else {
-                        let mut counts = node.numbers::<3>("linear_repeats").unwrap_or([1.0; 3]);
-                        let mut steps = node.numbers::<3>("steps").unwrap_or([1.5; 3]);
-                        mark(is_mixed("linear_repeats"));
-                        if vec3(ui, "Count", &mut counts, 0.1) {
-                            node.set("linear_repeats", Value::from(counts.map(|c| c.round().max(1.0)).to_vec()));
-                            touched("linear_repeats");
-                            edited = true;
-                        }
-                        mark(is_mixed("steps"));
-                        if vec3(ui, "Steps", &mut steps, 0.01) {
-                            node.set("steps", Value::from(steps.to_vec()));
-                            touched("steps");
-                            edited = true;
-                        }
-                    }
+                    edited |= repetition_rows(ui, node);
                 }
             }
-            // Shapes and splines have mirrors; a group does not.
+            // A group repeats and mirrors its whole subtree (a mirror there has no blend: the images are united).
+            if is_group {
+                edited |= repetition_rows(ui, node);
+            }
             if node.params.contains_key("mirror_x") && shows("mirror_x") {
                 ui.separator();
                 edited |= symmetry_rows(ui, node);
@@ -2684,6 +2798,27 @@ impl Composer {
         self.select_only(None);
         self.fields = None;
         self.version += 1;
+    }
+
+    /// Selects the row `delta` places down the outliner from the selected one (up when negative), stopping at the ends. With
+    /// nothing selected, down picks the first row and up the last.
+    fn step_selection(&mut self, delta: i32) -> bool {
+        let rows: Vec<Row> = self.rows().into_iter().filter(|r| r.supported).collect();
+        if rows.is_empty() {
+            return false;
+        }
+        let at = self.selection.as_ref().and_then(|s| rows.iter().position(|r| r.path == *s));
+        let next = match at {
+            Some(k) => (k as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize,
+            None if delta < 0 => rows.len() - 1,
+            None => 0,
+        };
+        self.select_only(Some(rows[next].path.clone()));
+        true
+    }
+
+    fn snapper(&self) -> Snapper {
+        Snapper { on: self.snap, coarse: self.snap_keys.0, fine: self.snap_keys.1 }
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -2917,6 +3052,9 @@ impl Composer {
                                 label = label.weak();
                             }
                             let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
+                            if selected && ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("composer reveal selection"))).is_some() {
+                                response.scroll_to_me(None);
+                            }
                             if response.double_clicked() && row.supported {
                                 self.renaming = Some((target, row.label.clone()));
                             } else if response.clicked() {
@@ -3379,13 +3517,13 @@ impl Composer {
         }
     }
 
-    /// Shift held with a node selected and no button down: moving the pointer moves the node in the view's plane, turns
-    /// it about the view's direction, or scales it, by the tool. Letting go of Shift or a left click keeps it; a right
-    /// click or Escape puts it back. A button pressed before the pointer moves leaves Shift-drag to pan.
+    /// The transform key (Q) held with a node selected and no button down: moving the pointer moves the node in the view's
+    /// plane, turns it about the view's direction, or scales it, by the tool. Letting go of the key or a left click keeps
+    /// it; a right click or Escape puts it back. Ctrl and Shift snap as in any drag.
     fn shift_transform(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, blocked: bool, geometry: Option<GizmoGeometry>) {
         let (shift, buttons, keep, cancel, pointer) = ui.input(|i| {
             (
-                i.modifiers.shift_only(),
+                crate::keymap::held_with_any_modifiers(i, Key::ComposerTransform),
                 i.pointer.any_down(),
                 i.pointer.button_pressed(egui::PointerButton::Primary),
                 i.pointer.button_pressed(egui::PointerButton::Secondary) || i.key_pressed(egui::Key::Escape),
@@ -3465,7 +3603,7 @@ impl Composer {
             Tool::Scale => "scale",
         };
         if self.drag.as_ref().is_some_and(|d| d.modal) {
-            return vec![Hint::status(format!("Shift: {shift_does}")), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
+            return vec![Hint::status(format!("{}: {shift_does}", crate::keymap::text(Key::ComposerTransform))), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
         }
         let mut hints = vec![
             Hint::new(&["Drag"], "orbit"),
@@ -3480,9 +3618,10 @@ impl Composer {
             Hint::key(Key::PieFunction, "function"),
             Hint::key(Key::PieDetails, "details"),
             Hint::key(Key::PieMain, "all menus"),
+            Hint::key(Key::ComposerSnap, "snap on/off (Ctrl coarse, Shift fine)"),
         ];
         if self.selection.is_some() {
-            hints.insert(7, Hint::new(&["Shift", "Move"], shift_does));
+            hints.insert(7, Hint::key(Key::ComposerTransform, shift_does));
         }
         hints
     }
@@ -3678,16 +3817,16 @@ impl Composer {
         let view = [size.x, size.y];
         let origin = self.camera.project(g.origin, view).map(|p| egui::pos2(p[0], p[1]));
         let Some(path) = self.selection.clone() else { return };
+        let snapper = self.snapper();
         let assembly = self.assembly_index();
         let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { return };
         let is_group = node.kind == "group";
-        let snap = self.snap;
-        let snapped = |value: f64, step: f64| if snap { (value / step).round() * step } else { value };
+        let snapped = |value: f64, kind: Snap| snapper.to(value, kind);
         if drag.tool == Tool::Scale && drag.axis == 3 {
             // Dragging right grows, left shrinks; 100 pixels is a factor of e.
             let factor = ((pointer.x - drag.start_pointer.x) as f64 / 100.0).exp();
             for axis in 0..3 {
-                node.scale[axis] = snapped((drag.start_scale[axis].abs() * factor).max(0.001), 0.05).max(0.001);
+                node.scale[axis] = snapped((drag.start_scale[axis].abs() * factor).max(0.001), Snap::Length).max(0.001);
             }
             if is_group {
                 let uniform = node.scale[0];
@@ -3715,7 +3854,7 @@ impl Composer {
             let (Some(start), Some(now)) = (plane_hit(drag.start_pointer), plane_hit(pointer)) else { return };
             let world = [0, 1, 2].map(|k| (now[k] - start[k]) / g.parent.s.max(1e-9));
             let local = into_frame(&g.parent.r, world);
-            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + local[k], 0.05));
+            node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + local[k], Snap::Length));
             self.touch();
             return;
         }
@@ -3729,13 +3868,13 @@ impl Composer {
                 let parent_units = along / g.parent.s.max(1e-9);
                 if drag.tool == Tool::Move {
                     let direction = into_frame(&g.parent.r, g.axes[drag.axis]);
-                    node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + direction[k] * parent_units, 0.05));
+                    node.position = [0, 1, 2].map(|k| snapped(drag.start_position[k] + direction[k] * parent_units, Snap::Length));
                 } else if is_group {
                     let factor = (along / g.length).exp();
                     node.scale = drag.start_scale.map(|s| (s.abs() * factor).max(0.001) * s.signum());
                 } else {
                     let start = drag.start_scale[drag.axis];
-                    node.scale[drag.axis] = snapped((start.abs() + 2.0 * parent_units).max(0.001), 0.05).max(0.001) * signs(drag.start_scale)[drag.axis];
+                    node.scale[drag.axis] = snapped((start.abs() + 2.0 * parent_units).max(0.001), Snap::Length).max(0.001) * signs(drag.start_scale)[drag.axis];
                 }
             }
             Tool::Rotate => {
@@ -3752,14 +3891,14 @@ impl Composer {
                 let (forward, ..) = drag.view.basis();
                 if drag.axis == 3 {
                     // About the view's direction, so the shape turns on screen as the pointer goes round it.
-                    let angle = snapped(delta, 15f64.to_radians());
+                    let angle = snapped(delta, Snap::Angle);
                     let turn = axis_angle(into_frame(&g.parent.r, forward), angle);
                     node.rotation = euler_from_matrix(&mat_mul(&turn, &drag.start_rotation));
                     self.touch();
                     return;
                 }
                 let angle = if dot(g.axes[drag.axis], forward) < 0.0 { -delta } else { delta };
-                let angle = snapped(angle, 15f64.to_radians());
+                let angle = snapped(angle, Snap::Angle);
                 let rotated = mat_mul(&drag.start_rotation, &axis_rotation(drag.axis, angle));
                 node.rotation = euler_from_matrix(&rotated);
             }
@@ -3804,7 +3943,7 @@ impl Composer {
             if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
                 self.space = Space::Global;
             }
-            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees").clicked() {
+            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text(format!("Move and scale in steps of 0.05, rotate in steps of 15 degrees ({}). While dragging, Ctrl snaps to 0.1 and 45 degrees and Shift to 0.01 and 15 degrees", crate::keymap::text(Key::ComposerSnap))).clicked() {
                 self.snap = !self.snap;
             }
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
@@ -3841,6 +3980,7 @@ impl Composer {
     pub fn show(&mut self, ui: &mut egui::Ui, format: wgpu::TextureFormat, pv: &mut crate::Preview) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
+        self.snap_keys = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
         let pie_was_open = self.pie.is_some();
         let pie_key = self.pie_keys(&ctx);
         if !pie_was_open && !pie_key && self.is_placing() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -3865,6 +4005,9 @@ impl Composer {
             if delete {
                 self.delete_selected();
             }
+            if ctx.input(|i| pressed(i, Key::ComposerSnap)) {
+                self.snap = !self.snap;
+            }
             let (duplicate, group) = ctx.input(|i| (pressed(i, Key::Duplicate), pressed(i, Key::Group)));
             if duplicate {
                 self.duplicate_selected();
@@ -3874,6 +4017,10 @@ impl Composer {
             }
             if frame {
                 self.frame_pending = true;
+            }
+            let (up, down) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+            if (up != down) && self.step_selection(if down { 1 } else { -1 }) {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("composer reveal selection"), true));
             }
             // Looking straight down an axis: 1 front, 3 right, 7 top.
             for (action, axis) in [(Key::ViewFront, 2), (Key::ViewRight, 0), (Key::ViewTop, 1)] {
@@ -4070,6 +4217,31 @@ mod tests {
                 assert!((after - d).abs() < 1e-9, "axis {axis} at {p:?}: {after} != {d}");
             }
         }
+    }
+
+    #[test]
+    fn new_shapes_start_sharp_and_a_new_group_takes_the_first_member_s_operation() {
+        let shape = new_shape("cube");
+        assert_eq!((shape.number("blend"), shape.number("round")), (Some(0.0), Some(0.0)));
+        let mut c = Composer::default();
+        let mut cut = new_shape("cube");
+        cut.set("mode", Value::from("sub"));
+        cut.set("blend", Value::from(0.05));
+        c.add_node(cut);
+        c.group_selected();
+        let group = &c.file.assemblies[0].shapes[0];
+        assert_eq!((group.text("mode"), group.number("blend")), (Some("sub"), Some(0.05)));
+        assert_eq!(group.children.as_ref().unwrap()[0].text("mode"), Some("add"));
+        // Dropping one shape on another wraps both: the one that was there first decides, the other keeps its mode.
+        let mut c = Composer::default();
+        let mut first = new_shape("cube");
+        first.set("mode", Value::from("intersect"));
+        let mut second = new_shape("sphere");
+        second.set("mode", Value::from("sub"));
+        let group = group_around(vec![first, second]);
+        let kids = group.children.as_ref().unwrap();
+        assert_eq!((group.text("mode"), kids[0].text("mode"), kids[1].text("mode")), (Some("intersect"), Some("add"), Some("sub")));
+        c.add_node(group);
     }
 
     #[test]
@@ -4636,6 +4808,58 @@ mod ui_tests {
     }
 
     #[test]
+    fn ctrl_and_alt_click_round_a_transform_value() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        {
+            let node = &mut h.state_mut().file.assemblies[0].shapes[0];
+            node.position = [0.123, 0.0, 0.0];
+            node.rotation = [20.0_f64.to_radians(), 0.0, 0.0];
+        }
+        h.run();
+        use egui::accesskit::Role;
+        h.get_all_by_role_and_label(Role::SpinButton, "Position").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert_eq!(h.state().shapes()[0].position[0], 0.1, "Ctrl rounds to 0.1");
+        h.state_mut().file.assemblies[0].shapes[0].position[0] = 0.123;
+        h.run();
+        h.get_all_by_role_and_label(Role::SpinButton, "Position").next().unwrap().click_modifiers(egui::Modifiers::ALT);
+        h.run();
+        assert_eq!(h.state().shapes()[0].position[0], 0.12, "Alt rounds to 0.01");
+        h.get_all_by_role_and_label(Role::SpinButton, "Rotation").next().unwrap().click_modifiers(egui::Modifiers::ALT);
+        h.run();
+        assert!((h.state().shapes()[0].rotation[0].to_degrees() - 15.0).abs() < 1e-6, "Alt rounds a rotation to 15 degrees: {}", h.state().shapes()[0].rotation[0].to_degrees());
+        h.state_mut().file.assemblies[0].shapes[0].rotation[0] = 20.0_f64.to_radians();
+        h.run();
+        h.get_all_by_role_and_label(Role::SpinButton, "Rotation").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert!((h.state().shapes()[0].rotation[0].to_degrees()).abs() < 1e-6, "Ctrl rounds a rotation to 45 degrees (20 goes to 0)");
+    }
+
+    #[test]
+    fn up_and_down_arrows_step_the_selection_through_the_outliner() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add sphere");
+        click(&mut h, "Add cube");
+        h.state_mut().select_only(Some(vec![0]));
+        h.run();
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![1]));
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![1]), "it stops at the last row");
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![0]));
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        assert_eq!(h.state().selection, Some(vec![0]), "and at the first");
+    }
+
+    #[test]
     fn the_reset_and_flip_buttons_edit_the_transform() {
         let mut h = harness();
         h.run();
@@ -4667,6 +4891,22 @@ mod ui_tests {
         assert_eq!(h.state().shapes()[0].flag("mirror_x"), Some(true));
         // A blend width appears once a mirror is on.
         h.get_by_label("Mirror blend");
+    }
+
+    #[test]
+    fn a_group_has_mirror_and_repeat_settings_without_a_mirror_blend() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add sphere");
+        click(&mut h, "Wrap in group");
+        assert_eq!(h.state().shapes()[0].kind, "group");
+        h.state_mut().select_only(Some(vec![0]));
+        h.run();
+        h.get_by_label("Repetition");
+        click(&mut h, "X");
+        assert_eq!(h.state().shapes()[0].flag("mirror_x"), Some(true));
+        assert!(h.query_by_label("Mirror blend").is_none(), "a group's images are united: no blend");
+        assert_eq!(h.state().shapes()[0].text("repeat_mode"), Some("linear"));
     }
 
     /// Drags from `from` to `to` with the primary button, in small steps.
@@ -4862,6 +5102,38 @@ mod ui_tests {
         let x = h.state().shapes()[0].position[0];
         assert!(x > 0.05, "moved: {x}");
         assert!(((x / 0.05).round() * 0.05 - x).abs() < 1e-9, "{x} is a multiple of 0.05");
+    }
+
+    #[test]
+    fn ctrl_and_alt_snap_a_drag_coarsely_and_finely_and_v_turns_snapping_on() {
+        for (modifiers, step) in [(egui::Modifiers::COMMAND, 0.1), (egui::Modifiers::SHIFT, 0.01)] {
+            let mut h = harness();
+            h.run();
+            click(&mut h, "Add cube");
+            h.run();
+            let c = h.state();
+            let g = c.gizmo_geometry(c.last_view).unwrap();
+            let origin = view_projection(c, g.origin);
+            let tip = view_projection(c, [0, 1, 2].map(|k| g.origin[k] + g.axes[0][k] * g.length));
+            let grab = origin + (tip - origin) * 0.5;
+            assert!(!h.state().snap, "snapping is off");
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.run();
+            drag(&mut h, grab, grab + (tip - origin) * 0.37);
+            let x = h.state().shapes()[0].position[0];
+            assert!(x.abs() > 0.05, "moved: {x}");
+            assert!(((x / step).round() * step - x).abs() < 1e-9, "{x} is a multiple of {step}");
+        }
+        let mut h = harness();
+        h.run();
+        h.hover_at(h.state().last_view.center());
+        h.run();
+        h.key_press(egui::Key::V);
+        h.run();
+        assert!(h.state().snap, "V turns snapping on");
+        h.key_press(egui::Key::V);
+        h.run();
+        assert!(!h.state().snap, "and off");
     }
 
     #[test]
@@ -5417,7 +5689,7 @@ mod pie_tests {
         h.hover_at(from + egui::vec2(100.0, 0.0));
         h.run();
         let blend = h.state().shapes()[0].number("blend").unwrap();
-        assert!((blend - 0.22).abs() < 1e-6, "{blend}");
+        assert!((blend - 0.2).abs() < 1e-6, "{blend}");
         assert!(h.state().undo.len() == 1, "nothing is committed while dragging");
         click_at(&mut h, from + egui::vec2(100.0, 0.0), egui::PointerButton::Primary);
         assert_eq!(menu(&h), None);
@@ -5425,7 +5697,7 @@ mod pie_tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         h.run();
         assert_eq!(h.state().shapes().len(), 1);
-        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.0));
     }
 
     #[test]
@@ -5437,7 +5709,7 @@ mod pie_tests {
         h.run();
         tap(&mut h, egui::Key::Escape);
         assert_eq!(menu(&h), None);
-        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.02));
+        assert_eq!(h.state().shapes()[0].number("blend"), Some(0.0));
     }
 
     #[test]
@@ -5544,7 +5816,7 @@ mod pie_tests {
         assert!(h.state().place.as_ref().unwrap().size > size);
         assert_eq!(h.state().camera.distance, distance, "the wheel does not zoom while placing");
         wheel(&mut h, egui::Modifiers::SHIFT);
-        assert!(h.state().place.as_ref().unwrap().node.number("blend").unwrap() > 0.02);
+        assert!(h.state().place.as_ref().unwrap().node.number("blend").unwrap() > 0.0);
         wheel(&mut h, egui::Modifiers::COMMAND);
         assert_eq!(h.state().place.as_ref().unwrap().node.text("brush"), Some("lathe"), "wheel up goes back round the list");
         wheel(&mut h, egui::Modifiers::ALT);
@@ -5564,6 +5836,16 @@ mod pie_tests {
         click_at(&mut h, at, egui::PointerButton::Secondary);
         assert!(!h.state().is_placing());
         assert_eq!(h.state().shapes().len(), 1);
+    }
+
+    /// The transform key (Q) down or up.
+    fn q(h: &mut Harness<'static, Composer>, down: bool) {
+        if down {
+            h.key_down(egui::Key::Q);
+        } else {
+            h.key_up(egui::Key::Q);
+        }
+        h.run();
     }
 
     fn shift(h: &mut Harness<'static, Composer>, down: bool) {
@@ -5617,13 +5899,13 @@ mod pie_tests {
     }
 
     #[test]
-    fn holding_shift_and_moving_moves_the_shape_in_the_view_and_letting_go_keeps_it() {
+    fn holding_q_and_moving_moves_the_shape_in_the_view_and_letting_go_keeps_it() {
         let (mut h, middle) = cube_with(Tool::Move);
         let start = middle + egui::vec2(-80.0, 40.0);
         h.hover_at(start);
         h.run();
         let undo = h.state().undo.len();
-        shift(&mut h, true);
+        q(&mut h, true);
         let to = start + egui::vec2(50.0, -30.0);
         h.hover_at(to);
         h.run();
@@ -5632,7 +5914,7 @@ mod pie_tests {
         let moved = at - on_screen(h.state(), [0.0; 3]).1;
         assert!((moved - egui::vec2(50.0, -30.0)).length() < 1.0, "{moved:?}");
         assert_eq!(h.state().undo.len(), undo, "nothing is committed while it moves");
-        shift(&mut h, false);
+        q(&mut h, false);
         assert!(h.state().drag.is_none());
         assert_eq!(h.state().undo.len(), undo + 1);
         let moved = h.state().shapes()[0].position;
@@ -5642,13 +5924,30 @@ mod pie_tests {
     }
 
     #[test]
-    fn shift_with_rotate_turns_the_shape_on_screen_the_way_the_pointer_goes_round() {
+    fn ctrl_held_with_q_snaps_the_transform_to_coarse_steps() {
+        let (mut h, middle) = cube_with(Tool::Move);
+        let start = middle + egui::vec2(-80.0, 40.0);
+        h.hover_at(start);
+        h.run();
+        q(&mut h, true);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+        h.run();
+        h.hover_at(start + egui::vec2(53.0, -31.0));
+        h.run();
+        assert!(h.state().drag.as_ref().is_some_and(|d| d.modal), "Ctrl does not end the transform");
+        let p = h.state().shapes()[0].position;
+        assert!(p.iter().any(|v| v.abs() > 0.05), "moved: {p:?}");
+        assert!(p.iter().all(|v| ((v / 0.1).round() * 0.1 - v).abs() < 1e-9), "{p:?} in steps of 0.1");
+    }
+
+    #[test]
+    fn q_with_rotate_turns_the_shape_on_screen_the_way_the_pointer_goes_round() {
         let (mut h, _) = cube_with(Tool::Rotate);
         let middle = projected(h.state(), [0.0; 3]);
         let start = middle + egui::vec2(100.0, 0.0);
         h.hover_at(start);
         h.run();
-        shift(&mut h, true);
+        q(&mut h, true);
         // A quarter turn clockwise on screen: from right of the middle to below it.
         for step in 1..=6 {
             let middle = projected(h.state(), [0.0; 3]);
@@ -5670,12 +5969,12 @@ mod pie_tests {
     }
 
     #[test]
-    fn shift_with_scale_grows_to_the_right_and_a_right_click_puts_it_back() {
+    fn q_with_scale_grows_to_the_right_and_a_right_click_puts_it_back() {
         let (mut h, middle) = cube_with(Tool::Scale);
         let start = middle + egui::vec2(-50.0, 60.0);
         h.hover_at(start);
         h.run();
-        shift(&mut h, true);
+        q(&mut h, true);
         h.hover_at(start + egui::vec2(100.0, 0.0));
         h.run();
         let s = h.state().shapes()[0].scale;
@@ -5686,7 +5985,7 @@ mod pie_tests {
         assert_eq!(h.state().undo.len(), undo, "a cancel leaves no undo step");
         h.hover_at(start + egui::vec2(140.0, 0.0));
         h.run();
-        assert_eq!(h.state().shapes()[0].scale, [1.0; 3], "still holding Shift does not start again");
+        assert_eq!(h.state().shapes()[0].scale, [1.0; 3], "still holding Q does not start again");
     }
 
     #[test]

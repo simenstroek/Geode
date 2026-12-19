@@ -438,7 +438,11 @@ fn map(p: vec3f) -> f32 {
     for (var i = 0u; i < count; i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 4u) {
+        if (kind == 8u) {
+            // A half-space gate (a group's mirror image): off its side, the ops give way to a far distance.
+            let plane = ops[i + 1u];
+            if (dot(plane.xyz, p) + plane.w < 0.0) { stack_set(&stack, top, 1e10); top++; i += 1u + u32(op.y); } else { i += 1u; }
+        } else if (kind == 4u) {
             // Far: the node and the blend after it leave the accumulated distance as it is.
             if (box_distance(i, p) > abs(stack_get(stack, top - 1)) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
         } else if (kind == 0u) {
@@ -463,7 +467,10 @@ fn map_deep(p: vec3f) -> f32 {
     for (var i = 0u; i < count; i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 4u) {
+        if (kind == 8u) {
+            let plane = ops[i + 1u];
+            if (dot(plane.xyz, p) + plane.w < 0.0) { stack[top] = 1e10; top++; i += 1u + u32(op.y); } else { i += 1u; }
+        } else if (kind == 4u) {
             if (box_distance(i, p) > abs(stack[top - 1]) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
         } else if (kind == 0u) {
             stack[top] = shape_distance(u32(op.y), p);
@@ -503,7 +510,10 @@ fn surface_color(p: vec3f) -> vec3f {
     for (var i = 0u; i < count; i++) {
         let op = ops[i];
         let kind = u32(op.x);
-        if (kind == 4u) {
+        if (kind == 8u) {
+            let plane = ops[i + 1u];
+            if (dot(plane.xyz, p) + plane.w < 0.0) { stack[top] = 1e10; colors[top] = vec3f(0.5); top++; i += 1u + u32(op.y); } else { i += 1u; }
+        } else if (kind == 4u) {
             if (box_distance(i, p) > abs(stack[top - 1]) + sdf_cull + op.z) { i += 3u + u32(op.y); } else { i += 2u; }
         } else if (kind == 0u) {
             let index = u32(op.y);

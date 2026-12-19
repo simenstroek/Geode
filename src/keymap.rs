@@ -32,6 +32,8 @@ pub enum Action {
     ViewTop,
     ComposerFrameAll,
     ComposerFrameSelection,
+    ComposerTransform,
+    ComposerSnap,
     PieAdd,
     PieShape,
     PieFunction,
@@ -56,7 +58,7 @@ const COMPOSER: u8 = 2;
 const EVERYWHERE: u8 = 7;
 
 impl Action {
-    pub const ALL: [Action; 39] = [
+    pub const ALL: [Action; 41] = [
         Action::New,
         Action::Open,
         Action::Save,
@@ -80,6 +82,8 @@ impl Action {
         Action::ViewTop,
         Action::ComposerFrameAll,
         Action::ComposerFrameSelection,
+        Action::ComposerTransform,
+        Action::ComposerSnap,
         Action::PieAdd,
         Action::PieShape,
         Action::PieFunction,
@@ -124,6 +128,8 @@ impl Action {
             Action::ViewTop => "view_top",
             Action::ComposerFrameAll => "composer_frame_all",
             Action::ComposerFrameSelection => "composer_frame_selection",
+            Action::ComposerTransform => "composer_transform",
+            Action::ComposerSnap => "composer_snap",
             Action::PieAdd => "pie_add",
             Action::PieShape => "pie_shape",
             Action::PieFunction => "pie_function",
@@ -168,6 +174,8 @@ impl Action {
             Action::ViewTop => "Look from the top",
             Action::ComposerFrameAll => "Frame the whole composition",
             Action::ComposerFrameSelection => "Frame the selected shape",
+            Action::ComposerTransform => "Hold and move the pointer: move, turn or scale the selection by the tool",
+            Action::ComposerSnap => "Snapping on or off (Ctrl: coarse steps, Alt: fine steps, while dragging)",
             Action::PieAdd => "Pie menu: add a shape (place it on the surface)",
             Action::PieShape => "Pie menu: the shape's form",
             Action::PieFunction => "Pie menu: operation and blend",
@@ -257,6 +265,8 @@ impl Action {
             Action::ViewTop => [Some(Binding::plain(K::Num7)), None],
             Action::ComposerFrameAll => [Some(Binding::plain(K::F)), None],
             Action::ComposerFrameSelection => [Some(Binding::plain(K::C)), None],
+            Action::ComposerTransform => [Some(Binding::plain(K::Q)), None],
+            Action::ComposerSnap => [Some(Binding::plain(K::V)), None],
             Action::PieAdd => [Some(Binding::plain(K::A)), None],
             Action::PieShape => [Some(Binding::plain(K::S)), None],
             Action::PieFunction => [Some(Binding::plain(K::Z)), None],
@@ -438,6 +448,11 @@ pub fn is_bound(action: Action, key: egui::Key, modifiers: &egui::Modifiers) -> 
 /// Whether the action's key is being held (with exactly its modifiers).
 pub fn held(input: &egui::InputState, action: Action) -> bool {
     !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| input.key_down(b.key) && b.modifiers_match(&input.modifiers)))
+}
+
+/// Whether the action's key is down, whatever modifiers are held with it (for a key that Ctrl or Alt are used with).
+pub fn held_with_any_modifiers(input: &egui::InputState, action: Action) -> bool {
+    !capturing() && ACTIVE.read().is_ok_and(|keymap| keymap.get(action).iter().flatten().any(|b| input.key_down(b.key)))
 }
 
 /// The action's key went down this frame, not as a key repeat.
