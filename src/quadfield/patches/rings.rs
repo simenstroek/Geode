@@ -594,7 +594,14 @@ mod tests {
         // The top and the bottom face each get two rings, and lines through both holes and the box's own middle.
         let rings: Vec<&String> = notes.iter().filter(|l| l.starts_with("RINGS")).collect();
         assert_eq!(rings.len(), 2, "{notes:#?}");
-        assert!(rings.iter().all(|l| l.contains("footprints=2 notches=0 rings=2") && (l.contains("=[-0.50") && l.contains("0.000, 0.50") || l.contains("-0.000, 0.50"))), "{rings:#?}");
+        // The u lines sit at the holes' centres and the middle, to within a fifth of a proxy triangle (the proxy is about
+        // 0.01 across here, and the lines are read back from it).
+        let u_lines = |l: &str| -> Vec<f64> {
+            let list = l.split("u=[").nth(1).and_then(|s| s.split(']').next()).unwrap_or("");
+            list.split(',').filter_map(|n| n.trim().parse().ok()).collect()
+        };
+        let at_holes_and_middle = |u: &[f64]| u.len() == 3 && u.iter().zip([-0.5, 0.0, 0.5]).all(|(a, b)| (a - b).abs() < 0.002);
+        assert!(rings.iter().all(|l| l.contains("footprints=2 notches=0 rings=2") && at_holes_and_middle(&u_lines(l))), "{rings:#?}");
         let Patched { v, triangles, patch, size, .. } = made;
         let edges = edges_of(&triangles);
         let layout = Layout::new(&v, &triangles, &edges, size);
