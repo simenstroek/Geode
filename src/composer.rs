@@ -611,6 +611,8 @@ enum Action {
     Select(Vec<usize>),
     /// Add to the selection, or take out of it.
     Toggle(Vec<usize>),
+    /// Selects these rows, the first the primary.
+    SelectRange(Vec<Vec<usize>>),
     ToggleHidden(Vec<usize>),
     ToggleCollapsed(Vec<usize>),
     /// Move the selected nodes to this layer; one past the last is a new layer.
@@ -629,6 +631,17 @@ enum Action {
 enum Renaming {
     Layer(usize),
     Node(Vec<usize>),
+}
+
+/// The rows of the outliner from `anchor` to `to`, as shown (rows inside collapsed groups are not shown), `anchor` first. Only
+/// rows of `to`'s kind: points of a spline, or shapes and groups. Without an anchor in the list, `to` alone.
+fn rows_between(rows: &[Row], anchor: Option<&[usize]>, to: &[usize]) -> Vec<Vec<usize>> {
+    let find = |path: &[usize]| rows.iter().position(|r| r.path == path);
+    let (Some(a), Some(b)) = (anchor.and_then(find), find(to)) else { return vec![to.to_vec()] };
+    let is_point = rows[b].is_point;
+    let span: Vec<Vec<usize>> = rows[a.min(b)..=a.max(b)].iter().filter(|r| r.is_point == is_point).map(|r| r.path.clone()).collect();
+    let anchor = rows[a].path.clone();
+    std::iter::once(anchor.clone()).chain(span.into_iter().filter(|p| *p != anchor)).collect()
 }
 
 struct Row {
@@ -3078,9 +3091,16 @@ impl Composer {
                             if response.double_clicked() && row.supported {
                                 self.renaming = Some((target, row.label.clone()));
                             } else if response.clicked() {
-                                // Ctrl or Shift adds the row to the selection (or takes it out).
-                                let adding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                                actions.push(if adding { Action::Toggle(row.path.clone()) } else { Action::Select(row.path.clone()) });
+                                // Ctrl adds the row to the selection (or takes it out); Shift selects every row from the
+                                // selected one to this one.
+                                let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                                actions.push(if ctrl {
+                                    Action::Toggle(row.path.clone())
+                                } else if shift {
+                                    Action::SelectRange(rows_between(&rows, self.selection.as_deref(), &row.path))
+                                } else {
+                                    Action::Select(row.path.clone())
+                                });
                             }
                             if response.drag_started() {
                                 response.dnd_set_drag_payload(row.path.clone());
@@ -3149,6 +3169,11 @@ impl Composer {
                     }
                 }
                 Action::Toggle(path) => self.toggle_selected(path),
+                Action::SelectRange(paths) => {
+                    let mut paths = paths.into_iter();
+                    self.select_only(paths.next());
+                    paths.for_each(|path| self.toggle_selected(path));
+                }
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
                     if let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) {
@@ -5260,7 +5285,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn shift_click_in_the_outliner_adds_to_the_selection() {
+    fn shift_click_in_the_outliner_selects_the_rows_between() {
         let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, composer: &mut Composer| {
                 crate::fieldclip::install(ui.ctx());
@@ -5273,15 +5298,17 @@ mod ui_tests {
         h.run();
         click(&mut h, "Add cube");
         click(&mut h, "Add sphere");
+        click(&mut h, "Add cylinder");
         click(&mut h, "Cube");
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.run();
+        h.get_all_by_label("Cylinder").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
+        h.run();
+        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1], vec![2]], "from the selected row to the clicked one");
+        assert_eq!(h.state().selection, Some(vec![0]), "the row clicked first stays the primary");
         h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
         h.run();
-        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]]);
-        h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
-        h.run();
-        assert_eq!(h.state().selected_paths(), vec![vec![0]]);
+        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]], "a shorter range replaces the longer one");
     }
 
     #[test]
