@@ -794,6 +794,13 @@ impl MeshWorkspace {
     }
 
     /// Like `drop_file`, with the node placed under a screen position when there is one.
+    /// A Quad Mesh node for the SDF file at `path`, below the lowest node.
+    pub fn add_quad_mesh(&mut self, path: PathBuf) {
+        let y = self.graph.nodes.values().map(|n| n.pos[1]).fold(0.0, f32::max);
+        let params = crate::sdf_quads::QuadMeshParams { file: path.to_string_lossy().into_owned(), ..Default::default() };
+        self.graph.add(NodeKind::QuadMesh(params), [0.0, y + 120.0]);
+    }
+
     pub fn drop_file_at(&mut self, path: PathBuf, screen: Option<egui::Pos2>) {
         let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
         let at = match screen {

@@ -1415,7 +1415,9 @@ impl App {
             _ => "Double-click to open it.",
         };
         let outer = ui.max_rect();
-        let action = self.drawer.show(ui, hint);
+        let uses = library_uses(self.workspace, self.drawer.tab());
+        let labels: Vec<&str> = uses.iter().map(|(label, _)| *label).collect();
+        let action = self.drawer.show(ui, hint, &labels);
         let keep_out = egui::Rect::from_min_max(egui::pos2(outer.left(), ui.available_rect_before_wrap().bottom()), outer.right_bottom());
         match action {
             Some(library::Action::ChooseFolder) => {
@@ -1423,6 +1425,11 @@ impl App {
                 self.prefs_tab = prefs::PrefsTab::FilePaths;
             }
             Some(library::Action::Open(path, kind)) => self.open_library_item(path, kind),
+            Some(library::Action::Use(path, _, index)) => {
+                if let Some(&(_, what)) = uses.get(index) {
+                    self.use_library_item(path, what);
+                }
+            }
             None => {}
         }
         if let Some((item, at)) = library::Drawer::dropped(&ctx, keep_out) {
@@ -1457,6 +1464,19 @@ impl App {
         }
     }
 
+    fn use_library_item(&mut self, path: std::path::PathBuf, what: LibraryUse) {
+        match what {
+            LibraryUse::AddToComposition => {
+                if let Err(e) = self.composer.insert_file(&path) {
+                    self.status = e;
+                }
+            }
+            LibraryUse::UseAsMesh => self.start_mesh_load(path),
+            LibraryUse::Node => self.mesh_ws.drop_file_at(path, None),
+            LibraryUse::QuadMesh => self.mesh_ws.add_quad_mesh(path),
+        }
+    }
+
     fn drop_library_item(&mut self, item: library::LibraryItem, at: egui::Pos2) {
         use meshworkspace::Workspace;
         match (self.workspace, item.kind) {
@@ -1470,6 +1490,29 @@ impl App {
             (Workspace::Mesh, _) => self.mesh_ws.drop_file_at(item.path, Some(at)),
             _ => {}
         }
+    }
+}
+
+/// What a library card's right-click menu can do with a file in the open tab, besides opening, renaming, copying and deleting it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LibraryUse {
+    AddToComposition,
+    UseAsMesh,
+    /// The node a drop into the mesh graph makes (Load SDF, Noise Graph, Load Landscape).
+    Node,
+    QuadMesh,
+}
+
+fn library_uses(workspace: meshworkspace::Workspace, kind: library::Kind) -> Vec<(&'static str, LibraryUse)> {
+    use library::Kind;
+    use meshworkspace::Workspace;
+    match (workspace, kind) {
+        (Workspace::Composer, Kind::Sdf) => vec![("Add to the composition", LibraryUse::AddToComposition)],
+        (Workspace::Noise, Kind::Sdf) => vec![("Use as mesh", LibraryUse::UseAsMesh)],
+        (Workspace::Mesh, Kind::Sdf) => vec![("Import as Load SDF", LibraryUse::Node), ("Import as Quad Mesh", LibraryUse::QuadMesh)],
+        (Workspace::Mesh, Kind::Noise) => vec![("Import as Noise Graph node", LibraryUse::Node)],
+        (Workspace::Mesh, Kind::Landscape) => vec![("Import as Load Landscape", LibraryUse::Node)],
+        _ => Vec::new(),
     }
 }
 

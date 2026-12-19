@@ -229,6 +229,81 @@ pub enum Action {
     Open(PathBuf, Kind),
     /// The "Set a library folder" button.
     ChooseFolder,
+    /// One of the open tab's own entries of a card's right-click menu (`show`'s `uses`), by its index.
+    Use(PathBuf, Kind, usize),
+}
+
+/// What a card's right-click menu picked that the drawer does itself.
+enum Pick {
+    Open,
+    Use(usize),
+    Rename,
+    Duplicate,
+    Reveal,
+    Delete,
+}
+
+/// Characters a file name cannot have on Windows.
+const NOT_IN_NAMES: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+/// Where `path` goes when its name (without the extension) becomes `name`: same folder, same extension.
+fn renamed_path(path: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The name is empty.".into());
+    }
+    if let Some(c) = name.chars().find(|c| NOT_IN_NAMES.contains(c)) {
+        return Err(format!("A name cannot have {c} in it."));
+    }
+    let extension = path.extension().map(|e| e.to_string_lossy().into_owned());
+    let file = match extension {
+        Some(e) => format!("{name}.{e}"),
+        None => name.to_string(),
+    };
+    let to = path.with_file_name(file);
+    if to != path && to.exists() {
+        return Err(format!("There is already a file named {name}."));
+    }
+    Ok(to)
+}
+
+/// Renames a library file and the picture beside it. The new path.
+fn rename_entry(path: &Path, name: &str) -> Result<PathBuf, String> {
+    let to = renamed_path(path, name)?;
+    if to == path {
+        return Ok(to);
+    }
+    std::fs::rename(path, &to).map_err(|e| format!("Could not rename {}: {e}", path.display()))?;
+    let picture = thumbnail_path(path);
+    if picture.is_file() {
+        let _ = std::fs::rename(&picture, thumbnail_path(&to));
+    }
+    Ok(to)
+}
+
+/// Copies a library file and its picture to "name copy" (then "name copy 2", ...) beside it. The copy's path.
+fn duplicate_entry(path: &Path) -> Result<PathBuf, String> {
+    let stem = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let to = (1..1000)
+        .map(|n| if n == 1 { format!("{stem} copy") } else { format!("{stem} copy {n}") })
+        .find_map(|name| renamed_path(path, &name).ok())
+        .ok_or_else(|| format!("No free name for a copy of {stem}."))?;
+    std::fs::copy(path, &to).map_err(|e| format!("Could not copy {}: {e}", path.display()))?;
+    let picture = thumbnail_path(path);
+    if picture.is_file() {
+        let _ = std::fs::copy(&picture, thumbnail_path(&to));
+    }
+    Ok(to)
+}
+
+/// Moves a library file and its picture to the Recycle Bin.
+fn delete_entry(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| format!("Could not move {} to the Recycle Bin: {e}", path.display()))?;
+    let picture = thumbnail_path(path);
+    if picture.is_file() {
+        let _ = trash::delete(&picture);
+    }
+    Ok(())
 }
 
 /// The size of a card in the drawer.
@@ -249,6 +324,12 @@ pub struct Drawer {
     textures: HashMap<PathBuf, (Option<SystemTime>, Option<egui::TextureHandle>)>,
     /// Pictures being decoded on a worker thread, and the date of the file being decoded.
     decoding: HashMap<PathBuf, (Option<SystemTime>, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
+    /// The file being renamed, the name typed so far and why the last try failed.
+    renaming: Option<(PathBuf, String, Option<String>)>,
+    /// The file waiting for "Delete" to be confirmed.
+    deleting: Option<PathBuf>,
+    /// What the last rename, copy or delete did, or why it failed (true: failed).
+    message: Option<(String, bool)>,
 }
 
 fn scan(kind: Kind) -> Listing {
@@ -410,8 +491,9 @@ impl Drawer {
         self.textures.get(path).and_then(|(_, t)| t.as_ref()).map(|t| t.id())
     }
 
-    /// The drawer as a panel along the bottom. `hint` says what a drag does in the tab that is open.
-    pub fn show(&mut self, ui: &mut egui::Ui, hint: &str) -> Option<Action> {
+    /// The drawer as a panel along the bottom. `hint` says what a drag does in the tab that is open; `uses` are the open
+    /// tab's own entries of a card's right-click menu (say "Import as Quad Mesh"), picked as `Action::Use`.
+    pub fn show(&mut self, ui: &mut egui::Ui, hint: &str, uses: &[&str]) -> Option<Action> {
         let mut action = None;
         let ctx = ui.ctx().clone();
         let tab = *self.tab.get_or_insert(Kind::Sdf);
@@ -442,7 +524,11 @@ impl Drawer {
                     }
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search").desired_width(140.0));
-                ui.weak(hint);
+                match &self.message {
+                    Some((text, true)) => _ = ui.colored_label(crate::tone::FAILURE, text),
+                    Some((text, false)) => _ = ui.weak(text),
+                    None => _ = ui.weak(hint),
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::icons::button(ui, "close", "Close the library", None, true).on_hover_text("Close the library (Tab)").clicked() {
                         self.open = false;
@@ -484,6 +570,7 @@ impl Drawer {
                 return;
             }
             let mut enter = None;
+            let mut picked: Option<(PathBuf, Pick)> = None;
             crate::tone::content_frame(ui).show(ui, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for folder in &folders {
@@ -540,6 +627,24 @@ impl Drawer {
                         if response.double_clicked() {
                             action = Some(Action::Open(entry.path.clone(), tab));
                         }
+                        response.context_menu(|ui| {
+                            let mut pick = |ui: &mut egui::Ui, label: &str, what: Pick| {
+                                if ui.button(label).clicked() {
+                                    picked = Some((entry.path.clone(), what));
+                                    ui.close();
+                                }
+                            };
+                            pick(ui, "Open", Pick::Open);
+                            for (i, label) in uses.iter().enumerate() {
+                                pick(ui, label, Pick::Use(i));
+                            }
+                            ui.separator();
+                            pick(ui, "Rename…", Pick::Rename);
+                            pick(ui, "Duplicate", Pick::Duplicate);
+                            pick(ui, "Show in Explorer", Pick::Reveal);
+                            ui.separator();
+                            pick(ui, "Delete…", Pick::Delete);
+                        });
                     }
                 });
             }));
@@ -547,6 +652,27 @@ impl Drawer {
                 self.folders.insert(tab, path);
                 self.filter.clear();
             }
+            if let Some((path, pick)) = picked {
+                self.message = None;
+                match pick {
+                    Pick::Open => action = Some(Action::Open(path, tab)),
+                    Pick::Use(i) => action = Some(Action::Use(path, tab, i)),
+                    Pick::Rename => {
+                        let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        self.renaming = Some((path, name, None));
+                    }
+                    Pick::Duplicate => {
+                        self.message = Some(match duplicate_entry(&path) {
+                            Ok(to) => (format!("Copied to {}.", to.file_stem().unwrap_or_default().to_string_lossy()), false),
+                            Err(e) => (e, true),
+                        });
+                        self.listings.remove(&tab);
+                    }
+                    Pick::Reveal => _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn(),
+                    Pick::Delete => self.deleting = Some(path),
+                }
+            }
+            self.dialogs(&ctx, tab);
         });
         // A card that is being dragged follows the pointer.
         if let Some(item) = egui::DragAndDrop::payload::<LibraryItem>(&ctx)
@@ -558,6 +684,58 @@ impl Drawer {
             });
         }
         action
+    }
+
+    /// The rename and delete confirmations, while one is open.
+    fn dialogs(&mut self, ctx: &egui::Context, tab: Kind) {
+        if let Some((path, name, problem)) = self.renaming.as_mut() {
+            let (mut done, mut cancel) = (false, false);
+            egui::Modal::new(egui::Id::new("library rename")).show(ctx, |ui| {
+                ui.heading("Rename");
+                let field = ui.add(egui::TextEdit::singleline(name).desired_width(260.0));
+                field.request_focus();
+                if let Some(problem) = problem {
+                    ui.colored_label(crate::tone::FAILURE, problem.as_str());
+                }
+                ui.weak("Graphs and files that use it by its path will not find it under the new name.");
+                ui.horizontal(|ui| {
+                    done = ui.button("Rename").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+            if done {
+                match rename_entry(path, name) {
+                    Ok(_) => {
+                        self.renaming = None;
+                        self.listings.remove(&tab);
+                    }
+                    Err(e) => *problem = Some(e),
+                }
+            } else if cancel {
+                self.renaming = None;
+            }
+        }
+        if let Some(path) = self.deleting.clone() {
+            let (mut delete, mut cancel) = (false, false);
+            egui::Modal::new(egui::Id::new("library delete")).show(ctx, |ui| {
+                ui.heading("Delete?");
+                ui.label(format!("Move {} and its picture to the Recycle Bin?", path.file_name().unwrap_or_default().to_string_lossy()));
+                ui.horizontal(|ui| {
+                    delete = ui.button("Delete").clicked();
+                    cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+            if delete {
+                self.message = match delete_entry(&path) {
+                    Ok(()) => Some((format!("{} is in the Recycle Bin.", path.file_stem().unwrap_or_default().to_string_lossy()), false)),
+                    Err(e) => Some((e, true)),
+                };
+                self.deleting = None;
+                self.listings.remove(&tab);
+            } else if cancel {
+                self.deleting = None;
+            }
+        }
     }
 
     /// The card dropped this frame, if the pointer was let go outside `keep_out` (the drawer itself).
@@ -702,7 +880,7 @@ mod tests {
         set_root(Some(root));
         let mut h = Harness::builder().with_size(egui::vec2(500.0, 400.0)).build_ui_state(
             |ui, drawer: &mut Drawer| {
-                drawer.show(ui, "Drag it somewhere.");
+                drawer.show(ui, "Drag it somewhere.", &[]);
             },
             Drawer { open: true, ..Default::default() },
         );
@@ -752,7 +930,7 @@ mod tests {
         set_root(Some(root));
         let mut h = Harness::builder().with_size(egui::vec2(700.0, 400.0)).build_ui_state(
             |ui, drawer: &mut Drawer| {
-                drawer.show(ui, "Drag it somewhere.");
+                drawer.show(ui, "Drag it somewhere.", &[]);
             },
             Drawer { open: true, ..Default::default() },
         );
@@ -761,5 +939,67 @@ mod tests {
         set_root(None);
         h.run();
         h.get_by_label("Set a library folder");
+    }
+
+    #[test]
+    fn renaming_keeps_the_extension_and_refuses_bad_or_taken_names() {
+        let root = std::env::temp_dir().join("geode_library_rename");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("arrow.sdf");
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::write(thumbnail_path(&file), "png").unwrap();
+        std::fs::write(root.join("taken.sdf"), "{}").unwrap();
+        assert!(renamed_path(&file, " ").is_err());
+        assert!(renamed_path(&file, "a/b").is_err());
+        assert!(renamed_path(&file, "taken").is_err());
+        assert_eq!(renamed_path(&file, "arrow").unwrap(), file, "its own name is not taken");
+        let to = rename_entry(&file, "bolt").unwrap();
+        assert_eq!(to, root.join("bolt.sdf"));
+        assert!(to.is_file() && thumbnail_path(&to).is_file() && !file.exists(), "the picture goes along");
+    }
+
+    #[test]
+    fn a_duplicate_is_named_copy_then_copy_2() {
+        let root = std::env::temp_dir().join("geode_library_duplicate");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("arrow.sdf");
+        std::fs::write(&file, "{\"a\":1}").unwrap();
+        std::fs::write(thumbnail_path(&file), "png").unwrap();
+        let first = duplicate_entry(&file).unwrap();
+        let second = duplicate_entry(&file).unwrap();
+        assert_eq!((first, second.clone()), (root.join("arrow copy.sdf"), root.join("arrow copy 2.sdf")));
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "{\"a\":1}");
+        assert!(thumbnail_path(&second).is_file());
+    }
+
+    #[test]
+    fn a_right_click_on_a_card_offers_the_tab_s_own_uses() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join("geode_library_menu");
+        create_folders(&root).unwrap();
+        std::fs::write(root.join("SDFs").join("arrow.sdf"), "{}").unwrap();
+        set_root(Some(root.clone()));
+        let picked = std::sync::Arc::new(Mutex::new(None));
+        let seen = picked.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 400.0)).build_ui_state(
+            move |ui, drawer: &mut Drawer| {
+                if let Some(Action::Use(path, _, index)) = drawer.show(ui, "", &["Import as Load SDF", "Import as Quad Mesh"]) {
+                    *seen.lock().unwrap() = Some((path, index));
+                }
+            },
+            Drawer { open: true, ..Default::default() },
+        );
+        h.run();
+        h.get_by_label("arrow").click_secondary();
+        h.run();
+        for entry in ["Open", "Import as Load SDF", "Rename…", "Duplicate", "Show in Explorer", "Delete…"] {
+            h.get_by_label(entry);
+        }
+        h.get_by_label("Import as Quad Mesh").click();
+        h.run();
+        assert_eq!(*picked.lock().unwrap(), Some((root.join("SDFs").join("arrow.sdf"), 1)));
+        set_root(None);
     }
 }
