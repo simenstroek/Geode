@@ -3447,8 +3447,8 @@ impl Composer {
         if response.double_clicked() && !placing {
             self.frame_pending = true;
         }
-        // Ctrl-click adds to the selection or takes out of it (Shift-drag pans, so Shift is not used here).
-        let adding = ui.input(|i| i.modifiers.command);
+        // Ctrl-click adds to the selection or takes out of it; Shift-click picks the group the shape is in (Shift-drag pans).
+        let (adding, whole_group) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
         if placing && response.clicked_by(egui::PointerButton::Primary) && axis_letter.is_none() {
             self.place_here();
         } else if placing && response.clicked_by(egui::PointerButton::Secondary) {
@@ -3470,7 +3470,9 @@ impl Composer {
             let local = p - rect.min;
             let ndc = [2.0 * local.x as f64 / size.x as f64 - 1.0, 1.0 - 2.0 * local.y as f64 / size.y as f64];
             let fields = self.fields();
-            match pick(&fields, &self.camera, ndc, size.x as f64 / size.y as f64) {
+            let picked = pick(&fields, &self.camera, ndc, size.x as f64 / size.y as f64)
+                .map(|(layer, path)| if whole_group && path.len() > 1 { (layer, path[..path.len() - 1].to_vec()) } else { (layer, path) });
+            match picked {
                 // A selection spans one layer: a node of another layer starts a new one.
                 Some((layer, path)) if adding && layer == self.layer => self.toggle_selected(path),
                 Some((layer, path)) => {
@@ -3632,6 +3634,7 @@ impl Composer {
         let mut hints = vec![
             Hint::new(&["Drag"], "orbit"),
             Hint::new(&["Shift", "Drag", "/", "RMB"], "pan"),
+            Hint::new(&["Shift", "Click"], "select group"),
             Hint::new(&["Wheel"], "zoom"),
             Hint::key(Key::ComposerFrameAll, "frame all"),
             Hint::key(Key::ComposerFrameSelection, "frame selection"),
@@ -5122,6 +5125,40 @@ mod ui_tests {
         press(&mut h, center, true);
         press(&mut h, center, false);
         assert!(h.state().selection.is_some(), "a shape sits at the middle of the framed view");
+    }
+
+    #[test]
+    fn shift_clicking_a_shape_in_the_viewport_selects_its_group() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add sphere");
+        click(&mut h, "Add cube");
+        {
+            let c = h.state_mut();
+            // The cube, under the middle of the view, into a group of its own.
+            c.select_only(Some(vec![1]));
+            c.group_selected();
+            c.selection = None;
+        }
+        h.run();
+        h.run();
+        let center = view_projection(h.state(), h.state().camera.target);
+        h.hover_at(center);
+        h.run();
+        press(&mut h, center, true);
+        press(&mut h, center, false);
+        let one = h.state().selected_paths();
+        assert_eq!(one, vec![vec![1, 0]], "a plain click picks the shape in the group");
+        // Unselected again, so the gizmo is not under the pointer.
+        h.state_mut().selection = None;
+        h.run();
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+            h.run();
+        }
+        assert_eq!(h.state().selected_paths(), vec![vec![1]], "Shift-click picks the group");
     }
 
     #[test]
