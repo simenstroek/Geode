@@ -1712,6 +1712,9 @@ fn fill_one(p: usize, patch: &Patch, border_points: &[V3], points: &[Vec<u32>], 
         });
     }
     let inner: Vec<Vec<u32>> = sides.iter().map(|s| s.iter().map(|i| local[i]).collect()).collect();
+    if std::env::var_os("GEODE_FILL_TRACE").is_some() {
+        eprintln!("FILL_TRACE start patch {p} side points {:?} whole {whole}", inner.iter().map(Vec::len).collect::<Vec<_>>());
+    }
     // The thread's patch (`patch_now`) is set again at every projection: a thread that waits inside this patch's own
     // parallel work may be given another patch meanwhile.
     let here = move |x: V3| {
@@ -1720,6 +1723,9 @@ fn fill_one(p: usize, patch: &Patch, border_points: &[V3], points: &[Vec<u32>], 
     };
     let mut one = Quads { positions: border.iter().map(|&i| border_points[i as usize]).collect(), quads: Vec::new(), triangles: Vec::new(), tris, ending: false, depth: 0, spans: Vec::new(), owner: Vec::new(), arcs: Vec::new(), lines: Vec::new(), project: &here, normal, whole, tiled: Vec::new(), triangle_patch: Vec::new() };
     let way = one.patch(&inner);
+    if std::env::var_os("GEODE_FILL_TRACE").is_some() {
+        eprintln!("FILL_TRACE done patch {p} in {:.2} s", started.elapsed().as_secs_f64());
+    }
     Some(Alone { border, positions: one.positions, quads: one.quads, triangles: one.triangles, tiled: one.tiled, way, took: started.elapsed().as_secs_f64() })
 }
 

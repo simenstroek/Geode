@@ -23,6 +23,9 @@ pub const RELAX_ROUNDS: usize = 60;
 /// Flat patches of five corners or more are filled whole. Fixed, not a node setting: off was worse wherever it changed anything.
 pub const TILE_FILL: bool = true;
 
+/// The most border segments (perimeter over the edge) of a patch the searched filler takes whole.
+const SEARCH_MOST: f64 = 160.0;
+
 /// The knobs of the pipeline; the defaults are what the scoreboard measures.
 pub(super) struct Options {
     /// The quad size in the file's units; None: the bounds' diagonal over `quads`.
@@ -3243,6 +3246,11 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     if skip.iter().any(|&s| s) {
         note(&format!("  {} cap patches of the mirror planes left unfilled", skip.iter().filter(|&&s| s).count()));
     }
+    // The searched filler's time and memory grow steeply with the border: a larger flat patch is filled the usual way
+    // (Scifi Panel Shapes 02 at 0.1: patches of 200 to 275 border points took minutes each, and one ran out of memory).
+    let arc_length = |a: usize| fill_arcs[a].windows(2).map(|w| len(sub(v[w[1] as usize], v[w[0] as usize]))).sum::<f64>();
+    let searchable = |shape: &fill::Patch| shape.iter().flatten().map(|&(a, _)| arc_length(a)).sum::<f64>() / target <= SEARCH_MOST;
+    let whole: Vec<bool> = whole.iter().zip(&fill_shapes).map(|(&w, shape)| w && (stage_off("search_most") || searchable(shape))).collect();
     let (mut quads, filled) = fill::fill(&v, &fill_arcs, &fill_shapes, target, o.tris, &to_patch, o.tile_fill.then_some(&tile_normal as &(dyn Fn(V3) -> V3 + Sync)), &whole, &skip, &|p| super::set_patch(p), note);
     cancelled()?;
     if let Ok(dir) = std::env::var("GEODE_BANK") {
