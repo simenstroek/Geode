@@ -1473,7 +1473,10 @@ pub fn mesh_file_mirrored(file: &SdfFile, edge: f64, layer: &str, pure: bool, gu
     let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).collect();
     // Overlapping layers meshed on their own would leave surfaces buried in each other: the union is one field.
     let distance = |p: V3| fields.iter().filter_map(|f| f.distance(p)).reduce(f64::min);
-    let nothing = || "this .sdf file has nothing to draw: no visible shapes".to_string();
+    let nothing = || {
+        let names: Vec<String> = crate::sdf_model::layer_fields(file).into_iter().map(|f| f.name).collect();
+        if layer.is_empty() { "this .sdf file has nothing to draw: no visible shapes".to_string() } else if names.iter().any(|n| n == layer) { format!("layer {layer} has nothing to draw") } else { format!("this .sdf file has no layer called {layer} (its layers: {})", names.join(", ")) }
+    };
     let bounds = fields.iter().filter_map(|f| f.world_bounds()).reduce(|a, b| (std::array::from_fn(|i| a.0[i].min(b.0[i])), std::array::from_fn(|i| a.1[i].max(b.1[i])))).ok_or_else(nothing)?;
     let guides = Guides::new(file, layer);
     let grid = patches.then(|| patch_directions(&fields, edge));

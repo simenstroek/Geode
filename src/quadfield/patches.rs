@@ -2559,6 +2559,10 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     // Patches are laid out without chamfers. shortcut: the quads stay on that sharp surface too, until a projection step
     // puts them back on the real one.
     let fields: Vec<_> = crate::sdf_model::layer_fields(file).into_iter().filter(|f| if layer.is_empty() { !f.hidden } else { f.name == layer }).map(|f| f.without_chamfers()).collect();
+    if fields.is_empty() && !layer.is_empty() {
+        let names: Vec<String> = crate::sdf_model::layer_fields(file).into_iter().map(|f| f.name).collect();
+        return Err(format!("this .sdf file has no layer called {layer} (its layers: {})", names.join(", ")));
+    }
     let resolution = crate::sdf_mesh::resolution_for_sheets(&fields, o.resolution);
     if resolution != o.resolution {
         note(&format!("  proxy resolution {resolution} (not {}) for the thinnest sheet", o.resolution));
