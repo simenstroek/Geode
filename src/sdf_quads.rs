@@ -2171,71 +2171,87 @@ impl Default for QuadMeshParams {
     }
 }
 
-/// The panel of the Quad Mesh node.
+/// A bold title over a group of the Quad Mesh node's settings.
+fn group_title(ui: &mut eframe::egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(eframe::egui::RichText::new(title).strong());
+}
+
+/// The panel of the Quad Mesh node: what to mesh, how fine and with which method, then only the settings of that method.
 pub fn props(ui: &mut eframe::egui::Ui, p: &mut QuadMeshParams) {
     use eframe::egui;
-    ui.weak("An SDF Composer file as quads that follow its shapes. No field goes in: the file is read here.");
-    ui.weak(match p.method {
-        QuadMethod::FieldAligned => "Field-aligned: the whole surface is covered, closed, with loops that turn with the boxes, cylinders, spheres, splines and the curves where they meet. Corners next to a crease or rim are put onto it; the loops themselves do not always run along it.",
-        QuadMethod::ShapePatches => "Shape patches: the surface is cut where one shape or face ends and the next begins, and every piece is filled with a grid, so loops follow the shapes' own edges. Closed, quads with a few triangles where they keep a grid straight. Takes up to a minute; fails with a message on a shape it cannot close.",
-        QuadMethod::Patches => "Patches: a grid of quads on every box, cylinder, sphere and spline, cut where the shapes meet, and what is left between closed with quads. Exact grids, but holes can stay, and shapes with repeats or mirrors have no grid of their own.",
-    });
+    let d = QuadMeshParams::default();
+    ui.weak("Quads that follow the shapes of an SDF Composer file. Nothing connects in: the file is read here.");
+
+    let file_tip = "The SDF Composer (.sdf) file to mesh. Its shapes, not a sampled field, guide the quads.";
     crate::setting_ui(ui, "file", |ui| ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut p.file).hint_text("a .sdf file").desired_width(150.0).id_salt("quad mesh path"));
-        if ui.button("Browse…").clicked() {
-            let mut dialog = rfd::FileDialog::new().add_filter("SDF Modeler file", &["sdf"]);
-            if let Some(dir) = std::path::Path::new(&p.file).parent().filter(|d| d.is_dir()) {
-                dialog = dialog.set_directory(dir);
+        // No reset button (it would clear the path): a gap of its width keeps the label column in line.
+        ui.add_space(14.0 + ui.spacing().item_spacing.x);
+        crate::param_label(ui, "file", file_tip);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Browse…").clicked() {
+                let mut dialog = rfd::FileDialog::new().add_filter("SDF Modeler file", &["sdf"]);
+                if let Some(dir) = std::path::Path::new(&p.file).parent().filter(|d| d.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(picked) = dialog.pick_file() {
+                    p.file = picked.to_string_lossy().into_owned();
+                }
             }
-            if let Some(picked) = dialog.pick_file() {
-                p.file = picked.to_string_lossy().into_owned();
-            }
-        }
+            ui.add(egui::TextEdit::singleline(&mut p.file).hint_text("a .sdf file").desired_width(ui.available_width()).id_salt("quad mesh path")).on_hover_text(file_tip);
+        });
     }));
     if !p.file.is_empty()
         && let Ok(all) = &*crate::sdf_node::load(&crate::sdf_node::resolve(&p.file))
         && (all.layers.len() > 1 || !p.layer.is_empty())
     {
-        crate::setting_ui(ui, "layer", |ui| ui.horizontal(|ui| {
-            ui.label("layer");
-            let shown = if p.layer.is_empty() { "All layers".to_string() } else { p.layer.clone() };
-            egui::ComboBox::from_id_salt("quad mesh layer").selected_text(shown).show_ui(ui, |ui| {
-                ui.selectable_value(&mut p.layer, String::new(), "All layers");
-                for name in &all.layers {
-                    ui.selectable_value(&mut p.layer, name.clone(), name);
-                }
-            });
-        }));
+        let mut options: Vec<(String, &str)> = vec![(String::new(), "All layers")];
+        options.extend(all.layers.iter().map(|name| (name.clone(), name.as_str())));
+        crate::param_choice(ui, "layer", "layer", "Mesh one layer of the file, or every visible one.", &mut p.layer, String::new(), &options);
     }
-    let d = QuadMeshParams::default();
-    crate::setting(ui, "method", &mut p.method, d.method, |ui, v| {
-        egui::ComboBox::from_label("method")
-            .selected_text(match v {
-                QuadMethod::FieldAligned => "Field-aligned",
-                QuadMethod::Patches => "Patches",
-                QuadMethod::ShapePatches => "Shape patches",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(v, QuadMethod::FieldAligned, "Field-aligned");
-                if *v == QuadMethod::Patches {
-                    ui.selectable_value(v, QuadMethod::Patches, "Patches");
-                }
-                ui.selectable_value(v, QuadMethod::ShapePatches, "Shape patches");
+    let edge_tip = "The length of a quad's side, in the units of the SDF file. Half the edge gives four times the quads. About 0.03 to 0.1 for a shape a unit or two across.";
+    crate::param_row(ui, "edge", "edge length", edge_tip, &mut p.edge, d.edge, |ui, v| {
+        crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).suffix(" file units")).on_hover_text(edge_tip);
+    });
+
+    let mut methods = vec![(QuadMethod::ShapePatches, "Shape patches"), (QuadMethod::FieldAligned, "Field-aligned")];
+    if p.method == QuadMethod::Patches {
+        methods.push((QuadMethod::Patches, "Patches (old)"));
+    }
+    let method_tip = "Shape patches: the surface is cut into patches where one shape or face meets the next, and each patch is filled with a grid, so the loops run along the shapes' own edges. Field-aligned: one direction field over the whole surface (Instant Meshes), loops that turn with the shapes but do not always run along their edges. Both close the surface.";
+    crate::param_choice(ui, "method", "method", method_tip, &mut p.method, d.method, &methods);
+    ui.weak(match p.method {
+        QuadMethod::ShapePatches => "Loops follow the shapes' edges; a few triangles where a grid has to stay straight. Up to a minute; stops with a message on a shape it cannot close.",
+        QuadMethod::FieldAligned => "Closed and even everywhere. Corners near a crease or rim are put onto it, but the loops do not always run along it.",
+        QuadMethod::Patches => "A grid on every box, cylinder, sphere and spline, the gaps between closed with quads. Holes can stay, and repeated or mirrored shapes get no grid of their own. Kept for graphs that already use it.",
+    });
+
+    match p.method {
+        QuadMethod::ShapePatches => {
+            group_title(ui, "Patches");
+            crate::param_bool(ui, "show_patches", "preview patches", "Stop before the quads and draw the patches instead: their borders (blue where the surface bends sharply across one), with the patches that will fill badly or not at all shaded. Fast, and works on shapes whose quads fail. Untick to get quads.", &mut p.show_patches, d.show_patches);
+            crate::param_bool(ui, "cut_strips", "cut long strips", "Cut long thin patches across, from a corner on one side to a corner facing it on the other, so the borders on both sides carry on through the strip. Usually better on; on some shapes (a strip beside a rounded edge) it adds cuts that disturb the quad flow, and off is better.", &mut p.cut_strips, d.cut_strips);
+            let fold_tip = "Patches narrower than this, measured across on average, are merged into a neighbour. Never across a sharp border (blue in the patch preview). \
+The unit is the triangle of the fine mesh the patches are built on: about 1/200 of the model across, whatever the edge length, so the same value merges the same patches at every edge. The log prints the width this comes to. 0 merges nothing.";
+            crate::param_row(ui, "fold_narrow", "merge narrower", fold_tip, &mut p.fold_narrow, d.fold_narrow, |ui, v| {
+                crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).suffix(" fine triangles")).on_hover_text(fold_tip);
             });
-    });
-    ui.add_enabled_ui(p.method == QuadMethod::FieldAligned, |ui| {
-        crate::setting(ui, "pure", &mut p.pure, d.pure, |ui, v| _ = ui.checkbox(v, "quads only").on_hover_text("Off: mostly quads, with some triangles; loops follow the shapes a little better. On: every face is split into quads (fewer irregular vertices); a quad that is too bent is still written as two triangles."));
-        crate::setting(ui, "patch_directions", &mut p.patch_directions, d.patch_directions, |ui, v| _ = ui.checkbox(v, "follow patch grids").on_hover_text("Where the patch method would lay a grid on a shape, the loops take its direction. Cleaner at short edges; at long edges it can add irregular vertices. Takes longer."));
-    });
-    ui.add_enabled_ui(p.method == QuadMethod::ShapePatches, |ui| {
-        crate::setting(ui, "show_patches", &mut p.show_patches, d.show_patches, |ui, v| _ = ui.checkbox(v, "show patches only").on_hover_text("Stops before any quads: the preview draws the borders between patches (blue where the surface bends sharply across them), and shades the patches that will fill badly or not at all. Works on shapes the quads fail on. Switch off to get quads again."));
-        crate::setting(ui, "cut_strips", &mut p.cut_strips, d.cut_strips, |ui, v| _ = ui.checkbox(v, "cut thin strips").on_hover_text("Long thin patches are cut across where a junction faces a junction on the other side, so the neighbours' borders carry on across them."));
-        crate::setting(ui, "fold_narrow", &mut p.fold_narrow, d.fold_narrow, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.0..=20.0).speed(0.05).prefix("fold narrower than ")).on_hover_text("A patch whose average width is under this joins a neighbour, after all the cutting, but never across a border on a sharp bend (blue in the patches preview). In triangles of the intermediate mesh (about 1/200 of a model this size each). 0 keeps every patch."));
-        crate::setting(ui, "relax_rounds", &mut p.relax_rounds, d.relax_rounds, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0..=500).speed(0.5).prefix("relax rounds ")).on_hover_text("Rounds of relaxing the points inside each patch so the quads get squarer and more even, never moving a point on a patch border. It stops early when nothing moves. 0: off (a lighter smoothing and straightening is used instead)."));
-        crate::setting(ui, "tile_fill", &mut p.tile_fill, d.tile_fill, |ui, v| _ = ui.checkbox(v, "fill 5+ sided patches whole").on_hover_text("Patches with five corners or more are not cut into four-cornered ones first: a search over straight cuts between their border points fills each whole, judged by how square its quads come out. Flat four-sided patches whose opposite sides differ are filled by the same search, weighed against the transition rows. Only flat patches (bending under 35 degrees); curved ones are still cut. Border points never move. Slower: up to a quarter of a second per such patch."));
-    });
+            crate::param_bool(ui, "tile_fill", "fill 5+ sides whole", "Fill flat patches of five corners or more in one piece, searching straight cuts between their border points for the squarest quads, instead of first cutting them into four-cornered patches. Flat four-cornered patches whose opposite sides differ use the same search. Curved patches (bending over 35 degrees) are always cut. Slower: up to a quarter of a second per such patch.", &mut p.tile_fill, d.tile_fill);
+            let relax_tip = "Rounds of moving the points inside each patch so the quads get squarer and more even. Points on patch borders never move. Stops early once nothing moves. 0: only a light smoothing.";
+            crate::param_row(ui, "relax_rounds", "relax rounds", relax_tip, &mut p.relax_rounds, d.relax_rounds, |ui, v| {
+                crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).range(0..=500).speed(0.5)).on_hover_text(relax_tip);
+            });
+        }
+        QuadMethod::FieldAligned => {
+            group_title(ui, "Field-aligned");
+            crate::param_bool(ui, "pure", "quads only", "Off: mostly quads with some triangles, and loops follow the shapes a little better. On: every face is split into quads (fewer irregular vertices); a quad too bent to keep is still written as two triangles.", &mut p.pure, d.pure);
+            crate::param_bool(ui, "patch_directions", "follow patch grids", "Where Shape patches would lay a grid on a shape, the loops take its direction. Cleaner at short edges; at long edges it can add irregular vertices. Slower.", &mut p.patch_directions, d.patch_directions);
+        }
+        QuadMethod::Patches => {}
+    }
+
+    group_title(ui, "Symmetry");
     crate::symmetry::ui(ui, &mut p.symmetry, if p.method == QuadMethod::Patches { Err("The Patches method leaves holes of its own, and cutting a shape in half makes more of them: on a box with a cylinder on top the mirrored mesh had open edges and edges on four faces, on WaterBasin 124 open edges against 6 without symmetry. Use Field-aligned or Shape patches, which close.") } else { Ok(()) });
-    crate::setting(ui, "edge", &mut p.edge, d.edge, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.001..=100.0).speed(0.002).prefix("edge ").suffix(" (file units)")).on_hover_text("The edge length of the quads, in the units of the SDF file. Half the edge is four times the quads and cleaner seams; about 0.03 to 0.1 for a shape a unit or two across."));
 }
 
 /// The quads of a whole SDF file: every visible layer's assembly meshed with the automatic mode at `edge`, placed by the layer's

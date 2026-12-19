@@ -2954,7 +2954,7 @@ pub(super) fn run(file: &SdfFile, layer: &str, o: &Options, on_cut: &mut dyn FnM
     let mut curved = curved_borders(&v, &triangles, &patch, size, &normal, &on_surface);
     lap("to mark the curved borders");
     let wide = o.thin * size;
-    note(&format!("  proxy triangles {size:.5}, folding patches narrower than {wide:.5}"));
+    note(&format!("  fine triangles {size:.5} across: merge narrower {} = {wide:.5} units", o.thin));
     let (folded, left) = if stage_off("fold") { (0, 0) } else { fold(&v, &triangles, Some(&labels), true, &mut patch, wide, &curved, Some(size), None) };
     note(&format!("  {folded} thin patches folded into neighbours, {left} left (only thin neighbours, or sharp borders)"));
     // A wall narrower than half a quad and than the fold width (the side of a shallow relief, a slit between reliefs, when

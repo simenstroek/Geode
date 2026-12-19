@@ -58,7 +58,7 @@ const PARAM_LABEL_WIDTH: f32 = 112.0;
 
 /// The label column of a parameter row: `label` in a fixed width (cut short with an ellipsis when it does not fit), with
 /// `tip` shown on hover.
-fn param_label(ui: &mut egui::Ui, label: &str, tip: &str) {
+pub(crate) fn param_label(ui: &mut egui::Ui, label: &str, tip: &str) {
     ui.allocate_ui_with_layout(egui::vec2(PARAM_LABEL_WIDTH, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(PARAM_LABEL_WIDTH);
         ui.add(egui::Label::new(label).truncate()).on_hover_text(tip);

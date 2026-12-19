@@ -18,7 +18,7 @@ Nodes of the Mesh graph (`NodeKind` in `src/graph.rs`, evaluated in `Runner::val
 | **Quad Mesh**, Field-aligned | an `.sdf` file | done |
 | Quad Mesh, Patches | an `.sdf` file | not sound, disabled in the panel and refused at run time: this method leaves holes of its own (6 open edges on the whole WaterBasin) and the cut makes more (an open half: 4 open edges and edges on four faces on a box with a cylinder, 124 open edges on the WaterBasin quarter). It only closed on a plain box. |
 | Quad Mesh, Shape patches | an `.sdf` file | done |
-| Quad Mesh, Shape patches, "show patches only" (the layout preview) | an `.sdf` file | done (the layout is mirrored with its lines) |
+| Quad Mesh, Shape patches, "preview patches" (the layout preview) | an `.sdf` file | done (the layout is mirrored with its lines) |
 | Subdivide | a mesh | disabled in the panel, with a tooltip: it refines a finished mesh, which is symmetric exactly when its input is, and cannot be cut at a plane without knowing it is symmetric. |
 | Displace | a mesh and a field | disabled: moves the vertices of a finished mesh by a field that is not known to be symmetric; the symmetry belongs on the Remesh or Quad Mesh before it. |
 | Auto UVs | a mesh | disabled: mirrored islands would overlap in the 0 to 1 square, which baked textures cannot use; unwrap after the mirrored mesh. |

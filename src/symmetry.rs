@@ -85,32 +85,27 @@ impl SymmetryParams {
 
 /// The panel part shared by the nodes. With `Err(why)` the control is greyed out (it shows None) and `why` is its tooltip.
 pub fn ui(ui: &mut eframe::egui::Ui, p: &mut SymmetryParams, supported: Result<(), &str>) {
-    use eframe::egui;
     if let Err(why) = supported {
+        let tip = format!("Not available for this node. {why}");
         ui.add_enabled_ui(false, |ui| {
-            egui::ComboBox::from_label("symmetry").selected_text(Symmetry::None.label()).show_ui(ui, |_| {});
+            let mut none = Symmetry::None;
+            crate::param_choice(ui, "symmetry/mode", "symmetry", &tip, &mut none, Symmetry::None, &[(Symmetry::None, Symmetry::None.label())]);
         })
         .response
-        .on_disabled_hover_text(format!("Not available for this node. {why}"));
+        .on_disabled_hover_text(tip);
         return;
     }
     let d = SymmetryParams::default();
-    crate::setting(ui, "symmetry/mode", &mut p.mode, d.mode, |ui, v| {
-        egui::ComboBox::from_label("symmetry")
-            .selected_text(v.label())
-            .show_ui(ui, |ui| {
-                for m in Symmetry::ALL {
-                    ui.selectable_value(v, m, m.label());
-                }
-            })
-            .response
-            .on_hover_text("Meshes only the half (quarter, eighth) of the shape on the positive side of the plane(s) and mirrors it, so the result is exactly symmetric, closed, and faster to make. The shape should be symmetric: otherwise its positive half is mirrored. See docs/symmetry-mode.md.");
-    });
+    let options: Vec<(Symmetry, &str)> = Symmetry::ALL.into_iter().map(|m| (m, m.label())).collect();
+    crate::param_choice(ui, "symmetry/mode", "symmetry", "Mesh only the half (quarter, eighth) of the shape on the positive side of the plane(s) and mirror it: the result is exactly symmetric, closed, and faster to make. The shape should be symmetric, or its positive half is what you get. See docs/symmetry-mode.md.", &mut p.mode, d.mode, &options);
     if p.is_on() {
         let on = p.mode.axes();
+        let tip = "Where the mirror plane crosses this axis, in the units of the node (the file's for Quad Mesh, the field's for Remesh). 0 is the origin.";
         for (a, name) in ["x", "y", "z"].into_iter().enumerate() {
             if on[a] {
-                crate::setting(ui, &format!("symmetry/offset/{a}"), &mut p.offset[a], 0.0, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix(format!("plane {name} = "))).on_hover_text("Where the mirror plane crosses this axis, in the units of the node (the file's for Quad Mesh, the field's for Remesh). 0 is the origin."));
+                crate::param_row(ui, &format!("symmetry/offset/{a}"), &format!("plane {name} at"), tip, &mut p.offset[a], 0.0, |ui, v| {
+                    crate::fill(ui, crate::numexpr::drag(v).update_while_editing(false).speed(0.01)).on_hover_text(tip);
+                });
             }
         }
     }
