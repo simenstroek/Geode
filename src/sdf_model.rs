@@ -2104,7 +2104,9 @@ struct Flattener<'a> {
 impl Flattener<'_> {
     /// A bounds test in front of the ops from `before` (one node, whose value it can replace by the distance to its box),
     /// when the node is united with what came before.
-    fn cull_node(&mut self, before: usize, spheres_from: usize, slack: f64, fit: f64, mode: Mode, reach: f64) {
+    /// `scale` is the world size of one unit of the list the node is in (the stack holds distances in those units, the
+    /// boxes are in world units): a group's scale op only brings its values to the parent's units at its end.
+    fn cull_node(&mut self, before: usize, spheres_from: usize, slack: f64, fit: f64, mode: Mode, reach: f64, scale: f64) {
         // An intersection or shell is large away from its shape and so decides the result there: it is never skipped.
         if matches!(mode, Mode::Intersect | Mode::Shell) {
             return;
@@ -2120,11 +2122,12 @@ impl Flattener<'_> {
                 hi[a] = hi[a].max(h[a]);
             }
         }
-        let grow = 1.5 * slack;
+        let scale = scale.abs().max(1e-9);
+        let grow = 1.5 * slack * scale;
         let count = (self.scene.ops.len() - before) as f32;
         let v = |b: V3, sign: f64| [(b[0] + sign * grow) as f32, (b[1] + sign * grow) as f32, (b[2] + sign * grow) as f32, 0.0];
         let mut low = v(lo, -1.0);
-        low[3] = fit as f32;
+        low[3] = (fit / scale) as f32;
         self.scene.ops.splice(before..before, [[CULL_OP, count, reach as f32, 0.0], low, v(hi, 1.0)]);
     }
 
@@ -2187,7 +2190,7 @@ impl Flattener<'_> {
                             (self.slack, self.fit) = (outer.max(copy_slack), outer_fit.min(copy_fit));
                             if emitted {
                                 if any && self.cull {
-                                    self.cull_node(copy_before, copy_spheres, copy_slack, copy_fit, Mode::Add, 0.0);
+                                    self.cull_node(copy_before, copy_spheres, copy_slack, copy_fit, Mode::Add, 0.0, inner_up.s);
                                 }
                                 // The plane in the parent's frame is `parent = down.m · world + down.c`; keep the side the image is on.
                                 for axis in (0..3).filter(|a| group.mirrored[*a]) {
@@ -2206,6 +2209,8 @@ impl Flattener<'_> {
                     if any && (group.scale.abs() - 1.0).abs() > 1e-9 {
                         self.scene.ops.push([3.0, group.scale.abs() as f32, 0.0, 0.0]);
                     }
+                    // What the children's blends reach is in the group's units; from here on it is in the parent's.
+                    self.slack *= group.scale.abs();
                     any.then_some(&group.placement)
                 }
             };
@@ -2218,7 +2223,7 @@ impl Flattener<'_> {
                 self.slack = self.slack.max(placement.blend).max(placement.strength);
                 if emitted_any {
                     if self.cull {
-                        self.cull_node(before, spheres_from, inner, inner_fit, placement.mode, placement.blend + placement.strength);
+                        self.cull_node(before, spheres_from, inner, inner_fit, placement.mode, placement.blend + placement.strength, up.s);
                     }
                     self.scene.ops.push([if placement.chamfer { 2.0 } else { 1.0 }, placement.mode.code(), placement.blend as f32, placement.strength as f32]);
                 }
@@ -2432,7 +2437,7 @@ fn flatten_file(fields: &[LayerField], layer: usize, paths: &[Vec<usize>], cull:
             if any {
                 if cull {
                     let (slack, fit) = (flattener.slack, flattener.fit);
-                    flattener.cull_node(before, spheres_from, slack, fit, Mode::Add, 0.0);
+                    flattener.cull_node(before, spheres_from, slack * field.scale[0].abs(), fit, Mode::Add, 0.0, 1.0);
                 }
                 flattener.scene.ops.push([1.0, Mode::Add.code(), 0.0, 0.0]);
             }

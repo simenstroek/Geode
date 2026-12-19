@@ -1503,6 +1503,89 @@ mod tests {
         }
     }
 
+    /// A group with a large scale holds smooth blends and a shell: with bounds tests the GPU must still match the CPU
+    /// near the surface (the tests compare distances in the nodes' units, the boxes are in world units).
+    #[test]
+    fn scaled_groups_keep_their_blends_with_bounds_tests() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let spec = serde_json::json!({ "shapes": [
+            { "name": "big", "at": [0, 0, 0], "size": 8, "blend": 0, "children": [
+                { "name": "blob", "blend": 0, "children": [
+                    { "brush": "sphere", "at": [0, 0, 0], "size": [0.85, 0.85, 1.3], "blend": 0 },
+                    { "brush": "sphere", "at": [0, 0.1, 0.86], "size": [1.0, 1.0, 1.2], "blend": 0.3 },
+                    { "brush": "sphere", "at": [0, 0.65, 1.29], "size": 0.5, "blend": 0.3 }] },
+                { "brush": "cube", "at": [0.4, 0.2, 0.3], "size": [0.3, 0.2, 0.5], "blend": 0.1, "round": 0.05 },
+                { "brush": "cube", "at": [-0.3, 0.3, 0.5], "size": [0.2, 0.4, 0.2], "mode": "sub", "blend": 0.05 }] },
+            { "brush": "sphere", "at": [9, 0, 0], "size": 2 }
+        ]});
+        let file = crate::sdf_spec::build(&spec).unwrap();
+        let field = LayerField::for_assembly(&file, 0).unwrap();
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let scene = crate::sdf_model::file_scene_marked_culled(&crate::sdf_model::layer_fields(&file), usize::MAX, &[]);
+        assert!(view.upload_for_test(&gpu.queue, &scene, 3));
+        let (lo, hi) = scene.bounds.unwrap();
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let points: Vec<[f32; 3]> = (0..24000).map(|_| [0, 1, 2].map(|k| (lo[k] - 1.0 + (hi[k] - lo[k] + 2.0) * next()) as f32)).collect();
+        let gpu_d: Vec<f32> = points.chunks(8000).flat_map(|chunk| view.evaluate_points(&gpu.device, &gpu.queue, &scene, chunk)).collect();
+        let (mut near, mut worst) = (0, 0.0f64);
+        for (p, g) in points.iter().zip(gpu_d) {
+            let c = field.assembly_distance([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();
+            if c.abs() > 0.5 {
+                continue;
+            }
+            near += 1;
+            worst = worst.max((c - g as f64).abs());
+            assert!((c - g as f64).abs() < 1e-3 + 1e-4 * c.abs(), "cpu {c} gpu {g} at {p:?}");
+        }
+        assert!(near > 100, "{near} points near the surface (worst {worst})");
+    }
+
+    /// The culled GPU scene against the CPU evaluator on a file (`GEODE_SDF=file.sdf`): how many points near the surface
+    /// differ by more than a thousandth.
+    #[test]
+    #[ignore = "needs GEODE_SDF"]
+    fn gpu_matches_cpu_on_a_file() {
+        let Some(gpu) = crate::gpu_tests::gpu() else { return };
+        let path = std::env::var("GEODE_SDF").expect("GEODE_SDF");
+        let file = SdfFile::load(std::path::Path::new(&path)).unwrap();
+        let field = LayerField::for_assembly(&file, 0).unwrap();
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let scene = crate::sdf_model::file_scene_marked_culled(&crate::sdf_model::layer_fields(&file), usize::MAX, &[]);
+        assert!(view.upload_for_test(&gpu.queue, &scene, 4));
+        let (lo, hi) = scene.bounds.unwrap();
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+        let band = 0.02 * size.iter().cloned().fold(0.0, f64::max);
+        let points: Vec<[f32; 3]> = (0..80000).map(|_| [0, 1, 2].map(|k| (lo[k] + size[k] * next()) as f32)).collect();
+        let gpu_d: Vec<f32> = points.chunks(8000).flat_map(|chunk| view.evaluate_points(&gpu.device, &gpu.queue, &scene, chunk)).collect();
+        let (mut near, mut bad) = (0, 0);
+        for (p, g) in points.iter().zip(gpu_d) {
+            let c = field.assembly_distance([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();
+            if c.abs() > band {
+                continue;
+            }
+            near += 1;
+            bad += ((c - g as f64).abs() > 1e-3 + 1e-3 * c.abs()) as usize;
+        }
+        eprintln!("{near} points within {band:.3} of the surface, {bad} differ");
+        assert_eq!(bad, 0, "{bad} of {near} differ");
+    }
+
     /// GPU cost per point sample of one shape: a 10-point lathe onion against an ellipsoid and a 10-point spline of the
     /// same outline. Each is timed as 40 stacked copies minus one copy (the dispatch and readback), over 8192 points in
     /// the onion's box.
