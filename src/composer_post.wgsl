@@ -97,10 +97,8 @@ fn fs_occlusion(in: VsOut) -> @location(0) vec2f {
     return vec2f(clamp(1.0 - 4.0 * covered / f32(SAMPLES), 0.0, 1.0), t);
 }
 
-// How fast the normal turns around pixel `p` on the screen: positive on a ridge, negative in a crease (effects.wgsl's
-// `bend`). Not across a silhouette or a step in depth; fading towards the silhouette, where any round shape turns fast.
-fn bend(p: vec2i, t: f32, n: vec3f) -> f32 {
-    let k = max(i32(u.frame.y) / 280, 1);
+// The normal's turn across 2k pixels around pixel `p`: positive on a ridge, negative in a crease. Not across a step in depth.
+fn bend_at(p: vec2i, t: f32, k: i32) -> f32 {
     let left = load(p - vec2i(k, 0));
     let right = load(p + vec2i(k, 0));
     let above = load(p - vec2i(0, k));
@@ -111,8 +109,27 @@ fn bend(p: vec2i, t: f32, n: vec3f) -> f32 {
     let l = from_octahedral(left.zw);
     let a = from_octahedral(above.zw);
     let b = from_octahedral(below.zw);
+    return dot(r - l, u.right.xyz) + dot(a - b, u.up.xyz);
+}
+
+// How fast the normal turns around pixel `p` on the screen (effects.wgsl's `bend`): three scales, 1, 3 and 6 pixels at
+// 1080 lines, weighted 1, 0.5, 0.25, so an edge is sharpest at its line and falls off with distance from it. Each pixel's
+// offsets are scaled by 0.75..1.25 (interleaved gradient noise; the temporal pass and the eye average it) to hide the steps
+// between scales. Fading towards the silhouette, where any round shape turns fast.
+fn bend(p: vec2i, t: f32, n: vec3f) -> f32 {
+    let px = max(u.frame.y / 1080.0, 1.0);
+    let jitter = 0.75 + 0.5 * fract(52.9829189 * fract(dot(vec2f(p), vec2f(0.06711056, 0.00583715))));
+    var sum = 0.0;
+    var w = 1.0;
+    var total = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let k = max(i32(round(px * jitter * (1.0 + 1.5 * f32(i) + 0.5 * f32(i * i)))), 1);
+        sum += bend_at(p, t, k) * w;
+        total += w;
+        w *= 0.5;
+    }
     let facing = -dot(n, u.forward.xyz);
-    return (dot(r - l, u.right.xyz) + dot(a - b, u.up.xyz)) * smoothstep(0.1, 0.5, facing);
+    return sum / total * smoothstep(0.1, 0.5, facing);
 }
 
 // The occlusion averaged over the 4x4 half-size pixels around (every turn of the pattern once: no noise left), those at
