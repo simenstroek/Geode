@@ -463,11 +463,15 @@ fn axis_color(axis: usize) -> egui::Color32 {
     [RED, GREEN, BLUE][axis]
 }
 
-/// Three short axes in the bottom left corner of `rect` that show which way x, y and z point. `screen[axis]` is where that
+/// Three short axes in the top right corner of `rect` that show which way x, y and z point. `screen[axis]` is where that
 /// axis points on screen: `[right, up]`, each -1 to 1. Shared by every 3D view.
-/// `lit`: the axis whose letter is under the pointer, drawn on a round button.
-pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[f64; 2]; 3], lit: Option<usize>) {
-    let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
+/// `lit`: the axis whose letter is under the pointer, drawn on a round button. `hovered`: the pointer is over the
+/// indicator, which then sits on a faint disc to show that its letters can be clicked.
+pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[f64; 2]; 3], lit: Option<usize>, hovered: bool) {
+    let origin = axis_origin(rect);
+    if hovered {
+        painter.circle_filled(origin, AXIS_DISC, egui::Color32::from_white_alpha(18));
+    }
     let letters = axis_letters(rect, screen);
     for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
         let tip = origin + egui::vec2(screen[axis][0] as f32, -screen[axis][1] as f32) * 30.0;
@@ -484,6 +488,18 @@ pub fn draw_axis_indicator(painter: &egui::Painter, rect: egui::Rect, screen: [[
 
 /// The radius of an axis letter's button.
 const AXIS_BUTTON: f32 = 9.0;
+/// The radius of the disc behind the axis indicator: its axes (30) and letters (8 further) with their buttons.
+const AXIS_DISC: f32 = 30.0 + 8.0 + AXIS_BUTTON + 3.0;
+
+/// The middle of the axis indicator, in the top right corner of the view.
+fn axis_origin(rect: egui::Rect) -> egui::Pos2 {
+    rect.right_top() + egui::vec2(-(AXIS_DISC + 8.0), AXIS_DISC + 8.0)
+}
+
+/// Whether `p` is over the axis indicator.
+fn over_axis_indicator(rect: egui::Rect, p: egui::Pos2) -> bool {
+    p.distance(axis_origin(rect)) <= AXIS_DISC
+}
 
 /// One entry of the view's hint: keys, each drawn as a key cap ("/" and "–" between them as plain text), and what they
 /// do. An entry without keys is a status line, drawn first in brighter text.
@@ -550,8 +566,8 @@ impl Piece {
     }
 }
 
-/// The view's hints at its bottom right, keys drawn as key caps, on a dark translucent frame so they read over any
-/// shape; in more rows when they do not fit across.
+/// The view's hints along its bottom left, keys drawn as key caps and mouse buttons as icons, on a dark translucent frame
+/// so they read over any shape. One line: the entries that do not fit are left out (a first entry too long is cut).
 fn draw_hint(painter: &egui::Painter, rect: egui::Rect, hints: &[Hint]) {
     let text = egui::Color32::from_gray(200);
     let bright = egui::Color32::from_gray(235);
@@ -576,54 +592,73 @@ fn draw_hint(painter: &egui::Painter, rect: egui::Rect, hints: &[Hint]) {
             (pieces, width)
         })
         .collect();
-    let room = (rect.width() - 48.0).max(120.0);
-    let mut rows: Vec<(Vec<usize>, f32)> = vec![(Vec::new(), 0.0)];
-    for (i, (_, width)) in entries.iter().enumerate() {
-        let row = rows.last_mut().unwrap();
-        let next = if row.0.is_empty() { *width } else { row.1 + HINT_GAP + width };
-        if next > room && !row.0.is_empty() {
-            rows.push((vec![i], *width));
-        } else {
-            row.0.push(i);
-            row.1 = next;
+    // One line from the bottom left: the entries that fit whole, the rest left out.
+    let room = rect.width() - 48.0;
+    let mut shown = 0;
+    let mut width = 0.0;
+    for (_, w) in &entries {
+        let next = if shown == 0 { *w } else { width + HINT_GAP + w };
+        if next > room {
+            break;
         }
+        width = next;
+        shown += 1;
     }
-    let widest = rows.iter().map(|r| r.1).fold(0.0, f32::max);
-    let size = egui::vec2(widest, rows.len() as f32 * HINT_ROW);
-    let min = rect.right_bottom() + egui::vec2(-16.0, -12.0) - size;
+    if shown == 0 {
+        if entries.is_empty() || room <= 0.0 {
+            return;
+        }
+        (shown, width) = (1, room);
+    }
+    let painter = painter.with_clip_rect(rect.shrink(8.0));
+    let size = egui::vec2(width, HINT_ROW);
+    let min = rect.left_bottom() + egui::vec2(16.0, -12.0 - HINT_ROW);
     painter.rect_filled(egui::Rect::from_min_size(min, size).expand2(egui::vec2(8.0, 4.0)), 5.0, egui::Color32::from_black_alpha(170));
-    for (r, (row, _)) in rows.iter().enumerate() {
-        let y = min.y + (r as f32 + 0.5) * HINT_ROW;
-        let mut x = min.x;
-        for &i in row {
-            for piece in &entries[i].0 {
-                match piece {
-                    Piece::Cap(galley) => {
-                        let key = egui::Rect::from_min_size(egui::pos2(x, y - 8.5), egui::vec2(galley.size().x + 10.0, 17.0));
-                        painter.rect(key, 3.0, egui::Color32::from_white_alpha(10), egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Inside);
-                        painter.galley(egui::pos2(x + 5.0, y - galley.size().y / 2.0), galley.clone(), caps);
-                    }
-                    Piece::Text(galley) => {
-                        painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley.clone(), text);
-                    }
-                    Piece::Icon(name) => {
-                        let at = egui::Rect::from_center_size(egui::pos2(x + HINT_ICON / 2.0, y), egui::vec2(HINT_ICON, HINT_ICON));
-                        let image = crate::icons::image(name, HINT_ICON, caps);
-                        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(painter.ctx(), at.size()) {
-                            painter.image(texture.id, at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), caps);
-                        }
+    let y = min.y + 0.5 * HINT_ROW;
+    let mut x = min.x;
+    for (pieces, _) in &entries[..shown] {
+        for piece in pieces {
+            match piece {
+                Piece::Cap(galley) => {
+                    let key = egui::Rect::from_min_size(egui::pos2(x, y - 8.5), egui::vec2(galley.size().x + 10.0, 17.0));
+                    painter.rect(key, 3.0, egui::Color32::from_white_alpha(10), egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Inside);
+                    painter.galley(egui::pos2(x + 5.0, y - galley.size().y / 2.0), galley.clone(), caps);
+                }
+                Piece::Text(galley) => {
+                    painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley.clone(), text);
+                }
+                Piece::Icon(name) => {
+                    let at = egui::Rect::from_center_size(egui::pos2(x + HINT_ICON / 2.0, y), egui::vec2(HINT_ICON, HINT_ICON));
+                    let image = crate::icons::image(name, HINT_ICON, caps);
+                    if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(painter.ctx(), at.size()) {
+                        painter.image(texture.id, at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), caps);
                     }
                 }
-                x += piece.width() + 4.0;
             }
-            x += HINT_GAP - 4.0;
+            x += piece.width() + 4.0;
         }
+        x += HINT_GAP - 4.0;
     }
 }
 
+/// The axis view near the orbit `(yaw, pitch)`, when it is within `ALT_SNAP` of one: front, back, the sides, or top and
+/// bottom (turned to the nearest quarter, so the view does not spin).
+fn snapped_view(yaw: f64, pitch: f64) -> Option<(f64, f64)> {
+    use std::f64::consts::FRAC_PI_2;
+    let quarter = (yaw / FRAC_PI_2).round() * FRAC_PI_2;
+    if pitch.abs() > FRAC_PI_2 - ALT_SNAP {
+        // Just short of straight down, as `look_down` does: the camera's right comes from its forward and the world's up.
+        return Some((quarter, pitch.signum() * (FRAC_PI_2 - 1e-4)));
+    }
+    (pitch.abs() < ALT_SNAP && (yaw - quarter).abs() < ALT_SNAP).then_some((quarter, 0.0))
+}
+
+/// How close (in radians, 15 degrees) an Alt-orbit comes to an axis view before it snaps to it.
+const ALT_SNAP: f64 = 0.26;
+
 /// Where `draw_axis_indicator` puts each axis's letter.
 fn axis_letters(rect: egui::Rect, screen: [[f64; 2]; 3]) -> [egui::Pos2; 3] {
-    let origin = rect.left_bottom() + egui::vec2(46.0, -46.0);
+    let origin = axis_origin(rect);
     [0, 1, 2].map(|axis| {
         let tip = origin + egui::vec2(screen[axis][0] as f32, -screen[axis][1] as f32) * 30.0;
         let outward = (tip - origin).normalized();
@@ -632,6 +667,21 @@ fn axis_letters(rect: egui::Rect, screen: [[f64; 2]; 3]) -> [egui::Pos2; 3] {
 }
 
 // ---- state --------------------------------------------------------------------------------------------------------
+
+/// The grid drawn behind the shapes while the view looks orthographically down an axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    show: bool,
+    /// Between major lines and between minor lines, in world units.
+    major: f64,
+    minor: f64,
+}
+
+impl Default for Grid {
+    fn default() -> Grid {
+        Grid { show: true, major: 1.0, minor: 0.1 }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DropZone {
@@ -681,15 +731,16 @@ enum Renaming {
     Node(Vec<usize>),
 }
 
-/// The rows of the outliner from `anchor` to `to`, as shown (rows inside collapsed groups are not shown), `anchor` first. Only
+/// The rows of the outliner from `anchor` to `to`, as shown (rows inside collapsed groups are not shown), `to` (the row clicked, made active) first. Only
 /// rows of `to`'s kind: points of a spline, or shapes and groups. Without an anchor in the list, `to` alone.
 fn rows_between(rows: &[Row], anchor: Option<&[usize]>, to: &[usize]) -> Vec<Vec<usize>> {
     let find = |path: &[usize]| rows.iter().position(|r| r.path == path);
     let (Some(a), Some(b)) = (anchor.and_then(find), find(to)) else { return vec![to.to_vec()] };
     let is_point = rows[b].is_point;
     let span: Vec<Vec<usize>> = rows[a.min(b)..=a.max(b)].iter().filter(|r| r.is_point == is_point).map(|r| r.path.clone()).collect();
-    let anchor = rows[a].path.clone();
-    std::iter::once(anchor.clone()).chain(span.into_iter().filter(|p| *p != anchor)).collect()
+    // The row clicked is the active one.
+    let clicked = rows[b].path.clone();
+    std::iter::once(clicked.clone()).chain(span.into_iter().filter(|p| *p != clicked)).collect()
 }
 
 struct Row {
@@ -732,6 +783,8 @@ pub struct Composer {
     fields: Option<Arc<Vec<LayerField>>>,
     /// Further selected nodes, in the order they were added; `selection` is the first one and holds the gizmo.
     also: Vec<Vec<usize>>,
+    /// Where a Shift-click range in the outliner starts: the node picked last without Shift.
+    range_anchor: Option<Vec<usize>>,
     scene_cache: Option<((u64, Vec<Vec<usize>>, usize, Vec<usize>, Option<String>), Arc<GpuScene>)>,
     /// Per layer: drawn as a mesh while it is not the one edited (the grid icon in its row). For this session only.
     /// Per layer: drawn as a mesh while another layer is edited, and the mesh's samples along its longest side.
@@ -764,6 +817,10 @@ pub struct Composer {
     ortho: bool,
     /// Looking down an axis, orthographically, until the view is orbited (an axis letter, or 1 3 7).
     axis_view: bool,
+    /// While orbiting with Alt: the view as the drag alone would turn it, which `snapped_view` may hold on an axis view.
+    orbit_free: Option<(f64, f64)>,
+    /// The grid behind the shapes in an orthographic axis view (the grid menu).
+    grid: Grid,
     /// Smooth edges once the view stands still (the quality menu).
     smooth: bool,
     /// Curvature in the viewport: ridges lighter, creases darker (the quality menu), and how much.
@@ -818,6 +875,7 @@ impl Default for Composer {
             show_patches: false,
             fields: None,
             also: Vec::new(),
+            range_anchor: None,
             scene_cache: None,
             mesh_layers: Vec::new(),
             layer_meshes: Default::default(),
@@ -837,6 +895,8 @@ impl Default for Composer {
             occlusion: true,
             ortho: false,
             axis_view: false,
+            orbit_free: None,
+            grid: Grid::default(),
             smooth: true,
             curvature: (true, CURVATURE),
             shading: crate::Shading::default(),
@@ -935,23 +995,44 @@ impl Composer {
         }
     }
 
+    /// Selects the nodes that exist, in order: the last one is the active one.
+    pub fn select_several(&mut self, paths: Vec<Vec<usize>>) {
+        self.select_only(None);
+        let existing: Vec<Vec<usize>> = paths.into_iter().filter(|p| node_at(self.shapes(), p).is_some()).collect();
+        for path in existing {
+            self.toggle_selected(path);
+        }
+    }
+
+    /// Looks orthographically from the positive end of `axis`, as the axis letters do.
+    pub fn look_along(&mut self, axis: usize) {
+        self.look_down(axis, false);
+    }
+
     /// Makes `path` the whole selection (or selects nothing).
     fn select_only(&mut self, path: Option<Vec<usize>>) {
+        self.range_anchor = path.clone();
         self.selection = path;
         self.also.clear();
     }
 
-    /// Adds a node to the selection, or takes it out when it is in already (Ctrl-click).
+    /// Adds a node to the selection, or takes it out when it is in already (Ctrl-click). The node added becomes the
+    /// active one (the gizmo's, the panel's, and the source for Align); taking out the active one makes the one picked
+    /// before it active.
     fn toggle_selected(&mut self, path: Vec<usize>) {
-        if self.selection.is_none() {
-            self.selection = Some(path);
-        } else if self.selection.as_ref() == Some(&path) {
+        self.range_anchor = Some(path.clone());
+        if self.selection.as_ref() == Some(&path) {
             self.selection = if self.also.is_empty() { None } else { Some(self.also.remove(0)) };
         } else if let Some(at) = self.also.iter().position(|p| *p == path) {
             self.also.remove(at);
-        } else {
-            self.also.push(path);
+        } else if let Some(before) = self.selection.replace(path) {
+            self.also.insert(0, before);
         }
+    }
+
+    /// The active node of a selection of several (drawn green), the one tools like Align take as their source.
+    fn active_of_several(&self) -> Option<&[usize]> {
+        self.selection.as_deref().filter(|_| !self.also.is_empty())
     }
 
     /// Every selected node that exists, the first (the one with the gizmo) first.
@@ -1757,6 +1838,66 @@ impl Composer {
             return self.point_world(path).map(|(at, _)| at);
         }
         Some(apply(&self.parent_frame(path), node.position))
+    }
+
+    /// How a node is turned in the view's world (not for spline points, which have no turn of their own).
+    fn world_rotation(&self, path: &[usize]) -> Option<M3> {
+        let node = node_at(self.shapes(), path).filter(|n| !is_point(n))?;
+        Some(mat_mul(&self.parent_frame(path).r, &euler_matrix(node.rotation)))
+    }
+
+    /// Moves or turns every selected node to match the active (green) one, in the world: `part` is "position" or
+    /// "rotation", whole or with an axis ("position x"). A rotation axis is the world turn's Euler angle about it. Nodes
+    /// inside the active one, or holding it, are left as they are.
+    pub(super) fn align_to_active(&mut self, part: &str) {
+        let paths = self.selected_paths();
+        let Some((source, targets)) = paths.split_first() else { return };
+        let axis = match part.rsplit(' ').next() {
+            Some("x") => Some(0),
+            Some("y") => Some(1),
+            Some("z") => Some(2),
+            _ => None,
+        };
+        let moving = part.starts_with("position");
+        let (Some(source_at), source_turn) = (self.world_of(source), self.world_rotation(source)) else { return };
+        let mut changes: Vec<(Vec<usize>, V3, bool)> = Vec::new();
+        for path in targets.iter().filter(|p| !p.starts_with(source) && !source.starts_with(p)) {
+            if moving {
+                let Some(mut at) = self.world_of(path) else { continue };
+                match axis {
+                    Some(a) => at[a] = source_at[a],
+                    None => at = source_at,
+                }
+                if let Some(position) = self.position_for_world(path, at) {
+                    changes.push((path.clone(), position, true));
+                }
+            } else {
+                let (Some(wanted), Some(own)) = (source_turn, self.world_rotation(path)) else { continue };
+                let world = match axis {
+                    Some(a) => {
+                        let mut angles = euler_from_matrix(&own);
+                        angles[a] = euler_from_matrix(&wanted)[a];
+                        euler_matrix(angles)
+                    }
+                    None => wanted,
+                };
+                let local = mat_mul(&transpose(&self.parent_frame(path).r), &world);
+                changes.push((path.clone(), euler_from_matrix(&local), false));
+            }
+        }
+        let assembly = self.assembly_index();
+        let mut changed = false;
+        for (path, value, is_position) in changes {
+            let Some(node) = self.file.assemblies.get_mut(assembly).and_then(|a| node_at_mut(&mut a.shapes, &path)) else { continue };
+            let slot = if is_position { &mut node.position } else { &mut node.rotation };
+            if (0..3).any(|k| (slot[k] - value[k]).abs() > 1e-12) {
+                *slot = value;
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+        }
     }
 
     /// The position in its own parent's frame that puts a node at `world`.
@@ -3132,7 +3273,15 @@ impl Composer {
                             if row.hidden || !row.supported {
                                 label = label.weak();
                             }
-                            let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
+                            let active = self.active_of_several() == Some(row.path.as_slice());
+                            let response = ui
+                                .scope(|ui| {
+                                    if active {
+                                        ui.visuals_mut().selection.bg_fill = crate::tone::ACTIVE;
+                                    }
+                                    ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()))
+                                })
+                                .inner;
                             if selected && ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("composer reveal selection"))).is_some() {
                                 response.scroll_to_me(None);
                             }
@@ -3145,7 +3294,7 @@ impl Composer {
                                 actions.push(if ctrl {
                                     Action::Toggle(row.path.clone())
                                 } else if shift {
-                                    Action::SelectRange(rows_between(&rows, self.selection.as_deref(), &row.path))
+                                    Action::SelectRange(rows_between(&rows, self.range_anchor.as_deref().or(self.selection.as_deref()), &row.path))
                                 } else {
                                     Action::Select(row.path.clone())
                                 });
@@ -3218,9 +3367,11 @@ impl Composer {
                 }
                 Action::Toggle(path) => self.toggle_selected(path),
                 Action::SelectRange(paths) => {
+                    let anchor = self.range_anchor.take();
                     let mut paths = paths.into_iter();
                     self.select_only(paths.next());
-                    paths.for_each(|path| self.toggle_selected(path));
+                    self.also = paths.collect();
+                    self.range_anchor = anchor;
                 }
                 Action::SetText { path, key, value } => {
                     let assembly = self.assembly_index();
@@ -3483,6 +3634,9 @@ impl Composer {
             });
         }
         self.shift_transform(ui, rect, &response, blocked || placing, geometry);
+        if !response.dragged_by(egui::PointerButton::Primary) {
+            self.orbit_free = None;
+        }
         if let Some(drag) = self.drag.clone() {
             if drag.modal {
                 ctx.set_cursor_icon(egui::CursorIcon::Move);
@@ -3494,12 +3648,22 @@ impl Composer {
                 self.drag = None;
             }
         } else if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            // With Alt the view snaps to an axis view (orthographic) when it comes close to one.
             let delta = response.drag_delta();
-            if delta != egui::Vec2::ZERO {
-                self.axis_view = false;
+            let alt = ui.input(|i| i.modifiers.alt);
+            let (yaw, pitch) = self.orbit_free.unwrap_or((self.camera.yaw, self.camera.pitch));
+            let (yaw, pitch) = (yaw - delta.x as f64 * 0.01, (pitch + delta.y as f64 * 0.01).clamp(-1.5, 1.5));
+            let snapped = if alt { snapped_view(yaw, pitch) } else { None };
+            self.orbit_free = alt.then_some((yaw, pitch));
+            if let Some((yaw, pitch)) = snapped {
+                (self.camera.yaw, self.camera.pitch) = (yaw, pitch);
+                self.axis_view = true;
+            } else {
+                if delta != egui::Vec2::ZERO {
+                    self.axis_view = false;
+                }
+                (self.camera.yaw, self.camera.pitch) = (yaw, pitch);
             }
-            self.camera.yaw -= delta.x as f64 * 0.01;
-            self.camera.pitch = (self.camera.pitch + delta.y as f64 * 0.01).clamp(-1.5, 1.5);
         } else if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) || (response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift)) {
             let delta = response.drag_delta();
             let per_pixel = self.camera.units_per_pixel(self.camera.target, size.y);
@@ -3563,7 +3727,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, (self.selection.is_some() || self.place.is_some()) && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 });
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, (self.selection.is_some() || self.place.is_some()) && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 }).with_grid(self.grid_shown().then_some((self.grid.minor, self.grid.major)));
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let meshes: Vec<_> = self.meshed_layers().iter().filter_map(|l| self.layer_meshes.get(l).and_then(|e| e.mesh.clone())).collect();
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -3590,7 +3754,8 @@ impl Composer {
         }
         let capturing = crate::library::capturing();
         if !capturing {
-            self.draw_orientation(&painter, rect, axis_letter);
+            let over = self.drag.is_none() && pointer.is_some_and(|p| over_axis_indicator(rect, p));
+            self.draw_orientation(&painter, rect, axis_letter, over);
         }
         if !capturing {
             draw_hint(&painter, rect, &self.hint());
@@ -3704,25 +3869,77 @@ impl Composer {
         if self.drag.as_ref().is_some_and(|d| d.modal) {
             return vec![Hint::status(format!("{}: {shift_does}", crate::keymap::text(Key::ComposerTransform))), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
         }
-        let mut hints = vec![
-            Hint::new(&["Drag"], "orbit"),
-            Hint::new(&["Shift", "Drag", "/", "RMB"], "pan"),
-            Hint::new(&["Shift", "Click"], "select group"),
-            Hint::new(&["Wheel"], "zoom"),
-            Hint::key(Key::ComposerFrameAll, "frame all"),
-            Hint::key(Key::ComposerFrameSelection, "frame selection"),
-            Hint::new(&["1", "3", "7"], "front, right, top"),
-            Hint::key(Key::PieAdd, "add"),
-            Hint::key(Key::PieShape, "shape"),
-            Hint::key(Key::PieFunction, "function"),
-            Hint::key(Key::PieDetails, "details"),
-            Hint::key(Key::PieMain, "all menus"),
-            Hint::key(Key::ComposerSnap, "snap on/off (Ctrl coarse, Shift fine)"),
-        ];
-        if self.selection.is_some() {
-            hints.insert(7, Hint::key(Key::ComposerTransform, shift_does));
+        // The bar is one line, cut where the view ends: the most useful hints first. With nothing selected, how to
+        // get around and add; with a selection, what to do with it.
+        let mut hints = if self.selection.is_none() {
+            vec![
+                Hint::new(&["Drag"], "orbit"),
+                Hint::new(&["Shift", "Drag", "/", "RMB"], "pan"),
+                Hint::new(&["Wheel"], "zoom"),
+                Hint::new(&["Click"], "select"),
+                Hint::new(&["Shift", "Click"], "group"),
+                Hint::key(Key::PieShape, "add"),
+                Hint::key(Key::ComposerFrameAll, "frame"),
+                Hint::new(&["1", "3", "7"], "views"),
+                Hint::new(&["Alt", "Drag"], "snap view"),
+            ]
+        } else {
+            let mut hints = vec![Hint::key(Key::ComposerTransform, shift_does)];
+            if !self.also.is_empty() {
+                hints.push(Hint::key(Key::PieAlign, "align to green"));
+            }
+            hints.extend([
+                Hint::key(Key::PieShape, "shape"),
+                Hint::key(Key::PieFunction, "operation"),
+                Hint::key(Key::PieDetails, "details"),
+                Hint::new(&["Ctrl", "Click"], "add or remove"),
+                Hint::key(Key::ComposerFrameSelection, "frame"),
+            ]);
+            hints
+        };
+        if self.snap {
+            hints.extend([Hint::key(Key::ComposerSnap, "snap off"), Hint::new(&["Ctrl"], "coarse"), Hint::new(&["Shift"], "fine")]);
+        } else {
+            hints.push(Hint::key(Key::ComposerSnap, "snap"));
         }
+        hints.push(Hint::key(Key::PieMain, "menus"));
         hints
+    }
+
+    /// The grid and snap menu on the toolbar: snapping on or off, and the grid an axis view draws.
+    fn grid_menu(&mut self, ui: &mut egui::Ui) {
+        egui_extras::install_image_loaders(ui.ctx());
+        let tint = ui.visuals().widgets.inactive.fg_stroke.color;
+        let lit = self.snap || self.grid.show;
+        let button = egui::Button::image(crate::icons::image("snap", 16.0, tint)).min_size(egui::vec2(24.0, 24.0)).selected(lit);
+        let response = ui.add(button).on_hover_text("Grid and snapping");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Grid and snapping"));
+        egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.checkbox(&mut self.snap, format!("Snap ({})", crate::keymap::text(Key::ComposerSnap)))
+                .on_hover_text("Move and scale in steps of 0.05, rotate in steps of 15 degrees. While dragging, Ctrl snaps to 0.1 and 45 degrees and Shift to 0.01 and 15 degrees");
+            ui.separator();
+            ui.checkbox(&mut self.grid.show, "Grid in axis views").on_hover_text("A grid behind the shapes while the view looks orthographically down an axis (an axis letter, 1 3 7, or Alt while orbiting)");
+            ui.add_enabled_ui(self.grid.show, |ui| {
+                egui::Grid::new("composer grid spacing").num_columns(2).show(ui, |ui| {
+                    ui.label("Major lines every");
+                    ui.add(crate::numexpr::drag(&mut self.grid.major).range(0.001..=1000.0).speed(0.01).suffix(" units"));
+                    ui.end_row();
+                    ui.label("Minor lines every");
+                    ui.add(crate::numexpr::drag(&mut self.grid.minor).range(0.0001..=1000.0).speed(0.001).suffix(" units"));
+                    ui.end_row();
+                });
+                if ui.add_enabled(self.grid != Grid { show: self.grid.show, ..Grid::default() }, egui::Button::new("Reset to 1 and 0.1")).clicked() {
+                    self.grid = Grid { show: self.grid.show, ..Grid::default() };
+                }
+            });
+        });
+    }
+
+    /// Whether the grid is drawn: on, and the view orthographic and looking straight down an axis.
+    fn grid_shown(&self) -> bool {
+        let (forward, _, _) = self.camera.basis();
+        self.grid.show && self.camera.ortho && forward.iter().any(|f| f.abs() > 0.9999)
     }
 
     /// Where each axis points on screen, as `draw_axis_indicator` takes it.
@@ -3735,8 +3952,8 @@ impl Composer {
         })
     }
 
-    fn draw_orientation(&self, painter: &egui::Painter, rect: egui::Rect, lit: Option<usize>) {
-        draw_axis_indicator(painter, rect, self.axis_screen(), lit);
+    fn draw_orientation(&self, painter: &egui::Painter, rect: egui::Rect, lit: Option<usize>, hovered: bool) {
+        draw_axis_indicator(painter, rect, self.axis_screen(), lit, hovered);
         if lit.is_some() {
             painter.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -4044,9 +4261,7 @@ impl Composer {
             if crate::icons::button(ui, "global", "Global", Some(self.space == Space::Global), true).on_hover_text("Move along the world's axes").clicked() {
                 self.space = Space::Global;
             }
-            if crate::icons::button(ui, "snap", "Snap", Some(self.snap), true).on_hover_text(format!("Move and scale in steps of 0.05, rotate in steps of 15 degrees ({}). While dragging, Ctrl snaps to 0.1 and 45 degrees and Shift to 0.01 and 15 degrees", crate::keymap::text(Key::ComposerSnap))).clicked() {
-                self.snap = !self.snap;
-            }
+            self.grid_menu(ui);
             if crate::icons::button(ui, "paint", "Colours", Some(self.show_colors), true).on_hover_text("Draw the shapes in the colours stored in the file").clicked() {
                 self.show_colors = !self.show_colors;
             }
@@ -4796,6 +5011,54 @@ mod ui_tests {
     }
 
     #[test]
+    fn alt_orbiting_near_an_axis_view_snaps_to_it() {
+        use std::f64::consts::FRAC_PI_2;
+        assert_eq!(snapped_view(0.1, 0.05), Some((0.0, 0.0)), "the front");
+        assert_eq!(snapped_view(FRAC_PI_2 + 0.2, -0.1), Some((FRAC_PI_2, 0.0)), "a side");
+        assert_eq!(snapped_view(0.5, 0.0), None, "too far round");
+        assert_eq!(snapped_view(0.1, 0.5), None, "too far up");
+        let (yaw, pitch) = snapped_view(-1.4, 1.4).unwrap();
+        assert!((yaw + FRAC_PI_2).abs() < 1e-12 && pitch > 1.57, "the top, turned to the nearest quarter: {yaw} {pitch}");
+    }
+
+    #[test]
+    fn align_moves_and_turns_the_others_to_the_green_one() {
+        let mut h = harness();
+        h.run();
+        two_selected_cubes(&mut h);
+        let c = h.state_mut();
+        assert_eq!(c.active_of_several(), Some(&[0][..]));
+        let first = node_at_mut(c.shapes_mut().unwrap(), &[0]).unwrap();
+        first.position = [0.5, 1.0, -1.0];
+        first.rotation = [0.0, 0.0, 0.5];
+        c.touch();
+        c.align_to_active("position x");
+        assert_eq!(c.shapes()[1].position, [0.5, 0.0, 0.0], "only x");
+        c.align_to_active("rotation");
+        let turned = c.shapes()[1].rotation;
+        assert!((turned[2] - 0.5).abs() < 1e-9 && turned[0].abs() < 1e-9 && turned[1].abs() < 1e-9, "{turned:?}");
+        c.align_to_active("position");
+        assert_eq!(c.shapes()[1].position, [0.5, 1.0, -1.0]);
+        assert_eq!(c.shapes()[0].position, [0.5, 1.0, -1.0], "the green one stays");
+    }
+
+    #[test]
+    fn the_hints_follow_what_is_selected_and_the_snap() {
+        let labels = |c: &Composer| c.hint().into_iter().map(|h| h.label).collect::<Vec<_>>();
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        let c = h.state_mut();
+        c.select_only(None);
+        assert!(labels(c).contains(&"orbit".to_string()), "{:?}", labels(c));
+        assert!(!labels(c).contains(&"coarse".to_string()));
+        c.select_only(Some(vec![0]));
+        assert!(!labels(c).contains(&"orbit".to_string()), "a selection shows what to do with it: {:?}", labels(c));
+        c.snap = true;
+        assert!(labels(c).contains(&"coarse".to_string()), "{:?}", labels(c));
+    }
+
+    #[test]
     fn the_add_buttons_add_shapes_and_a_row_selects_one() {
         let mut h = harness();
         h.run();
@@ -5310,8 +5573,9 @@ mod ui_tests {
             second.position = [2.0, 0.0, 0.0];
             second.set("blend", Value::from(0.3));
             c.touch();
-            c.select_only(Some(vec![0]));
-            c.toggle_selected(vec![1]);
+            // The one picked last is the active one, with the gizmo: the first cube.
+            c.select_only(Some(vec![1]));
+            c.toggle_selected(vec![0]);
         }
         h.run();
     }
@@ -5325,7 +5589,7 @@ mod ui_tests {
         click(&mut h, "Cube");
         h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
         h.run();
-        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]]);
+        assert_eq!(h.state().selected_paths(), vec![vec![1], vec![0]], "the row added is the active one, first");
         h.get_by_label("2 shapes");
         // Again takes it out.
         h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::COMMAND);
@@ -5353,11 +5617,11 @@ mod ui_tests {
         h.run();
         h.get_all_by_label("Cylinder").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
         h.run();
-        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1], vec![2]], "from the selected row to the clicked one");
-        assert_eq!(h.state().selection, Some(vec![0]), "the row clicked first stays the primary");
+        assert_eq!(h.state().selected_paths(), vec![vec![2], vec![0], vec![1]], "from the selected row to the clicked one");
+        assert_eq!(h.state().selection, Some(vec![2]), "the row clicked is the active one");
         h.get_all_by_label("Sphere").next().unwrap().click_modifiers(egui::Modifiers::SHIFT);
         h.run();
-        assert_eq!(h.state().selected_paths(), vec![vec![0], vec![1]], "a shorter range replaces the longer one");
+        assert_eq!(h.state().selected_paths(), vec![vec![1], vec![0]], "a shorter range from the same start replaces the longer one");
     }
 
     #[test]
@@ -5764,16 +6028,17 @@ mod pie_tests {
     }
 
     #[test]
-    fn tapping_a_opens_the_add_menu_and_clicking_an_option_starts_placing_it() {
+    fn tapping_s_with_nothing_selected_opens_the_add_menu_and_clicking_an_option_starts_placing_it() {
         let mut h = harness();
         h.run();
         h.hover_at(centre(&h));
         h.run();
-        tap(&mut h, egui::Key::A);
-        assert_eq!(menu(&h), Some(Menu::Add));
+        tap(&mut h, egui::Key::S);
+        assert_eq!(menu(&h), Some(Menu::Shape));
+        assert!(h.state().shape_menu_adds());
         assert!(!h.state().pie.as_ref().unwrap().is_hover_mode(), "a tap leaves the menu open");
         h.run();
-        assert_eq!(menu(&h), Some(Menu::Add), "it stays open after the key is up");
+        assert_eq!(menu(&h), Some(Menu::Shape), "it stays open after the key is up");
         h.get_by_label("Cube").click();
         h.run();
         assert_eq!(menu(&h), None);
@@ -5807,8 +6072,8 @@ mod pie_tests {
         assert_eq!(menu(&h), Some(Menu::Main), "another pie key opens its menu instead");
         // Its number keys choose options, and do not turn the view (1 is also "look at the front").
         let yaw = h.state().camera.yaw;
-        tap(&mut h, egui::Key::Num2);
-        assert_eq!(menu(&h), Some(Menu::Shape), "2 is the Shape submenu");
+        tap(&mut h, egui::Key::Num1);
+        assert_eq!(menu(&h), Some(Menu::Shape), "1 is the Shape submenu");
         assert_eq!(h.state().camera.yaw, yaw);
     }
 
@@ -5823,10 +6088,10 @@ mod pie_tests {
             h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: true, modifiers: Default::default() });
             h.run();
         }
-        assert_eq!(menu(&h), Some(Menu::Add));
+        assert_eq!(menu(&h), Some(Menu::Align));
         h.key_up(egui::Key::A);
         h.run();
-        assert_eq!(menu(&h), Some(Menu::Add), "let go without moving: it stays open");
+        assert_eq!(menu(&h), Some(Menu::Align), "let go without moving: it stays open");
     }
 
     #[test]

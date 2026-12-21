@@ -1309,7 +1309,7 @@ impl crate::App {
                 let sideways = (forward[0] * forward[0] + forward[1] * forward[1]).sqrt().max(1e-9);
                 let right = [forward[1] / sideways, -forward[0] / sideways, 0.0];
                 let up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2], right[0] * forward[1] - right[1] * forward[0]];
-                crate::composer::draw_axis_indicator(ui.painter(), rect, [0, 1, 2].map(|axis| [right[axis], up[axis]]), None);
+                crate::composer::draw_axis_indicator(ui.painter(), rect, [0, 1, 2].map(|axis| [right[axis], up[axis]]), None, false);
             }
             ui.painter().text(rect.left_bottom() + egui::vec2(88.0, -8.0), egui::Align2::LEFT_BOTTOM, "drag to orbit, scroll to zoom", egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(120));
             view_toggle(ui, rect, &mut ls.map_mode);

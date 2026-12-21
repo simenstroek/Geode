@@ -28,6 +28,8 @@ struct U {
     // x: 1 when the raster targets hold meshes (layers drawn as meshes, an opaque reference: composer_reference.wgsl);
     // y: the curvature's amount; zw: where in its pixel each ray goes this frame (a still view's jittered frames, else 0)
     meshes: vec4f,
+    // The grid behind the shapes in an axis view: minor spacing, major spacing, 1 to draw it, 0.
+    grid: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -157,15 +159,29 @@ fn shape_world_distance(index: u32, p: vec3f) -> f32 {
     return shape_distance(index, p) / length(shapes[index * STRIDE].xyz);
 }
 
-fn selected_distance(p: vec3f) -> f32 {
+// The distance to the nearest selected shape, and its mark: 1 selected (orange), 2 the active one of several (green).
+fn selected_distance(p: vec3f) -> vec2f {
     var best = 1e30;
+    var mark = 0.0;
     let count = u.counts.y;
     for (var i = 0u; i < count; i++) {
-        if (shapes[i * STRIDE + 11u].x > 0.5) {
-            best = min(best, abs(shape_world_distance(i, p)));
+        let m = shapes[i * STRIDE + 11u].x;
+        if (m > 0.5) {
+            let d = abs(shape_world_distance(i, p));
+            if (d < best) {
+                best = d;
+                mark = m;
+            }
         }
     }
-    return best;
+    return vec2f(best, mark);
+}
+
+const SELECTED_ORANGE: vec3f = vec3f(0.98, 0.58, 0.18);
+const ACTIVE_GREEN: vec3f = vec3f(0.42, 0.85, 0.35);
+
+fn mark_color(mark: f32) -> vec3f {
+    return select(SELECTED_ORANGE, ACTIVE_GREEN, mark > 1.5);
 }
 
 // ---- patch view: which part of which shape the surface is, as quad_field's layout test cuts it ----
@@ -436,9 +452,43 @@ fn fs_coarse(in: VsOut) -> @location(0) vec4f {
     return vec4f(t);
 }
 
-// The background at a pixel row.
-fn background_at(y: f32) -> vec3f {
-    return pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 1.0 - y / u.frame.y), vec3f(1.0 / 2.2));
+// The background at a pixel: the sky's gradient, and the grid in an axis view.
+fn background_at(at: vec2f) -> vec3f {
+    let sky = pow(mix(u.lighting[3].xyz, u.lighting[2].xyz, 1.0 - at.y / u.frame.y), vec3f(1.0 / 2.2));
+    if (u.grid.z < 0.5) { return sky; }
+    return grid_over(sky, at);
+}
+
+// How much a grid line of `spacing` covers the point `c` (world units along one axis), `pixel` world units across.
+fn grid_line(c: f32, spacing: f32, pixel: f32) -> f32 {
+    let off = abs(fract(c / spacing + 0.5) - 0.5) * spacing / pixel;
+    return 1.0 - smoothstep(0.0, 1.0, off);
+}
+
+// The grid on the plane through the world's origin facing the view (the view looks down an axis, so the camera's
+// right and up are world axes): minor lines faint and faded out where they would crowd, major lines brighter, and the
+// axes through the origin in their colours.
+fn grid_over(sky: vec3f, at: vec2f) -> vec3f {
+    let direction = view_ray(at);
+    let f = u.forward.xyz;
+    let t = -dot(u.eye.xyz, f) / dot(direction, f);
+    let p = u.eye.xyz + direction * t;
+    let pixel = abs(t) * 2.0 * u.params.y / u.frame.y;
+    let a = dot(p, u.right.xyz);
+    let b = dot(p, u.up.xyz);
+    let minor_fade = smoothstep(3.0, 8.0, u.grid.x / pixel);
+    let major_fade = smoothstep(3.0, 8.0, u.grid.y / pixel);
+    let minor = max(grid_line(a, u.grid.x, pixel), grid_line(b, u.grid.x, pixel)) * minor_fade;
+    let major = max(grid_line(a, u.grid.y, pixel), grid_line(b, u.grid.y, pixel)) * major_fade;
+    var color = mix(sky, vec3f(0.62), minor * 0.12);
+    color = mix(color, vec3f(0.75), major * 0.28);
+    // The line where a = 0 runs along the view's up: that world axis, in its colour (x red, y green, z blue).
+    let axis_colors = mat3x3f(vec3f(0.9, 0.3, 0.3), vec3f(0.45, 0.8, 0.3), vec3f(0.3, 0.5, 0.95));
+    let on_a = 1.0 - smoothstep(0.0, 1.0, abs(a) / pixel);
+    let on_b = 1.0 - smoothstep(0.0, 1.0, abs(b) / pixel);
+    color = mix(color, axis_colors * abs(u.up.xyz), on_a * 0.7);
+    color = mix(color, axis_colors * abs(u.right.xyz), on_b * 0.7);
+    return color;
 }
 
 struct GBuffer {
@@ -468,7 +518,7 @@ fn march_at(at: vec2f) -> GBuffer {
 // lighting); a mesh's normal from the raster targets.
 fn light_at(g: vec2i, at: vec2f) -> Shaded {
     let a = textureLoad(gbuffer_geometry, g, 0);
-    if (a.x >= 1e29) { return marched(vec4f(background_at(at.y), 1.0), 1e30); }
+    if (a.x >= 1e29) { return marched(vec4f(background_at(at), 1.0), 1e30); }
     let on_mesh = textureLoad(gbuffer_flags, g, 0).x > 0.5;
     var gradient = a.yzw;
     if (on_mesh) { gradient = textureLoad(layer_normal, vec2i(at), 0).xyz; }
@@ -565,7 +615,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
     // Nothing marched in this tile, and no layer mesh here: the background.
     let no_mesh = u.meshes.x < 0.5 || textureLoad(layer_distance, pixel, 0).r >= 1e29;
     if (no_mesh && textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
-        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+        return marched(vec4f(background_at(in.pos.xy), 1.0), 1e30);
     }
     let direction = view_ray(in.pos.xy);
     let quarter_size = vec2i(textureDimensions(quarter_distance));
@@ -677,7 +727,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
         return raster_lit(pixel, direction, mesh_t, shadow);
     }
     // No surface near this pixel: the background.
-    if (!any_surface) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    if (!any_surface) { return marched(vec4f(background_at(in.pos.xy), 1.0), 1e30); }
     // Else this ray passes the surface the guess was on (an edge), or the move uncovered a surface: the furthest of the
     // four marched pixels around this one stands in (the background, or the surface behind the edge). Marching here
     // instead costs more than a whole frame: one such pixel holds up all those the GPU runs with it (and in a pass of
@@ -688,7 +738,7 @@ fn fs_resolve(in: VsOut) -> Shaded {
         if (textureLoad(quarter_distance, at, 0).r > textureLoad(quarter_distance, far, 0).r) { far = at; }
     }
     let far_distance = textureLoad(quarter_distance, far, 0);
-    if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+    if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.xy), 1.0), 1e30); }
     return Shaded(textureLoad(quarter_color, far, 0), far_distance, textureLoad(quarter_surface, far, 0));
 }
 
@@ -724,7 +774,7 @@ fn fs_upsample(in: VsOut) -> Shaded {
     var mesh_t = 1e30;
     if (u.meshes.x > 0.5) { mesh_t = textureLoad(layer_distance, pixel, 0).r; }
     if (mesh_t >= 1e29 && textureLoad(coarse, vec2i(in.pos.xy / TILE), 0).r >= 1e29) {
-        return marched(vec4f(background_at(in.pos.y), 1.0), 1e30);
+        return marched(vec4f(background_at(in.pos.xy), 1.0), 1e30);
     }
     let direction = view_ray(in.pos.xy);
     let quarter_size = vec2i(textureDimensions(quarter_distance));
@@ -768,7 +818,7 @@ fn fs_upsample(in: VsOut) -> Shaded {
         // The ray passes the nearer surface: the furthest marched pixel stands in (the background, or what is behind).
         let far = clamp(g0 + vec2i(furthest & 1, furthest >> 1), vec2i(0), quarter_size - 1);
         let far_distance = textureLoad(quarter_distance, far, 0);
-        if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.y), 1.0), 1e30); }
+        if (far_distance.x >= 1e29) { return marched(vec4f(background_at(in.pos.xy), 1.0), 1e30); }
         return Shaded(textureLoad(quarter_color, far, 0), far_distance, textureLoad(quarter_surface, far, 0));
     }
     let near = t * pixel_size * 1.5 + slope;
@@ -843,12 +893,13 @@ fn colour(at: vec2f, p: vec3f, t: f32, on_mesh: bool) -> vec4f {
         // before, it was only used with the colours off, so picking one did nothing.
         albedo = pow(surface_color(p), vec3f(2.2)) * u.look[0].xyz / vec3f(0.8, 0.78, 0.74);
     }
-    let selected = !on_mesh && u.params.w > 0.5 && selected_distance(p) < 0.0025 * (1.0 + lens(t));
+    let nearest_selected = selected_distance(p);
+    let selected = !on_mesh && u.params.w > 0.5 && nearest_selected.x < 0.0025 * (1.0 + lens(t));
     if (!on_mesh && u.counts.w == 2u) {
         albedo = pow(patch_color(p), vec3f(2.2));
     }
     if (selected) {
-        albedo = pow(vec3f(0.98, 0.58, 0.18), vec3f(2.2));
+        albedo = pow(mark_color(nearest_selected.y), vec3f(2.2));
     }
     return vec4f(albedo, select(0.0, 1.0, (!on_mesh && u.counts.w == 2u) || selected));
 }
@@ -945,14 +996,22 @@ fn fs_outline(in: VsOut) -> @location(0) vec4f {
     var closest = 1e30;
     var closest_t = 0.0;
     var hit = -1.0;
+    var hit_mark = 1.0;
+    var closest_mark = 1.0;
     for (var step = 0; step < 160; step++) {
         let p = origin + direction * t;
         var d = 1e30;
+        var mark = 1.0;
         for (var k = 0u; k < count; k++) {
-            d = min(d, shape_world_distance(picked[k], p));
+            let dk = shape_world_distance(picked[k], p);
+            if (dk < d) {
+                d = dk;
+                mark = shapes[picked[k] * STRIDE + 11u].x;
+            }
         }
         if (d < 0.0004 * (1.0 + lens(t))) {
             hit = t;
+            hit_mark = mark;
             break;
         }
         // How close the ray came between this step and the one before (Aaltonen's soft shadow estimate).
@@ -962,22 +1021,22 @@ fn fs_outline(in: VsOut) -> @location(0) vec4f {
         if (ratio < closest) {
             closest = ratio;
             closest_t = t;
+            closest_mark = mark;
         }
         previous = d;
         t += max(d * 0.9, 0.0002 * (1.0 + lens(t)));
         if (t > far) { break; }
     }
-    let orange = vec3f(0.98, 0.58, 0.18);
     if (hit >= 0.0) {
         // Inside the silhouette: a fill only where the picture's surface is in front of the shape.
-        if (hit > scene_t * 1.0005) { return vec4f(orange, OUTLINE_FILL); }
+        if (hit > scene_t * 1.0005) { return vec4f(mark_color(hit_mark), OUTLINE_FILL); }
         discard;
     }
     let pixels = closest / pixel_size;
     let alpha = 1.0 - smoothstep(OUTLINE_WIDTH - 0.75, OUTLINE_WIDTH + 0.75, pixels);
     if (alpha <= 0.0) { discard; }
     let hidden = closest_t > scene_t * 1.0005;
-    return vec4f(orange, alpha * select(1.0, OUTLINE_HIDDEN, hidden));
+    return vec4f(mark_color(closest_mark), alpha * select(1.0, OUTLINE_HIDDEN, hidden));
 }
 
 // ---- a see-through reference, lit like the opaque one ----

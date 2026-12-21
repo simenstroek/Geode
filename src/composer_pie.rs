@@ -1,7 +1,8 @@
-//! The SDF Composer's pie menus (see `pie`): A adds a shape (in place mode), S sets the form, Z the operation and blend,
-//! D the other details, and Space holds the others with the view's options and the preferences.
+//! The SDF Composer's pie menus (see `pie`): S sets the selected shapes' form, or adds a shape (in place mode) when none
+//! is selected; A aligns the selection to its active (green) node; Z sets the operation and blend, D the other details,
+//! and Space holds the others with the view's options and the preferences.
 //!
-//! In place mode the S, F and D menus set up the shape being placed; otherwise they edit every selected node.
+//! In place mode the S, Z and D menus set up the shape being placed; otherwise they edit every selected node.
 
 use super::{BRUSHES, Composer, MODES, node_at, node_at_mut};
 use super::place::set_brush;
@@ -13,20 +14,20 @@ use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
-    Add,
     Shape,
+    Align,
     Function,
     Details,
     Main,
 }
 
 impl Menu {
-    pub const ALL: [Menu; 5] = [Menu::Add, Menu::Shape, Menu::Function, Menu::Details, Menu::Main];
+    pub const ALL: [Menu; 5] = [Menu::Shape, Menu::Align, Menu::Function, Menu::Details, Menu::Main];
 
     pub fn key(self) -> Action {
         match self {
-            Menu::Add => Action::PieAdd,
             Menu::Shape => Action::PieShape,
+            Menu::Align => Action::PieAlign,
             Menu::Function => Action::PieFunction,
             Menu::Details => Action::PieDetails,
             Menu::Main => Action::PieMain,
@@ -35,8 +36,8 @@ impl Menu {
 
     fn title(self) -> &'static str {
         match self {
-            Menu::Add => "Add",
             Menu::Shape => "Shape",
+            Menu::Align => "Align to the green",
             Menu::Function => "Function",
             Menu::Details => "Details",
             Menu::Main => "Geode",
@@ -47,6 +48,17 @@ impl Menu {
 /// The operations with a radius of their own besides the blend.
 const WITH_RADIUS: [&str; 5] = ["push", "avoid", "emboss", "deboss", "shell"];
 const QUALITY: [(f32, &str); 3] = [(1.0, "full"), (0.5, "half"), (0.25, "quarter")];
+/// The Align menu: which part of the active node the others take, its id and label.
+const ALIGN: [(&str, &str, &str); 8] = [
+    ("position x", "Position X", "move"),
+    ("position y", "Position Y", "move"),
+    ("position z", "Position Z", "move"),
+    ("position", "Position", "move"),
+    ("rotation x", "Rotation X", "rotate"),
+    ("rotation y", "Rotation Y", "rotate"),
+    ("rotation z", "Rotation Z", "rotate"),
+    ("rotation", "Rotation", "rotate"),
+];
 
 fn number_of(node: &Node, key: &str, default: f64) -> f64 {
     node.number(key).unwrap_or(default)
@@ -84,16 +96,24 @@ impl Composer {
         }
     }
 
+    /// Whether the Shape menu adds a shape: nothing is being placed and no shape is selected.
+    pub(super) fn shape_menu_adds(&self) -> bool {
+        self.place.is_none() && !self.selected_paths().iter().any(|p| node_at(self.shapes(), p).is_some_and(|n| n.kind == "shape"))
+    }
+
     fn pie_items(&self, menu: Menu, pv: &crate::Preview) -> Vec<Item> {
         let subject = self.pie_subject();
         let shape = subject.as_ref().filter(|n| n.kind == "shape");
         let brush = shape.and_then(|n| n.text("brush")).unwrap_or("");
         match menu {
-            Menu::Add => {
-                let placing = self.place.as_ref().and_then(|p| p.node.text("brush"));
-                BRUSHES.iter().map(|(id, label)| Item::button(id, *label).icon(crate::icons::brush_icon(id)).current(placing == Some(id))).collect()
+            Menu::Shape => BRUSHES.iter().map(|(id, label)| Item::button(id, *label).icon(crate::icons::brush_icon(id)).current(brush == *id)).collect(),
+            Menu::Align => {
+                let several = self.selected_paths().len() > 1;
+                if !several {
+                    return vec![Item::button("none", "Select two or more: the last one picked (green) is the source").enabled(false)];
+                }
+                ALIGN.iter().map(|(id, label, icon)| Item::button(id, *label).icon(icon)).collect()
             }
-            Menu::Shape => BRUSHES.iter().map(|(id, label)| Item::button(id, *label).icon(crate::icons::brush_icon(id)).current(brush == *id).enabled(shape.is_some())).collect(),
             Menu::Function => {
                 let mode = subject.as_ref().and_then(|n| n.text("mode")).unwrap_or("");
                 let has = subject.is_some();
@@ -111,8 +131,8 @@ impl Composer {
                 let quality = QUALITY.iter().find(|(s, _)| *s == self.render_scale).map_or("full", |(_, n)| *n);
                 let matcap = if pv.matcap == 0 { "none".to_string() } else { pv.matcap.to_string() };
                 vec![
-                    Item::submenu("menu add", "Add").icon("add"),
                     Item::submenu("menu shape", "Shape").icon("shape_cube"),
+                    Item::submenu("menu align", "Align").icon("arrange"),
                     Item::submenu("menu function", "Function").icon("function"),
                     Item::submenu("menu details", "Details").icon("tune"),
                     Item::toggle("colors", "Colours", self.show_colors),
@@ -219,7 +239,7 @@ impl Composer {
             return;
         }
         let items = self.pie_items(pie.menu, pv);
-        let title = pie.menu.title();
+        let title = if pie.menu == Menu::Shape && self.shape_menu_adds() { "Add" } else { pie.menu.title() };
         let events = pie.show(ctx, title, &items);
         self.pie = Some(pie);
         for event in events {
@@ -233,8 +253,8 @@ impl Composer {
             Event::Closed => self.close_pie(),
             Event::Picked(id) => {
                 let submenu = match id {
-                    "menu add" => Some(Menu::Add),
                     "menu shape" => Some(Menu::Shape),
+                    "menu align" => Some(Menu::Align),
                     "menu function" => Some(Menu::Function),
                     "menu details" => Some(Menu::Details),
                     _ => None,
@@ -245,12 +265,13 @@ impl Composer {
                 }
                 self.close_pie();
                 match (menu, id) {
-                    (Menu::Add, brush) => self.start_placing(brush),
+                    (Menu::Shape, brush) if self.shape_menu_adds() => self.start_placing(brush),
                     (Menu::Shape, brush) => self.edit_pie_subjects(|n| {
                         if n.kind == "shape" {
                             set_brush(n, brush);
                         }
                     }),
+                    (Menu::Align, part) => self.align_to_active(part),
                     (Menu::Function, mode) => self.edit_pie_subjects(|n| _ = super::set_mode(n, mode)),
                     (Menu::Details, "repeat_mode") => {
                         let radial = self.pie_subject().is_some_and(|n| n.text("repeat_mode") == Some("radial"));

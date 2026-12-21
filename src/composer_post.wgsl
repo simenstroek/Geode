@@ -23,6 +23,7 @@ struct U {
     previous: array<vec4f, 4>,
     // y: the curvature's amount (0: none); zw: the frame's jitter in pixels (composer_view.wgsl)
     meshes: vec4f,
+    grid: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: U;

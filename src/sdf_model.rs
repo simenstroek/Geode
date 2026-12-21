@@ -2138,7 +2138,8 @@ fn row_vec4(row: V3, offset: f64) -> [f32; 4] {
 
 struct Flattener<'a> {
     scene: GpuScene,
-    /// The marked tree paths (a spline is also marked through one of its points).
+    /// The marked tree paths (a spline is also marked through one of its points). With more than one, the first is the
+    /// active one: its shapes get mark 2 (drawn green), the others 1.
     selected: &'a [Vec<usize>],
     added: Vec<(V3, f64)>,
     everything: Vec<(V3, f64)>,
@@ -2184,14 +2185,25 @@ impl Flattener<'_> {
         self.scene.ops.splice(before..before, [[CULL_OP, count, reach as f32, 0.0], low, v(hi, 1.0)]);
     }
 
-    fn emit(&mut self, items: &[Item], down: Down, up: Up, path: &mut Vec<usize>, inside_selected: bool) -> bool {
+    /// How `path` is marked: 2 for the active one of several, 1 for the others, 0 when not selected. `through_points`:
+    /// a spline is marked through its control points too.
+    fn mark_of(&self, path: &[usize], through_points: bool) -> f32 {
+        let hit = |s: &Vec<usize>| s == path || (through_points && s.starts_with(path));
+        match self.selected.iter().position(hit) {
+            Some(0) if self.selected.len() > 1 => 2.0,
+            Some(_) => 1.0,
+            None => 0.0,
+        }
+    }
+
+    fn emit(&mut self, items: &[Item], down: Down, up: Up, path: &mut Vec<usize>, inside_selected: f32) -> bool {
         let mut emitted_any = false;
         for (index, item) in items.iter().enumerate() {
             path.push(index);
             let spheres_from = self.boxes.len();
             let outer_slack = std::mem::take(&mut self.slack);
             let outer_fit = std::mem::replace(&mut self.fit, 1.0);
-            let selected_here = inside_selected || self.selected.iter().any(|s| s == path.as_slice());
+            let selected_here = inside_selected.max(self.mark_of(path, false));
             let before = self.scene.ops.len();
             let placement = match item {
                 Item::Skipped => None,
@@ -2201,7 +2213,7 @@ impl Flattener<'_> {
                 }
                 Item::Spline(spline) => {
                     // Selecting one of its control points marks the spline too.
-                    let marked = selected_here || self.selected.iter().any(|s| s.starts_with(path.as_slice()));
+                    let marked = inside_selected.max(self.mark_of(path, true));
                     self.emit_spline(spline, down, up, marked);
                     Some(&spline.placement)
                 }
@@ -2289,7 +2301,7 @@ impl Flattener<'_> {
 
     /// One record per Bezier segment (kind 5: the bound sphere in record 3, the control rows in records 7 to 10), the
     /// segments joined by plain unions.
-    fn emit_spline(&mut self, spline: &Spline, down: Down, up: Up, selected: bool) {
+    fn emit_spline(&mut self, spline: &Spline, down: Down, up: Up, selected: f32) {
         let mirror_bits = (spline.mirror[0] as u32) | ((spline.mirror[1] as u32) << 1) | ((spline.mirror[2] as u32) << 2);
         let first = self.scene.shape_count as f32;
         self.slack = self.slack.max(spline.mirror_blend);
@@ -2311,7 +2323,7 @@ impl Flattener<'_> {
                 row(segment[1]),
                 row(segment[2]),
                 row(segment[3]),
-                [if selected { 1.0 } else { 0.0 }, spline.color[0], spline.color[1], spline.color[2]],
+                [selected, spline.color[0], spline.color[1], spline.color[2]],
             ];
             self.scene.shapes.extend(records);
             self.scene.ops.push([0.0, index as f32, 0.0, 0.0]);
@@ -2344,7 +2356,7 @@ impl Flattener<'_> {
         }
     }
 
-    fn emit_shape(&mut self, shape: &Shape, down: Down, up: Up, selected: bool) {
+    fn emit_shape(&mut self, shape: &Shape, down: Down, up: Up, selected: f32) {
         let index = self.scene.shape_count;
         self.scene.shape_count += 1;
         self.slack = self.slack.max(shape.mirror_blend);
@@ -2372,7 +2384,7 @@ impl Flattener<'_> {
             b,
             [a_rep[0], a_rep[1], a_rep[2], 0.0],
             [b_rep[0], b_rep[1], b_rep[2], 0.0],
-            [if selected { 1.0 } else { 0.0 }, shape.color[0], shape.color[1], shape.color[2]],
+            [selected, shape.color[0], shape.color[1], shape.color[2]],
         ];
         self.scene.shapes.extend(records);
         // A lathe's points: slots of their own (no op pushes them), so every shape still starts at a multiple of the stride.
@@ -2482,7 +2494,7 @@ fn flatten_file(fields: &[LayerField], layer: usize, paths: &[Vec<usize>], cull:
         let spheres_from = flattener.boxes.len();
         flattener.slack = 0.0;
         flattener.fit = 1.0;
-        let emitted = flattener.emit(&field.items, down, up, &mut Vec::new(), false);
+        let emitted = flattener.emit(&field.items, down, up, &mut Vec::new(), 0.0);
         if emitted && flattener.scene.ops.len() > before {
             if (field.scale[0].abs() - 1.0).abs() > 1e-9 {
                 flattener.scene.ops.push([3.0, field.scale[0].abs() as f32, 0.0, 0.0]);
@@ -2530,7 +2542,7 @@ impl LayerField {
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let marked: Vec<Vec<usize>> = selected.map(|p| p.to_vec()).into_iter().collect();
         let mut flattener = Flattener { scene: GpuScene::default(), selected: &marked, added: Vec::new(), everything: Vec::new(), boxes: Vec::new(), cull: false, slack: 0.0, fit: 1.0 };
-        flattener.emit(&self.items, Down { m: identity, c: [0.0; 3] }, Up { t: [0.0; 3], r: identity, s: 1.0 }, &mut Vec::new(), false);
+        flattener.emit(&self.items, Down { m: identity, c: [0.0; 3] }, Up { t: [0.0; 3], r: identity, s: 1.0 }, &mut Vec::new(), 0.0);
         let spheres = if flattener.added.is_empty() { &flattener.everything } else { &flattener.added };
         let mut bounds: Option<(V3, V3)> = None;
         for (center, radius) in spheres {
@@ -2559,6 +2571,16 @@ mod tests {
             "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,
             "repeat_axis":"x"{extra}}}"#
         )
+    }
+
+    #[test]
+    fn the_active_one_of_several_marked_shapes_is_marked_2() {
+        let f = field(&[node("sphere", ""), node("cube", ""), node("cylinder", "")]);
+        let mark = |scene: &GpuScene, shape: usize| scene.shapes[shape * GPU_SHAPE_STRIDE + 11][0];
+        let several = file_scene_marked(std::slice::from_ref(&f), 0, &[vec![1], vec![0]]);
+        assert_eq!([mark(&several, 0), mark(&several, 1), mark(&several, 2)], [1.0, 2.0, 0.0], "the first path is the active one");
+        let one = file_scene_marked(std::slice::from_ref(&f), 0, &[vec![1]]);
+        assert_eq!(mark(&one, 1), 1.0, "one alone is plainly selected");
     }
 
     fn field(shapes: &[String]) -> LayerField {

@@ -8,6 +8,9 @@ use eframe::egui::{self, Color32};
 pub const FAILURE: Color32 = Color32::from_rgb(235, 95, 85);
 pub const WARNING: Color32 = Color32::from_rgb(235, 195, 70);
 pub const SUCCESS: Color32 = Color32::from_rgb(115, 205, 115);
+/// The active node of a multiple selection (the last one picked): the source that Align and similar tools work from.
+/// The viewport draws it in the same green (`composer_view.wgsl`, ACTIVE_GREEN).
+pub const ACTIVE: Color32 = Color32::from_rgb(75, 160, 62);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {

@@ -82,6 +82,8 @@ pub struct Uniforms {
     /// Set by `render`: 1 when layers drawn as meshes are in the layer targets; then the curvature's amount
     /// (`with_curvature`); then where in its pixel each ray goes (a still view's jittered frames, else 0).
     meshes: [f32; 4],
+    /// The grid behind the shapes (`with_grid`): minor spacing, major spacing, 1 to draw it, 0.
+    grid: [f32; 4],
 }
 
 fn light_direction(forward: [f64; 3], right: [f64; 3], up: [f64; 3]) -> [f32; 4] {
@@ -121,6 +123,15 @@ impl Uniforms {
         (out.eye, out.forward, out.right, out.up) = ([0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
         (out.params[0], out.params[1], out.params[2], out.frame[2]) = (0.0, 0.0, 0.0, 0.0);
         out
+    }
+
+    /// The grid behind the shapes, `(minor, major)` spacing in world units; `None` draws none.
+    pub fn with_grid(mut self, spacing: Option<(f64, f64)>) -> Uniforms {
+        self.grid = match spacing {
+            Some((minor, major)) => [minor.max(1e-6) as f32, major.max(1e-6) as f32, 1.0, 0.0],
+            None => [0.0; 4],
+        };
+        self
     }
 
     /// Whether the surface is darkened by ambient occlusion (screen-space, composer_post.wgsl; on unless switched off).
@@ -180,6 +191,7 @@ impl Uniforms {
             frame: [0.0; 4],
             previous: [[0.0; 4]; 4],
             meshes: [0.0; 4],
+            grid: [0.0; 4],
         }
     }
 }
