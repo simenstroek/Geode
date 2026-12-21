@@ -519,20 +519,60 @@ fn is_cap(key: &str) -> bool {
     !matches!(key, "/" | "–")
 }
 
+/// The icon drawn in place of a mouse word in the hints.
+fn hint_icon(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "Click" => "mouse_left",
+        "RMB" => "mouse_right",
+        "MMB" => "mouse_middle",
+        "Wheel" => "mouse_scroll",
+        "Drag" => "drag",
+        _ => return None,
+    })
+}
+
+const HINT_ICON: f32 = 17.0;
+
+/// A hint's piece: a key cap, plain text, or a mouse icon.
+enum Piece {
+    Cap(std::sync::Arc<egui::Galley>),
+    Text(std::sync::Arc<egui::Galley>),
+    Icon(&'static str),
+}
+
+impl Piece {
+    fn width(&self) -> f32 {
+        match self {
+            Piece::Cap(g) => g.size().x + 10.0,
+            Piece::Text(g) => g.size().x,
+            Piece::Icon(_) => HINT_ICON,
+        }
+    }
+}
+
 /// The view's hints at its bottom right, keys drawn as key caps, on a dark translucent frame so they read over any
 /// shape; in more rows when they do not fit across.
 fn draw_hint(painter: &egui::Painter, rect: egui::Rect, hints: &[Hint]) {
     let text = egui::Color32::from_gray(200);
     let bright = egui::Color32::from_gray(235);
     let caps = egui::Color32::from_gray(225);
+    egui_extras::install_image_loaders(painter.ctx());
     let layout = |s: &str, size: f32, color| painter.layout_no_wrap(s.to_string(), egui::FontId::proportional(size), color);
-    // Each entry as pieces: (galley, is a cap), and its width.
-    let entries: Vec<(Vec<(std::sync::Arc<egui::Galley>, bool)>, f32)> = hints
+    // Each entry as pieces, and its width.
+    let entries: Vec<(Vec<Piece>, f32)> = hints
         .iter()
         .map(|h| {
-            let mut pieces: Vec<_> = h.keys.iter().map(|k| (layout(k, CAP_FONT, caps), is_cap(k))).collect();
-            pieces.push((layout(&h.label, HINT_FONT, if h.keys.is_empty() { bright } else { text }), false));
-            let width = pieces.iter().map(|(g, cap)| g.size().x + if *cap { 10.0 } else { 0.0 }).sum::<f32>() + 4.0 * (pieces.len() - 1) as f32;
+            let mut pieces: Vec<Piece> = h
+                .keys
+                .iter()
+                .map(|k| match hint_icon(k) {
+                    Some(icon) => Piece::Icon(icon),
+                    None if is_cap(k) => Piece::Cap(layout(k, CAP_FONT, caps)),
+                    None => Piece::Text(layout(k, CAP_FONT, caps)),
+                })
+                .collect();
+            pieces.push(Piece::Text(layout(&h.label, HINT_FONT, if h.keys.is_empty() { bright } else { text })));
+            let width = pieces.iter().map(Piece::width).sum::<f32>() + 4.0 * (pieces.len() - 1) as f32;
             (pieces, width)
         })
         .collect();
@@ -556,17 +596,25 @@ fn draw_hint(painter: &egui::Painter, rect: egui::Rect, hints: &[Hint]) {
         let y = min.y + (r as f32 + 0.5) * HINT_ROW;
         let mut x = min.x;
         for &i in row {
-            for (galley, cap) in &entries[i].0 {
-                let w = galley.size().x;
-                if *cap {
-                    let key = egui::Rect::from_min_size(egui::pos2(x, y - 8.5), egui::vec2(w + 10.0, 17.0));
-                    painter.rect(key, 3.0, egui::Color32::from_white_alpha(10), egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Inside);
-                    painter.galley(egui::pos2(x + 5.0, y - galley.size().y / 2.0), galley.clone(), caps);
-                    x += w + 10.0 + 4.0;
-                } else {
-                    painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley.clone(), text);
-                    x += w + 4.0;
+            for piece in &entries[i].0 {
+                match piece {
+                    Piece::Cap(galley) => {
+                        let key = egui::Rect::from_min_size(egui::pos2(x, y - 8.5), egui::vec2(galley.size().x + 10.0, 17.0));
+                        painter.rect(key, 3.0, egui::Color32::from_white_alpha(10), egui::Stroke::new(1.0, egui::Color32::from_gray(140)), egui::StrokeKind::Inside);
+                        painter.galley(egui::pos2(x + 5.0, y - galley.size().y / 2.0), galley.clone(), caps);
+                    }
+                    Piece::Text(galley) => {
+                        painter.galley(egui::pos2(x, y - galley.size().y / 2.0), galley.clone(), text);
+                    }
+                    Piece::Icon(name) => {
+                        let at = egui::Rect::from_center_size(egui::pos2(x + HINT_ICON / 2.0, y), egui::vec2(HINT_ICON, HINT_ICON));
+                        let image = crate::icons::image(name, HINT_ICON, caps);
+                        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(painter.ctx(), at.size()) {
+                            painter.image(texture.id, at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), caps);
+                        }
+                    }
                 }
+                x += piece.width() + 4.0;
             }
             x += HINT_GAP - 4.0;
         }
@@ -3664,7 +3712,6 @@ impl Composer {
             Hint::key(Key::ComposerFrameAll, "frame all"),
             Hint::key(Key::ComposerFrameSelection, "frame selection"),
             Hint::new(&["1", "3", "7"], "front, right, top"),
-            Hint::new(&["W", "E", "R"], "tools"),
             Hint::key(Key::PieAdd, "add"),
             Hint::key(Key::PieShape, "shape"),
             Hint::key(Key::PieFunction, "function"),
@@ -3983,8 +4030,10 @@ impl Composer {
             }
             ui.add(crate::numexpr::drag(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
             ui.separator();
-            for (tool, name, icon, hint) in [(Tool::Move, "Move", "move", "W"), (Tool::Rotate, "Rotate", "rotate", "E"), (Tool::Scale, "Scale", "scale", "R")] {
-                if crate::icons::button(ui, icon, name, Some(self.tool == tool), true).on_hover_text(format!("{name} ({hint})")).clicked() {
+            for (tool, name, icon, action) in [(Tool::Move, "Move", "move", Key::ToolMove), (Tool::Rotate, "Rotate", "rotate", Key::ToolRotate), (Tool::Scale, "Scale", "scale", Key::ToolScale)] {
+                let key = crate::keymap::text(action);
+                let shown = key.split(" / ").next().unwrap_or_default();
+                if crate::icons::key_button(ui, icon, name, shown, self.tool == tool).on_hover_text(format!("{name} ({key})")).clicked() {
                     self.tool = tool;
                 }
             }

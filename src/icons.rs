@@ -1,4 +1,4 @@
-// Material Symbols icons (Apache 2.0) fetched from Iconify, drawn white and tinted at use.
+// Material Symbols icons (Apache 2.0), and Phosphor mouse icons (MIT), fetched from Iconify, drawn white and tinted at use.
 use eframe::egui;
 
 pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
@@ -95,6 +95,11 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "view_3d" => include_bytes!("../assets/ui_icons/view_3d.svg"),
         "wire_values" => include_bytes!("../assets/ui_icons/wire_values.svg"),
         "patches" => include_bytes!("../assets/ui_icons/patches.svg"),
+        "drag" => include_bytes!("../assets/ui_icons/drag.svg"),
+        "mouse_left" => include_bytes!("../assets/ui_icons/mouse_left.svg"),
+        "mouse_right" => include_bytes!("../assets/ui_icons/mouse_right.svg"),
+        "mouse_middle" => include_bytes!("../assets/ui_icons/mouse_middle.svg"),
+        "mouse_scroll" => include_bytes!("../assets/ui_icons/mouse_scroll.svg"),
         "wireframe" => include_bytes!("../assets/ui_icons/wireframe.svg"),
         _ => return None,
     };
@@ -121,6 +126,16 @@ pub fn tinted_button(ui: &mut egui::Ui, name: &str, label: &str, selected: Optio
     }
     let response = ui.add_enabled(enabled, button);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
+}
+
+/// An icon button with its shortcut key after the icon, in smaller text: for tools picked by key.
+pub fn key_button(ui: &mut egui::Ui, name: &str, label: &str, key: &str, selected: bool) -> egui::Response {
+    egui_extras::install_image_loaders(ui.ctx());
+    let tint = ui.visuals().widgets.inactive.fg_stroke.color;
+    let key = egui::RichText::new(key).size(10.5).color(tint);
+    let response = ui.add(egui::Button::image_and_text(image(name, 16.0, tint), key).min_size(egui::vec2(24.0, 24.0)).selected(selected));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     response
 }
 
