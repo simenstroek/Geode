@@ -175,7 +175,7 @@ impl Action {
             Action::ComposerFrameAll => "Frame the whole composition",
             Action::ComposerFrameSelection => "Frame the selected shape",
             Action::ComposerTransform => "Hold and move the pointer: move, turn or scale the selection by the tool",
-            Action::ComposerSnap => "Snapping on or off (Ctrl: coarse steps, Alt: fine steps, while dragging)",
+            Action::ComposerSnap => "Snapping on or off (Ctrl: coarse steps, Shift: fine steps, while dragging)",
             Action::PieAlign => "Pie menu: align the selected nodes to the active (green) one",
             Action::PieShape => "Pie menu: a shape's form, or a new shape when none is selected",
             Action::PieFunction => "Pie menu: operation and blend",
