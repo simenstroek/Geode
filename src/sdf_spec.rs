@@ -17,7 +17,7 @@ use crate::sdf_file::{Assembly, Layer, Node, SdfFile};
 use serde_json::{json, Map, Value};
 
 const BRUSHES: [&str; 6] = ["sphere", "cube", "cylinder", "prism", "polygon", "lathe"];
-const MODES: [&str; 10] = ["add", "sub", "intersect", "paint", "push", "avoid", "emboss", "deboss", "shell", "none"];
+const MODES: [&str; 11] = ["add", "sub", "intersect", "paint", "push", "avoid", "emboss", "deboss", "shell", "seam", "none"];
 const PRESETS: [&str; 6] = ["capsule", "torus", "tube", "wheel", "rounded_box", "disc"];
 
 /// Spec keys that are not stored parameters of a node.
@@ -42,7 +42,7 @@ pub fn schema() -> Value {
             "Y is up. Units are the file's own (SDF Modeler shows them as metres). Angles in a spec are DEGREES (the file stores radians, rotation order Rz·Ry·Rx).",
             "`size` is the FULL extent of a shape (a sphere's radii and a cube's half extents are size/2). A number means a uniform size.",
             "Cylinder, prism and polygon run along their local Y axis: `size` = [diameter, length, diameter]. Use `axis` (x|y|z) to point that axis elsewhere, or `from` and `to` (two points) with `radius` to put a cylinder between them (with round 1 the ends are sphere centres, i.e. a capsule from point to point).",
-            "Shapes combine front to back in list order; each shape's `mode` (add, sub, intersect, paint, ...) applies to everything before it in its group. `blend` is the smooth (or chamfer) width of that join.",
+            "Shapes combine front to back in list order; each shape's `mode` (add, sub, intersect, paint, ...) applies to everything before it in its group. `blend` is the smooth (or chamfer) width of that join. `seam` leaves the body whole and cuts a groove of the blend's shape where the shape's surface crosses it (nothing at blend 0; Geode-only: SDF Modeler does not know it).",
             "A capsule is a cylinder with round 1. A torus is a cylinder with round 1 minus a smaller cylinder with a blend (preset \"torus\"). A hollow tube is a cylinder minus a cylinder (preset \"tube\").",
             "Shapes list in `shapes` order; a `children` list makes a group (own position, rotation, size) whose members are placed in the group's frame. `mirror` (\"x\", \"z\", \"xz\") mirrors a shape or group across the plane through its parent's origin. A shape's mirror folds the coordinate to its absolute value: put the shape on the POSITIVE side only (x > 0 for mirror x), a shape placed on the negative side vanishes. A group's mirror also keeps the positive side of the plane and mirrors it (what the group has past the plane is dropped, so a cut is not refilled by the reflection); the group itself may sit anywhere.",
             "Prefer rounding every shape a little (`round`, `blend`): hard primitives look like blocks.",

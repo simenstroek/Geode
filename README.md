@@ -27,7 +27,7 @@ A node graph that produces a density field. Noises (Perlin, Simplex, Worley, blu
 
 ### SDF Composer
 
-Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) and splines (a tube through control points, each with its own thickness) in a tree of groups: add, subtract, intersect and blend, with rounding, bevel, thickness, taper, repeats and mirrors per shape. A ray-marched GPU viewport with a move/rotate/scale gizmo; a selected spline shows its points, whose dot moves a point and whose ring sizes it. It reads and writes SDF Modeler's `.sdf` files (0.6.x, splines included), exports the result as an OBJ or PLY mesh, and can show a reference mesh to model on top of. See [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md).
+Build a shape from SDF primitives (sphere, cube, cylinder, prism, polygon) and splines (a tube through control points, each with its own thickness) in a tree of groups: add, subtract, intersect, cut seams and blend, with rounding, bevel, thickness, taper, repeats and mirrors per shape. A ray-marched GPU viewport with a move/rotate/scale gizmo; a selected spline shows its points, whose dot moves a point and whose ring sizes it. It reads and writes SDF Modeler's `.sdf` files (0.6.x, splines included), exports the result as an OBJ or PLY mesh, and can show a reference mesh to model on top of. See [`docs/sdf-modeler-notes.md`](docs/sdf-modeler-notes.md).
 
 ### Mesh graph
 

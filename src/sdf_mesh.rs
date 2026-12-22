@@ -249,6 +249,44 @@ mod tests {
         SdfFile::from_json(&json).unwrap()
     }
 
+    /// A seam round a ball meshes as one closed piece, with no wall inside where the seam's shape runs through it.
+    #[test]
+    fn a_seam_leaves_the_mesh_in_one_closed_piece() {
+        for chamfer in [false, true] {
+            let mut file = shell_file(true);
+            let cutter = &mut file.assemblies[0].shapes[1];
+            cutter.scale = [3.0, 0.5, 3.0];
+            cutter.rotation = [0.0, 0.0, 0.4];
+            for (key, value) in [("mode", serde_json::Value::from("seam")), ("blend", 0.15.into()), ("chamfer", chamfer.into())] {
+                cutter.set(key, value);
+            }
+            let mesh = raw_mesh_core(&layer_fields(&file), 90, &|| false, false, true).unwrap();
+            let mut uses = std::collections::HashMap::new();
+            let mut piece: Vec<usize> = (0..mesh.positions.len()).collect();
+            fn root(piece: &mut [usize], mut i: usize) -> usize {
+                while piece[i] != i {
+                    piece[i] = piece[piece[i]];
+                    i = piece[i];
+                }
+                i
+            }
+            for t in &mesh.triangles {
+                for k in 0..3 {
+                    let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+                    *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                    let (ra, rb) = (root(&mut piece, a), root(&mut piece, b));
+                    piece[ra] = rb;
+                }
+            }
+            let count = |n: i32| uses.values().filter(|&&u| u == n).count();
+            assert!(uses.values().all(|&n| n % 2 == 0), "chamfer {chamfer}: closed; edges used once {}, 3 times {}, 4 times {} of {}", count(1), count(3), count(4), uses.len());
+            let first = root(&mut piece, mesh.triangles[0][0] as usize);
+            assert!(mesh.triangles.iter().all(|t| root(&mut piece, t[0] as usize) == first), "chamfer {chamfer}: one piece");
+            let nearest = mesh.positions.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(f32::MAX, f32::min);
+            assert!(nearest > 0.8, "chamfer {chamfer}: nothing inside ({nearest})");
+        }
+    }
+
     #[test]
     fn a_thin_shell_wall_gets_a_finer_proxy() {
         let res = |shell| resolution_for_sheets(&layer_fields(&shell_file(shell)), 64);

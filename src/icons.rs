@@ -78,6 +78,7 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "shape_prism" => include_bytes!("../assets/ui_icons/shape_prism.svg"),
         "shape_sphere" => include_bytes!("../assets/ui_icons/shape_sphere.svg"),
         "shape_spline" => include_bytes!("../assets/ui_icons/shape_spline.svg"),
+        "seam" => include_bytes!("../assets/ui_icons/seam.svg"),
         "shell" => include_bytes!("../assets/ui_icons/shell.svg"),
         "slice" => include_bytes!("../assets/ui_icons/slice.svg"),
         "smooth" => include_bytes!("../assets/ui_icons/smooth.svg"),
@@ -193,6 +194,7 @@ pub fn mode_icon(mode: &str) -> &'static str {
         "emboss" => "emboss",
         "deboss" => "deboss",
         "shell" => "shell",
+        "seam" => "seam",
         _ => "add",
     }
 }
@@ -206,6 +208,7 @@ pub fn mode_color(mode: &str) -> egui::Color32 {
         "push" | "avoid" => egui::Color32::from_rgb(100, 170, 240),
         "emboss" | "deboss" => egui::Color32::from_rgb(90, 200, 200),
         "shell" => egui::Color32::from_rgb(240, 150, 90),
+        "seam" => egui::Color32::from_rgb(235, 130, 170),
         _ => egui::Color32::from_rgb(120, 205, 125),
     }
 }

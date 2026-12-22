@@ -19,7 +19,7 @@ mod pie_menus;
 mod place;
 
 const BRUSHES: [(&str, &str); 6] = [("sphere", "Sphere"), ("cube", "Cube"), ("cylinder", "Cylinder"), ("prism", "Prism"), ("polygon", "Polygon"), ("lathe", "Lathe")];
-const MODES: [(&str, &str); 9] = [
+const MODES: [(&str, &str); 10] = [
     ("add", "Add"),
     ("sub", "Subtract"),
     ("intersect", "Intersect"),
@@ -29,6 +29,7 @@ const MODES: [(&str, &str); 9] = [
     ("emboss", "Emboss"),
     ("deboss", "Deboss"),
     ("shell", "Shell"),
+    ("seam", "Seam"),
 ];
 const RED: egui::Color32 = egui::Color32::from_rgb(230, 80, 80);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(90, 200, 100);
@@ -72,19 +73,27 @@ fn new_layer(name: &str, assembly: usize) -> Layer {
 /// The radius a shape gets when it becomes a Shell with radius 0: a wall of 2 (0.01 + `SHELL_MIN_HALF`), about 2 cm in metres.
 pub(crate) const SHELL_RADIUS: f64 = 0.01;
 
-/// Sets the node's operation. Becoming a Shell with radius 0 gives it `SHELL_RADIUS` (radius 0 would be a 1 mm wall), and leaving
-/// Shell with that radius untouched puts it back to 0, so the other modes with a radius do not inherit it. True when the radius changed.
-pub(crate) fn set_mode(node: &mut Node, mode: &str) -> bool {
-    let was_shell = node.text("mode") == Some("shell");
+/// The blend a node gets when it becomes a Seam with blend 0, which would cut nothing.
+pub(crate) const SEAM_BLEND: f64 = 0.02;
+
+/// Sets the node's operation. Becoming a Shell with radius 0 gives it `SHELL_RADIUS` (radius 0 would be a 1 mm wall), and
+/// becoming a Seam with blend 0 gives it `SEAM_BLEND`; leaving with that value untouched puts it back to 0, so the other
+/// modes do not inherit it. Returns the parameters that changed besides the operation.
+pub(crate) fn set_mode(node: &mut Node, mode: &str) -> Vec<&'static str> {
+    let before = node.text("mode").unwrap_or("add").to_string();
     node.set("mode", Value::from(mode));
-    let radius = node.number("blend_strength").unwrap_or(0.0);
-    let new_radius = match (was_shell, mode == "shell") {
-        (false, true) if radius == 0.0 => SHELL_RADIUS,
-        (true, false) if radius == SHELL_RADIUS => 0.0,
-        _ => return false,
-    };
-    node.set("blend_strength", Value::from(new_radius));
-    true
+    let mut changed = Vec::new();
+    for (of, key, start) in [("shell", "blend_strength", SHELL_RADIUS), ("seam", "blend", SEAM_BLEND)] {
+        let value = node.number(key).unwrap_or(0.0);
+        let new = match (before == of, mode == of) {
+            (false, true) if value == 0.0 => start,
+            (true, false) if value == start => 0.0,
+            _ => continue,
+        };
+        node.set(key, Value::from(new));
+        changed.push(key);
+    }
+    changed
 }
 
 pub(crate) fn new_shape(brush: &str) -> Node {
@@ -2924,8 +2933,8 @@ impl Composer {
             if shows("mode") {
                 mark(is_mixed("mode"));
                 if let Some(mode) = labelled_block(ui, "Operation", ICON_LINE, |ui| icon_choice(ui, node.text("mode").unwrap_or("add"), &MODES, crate::icons::mode_icon, Some(crate::icons::mode_color))) {
-                    if set_mode(node, &mode) {
-                        touched("blend_strength");
+                    for key in set_mode(node, &mode) {
+                        touched(key);
                     }
                     touched("mode");
                     edited = true;
@@ -4538,15 +4547,28 @@ mod tests {
     #[test]
     fn becoming_a_shell_at_radius_0_gives_a_radius_and_leaving_takes_it_back() {
         let mut node = new_shape("sphere");
-        assert!(set_mode(&mut node, "shell"));
+        assert_eq!(set_mode(&mut node, "shell"), ["blend_strength"]);
         assert_eq!(node.number("blend_strength"), Some(SHELL_RADIUS));
-        assert!(set_mode(&mut node, "push"));
+        assert_eq!(set_mode(&mut node, "push"), ["blend_strength"]);
         assert_eq!(node.number("blend_strength"), Some(0.0));
         // A radius of its own stays, either way.
         node.set("blend_strength", Value::from(0.3));
-        assert!(!set_mode(&mut node, "shell"));
-        assert!(!set_mode(&mut node, "add"));
+        assert!(set_mode(&mut node, "shell").is_empty());
+        assert!(set_mode(&mut node, "add").is_empty());
         assert_eq!((node.text("mode"), node.number("blend_strength")), (Some("add"), Some(0.3)));
+    }
+
+    #[test]
+    fn becoming_a_seam_at_blend_0_gives_a_blend_and_leaving_takes_it_back() {
+        let mut node = new_shape("cube");
+        assert_eq!(set_mode(&mut node, "seam"), ["blend"]);
+        assert_eq!(node.number("blend"), Some(SEAM_BLEND));
+        assert_eq!(set_mode(&mut node, "shell"), ["blend_strength", "blend"]);
+        assert_eq!((node.number("blend"), node.number("blend_strength")), (Some(0.0), Some(SHELL_RADIUS)));
+        node.set("blend", Value::from(0.1));
+        assert_eq!(set_mode(&mut node, "seam"), ["blend_strength"]);
+        assert!(set_mode(&mut node, "sub").is_empty());
+        assert_eq!(node.number("blend"), Some(0.1));
     }
 
     #[test]
@@ -6097,7 +6119,7 @@ mod pie_tests {
     #[test]
     fn letting_go_on_a_number_drags_it_and_a_click_keeps_it_as_one_undo_step() {
         let mut h = with_shape("sphere");
-        // Function menu for "add": nine operations, blend range, blend edge.
+        // Function menu for "add": ten operations, blend range, blend edge.
         flick(&mut h, egui::Key::Z, MODES.len(), MODES.len() + 2);
         assert!(h.state().pie.as_ref().is_some_and(|p| p.is_dragging()));
         // 100 points to the right at 0.002 a point.
@@ -6236,8 +6258,8 @@ mod pie_tests {
         wheel(&mut h, egui::Modifiers::COMMAND);
         assert_eq!(h.state().place.as_ref().unwrap().node.text("brush"), Some("lathe"), "wheel up goes back round the list");
         wheel(&mut h, egui::Modifiers::ALT);
-        assert_eq!(h.state().place.as_ref().unwrap().node.text("mode"), Some("shell"));
-        assert!(h.state().hint()[0].label.starts_with("Placing Lathe (Shell"), "{:?}", h.state().hint());
+        assert_eq!(h.state().place.as_ref().unwrap().node.text("mode"), Some(MODES[MODES.len() - 1].0));
+        assert!(h.state().hint()[0].label.starts_with("Placing Lathe (Seam"), "{:?}", h.state().hint());
     }
 
     #[test]

@@ -1418,6 +1418,37 @@ mod tests {
         assert!(compared > 0 || sample_files().is_empty());
     }
 
+    /// Seams, smooth and chamfered, give the same distances on the GPU as on the CPU, in and round the groove.
+    #[test]
+    fn seams_match_on_the_gpu() {
+        let Some(gpu) = crate::gpu_tests::gpu() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let view = ComposerGpu::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        for (serial, chamfer) in [false, true].into_iter().enumerate() {
+            let shape = |brush: &str, turn: f64, size: [f64; 3], mode: &str, blend: f64| format!(
+                r#"{{"name":"","hidden":false,"type":"shape","position":[0,0,0],"rotation":[0,0,{turn}],"scale":{size:?},"color":[1,1,1],
+                "mode":"{mode}","chamfer":{chamfer},"blend":{blend},"blend_strength":0,"mirror_x":false,"mirror_y":false,"mirror_z":false,
+                "mirror_blend":0,"brush":"{brush}","bevel":0,"round":0,"thickness":1,"cone":0,"star":0,"points":6,
+                "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,"repeat_axis":"x"}}"#);
+            let json = format!(
+                r#"{{"version":[0,6,1],"environment":{{}},"assemblies":[{{"resolution":5,"shapes":[{},{}]}}],
+                "layers":[{{"name":"L","assembly":0,"hidden":false,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#,
+                shape("cylinder", 0.0, [1.0, 2.0, 1.0], "add", 0.0),
+                shape("cube", 0.5, [2.0, 0.4, 2.0], "seam", 0.15)
+            );
+            let field = crate::sdf_model::layer_fields(&SdfFile::from_json(&json).unwrap()).remove(0);
+            let scene = field.gpu_scene(None);
+            assert!(view.upload_for_test(&gpu.queue, &scene, serial as u64 + 1));
+            let points: Vec<[f32; 3]> = (0..4000).map(|i| [(i % 20) as f32 * 0.06 - 0.57, (i / 20 % 20) as f32 * 0.11 - 1.04, (i / 400) as f32 * 0.12 - 0.54]).collect();
+            for (p, g) in points.iter().zip(view.evaluate_points(&gpu.device, &gpu.queue, &scene, &points)) {
+                let c = field.assembly_distance(p.map(f64::from)).unwrap();
+                assert!((c - g as f64).abs() < 1e-4, "chamfer {chamfer}: cpu {c} gpu {g} at {p:?}");
+            }
+        }
+    }
+
     /// Lathes (placed, turned, mirrored, scaled, in a scaled group, next to a sphere) give the same distances on the
     /// GPU as on the CPU, around their surfaces and far from them.
     #[test]
@@ -2432,6 +2463,7 @@ mod file_tests {
             shape("sphere", [0.5, 0.0, 1.6], [0.0; 3], [0.6, 0.6, 0.6], "push", 0.03, 0.05, ""),
             shape("sphere", [-1.0, 0.5, -1.4], [0.0; 3], [0.7, 0.7, 0.7], "avoid", 0.03, 0.05, ""),
             shape("sphere", [0.0, 0.0, -1.0], [0.0; 3], [2.5, 2.5, 2.5], "shell", 0.0, 0.1, ""),
+            shape("cube", [0.3, 0.4, 0.0], turned, [3.0, 0.3, 3.0], "seam", 0.06, 0.0, ""),
         ];
         // A group nested ten deep (the interpreter's registers hold eight values).
         let mut nested = shape("sphere", [0.0, 0.0, 0.0], [0.0; 3], [0.5, 0.5, 0.5], "add", 0.1, 0.0, "");

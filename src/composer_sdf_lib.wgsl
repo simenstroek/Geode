@@ -49,6 +49,14 @@ fn inter(a: f32, b: f32, k: f32, chamfer: bool) -> f32 {
     return intersect_smooth(a, b, k);
 }
 
+// `b` with a groove along the surface of `a` (`seam` in sdf_model.rs).
+fn seam(a: f32, b: f32, k: f32, chamfer: bool) -> f32 {
+    let side = abs(a);
+    var cut = max(b, (b + 0.5 * k - side) * 0.5);
+    if (!chamfer) { cut = subtract_smooth(side, b, k); }
+    return min(cut, b + max(k - side, 0.0));
+}
+
 fn combine(mode: u32, a: f32, b: f32, k: f32, r: f32, chamfer: bool) -> f32 {
     switch mode {
         case 0u: { return uni(a, b, k, chamfer); }
@@ -59,6 +67,7 @@ fn combine(mode: u32, a: f32, b: f32, k: f32, r: f32, chamfer: bool) -> f32 {
         case 5u: { return min(sub(b - r, a, k, chamfer), b); }
         case 6u: { return uni(b, inter(a, b - r, k, chamfer), k, chamfer); }
         case 7u: { return sub(sub(b + r, a, k, chamfer), b, k, chamfer); }
+        case 10u: { return seam(a, b, k, chamfer); }
         default: {
             // SHELL_MIN_HALF in sdf_model.rs.
             let radius = r + 0.0005;
@@ -497,7 +506,8 @@ fn map_deep(p: vec3f) -> f32 {
 fn combined_color(mode: u32, soft: f32, a: f32, b: f32, d: f32, ca: vec3f, cb: vec3f) -> vec3f {
     if (mode == 9u) { return cb; }
     if (mode == 3u) { return mix(cb, ca, clamp(0.5 - 0.5 * a / max(soft, 0.01), 0.0, 1.0)); }
-    let da = select(a, -a, mode == 1u);
+    var da = select(a, -a, mode == 1u);
+    if (mode == 10u) { da = -abs(a); }
     let wa = 1.0 / ((d - da) * (d - da) + 1e-6);
     let wb = 1.0 / ((d - b) * (d - b) + 1e-6);
     return (ca * wa + cb * wb) / (wa + wb);

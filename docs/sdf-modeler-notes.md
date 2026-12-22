@@ -40,6 +40,10 @@ from before 0.6 (`head`, `modern_monkey`, `troll`) use another layout and are no
   radius `r` of `push`, `avoid`, `emboss`, `deboss` and `shell` (`shell` uses `r + 0.01`). `paint` leaves the distance
   unchanged. A group is evaluated in its own frame (`/ scale`, distance multiplied back by `|scale.x|`) and then
   combined like a shape. Formulas: `tools/sdf_calibration/sdftree.py` (they are the shader's).
+- **Seam** (`"mode": "seam"`) is Geode's own, not SDF Modeler's: `b` stays whole and gets a groove of the blend's shape
+  along the surface of `a`, the outline of (`b` minus `a`) united with (`b` intersected with `a`) without that union's wall
+  inside. The groove is `blend` deep, half that with `chamfer`; blend 0 cuts nothing. Quad meshing takes a chamfered seam as
+  a smooth one of half the blend (as wide and as deep).
 - **Linear repeat** (`linear_repeats`, `steps`, alternate cells mirrored) and **radial repeat** (`radial_repeats`,
   `radius`, `repeat_axis`, the two nearest copies) follow the shader's `repetition_linear` / `repetition_radial`.
 - **Sphere** is an ellipsoid with radii `scale / 2`, distance `(|p/r|₂ − 1) · min(r)`. `round`, `bevel`, `cone` and

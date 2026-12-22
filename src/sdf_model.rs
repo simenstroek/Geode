@@ -105,6 +105,9 @@ pub enum Mode {
     Emboss,
     Deboss,
     Shell,
+    /// Subtract and intersect at once: the body stays whole, with a groove of the blend's shape where the shape's surface
+    /// crosses it. Geode's own (SDF Modeler has no such mode).
+    Seam,
     None,
 }
 
@@ -122,6 +125,7 @@ impl Mode {
             Mode::Deboss => 7.0,
             Mode::Shell => 8.0,
             Mode::None => 9.0,
+            Mode::Seam => 10.0,
         }
     }
 
@@ -135,6 +139,7 @@ impl Mode {
             Some("emboss") => Mode::Emboss,
             Some("deboss") => Mode::Deboss,
             Some("shell") => Mode::Shell,
+            Some("seam") => Mode::Seam,
             Some("none") => Mode::None,
             _ => Mode::Add,
         }
@@ -230,6 +235,15 @@ fn subtract_chamfer(a: f64, b: f64, k: f64) -> f64 {
 /// uses 0.01 (a 2 cm wall); Geode goes thinner on purpose, for printed parts and small details.
 pub const SHELL_MIN_HALF: f64 = 0.0005;
 
+/// `b` with a groove along the surface of `a`: the outline of `b` minus `a` united with `b` intersected with `a`, both blended.
+/// That union alone is 0 on all of `a`'s surface inside `b`, a wall without thickness that meshing would find; here the
+/// groove only raises `b` within `k` of `a`'s surface, so the inside stays solid and the rest of `b` is unchanged.
+fn seam(a: f64, b: f64, k: f64, chamfer: bool) -> f64 {
+    let side = a.abs();
+    let cut = if chamfer { b.max((b + 0.5 * k - side) * 0.5) } else { subtract_smooth(side, b, k) };
+    cut.min(b + (k - side).max(0.0))
+}
+
 /// One blend: `a` is the shape being added, `b` what is accumulated so far, `k` the blend width and `r` the radius of
 /// the modes that have one.
 fn combine(mode: Mode, a: f64, b: f64, k: f64, r: f64, chamfer: bool) -> f64 {
@@ -249,6 +263,7 @@ fn combine(mode: Mode, a: f64, b: f64, k: f64, r: f64, chamfer: bool) -> f64 {
             let radius = r + SHELL_MIN_HALF;
             intersect(a, (b + radius).abs() - radius)
         }
+        Mode::Seam => seam(a, b, k, chamfer),
     }
 }
 
@@ -891,6 +906,7 @@ impl Placement {
             Mode::Add => so_far + k,
             Mode::Emboss => so_far + k + r,
             Mode::Sub => k - so_far,
+            Mode::Seam => k + (-so_far).max(0.0),
             Mode::Deboss => k - so_far + r,
             _ => return false,
         };
@@ -1471,7 +1487,8 @@ impl LayerField {
     }
 
     /// Turns every chamfer blend into a hard join. Inside a chamfer both sides count exactly alike, so which of them owns
-    /// a point there is down to rounding.
+    /// a point there is down to rounding. A hard Seam would be none at all: it becomes a smooth one
+    /// of half the blend, whose groove is as wide and as deep and has sides of its own.
     pub fn without_chamfers(mut self) -> Self {
         fn walk(items: &mut [Item]) {
             for item in items {
@@ -1485,7 +1502,8 @@ impl LayerField {
                     Item::Skipped => continue,
                 };
                 if placement.chamfer {
-                    (placement.blend, placement.chamfer) = (0.0, false);
+                    let blend = if placement.mode == Mode::Seam { 0.5 * placement.blend } else { 0.0 };
+                    (placement.blend, placement.chamfer) = (blend, false);
                 }
             }
         }
@@ -2573,6 +2591,32 @@ mod tests {
         )
     }
 
+    /// A seam has the outline of the body minus the shape united with the body inside the shape, nothing else: no wall inside
+    /// where the shape's surface runs through the body, the body to the bit away from it, and nothing at all at blend 0.
+    #[test]
+    fn a_seam_cuts_the_grooves_of_subtract_and_intersect_and_leaves_the_inside_whole() {
+        for chamfer in [false, true] {
+            let k = 0.2;
+            let depth = if chamfer { 0.5 * k } else { k };
+            for i in -100..=100 {
+                for j in -100..=100 {
+                    let (a, b) = (i as f64 * 0.00503, j as f64 * 0.00497);
+                    let seam = combine(Mode::Seam, a, b, k, 0.0, chamfer);
+                    let both = combine(Mode::Sub, a, b, k, 0.0, chamfer).min(combine(Mode::Intersect, a, b, k, 0.0, chamfer));
+                    if a.abs() > 1e-9 && both.abs() > 1e-9 {
+                        assert_eq!(seam > 0.0, both > 0.0, "chamfer {chamfer}, a {a}, b {b}: {seam} and {both}");
+                    }
+                    if a.abs() >= k + b.min(0.0).abs() {
+                        assert_eq!(seam, b, "chamfer {chamfer}, a {a}");
+                    }
+                    assert_eq!(combine(Mode::Seam, a, b, 0.0, 0.0, chamfer), b);
+                }
+            }
+            assert!(combine(Mode::Seam, 0.0, -depth - 0.01, k, 0.0, chamfer) < -0.004, "solid under the groove");
+            assert!(combine(Mode::Seam, 0.0, -depth + 0.01, k, 0.0, chamfer) > 0.0, "open down to its depth");
+        }
+    }
+
     #[test]
     fn the_active_one_of_several_marked_shapes_is_marked_2() {
         let f = field(&[node("sphere", ""), node("cube", ""), node("cylinder", "")]);
@@ -2879,6 +2923,13 @@ mod tests {
         let p = [0.0, 0.5, 0.0];
         assert!((cut.distance(p).unwrap() - hard.distance(p).unwrap()).abs() > 1e-3);
         assert_eq!(cut.without_chamfers().distance(p), hard.distance(p));
+        // A chamfered seam's groove and the smooth one of half its blend: as deep, and as wide at the surface.
+        for (a, b) in [(0.0, -0.099), (0.099, 0.0)] {
+            assert!(seam(a, b, 0.2, true) > 0.0 && seam(a, b, 0.1, false) > 0.0, "open at {a}, {b}");
+        }
+        for (a, b) in [(0.0, -0.101), (0.101, -1e-6)] {
+            assert!(seam(a, b, 0.2, true) < 0.0 && seam(a, b, 0.1, false) < 0.0, "solid at {a}, {b}");
+        }
     }
 
     #[test]
