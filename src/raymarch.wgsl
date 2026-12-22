@@ -180,9 +180,7 @@ fn solid(ro: vec3f, rd: vec3f, bg: vec3f) -> vec3f {
     }
     let n = normal_at(p, max(pix * t, 1e-4));
     let SUN = sun_dir();
-    let diff = max(dot(n, SUN), 0.0);
-    let sky = 0.5 + 0.5 * n.y;
-    // Viewport material: colour, Blinn-Phong highlight from specular/roughness, optional soft shadow.
+    // Viewport material (shade.wgsl), optional soft shadow.
     var sh = 1.0;
     if (u.look_b.y > 0.5) {
         var tt = 0.02 + 0.01 * t;
@@ -194,21 +192,13 @@ fn solid(ro: vec3f, rd: vec3f, bg: vec3f) -> vec3f {
         }
         sh = clamp(sh, 0.0, 1.0);
     }
-    let rough = max(u.look_b.x, 0.05);
-    let shin = 2.0 / (rough * rough);
-    let h = normalize(SUN - rd);
-    let spec = u.look_a.w * pow(max(dot(n, h), 0.0), shin) * (0.15 + 0.85 * sh) * select(0.0, 1.0, diff > 0.0);
     var albedo = u.look_a.xyz;
-    var highlight = 1.0;
+    var gloss = 1.0;
     if (MASK_VIEW) {
         albedo = mask_color(view_mask(p));
-        highlight = 0.0; // the colour must stay readable
+        gloss = 0.0; // the colour must stay readable
     }
-    // Mirror-like reflection of the sky gradient, scaled by specular and (1 - roughness).
-    let r = reflect(rd, n);
-    let env = mix(u.light[3].xyz, u.light[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.light[1].w;
-    let reflection = env * u.look_a.w * (1.0 - rough) * highlight;
-    return albedo * (diff * sh * 0.9 * u.light[0].w * u.light[1].xyz + sky * 0.25 * u.light[1].w) + vec3f(spec * highlight * u.light[0].w) + reflection;
+    return shade_surface(n, rd, vec3f(0.0, 1.0, 0.0), SUN, u.light, albedo, u.look_b.x, u.look_a.w, sh, 0.0, gloss);
 }
 
 fn cloud(ro: vec3f, rd: vec3f, bg: vec3f) -> vec3f {

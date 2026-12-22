@@ -137,12 +137,13 @@ impl Composer {
                     Item::submenu("menu details", "Details").icon("tune"),
                     Item::toggle("colors", "Colours", self.show_colors),
                     Item::toggle("patches", "Patches", self.show_patches),
-                    Item::toggle("occlusion", "Occlusion", self.occlusion),
+                    Item::toggle("occlusion", "Occlusion", self.occlusion.0),
                     Item::toggle("curvature", "Curvature", self.curvature.0),
                     Item::toggle("smooth", "Smooth edges", self.smooth),
                     Item::toggle("ortho", "Orthographic", self.ortho),
                     Item::button("matcap", format!("Matcap: {matcap}")).icon("material"),
-                    Item::number("roughness", "Roughness", f64::from(pv.roughness), 0.005, 0.05..=1.0, 2),
+                    Item::number("roughness", "Roughness", f64::from(pv.roughness), 0.005, 0.0..=1.0, 2),
+                    Item::number("metallic", "Metallic", f64::from(pv.metallic), 0.005, 0.0..=1.0, 2),
                     Item::button("quality", format!("Quality: {quality}")).icon("quality"),
                     Item::button("frame", "Frame all").icon("frame"),
                     Item::button("preferences", "Preferences…").icon("settings"),
@@ -295,7 +296,7 @@ impl Composer {
             Event::Toggled(id, on) => match (menu, id) {
                 (Menu::Main, "colors") => self.show_colors = on,
                 (Menu::Main, "patches") => self.show_patches = on,
-                (Menu::Main, "occlusion") => self.occlusion = on,
+                (Menu::Main, "occlusion") => self.occlusion.0 = on,
                 (Menu::Main, "curvature") => self.curvature.0 = on,
                 (Menu::Main, "smooth") => self.smooth = on,
                 (Menu::Main, "ortho") => self.ortho = on,
@@ -307,6 +308,7 @@ impl Composer {
             },
             Event::Number(id, value) => match (menu, id) {
                 (Menu::Main, "roughness") => pv.roughness = value as f32,
+                (Menu::Main, "metallic") => pv.metallic = value as f32,
                 (_, key) => self.edit_pie_subjects(|n| {
                     if n.params.contains_key(key) || matches!(key, "blend" | "blend_strength") {
                         let whole = matches!(key, "points" | "radial_repeats");

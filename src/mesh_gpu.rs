@@ -219,7 +219,7 @@ impl MeshGpu {
     }
 
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> MeshGpu {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh view"), source: wgpu::ShaderSource::Wgsl(format!("{}{}", include_str!("mesh_view.wgsl"), crate::matcap::WGSL).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh view"), source: wgpu::ShaderSource::Wgsl(format!("{}{}{}", include_str!("mesh_view.wgsl"), crate::SHADE_WGSL, crate::matcap::WGSL).into()) });
         let uniform_entry = wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let map_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,

@@ -78,6 +78,8 @@ pub fn source(name: &str) -> Option<egui::ImageSource<'static>> {
         "shape_prism" => include_bytes!("../assets/ui_icons/shape_prism.svg"),
         "shape_sphere" => include_bytes!("../assets/ui_icons/shape_sphere.svg"),
         "shape_spline" => include_bytes!("../assets/ui_icons/shape_spline.svg"),
+        "array" => include_bytes!("../assets/ui_icons/array.svg"),
+        "isolate" => include_bytes!("../assets/ui_icons/isolate.svg"),
         "seam" => include_bytes!("../assets/ui_icons/seam.svg"),
         "shell" => include_bytes!("../assets/ui_icons/shell.svg"),
         "slice" => include_bytes!("../assets/ui_icons/slice.svg"),

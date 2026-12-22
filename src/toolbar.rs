@@ -64,12 +64,12 @@ pub(crate) fn quality_button(ui: &mut egui::Ui, scale: &mut f32, steps: &mut u32
     let button = crate::icons::button(ui, "quality", "Viewport quality", None, true).on_hover_text("Render resolution and ray steps of this view: lower them when it gets slow");
     egui::Popup::menu(&button).id(button.id.with("menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(260.0);
-        ui.horizontal(|ui| {
-            ui.label("Render resolution");
-            for (value, name) in [(1.0, "Full"), (0.5, "Half"), (0.25, "Quarter")] {
-                ui.selectable_value(scale, value, name);
-            }
-        });
+        ui.visuals_mut().slider_trailing_fill = true;
+        ui.label("Render resolution");
+        let scales = [1.0, 0.5, 0.25];
+        if let Some(i) = crate::props::segments(ui, &["Full", "Half", "Quarter"], scales.iter().position(|s| s == scale)) {
+            *scale = scales[i];
+        }
         ui.horizontal(|ui| {
             let label = ui.label("Max ray steps");
             ui.add(crate::numexpr::slider(steps, 32..=600).logarithmic(true)).labelled_by(label.id);
@@ -140,11 +140,31 @@ mod tests {
         let mut h = harness();
         h.get_by_label("Material and lighting").click();
         h.run();
-        assert!(h.query_by_label("sky top").is_some(), "the menu opens");
+        assert!(h.query_by_label("Horizon").is_some(), "the menu opens");
+        assert!(*h.state() == crate::Preview::default(), "showing the settings changes none of them");
         h.get_all_by_role(Role::ColorWell).last().unwrap().click();
         h.run();
-        assert!(h.query_by_label("sky top").is_some(), "the menu is still open with its colour picker");
+        assert!(h.query_by_label("Horizon").is_some(), "the menu is still open with its colour picker");
         assert!(egui::Popup::is_any_open(&h.ctx), "the colour picker opened");
+    }
+
+    #[test]
+    fn a_matcap_takes_the_place_of_the_material_and_comes_back_as_it_was() {
+        let mut h = harness();
+        h.get_by_label("Material and lighting").click();
+        h.run();
+        h.get_by_label("Matcap").click();
+        h.run();
+        assert_eq!(h.state().matcap, 1);
+        assert!(h.query_by_label("Metallic").is_none() && h.query_by_label("Horizon").is_some(), "only the background is left of the lighting");
+        h.get_by_label("Red Plastic").click();
+        h.run();
+        h.get_by_label("Lit material").click();
+        h.run();
+        assert_eq!(h.state().matcap, 0);
+        h.get_by_label("Matcap").click();
+        h.run();
+        assert_eq!(h.state().matcap, 2);
     }
 
     #[test]
@@ -154,6 +174,6 @@ mod tests {
         h.run();
         h.get_by_label("Material and lighting").click();
         h.run();
-        assert!(h.query_by_label("sky top").is_none());
+        assert!(h.query_by_label("Horizon").is_none());
     }
 }

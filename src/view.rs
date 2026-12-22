@@ -50,7 +50,7 @@ pub struct Uniforms {
     pub mesh_hi: [f32; 3],
     pub _pad_mask: f32,
     pub mask: [[f32; 4]; 12],
-    /// [colour rgb, specular strength], [roughness, shadows (0/1), unused, unused]: viewport only.
+    /// [colour rgb, metallic], [roughness, shadows (0/1), unused, unused]: viewport only.
     pub look: [[f32; 4]; 2],
     /// Lighting (viewport only): [sun direction xyz, sun intensity], [sun colour rgb, ambient], [sky top rgb, 0], [sky bottom rgb, 0].
     pub light: [[f32; 4]; 4],
@@ -418,10 +418,11 @@ pub fn shader_source(graph_wgsl: &str, mask: bool, extras: Extras) -> String {
     let vector_preview = graph_wgsl.contains("fn graph_color(");
     let color_stub = if vector_preview { "" } else { "fn graph_color(p: vec3f) -> vec3f { return vec3f(0.0); }\n" };
     let mut s = format!(
-        "{}\n{}\n{graph_wgsl}\n{color_stub}{}\n{}\n{}",
+        "{}\n{}\n{graph_wgsl}\n{color_stub}{}\n{}\n{}\n{}",
         codegen::NOISE_LIB,
         codegen::mesh_mask_lib(mask),
         include_str!("common.wgsl"),
+        crate::SHADE_WGSL,
         include_str!("raymarch.wgsl"),
         include_str!("slice.wgsl")
     );

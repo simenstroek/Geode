@@ -644,6 +644,31 @@ impl Brush {
         }
     }
 
+    /// The least and greatest `row · p` over the shape.
+    fn span(&self, row: V3) -> (f64, f64) {
+        let both = |r: f64| (-r, r);
+        // Over circles about Y, each `[radius, height]`.
+        let circles = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+            let across = row[0].hypot(row[2]);
+            points.fold((f64::MAX, f64::MIN), |(lo, hi), [r, y]| (lo.min(row[1] * y - across * r), hi.max(row[1] * y + across * r)))
+        };
+        match self {
+            Brush::Sphere { radii } => both((0..3).map(|k| (row[k] * radii[k]).powi(2)).sum::<f64>().sqrt()),
+            Brush::Cube { half, .. } | Brush::Prism { half, .. } => both((0..3).map(|k| (row[k] * half[k]).abs()).sum()),
+            Brush::Cylinder { half, .. } => both((row[1] * half[1]).abs() + (row[0] * half[0]).hypot(row[2] * half[2])),
+            // Its corners, the first on +Z (`polygon_section`).
+            Brush::Polygon { half, points, .. } => {
+                let height = (row[1] * half[1]).abs();
+                let (lo, hi) = (0..=(points / 2.0) as usize).map(|k| (TAU * k as f64 / points).sin_cos()).fold((f64::MAX, f64::MIN), |(lo, hi), (x, z)| {
+                    let (x, z) = ((row[0] * x * half[0]).abs(), row[2] * z * half[0]);
+                    (lo.min(z - x), hi.max(z + x))
+                });
+                (lo - height, hi + height)
+            }
+            Brush::Lathe { points, .. } => circles(&mut points.iter().map(|p| [p[0], p[1]])),
+        }
+    }
+
     /// How far the shape reaches from its centre.
     fn extent(&self) -> f64 {
         match self {
@@ -1267,8 +1292,145 @@ struct Group {
     placements: Vec<(V3, M3, u32)>,
 }
 
+/// The box around a shape or around what a group holds, in the node's own frame: before its position, rotation, mirror and
+/// repeat, and for a group before its scale. `None` for other nodes and for an empty group. A group's is measured on its
+/// surface, so what its cuts and mirrors take away does not count.
+pub fn size_box(node: &Node) -> Option<(V3, V3)> {
+    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    match node.kind.as_str() {
+        "shape" => {
+            let brush = Brush::from_node(node)?;
+            let spans = identity.map(|row| brush.span(row));
+            Some((spans.map(|s| s.0), spans.map(|s| s.1)))
+        }
+        "group" => {
+            let items = compile_nodes(node.children(), &mut false);
+            let mut out = None;
+            content_box(&items, &Up { t: [0.0; 3], r: identity, s: 1.0 }, &mut out);
+            out.map(|loose| surface_box(&items, loose))
+        }
+        _ => None,
+    }
+}
+
+/// The box around the body `items` make, given a box around the items themselves. Each side is searched from outside: the
+/// farthest cell is dropped when the distance shows it empty, else split, until none is farther out than the farthest
+/// point found on the surface, but for `MISSED` of the largest side (what sticks out by less may be passed over).
+fn surface_box(items: &[Item], loose: (V3, V3)) -> (V3, V3) {
+    const MISSED: f64 = 0.02;
+    // Blends may swell past the items.
+    let room = 0.1 * (0..3).map(|a| loose.1[a] - loose.0[a]).fold(0.0, f64::max);
+    let half: V3 = std::array::from_fn(|a| 0.5 * (loose.1[a] - loose.0[a]) + room);
+    let whole: (V3, V3) = (std::array::from_fn(|a| 0.5 * (loose.0[a] + loose.1[a])), half);
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    let mut sides = [[0.0; 2]; 3];
+    for (axis, ends) in sides.iter_mut().enumerate() {
+        for (end, out) in ends.iter_mut().zip([-1.0, 1.0]) {
+            let reach = |(c, h): &(V3, V3)| out * c[axis] + h[axis];
+            let order = |cell: &(V3, V3)| (reach(cell) / half[axis] * 1e9) as i64;
+            let mut cells = vec![whole];
+            let mut queue = std::collections::BinaryHeap::from([(order(&whole), 0)]);
+            while let Some((_, k)) = queue.pop() {
+                let (c, h) = cells[k];
+                let solid = if out < 0.0 { -lo[axis] } else { hi[axis] };
+                *end = solid;
+                // Nothing is farther out. (Or the search takes too long, and the box stays a little loose.)
+                if lo[axis] <= hi[axis] && reach(&(c, h)) <= solid + MISSED * (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) {
+                    break;
+                }
+                if cells.len() > 10_000 {
+                    *end = reach(&(c, h));
+                    break;
+                }
+                let Some(d) = accumulate(items, c) else { continue };
+                // From a solid point, straight out to the surface: the ball around each point on the way is solid too.
+                let (mut at, mut depth) = (c, -d);
+                for _ in 0..40 {
+                    if depth < 0.0 {
+                        break;
+                    }
+                    for a in 0..3 {
+                        (lo[a], hi[a]) = (lo[a].min(at[a] - depth), hi[a].max(at[a] + depth));
+                    }
+                    at[axis] += out * depth.max(1e-5 * half[axis]);
+                    depth = accumulate(items, at).map_or(-1.0, |d| -d);
+                }
+                if d > 1.2 * (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt() {
+                    continue;
+                }
+                let widest = (0..3).max_by(|a, b| h[*a].total_cmp(&h[*b])).unwrap();
+                for sign in [-0.5, 0.5] {
+                    let mut part = (c, h);
+                    part.0[widest] += sign * h[widest];
+                    part.1[widest] *= 0.5;
+                    queue.push((order(&part), cells.len()));
+                    cells.push(part);
+                }
+            }
+        }
+    }
+    if lo[0] > hi[0] { loose } else { (sides.map(|s| -s[0]), sides.map(|s| s[1])) }
+}
+
+/// Grows `out` around the items, placed by `up`, whatever they do to the body.
+fn content_box(items: &[Item], up: &Up, out: &mut Option<(V3, V3)>) {
+    let mut grow = |lo: V3, hi: V3| {
+        let (l, h) = out.get_or_insert((lo, hi));
+        for a in 0..3 {
+            (l[a], h[a]) = (l[a].min(lo[a]), h[a].max(hi[a]));
+        }
+    };
+    let flips = |mirror: [bool; 3]| (0..8usize).filter(move |f| (0..3).all(|a| f >> a & 1 == 0 || mirror[a])).map(|f| [0, 1, 2].map(|a| if f >> a & 1 == 1 { -1.0 } else { 1.0 }));
+    for item in items {
+        match item {
+            Item::Shape(shape) => {
+                // Of a linear array, the copies at its corners are enough.
+                let copies = match &shape.repeat {
+                    Repeat::Linear { steps, counts } => flips([true; 3]).map(|f| ([0, 1, 2].map(|a| f[a] * 0.5 * steps[a] * (counts[a] - 1.0)), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 0)).collect(),
+                    other => other.placements(false),
+                };
+                for flip in flips(shape.mirror) {
+                    for (offset, turn, _) in &copies {
+                        let at: V3 = std::array::from_fn(|i| flip[i] * (shape.position[i] + (0..3).map(|j| shape.rotation[i][j] * offset[j]).sum::<f64>()));
+                        let mut frame = multiply(&shape.rotation, turn);
+                        for (row, f) in frame.iter_mut().zip(flip) {
+                            *row = row.map(|v| v * f);
+                        }
+                        let (centre, frame) = (apply_up(up, at), multiply(&up.r, &frame));
+                        let spans = frame.map(|row| shape.brush.span(row.map(|v| v * up.s)));
+                        grow([0, 1, 2].map(|a| centre[a] + spans[a].0), [0, 1, 2].map(|a| centre[a] + spans[a].1));
+                    }
+                }
+            }
+            Item::Spline(spline) => {
+                for flip in flips(spline.mirror) {
+                    for (segment, k) in spline.segments.iter().flat_map(|s| (0..=16).map(move |k| (s, k))) {
+                        let [x, y, z, r] = bezier_row(segment, k as f64 / 16.0);
+                        let (at, r) = (apply_up(up, [x * flip[0], y * flip[1], z * flip[2]]), r.max(SPLINE_MIN_RADIUS) * up.s.abs());
+                        grow(at.map(|v| v - r), at.map(|v| v + r));
+                    }
+                }
+            }
+            Item::Group(group) => {
+                for flip in 0..group.flips.len() {
+                    for placement in 0..group.placements.len() {
+                        let (at, frame) = group.copy_frame(flip, placement);
+                        let inner = Up { t: apply_up(up, at), r: multiply(&up.r, &frame), s: up.s * group.scale };
+                        let mut held = None;
+                        content_box(&group.children, &inner, &mut held);
+                        if let Some((lo, hi)) = held {
+                            grow(lo, hi);
+                        }
+                    }
+                }
+            }
+            Item::Skipped => {}
+        }
+    }
+}
+
 /// Most copies a group's mirror and repeat make together.
-const GROUP_COPY_LIMIT: usize = 4096;
+pub const GROUP_COPY_LIMIT: usize = 4096;
 
 impl Group {
     fn from_node(node: &Node, children: Vec<Item>) -> Group {
@@ -2589,6 +2751,70 @@ mod tests {
             "repeat_mode":"linear","linear_repeats":[1,1,1],"steps":[1.5,1.5,1.5],"radial_repeats":1,"radius":1.5,
             "repeat_axis":"x"{extra}}}"#
         )
+    }
+
+    /// The box touches the shape on every side: nothing is outside it, and something is just inside each face.
+    #[test]
+    fn a_size_box_is_tight() {
+        let read = |json: String| serde_json::from_str::<serde_json::Value>(&json).unwrap();
+        let sized = |brush: &str, points: usize| {
+            let mut n = read(node(brush, ""));
+            (n["scale"], n["points"]) = (serde_json::json!([1.0, 1.6, 0.7]), points.into());
+            n
+        };
+        let mut cases: Vec<serde_json::Value> = vec![sized("sphere", 6), sized("cube", 6), sized("cylinder", 6), sized("prism", 6), sized("polygon", 5), sized("polygon", 6), sized("lathe", 6)];
+        // A group of all kinds of copies, one of them turned.
+        let mut turned = sized("sphere", 6);
+        (turned["position"], turned["rotation"], turned["mirror_x"]) = (serde_json::json!([1.5, 0.3, 0.0]), serde_json::json!([0.4, 0.2, 0.7]), true.into());
+        let mut row = sized("cylinder", 6);
+        (row["linear_repeats"], row["position"]) = (serde_json::json!([1, 3, 2]), serde_json::json!([0.0, 1.0, 0.0]));
+        let mut ring = sized("cube", 6);
+        (ring["repeat_mode"], ring["radial_repeats"], ring["repeat_axis"]) = ("radial".into(), 5.into(), "y".into());
+        let mut cut = sized("cube", 6);
+        (cut["mode"], cut["position"]) = ("sub".into(), serde_json::json!([9.0, 0.0, 0.0]));
+        let inner = serde_json::json!({"name": "", "hidden": false, "type": "group", "position": [0.0, -1.0, 0.5], "rotation": [0.0, 0.3, 0.0], "scale": [0.5, 0.5, 0.5], "color": [1, 1, 1], "mode": "add",
+            "chamfer": false, "blend": 0, "blend_strength": 0, "repeat_mode": "linear", "linear_repeats": [2, 1, 1], "steps": [3, 1, 1], "children": [turned.clone(), ring]});
+        cases.push(serde_json::json!({"name": "", "hidden": false, "type": "group", "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "color": [1, 1, 1], "mode": "add",
+            "chamfer": false, "blend": 0, "blend_strength": 0, "children": [turned, row, cut, inner]}));
+        // A pointed arch: half a disc mirrored, its foot cut off, its top trimmed by an intersection.
+        let shape = |brush: &str, mode: &str, position: V3, scale: V3| {
+            let mut n = read(node(brush, ""));
+            (n["mode"], n["position"], n["scale"]) = (mode.into(), serde_json::json!(position), serde_json::json!(scale));
+            n
+        };
+        let mut arc = shape("cylinder", "add", [-0.95, 0.0, 0.0], [2.93, 0.24, 2.93]);
+        arc["mirror_x"] = true.into();
+        let mut arch = cases.last().unwrap().clone();
+        arch["children"] = serde_json::json!([arc, shape("cube", "sub", [0.0, 0.0, 1.0], [3.0, 1.0, 1.4]), shape("cube", "intersect", [0.0, 0.0, 0.0], [5.0, 5.0, 2.0])]);
+        cases.push(arch);
+        for case in cases {
+            let what = format!("{} {} {}", case["type"], case["brush"], case["points"]);
+            let file = SdfFile::from_json(&format!(r#"{{"version":[0,6,1],"environment":{{"use_lightmap":false,"lightmap":"","lightmap_rotation":0,"luminance":1,"color":[0,0,0]}},"assemblies":[{{"resolution":5,"shapes":[{case}]}}],"layers":[{{"name":"","hidden":false,"assembly":0,"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]}}"#)).unwrap();
+            let (lo, hi) = size_box(&file.assemblies[0].shapes[0]).unwrap();
+            let field = LayerField::for_assembly(&file, 0).unwrap();
+            for axis in 0..3 {
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                let size = hi[axis] - lo[axis];
+                for (side, out) in [(lo[axis], -1.0), (hi[axis], 1.0)] {
+                    // The least distance over the plane `off` outside the face.
+                    let least = |off: f64| {
+                        let mut least = f64::MAX;
+                        for i in 0..=120 {
+                            for j in 0..=120 {
+                                let mut p = [0.0; 3];
+                                p[axis] = side + out * off;
+                                p[u] = lo[u] + (hi[u] - lo[u]) * i as f64 / 120.0;
+                                p[v] = lo[v] + (hi[v] - lo[v]) * j as f64 / 120.0;
+                                least = least.min(field.assembly_distance(p).unwrap());
+                            }
+                        }
+                        least
+                    };
+                    assert!(least(if case["type"] == "group" { 0.02 * (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) } else { 0.002 * size }) > 0.0, "{what}: something is outside, axis {axis} side {out}");
+                    assert!(least(-0.03 * size) < 0.0, "{what}: room inside, axis {axis} side {out}: {}", least(-0.03 * size));
+                }
+            }
+        }
     }
 
     /// A seam has the outline of the body minus the shape united with the body inside the shape, nothing else: no wall inside

@@ -14,7 +14,7 @@ struct U {
     params: vec4f,
     counts: vec4u,
     box_lo: vec4f,
-    // w: 1 for ambient occlusion
+    // w: how strong the ambient occlusion is, 0 (none) to 1
     box_hi: vec4f,
     settings: vec4f,
     lighting: array<vec4f, 4>,
@@ -160,7 +160,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     let t = here.x;
     if (t >= 1e29) { discard; }
     var f = 1.0;
-    if (u.box_hi.w > 0.5) {
+    if (u.box_hi.w > 0.0) {
         // The four blurred half-size pixels around this one, weighted by how near they are and only those at about
         // this distance.
         let size = vec2i(textureDimensions(occlusion));
@@ -176,7 +176,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             sum += o.x * w;
             weight += w;
         }
-        if (weight > 1e-4) { f = sum / weight; }
+        if (weight > 1e-4) { f = mix(1.0, sum / weight, u.box_hi.w); }
     }
     let amount = u.meshes.y;
     if (amount > 0.0) {

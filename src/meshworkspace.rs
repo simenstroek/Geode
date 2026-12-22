@@ -866,6 +866,11 @@ impl MeshWorkspace {
         self.graph != self.saved
     }
 
+    /// Whether no file holds the graph as it is. Unlike `dirty`, this counts a graph the last session left without a file.
+    pub fn unsaved(&self) -> bool {
+        self.dirty() || (!self.path.as_ref().is_some_and(|p| p.exists()) && self.graph != Self::example())
+    }
+
     pub fn running(&self) -> bool {
         self.job.is_some()
     }

@@ -9,7 +9,7 @@ struct U {
     sun: vec4f,      // the sun's direction in view space
     up: vec4f,       // the sky's up in view space
     light: array<vec4f, 4>,   // Lighting::pack: [sun direction, strength], [sun colour, ambient], sky top, sky bottom
-    look: array<vec4f, 2>,    // Material: [colour, specular], [roughness, ...]
+    look: array<vec4f, 2>,    // Material: [colour, metallic], [roughness, ...]
     albedo: vec4f,
     flags: vec4f,     // x: 1 for the checker pattern, y: 1 to colour by stretch, z: checker cells to a unit of UV,
                       // w: the maps: 0 none, 1 normal map and occlusion (green down), 2 the same with green up, 3 unlit
@@ -50,22 +50,7 @@ fn mesh_vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
 }
 
 fn shade(n: vec3f, rd: vec3f, albedo: vec3f) -> vec3f {
-    let l0 = u.light[0];
-    let l1 = u.light[1];
-    let diff = max(dot(n, u.sun.xyz), 0.0);
-    let sky = 0.5 + 0.5 * dot(n, u.up.xyz);
-    let rough = max(u.look[1].x, 0.05);
-    let specular = u.look[0].w;
-    let h = u.sun.xyz - rd;
-    let hl = max(length(h), 1e-20);
-    var spec = 0.0;
-    if (diff > 0.0) {
-        spec = specular * pow(max(dot(n, h) / hl, 0.0), 2.0 / (rough * rough));
-    }
-    let r = rd - 2.0 * dot(rd, n) * n;
-    let m = dot(r, u.up.xyz) * 0.5 + 0.5;
-    let env = (u.light[3].xyz + (u.light[2].xyz - u.light[3].xyz) * m) * 3.0 * l1.w;
-    let c = albedo * (diff * 0.9 * l0.w * l1.xyz + sky * 0.25 * l1.w) + spec * l0.w + env * specular * (1.0 - rough);
+    let c = shade_surface(n, rd, u.up.xyz, u.sun.xyz, u.light, albedo, u.look[1].x, u.look[0].w, 1.0, 0.0, 1.0);
     return pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
 }
 

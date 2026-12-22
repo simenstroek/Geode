@@ -11,13 +11,13 @@ struct U {
     // operation count, shape count, test point count, 0
     counts: vec4u,
     // the box around the drawn shapes: rays that miss it are not marched (box_lo.w: 1 for a stack deeper than the
-    // registers; box_hi.w: 1 for ambient occlusion, which composer_post.wgsl draws)
+    // registers; box_hi.w: how strong the ambient occlusion is, which composer_post.wgsl draws)
     box_lo: vec4f,
     box_hi: vec4f,
     // march step limit, 1, 1 to smooth a still picture (composer_gpu.rs), culling margin
     settings: vec4f,
     // The viewport look, as the Noise graph's raymarch.wgsl takes it: [sun direction, strength], [sun colour, sky light],
-    // [sky top], [sky bottom]; [colour, specular], [roughness, soft shadows, 0, 0]. Colours are linear.
+    // [sky top], [sky bottom]; [colour, metallic], [roughness, soft shadows, 0, 0]. Colours are linear.
     lighting: array<vec4f, 4>,
     look: array<vec4f, 2>,
     // The picture's size in pixels, how far apart a first-pass tile's rays get per unit along them, and which pixel of
@@ -946,17 +946,8 @@ fn light(direction: vec3f, n: vec3f, albedo: vec3f, shadow: f32, tinted: bool) -
         }
         return min(pow(max(mc, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
     }
-    // raymarch.wgsl's shading, with the rim kept.
-    let sun = u.lighting[0].xyz;
-    let diffuse = max(dot(n, sun), 0.0);
     let rim = pow(1.0 - max(dot(n, -direction), 0.0), 3.0) * 0.15;
-    let rough = max(u.look[1].x, 0.05);
-    let h = normalize(sun - direction);
-    let spec = u.look[0].w * pow(max(dot(n, h), 0.0), 2.0 / (rough * rough)) * (0.15 + 0.85 * shadow) * select(0.0, 1.0, diffuse > 0.0);
-    let r = reflect(direction, n);
-    let env = mix(u.lighting[3].xyz, u.lighting[2].xyz, r.y * 0.5 + 0.5) * 3.0 * u.lighting[1].w;
-    let sky = 0.5 + 0.5 * n.y;
-    let lit = albedo * (diffuse * shadow * 0.9 * u.lighting[0].w * u.lighting[1].xyz + sky * 0.25 * u.lighting[1].w + rim) + vec3f(spec * u.lighting[0].w) + env * u.look[0].w * (1.0 - rough);
+    let lit = shade_surface(n, direction, vec3f(0.0, 1.0, 0.0), u.lighting[0].xyz, u.lighting, albedo, u.look[1].x, u.look[0].w, shadow, rim, 1.0);
     return min(pow(max(lit, vec3f(0.0)), vec3f(1.0 / 2.2)), vec3f(1.0));
 }
 

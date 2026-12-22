@@ -55,7 +55,9 @@ pub const MAX_TEST_POINTS: usize = 8192;
 
 pub const DEFAULT_STEPS: u32 = 260;
 /// The curvature's amount a view starts with (`Uniforms::with_curvature`).
-pub const CURVATURE: f32 = 0.25;
+pub const CURVATURE: f32 = 0.125;
+/// The ambient occlusion's amount a view starts with (`Uniforms::with_occlusion`).
+pub const OCCLUSION: f32 = 0.5;
 /// The registers of the interpreter's value stack (`STACK_DEPTH` in composer_sdf_lib.wgsl); a deeper scene uses an array.
 const STACK_DEPTH: usize = 8;
 
@@ -134,9 +136,9 @@ impl Uniforms {
         self
     }
 
-    /// Whether the surface is darkened by ambient occlusion (screen-space, composer_post.wgsl; on unless switched off).
-    pub fn with_occlusion(mut self, on: bool) -> Uniforms {
-        self.box_hi[3] = if on { 1.0 } else { 0.0 };
+    /// How much ambient occlusion darkens the surface, 0 (none) to 1 (screen-space, composer_post.wgsl).
+    pub fn with_occlusion(mut self, amount: f32) -> Uniforms {
+        self.box_hi[3] = amount.clamp(0.0, 1.0);
         self
     }
 
@@ -176,8 +178,8 @@ impl Uniforms {
         Uniforms {
             // The fourth value says the stack is deeper than the registers `map` keeps it in.
             box_lo: [box_lo[0], box_lo[1], box_lo[2], if scene.stack_depth() > STACK_DEPTH { 1.0 } else { 0.0 }],
-            // The fourth value: 1 for ambient occlusion (`with_occlusion`).
-            box_hi: [box_hi[0], box_hi[1], box_hi[2], 1.0],
+            // The fourth value: the ambient occlusion's amount (`with_occlusion`).
+            box_hi: [box_hi[0], box_hi[1], box_hi[2], OCCLUSION],
             eye: f(eye),
             forward: f(forward),
             right: f(right),
@@ -390,7 +392,8 @@ impl ComposerGpu {
             label: Some("composer view"),
             source: wgpu::ShaderSource::Wgsl(format!("{}
 {}
-{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::matcap::WGSL).into()),
+{}
+{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::SHADE_WGSL, crate::matcap::WGSL).into()),
         });
         let entry = |binding: u32, ty, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1083,7 +1086,7 @@ impl ComposerGpu {
         }
         // The screen-space effects over the whole picture (resolved, so a quarter frame's look does not flicker), under a
         // see-through reference (the picture's distances are not the reference's).
-        let occlusion = uniforms.box_hi[3] > 0.5;
+        let occlusion = uniforms.box_hi[3] > 0.0;
         let post = |encoder: &mut wgpu::CommandEncoder, k: usize, target: wgpu::RenderPassColorAttachment| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composer effects"),
@@ -1338,7 +1341,8 @@ mod tests {
     fn the_view_shader_validates() {
         let src = format!("{}
 {}
-{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::matcap::WGSL);
+{}
+{}", include_str!("composer_view.wgsl"), SDF_LIBRARY, crate::SHADE_WGSL, crate::matcap::WGSL);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
         let post = include_str!("composer_post.wgsl");
@@ -1683,10 +1687,10 @@ mod file_tests {
     use crate::sdf_file::SdfFile;
     use crate::sdf_model::{file_scene, file_scene_marked_culled, layer_fields};
 
-    /// The benches' and pictures' switches: GEODE_AO=0 without ambient occlusion, GEODE_SHADOWS=1 with shadows,
+    /// The benches' and pictures' switches: GEODE_AO=<amount> of ambient occlusion (0: none), GEODE_SHADOWS=1 with shadows,
     /// GEODE_CURV=<amount> with curvature, GEODE_SMOOTH=0 without smooth edges.
     fn switched(uniforms: Uniforms) -> Uniforms {
-        let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").map_or(true, |v| v != "0")).with_smoothing(std::env::var("GEODE_SMOOTH").map_or(true, |v| v != "0"));
+        let mut uniforms = uniforms.with_occlusion(std::env::var("GEODE_AO").ok().and_then(|v| v.parse().ok()).unwrap_or(OCCLUSION)).with_smoothing(std::env::var("GEODE_SMOOTH").map_or(true, |v| v != "0"));
         if std::env::var("GEODE_SHADOWS").is_ok_and(|v| v == "1") {
             uniforms.look[1][1] = 1.0;
         }

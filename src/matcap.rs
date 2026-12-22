@@ -109,19 +109,16 @@ fn matcap_colour(number: f32, seen: vec2f) -> vec3f {
 }
 ";
 
-/// The menu row of matcap buttons: Off, then each sphere. `chosen` is the number (0: off).
+/// The menu's matcap buttons, a sphere each. `chosen` is the number.
 pub fn picker(ui: &mut eframe::egui::Ui, chosen: &mut usize) {
     use eframe::egui;
     egui_extras::install_image_loaders(ui.ctx());
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if ui.add(egui::Button::selectable(*chosen == 0, "Off").min_size(egui::vec2(40.0, 40.0))).on_hover_text("Lit by the lighting below").clicked() {
-            *chosen = 0;
-        }
         ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
         for (i, (name, png)) in MATCAPS.iter().enumerate() {
             // Rounded all the way: the corners around the sphere are cut off.
-            let image = egui::Image::from_bytes(format!("bytes://matcap-{name}.png"), *png).fit_to_exact_size(egui::Vec2::splat(34.0)).corner_radius(17);
+            let image = egui::Image::from_bytes(format!("bytes://matcap-{name}.png"), *png).fit_to_exact_size(egui::Vec2::splat(32.0)).corner_radius(16);
             let button = ui.add(egui::Button::image(image).selected(*chosen == i + 1).frame_when_inactive(true));
             button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
             if button.on_hover_text(*name).clicked() {

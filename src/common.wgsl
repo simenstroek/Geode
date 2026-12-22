@@ -17,7 +17,7 @@ struct Uniforms {
     mesh_lo: vec3f, mask_n: u32,
     mesh_hi: vec3f, _pm: f32,
     mask: array<vec4f, 12>,
-    // Viewport-only material (never exported): colour + specular, then roughness + shadows on/off.
+    // Viewport-only material (never exported): colour + metallic, then roughness + shadows on/off.
     look_a: vec4f,
     look_b: vec4f,
     // Viewport lighting: sun direction + intensity, sun colour + ambient strength, sky top, sky bottom.

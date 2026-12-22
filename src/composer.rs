@@ -1,7 +1,7 @@
 //! The SDF Composer tab: build a shape from SDF primitives the way SDF Modeler does, and save it as a `.sdf` file that
 //! the Noise graph and the Mesh graph can load. The document is an `SdfFile`, so what Geode does not edit is kept.
 
-use crate::composer_gpu::{CURVATURE, DEFAULT_STEPS, LayerDraw, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
+use crate::composer_gpu::{CURVATURE, DEFAULT_STEPS, LayerDraw, OCCLUSION, ReferenceDraw, ReferenceUniforms, Uniforms, ViewCallback};
 use crate::composer_reference::{Reference, ReferenceMesh, ReferenceSettings};
 use crate::composer_render::{Camera, pick};
 use crate::keymap::{Action as Key, pressed};
@@ -13,6 +13,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "composer_array.rs"]
+mod array;
+#[path = "composer_box.rs"]
+mod bounding;
 #[path = "composer_pie.rs"]
 mod pie_menus;
 #[path = "composer_place.rs"]
@@ -41,6 +45,8 @@ enum Tool {
     Move,
     Rotate,
     Scale,
+    /// Handles for the node's repeats (see `array`).
+    Array,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -770,6 +776,8 @@ pub struct Composer {
     file: SdfFile,
     path: Option<PathBuf>,
     layer: usize,
+    /// The view shows only `layer`, whatever the layers' eyes say. Not part of the document: files, undo and exports ignore it.
+    isolate: bool,
     selection: Option<Vec<usize>>,
     /// The layer or node whose name is being typed, and the text so far.
     renaming: Option<(Renaming, String)>,
@@ -782,6 +790,10 @@ pub struct Composer {
     version: u64,
     camera: Camera,
     tool: Tool,
+    /// The scale tool shows a bounding box to drag (see `bounding`).
+    bounding: bool,
+    /// The bounding box of the group at a path, for the version and layer it was measured in.
+    group_box: std::cell::RefCell<Option<(u64, usize, Vec<usize>, Option<(V3, V3)>)>>,
     space: Space,
     snap: bool,
     /// Ctrl and Shift as held this frame: coarse and fine snapping steps while dragging.
@@ -806,6 +818,8 @@ pub struct Composer {
     scene_serial: u64,
     frame_pending: bool,
     drag: Option<Drag>,
+    /// The nodes an array edit changes, as they were when it began.
+    array_start: Vec<(Vec<usize>, Node)>,
     pending: Option<Pending>,
     /// Samples along the longest side when exporting a mesh.
     export_samples: usize,
@@ -820,8 +834,8 @@ pub struct Composer {
     last_look: u64,
     /// The most steps a ray of the viewport may take.
     max_steps: u32,
-    /// Ambient occlusion in the viewport (the quality menu).
-    occlusion: bool,
+    /// Ambient occlusion in the viewport (the look menu), and how much.
+    occlusion: (bool, f32),
     /// The view is always orthographic (the lighting menu).
     ortho: bool,
     /// Looking down an axis, orthographically, until the view is orbited (an axis letter, or 1 3 7).
@@ -832,7 +846,7 @@ pub struct Composer {
     grid: Grid,
     /// Smooth edges once the view stands still (the quality menu).
     smooth: bool,
-    /// Curvature in the viewport: ridges lighter, creases darker (the quality menu), and how much.
+    /// Curvature in the viewport: ridges lighter, creases darker (the look menu), and how much.
     curvature: (bool, f32),
     /// The viewport's material and lighting (the app's, shared with the other tabs), as of this frame.
     shading: crate::Shading,
@@ -867,6 +881,7 @@ impl Default for Composer {
             file,
             path: None,
             layer: 0,
+            isolate: false,
             selection: None,
             renaming: None,
             collapsed: HashSet::new(),
@@ -877,6 +892,9 @@ impl Default for Composer {
             version: 0,
             camera: Camera::default(),
             tool: Tool::Move,
+            bounding: false,
+            group_box: Default::default(),
+            array_start: Vec::new(),
             space: Space::Local,
             snap: false,
             snap_keys: (false, false),
@@ -901,7 +919,7 @@ impl Default for Composer {
             fast_drag: true,
             last_look: 0,
             max_steps: DEFAULT_STEPS,
-            occlusion: true,
+            occlusion: (true, OCCLUSION),
             ortho: false,
             axis_view: false,
             orbit_free: None,
@@ -954,6 +972,7 @@ impl Composer {
         self.file = file;
         self.path = path;
         self.layer = 0;
+        self.isolate = false;
         self.renaming = None;
         self.select_only(None);
         self.collapsed.clear();
@@ -1457,6 +1476,31 @@ impl Composer {
         self.touch();
     }
 
+    /// Hides the selected nodes, or shows them when all of them are hidden already.
+    fn toggle_selected_hidden(&mut self) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let hide = paths.iter().any(|p| node_at(self.shapes(), p).is_some_and(|n| !n.hidden));
+        for path in &paths {
+            if let Some(node) = self.shapes_mut().and_then(|shapes| node_at_mut(shapes, path)) {
+                node.hidden = hide;
+            }
+        }
+        self.touch();
+    }
+
+    /// Shows every hidden node of the active layer, inside groups too.
+    fn show_all(&mut self) {
+        fn walk(nodes: &mut [Node]) -> bool {
+            nodes.iter_mut().fold(false, |any, n| std::mem::take(&mut n.hidden) | n.children.as_mut().is_some_and(|c| walk(c)) | any)
+        }
+        if self.shapes_mut().is_some_and(|shapes| walk(shapes)) {
+            self.touch();
+        }
+    }
+
     fn duplicate_selected(&mut self) {
         let Some(path) = self.selection.clone() else { return };
         let Some(copy) = node_at(self.shapes(), &path).cloned() else { return };
@@ -1687,9 +1731,26 @@ impl Composer {
 
     // ---- derived data ----
 
+    /// The layers of `file` as the view shows them: with `isolate`, only the active one.
+    fn view_fields(&self, file: &SdfFile) -> Vec<LayerField> {
+        let mut fields = layer_fields(file);
+        if self.isolate {
+            for (i, field) in fields.iter_mut().enumerate() {
+                field.hidden = i != self.layer;
+            }
+        }
+        fields
+    }
+
+    fn toggle_isolate(&mut self) {
+        self.isolate = !self.isolate;
+        self.fields = None;
+        self.version += 1;
+    }
+
     fn fields(&mut self) -> Arc<Vec<LayerField>> {
         if self.fields.is_none() {
-            self.fields = Some(Arc::new(layer_fields(&self.file)));
+            self.fields = Some(Arc::new(self.view_fields(&self.file)));
         }
         self.fields.clone().unwrap()
     }
@@ -1727,7 +1788,7 @@ impl Composer {
 
     /// The layers that should be drawn as meshes now: switched to it, shown, and not the one edited.
     fn mesh_wanted(&self, layer: usize) -> bool {
-        self.mesh_layers.get(layer).is_some_and(|m| m.0) && layer != self.layer && self.file.layers.get(layer).is_some_and(|l| !l.hidden)
+        self.mesh_layers.get(layer).is_some_and(|m| m.0) && layer != self.layer && !self.isolate && self.file.layers.get(layer).is_some_and(|l| !l.hidden)
     }
 
     /// Starts building the meshes the layers drawn as meshes need, and takes in those that are done. A layer is marched
@@ -1806,7 +1867,7 @@ impl Composer {
                 shapes.push(node);
                 marked = if layer == self.layer { vec![vec![shapes.len() - 1]] } else { Vec::new() };
             }
-            fields = Arc::new(layer_fields(&file));
+            fields = Arc::new(self.view_fields(&file));
         }
         if !key.3.is_empty() {
             let mut marched = (*fields).clone();
@@ -3119,6 +3180,10 @@ impl Composer {
                 if crate::icons::button(ui, "delete_layer", "Delete layer", None, self.file.layers.len() > 1).on_hover_text("Delete this layer").clicked() {
                     self.delete_layer();
                 }
+                let tip = format!("Isolate ({}): show only the active layer. Click again to show the others as before. Exports still follow the eyes.", crate::keymap::text(Key::IsolateLayer));
+                if crate::icons::button(ui, "isolate", "Isolate layer", Some(self.isolate), true).on_hover_text(tip).clicked() {
+                    self.toggle_isolate();
+                }
             });
             crate::tone::content_frame(ui).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("composer layers").auto_shrink([false, false]).show(ui, |ui| {
@@ -3138,7 +3203,7 @@ impl Composer {
                             }
                             let layer = &self.file.layers[i];
                             let mut text = egui::RichText::new(if with_unsupported.get(i).copied().unwrap_or(false) { format!("{} (some nodes left out)", layer.name) } else { layer.name.clone() });
-                            if layer.hidden {
+                            if if self.isolate { i != self.layer } else { layer.hidden } {
                                 text = text.weak();
                             }
                             let response = ui.add(egui::Button::selectable(i == self.layer, text).sense(egui::Sense::click())).on_hover_text("Click to show this layer's shapes, double-click to rename. Drop shapes here to move them to it.");
@@ -3530,7 +3595,8 @@ impl Composer {
         }
 
         // The gizmo under the pointer, or a drag in progress.
-        let geometry = if placing { None } else { self.gizmo_geometry(rect) };
+        let geometry = if placing || self.tool == Tool::Array { None } else { self.gizmo_geometry(rect) };
+        let array = if placing { None } else { self.array_handles(size) };
         let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
         let hovered_axis = match (geometry, pointer, &self.drag) {
             (Some(g), Some(p), None) => self.hit_handle(&g, p - rect.min, size),
@@ -3541,12 +3607,16 @@ impl Composer {
             _ => None,
         };
         // A selected lathe's profile points: dragging one reshapes the profile. They come before the gizmo.
-        let lathe = if placing { None } else { self.lathe_handles(size) };
+        let lathe = if placing || self.bounding_box().is_some() { None } else { self.lathe_handles(size) };
         let hovered_lathe = match (pointer, &self.drag) {
             (Some(p), None) => Self::hit_lathe(&lathe, p - rect.min),
             _ => None,
         };
         let hovered_axis = hovered_axis.filter(|_| hovered_lathe.is_none());
+        let hovered_array = match (pointer, &self.drag) {
+            (Some(p), None) => Self::hit_array(&array, p - rect.min),
+            _ => None,
+        };
         // A spline's control points: the selected one's dot moves it and its ring sizes it; the others select.
         let handles = if placing { Vec::new() } else { self.point_handles(size) };
         let hovered_point = match (pointer, &self.drag) {
@@ -3642,6 +3712,12 @@ impl Composer {
                 modal: false,
             });
         }
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(at) = press
+            && let Some(id) = Self::hit_array(&array, at - rect.min)
+        {
+            self.grab_array(id, at - rect.min.to_vec2());
+        }
         self.shift_transform(ui, rect, &response, blocked || placing, geometry);
         if !response.dragged_by(egui::PointerButton::Primary) {
             self.orbit_free = None;
@@ -3690,7 +3766,7 @@ impl Composer {
                 self.camera.distance = (self.camera.distance * (1.0 - scroll as f64 * 0.002)).clamp(0.2, 500.0);
             }
         }
-        if response.double_clicked() && !placing {
+        if response.double_clicked() && !placing && hovered_array.is_none() {
             self.frame_pending = true;
         }
         // Ctrl-click adds to the selection or takes out of it; Shift-click picks the group the shape is in (Shift-drag pans).
@@ -3703,6 +3779,10 @@ impl Composer {
             && let Some(axis) = axis_letter
         {
             self.look_down(axis, true);
+        } else if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(id) = hovered_array
+        {
+            self.click_array(id, adding);
         } else if response.clicked_by(egui::PointerButton::Primary)
             && let Some(PointHit::Select(path)) = &hovered_point
         {
@@ -3736,7 +3816,7 @@ impl Composer {
         let fits = scene.shape_count <= crate::composer_gpu::MAX_SHAPES && scene.ops.len() <= crate::composer_gpu::MAX_OPS && scene.stack_depth() <= 32;
         if fits {
             let aspect = size.x / size.y.max(1.0);
-            let uniforms = Uniforms::new(&self.camera, aspect, &scene, (self.selection.is_some() || self.place.is_some()) && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(self.occlusion).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 }).with_grid(self.grid_shown().then_some((self.grid.minor, self.grid.major)));
+            let uniforms = Uniforms::new(&self.camera, aspect, &scene, (self.selection.is_some() || self.place.is_some()) && !crate::library::capturing()).with_colors(self.show_colors).with_patches(self.show_patches).with_steps(self.max_steps).with_shading(self.shading).with_occlusion(if self.occlusion.0 { self.occlusion.1 } else { 0.0 }).with_smoothing(self.smooth).with_curvature(if self.curvature.0 { self.curvature.1 } else { 0.0 }).with_grid(self.grid_shown().then_some((self.grid.minor, self.grid.major)));
             let reference = self.reference.as_ref().filter(|r| r.settings.visible).map(|r| ReferenceDraw { mesh: r.mesh.clone(), uniforms: ReferenceUniforms::new(&self.camera, aspect, r.model()), opacity: r.settings.opacity });
             let meshes: Vec<_> = self.meshed_layers().iter().filter_map(|l| self.layer_meshes.get(l).and_then(|e| e.mesh.clone())).collect();
             let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -3784,8 +3864,14 @@ impl Composer {
                 let lit = active.and_then(|a| a.checked_sub(LATHE_POINT)).or(hovered_lathe);
                 Self::draw_lathe(&painter, rect, h, lit);
             }
+            if let Some(a) = &array {
+                Self::draw_array(&painter, rect, a, active.or(hovered_array));
+            }
+            if self.tool == Tool::Array && !placing {
+                self.array_strip(ui, rect);
+            }
         }
-        if hovered_axis.is_some() || hovered_point.is_some() || hovered_lathe.is_some() {
+        if hovered_array.is_some() || hovered_axis.is_some() || hovered_point.is_some() || hovered_lathe.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
     }
@@ -3874,9 +3960,33 @@ impl Composer {
             Tool::Move => "move in the view",
             Tool::Rotate => "turn in the view",
             Tool::Scale => "scale",
+            Tool::Array => "",
         };
         if self.drag.as_ref().is_some_and(|d| d.modal) {
             return vec![Hint::status(format!("{}: {shift_does}", crate::keymap::text(Key::ComposerTransform))), Hint::new(&["Click", "/", "Release"], "keep"), Hint::new(&["RMB", "/", "Esc"], "cancel")];
+        }
+        if self.tool == Tool::Array && self.selection.is_some() && self.place.is_none() {
+            let mut hints = vec![
+                Hint::new(&["Drag"], "+ for copies, dot for spacing"),
+                Hint::new(&["Click"], "+ one more"),
+                Hint::new(&["Ctrl", "Click"], "+ one less"),
+                Hint::key(Key::ToolArray, "linear or radial"),
+                Hint::key(Key::ToolMove, "move"),
+            ];
+            if !self.snap {
+                hints.push(Hint::key(Key::ComposerSnap, "snap"));
+            }
+            return hints;
+        }
+        if self.place.is_none() && self.bounding_box().is_some() {
+            let mut hints = vec![
+                Hint::new(&["Drag"], "a dot for one side, a corner for all"),
+                Hint::new(&["Alt", "Drag"], "a copy"),
+                Hint::key(Key::ToolScale, "scale handles"),
+                Hint::key(Key::ToolMove, "move"),
+            ];
+            hints.extend(if self.snap { vec![Hint::key(Key::ComposerSnap, "snap off"), Hint::new(&["Ctrl"], "coarse"), Hint::new(&["Shift"], "fine")] } else { vec![Hint::key(Key::ComposerSnap, "snap")] });
+            return hints;
         }
         // The bar is one line, cut where the view ends: the most useful hints first. With nothing selected, how to
         // get around and add; with a selection, what to do with it.
@@ -3894,6 +4004,9 @@ impl Composer {
             ]
         } else {
             let mut hints = vec![Hint::key(Key::ComposerTransform, shift_does)];
+            if self.tool == Tool::Scale {
+                hints.push(Hint::key(Key::ToolScale, "bounding box"));
+            }
             if !self.also.is_empty() {
                 hints.push(Hint::key(Key::PieAlign, "align to green"));
             }
@@ -3903,6 +4016,7 @@ impl Composer {
                 Hint::key(Key::PieDetails, "details"),
                 Hint::new(&["Ctrl", "Click"], "add or remove"),
                 Hint::key(Key::ComposerFrameSelection, "frame"),
+                Hint::key(Key::HideSelected, "hide"),
             ]);
             hints
         };
@@ -4025,6 +4139,9 @@ impl Composer {
 
     fn hit_handle(&self, g: &GizmoGeometry, pointer: egui::Vec2, size: egui::Vec2) -> Option<usize> {
         let p = egui::pos2(pointer.x, pointer.y);
+        if let Some(shown) = self.bounding_box() {
+            return self.hit_box(&shown, p, size);
+        }
         if self.tool == Tool::Move {
             // The white dot in the middle moves in the view's plane.
             if let Some(c) = self.camera.project(g.origin, [size.x, size.y])
@@ -4071,6 +4188,10 @@ impl Composer {
 
     fn draw_gizmo(&self, painter: &egui::Painter, rect: egui::Rect, g: &GizmoGeometry, highlighted: Option<usize>) {
         let size = rect.size();
+        if let Some(shown) = self.bounding_box() {
+            self.draw_box(painter, rect, &shown, highlighted);
+            return;
+        }
         if self.tool == Tool::Move {
             for axis in 0..3 {
                 if let Some(corners) = self.plane_corners(g, axis, size) {
@@ -4125,6 +4246,15 @@ impl Composer {
     }
 
     fn apply_drag(&mut self, drag: &Drag, pointer: egui::Pos2, size: egui::Vec2) {
+        if let Some(code) = drag.axis.checked_sub(bounding::BOX_HANDLE) {
+            self.apply_box_drag(drag, code, pointer, size);
+            self.follow(drag);
+            return;
+        }
+        if drag.axis >= array::ARRAY_HANDLE {
+            self.apply_array_drag(drag, pointer, size);
+            return;
+        }
         if let Some(k) = drag.axis.checked_sub(LATHE_POINT) {
             self.apply_lathe_drag(drag, k, pointer, size);
             return;
@@ -4202,6 +4332,8 @@ impl Composer {
                     node.scale[drag.axis] = snapped((start.abs() + 2.0 * parent_units).max(0.001), Snap::Length).max(0.001) * signs(drag.start_scale)[drag.axis];
                 }
             }
+            // Has its own handles (`apply_array_drag`).
+            Tool::Array => {}
             Tool::Rotate => {
                 let Some(center) = origin else { return };
                 let before = drag.start_pointer - center;
@@ -4256,11 +4388,11 @@ impl Composer {
             }
             ui.add(crate::numexpr::drag(&mut self.export_samples).range(48..=640).speed(2.0).suffix(" samples")).on_hover_text("Samples along the longest side of the mesh extraction: more is finer and slower");
             ui.separator();
-            for (tool, name, icon, action) in [(Tool::Move, "Move", "move", Key::ToolMove), (Tool::Rotate, "Rotate", "rotate", Key::ToolRotate), (Tool::Scale, "Scale", "scale", Key::ToolScale)] {
+            for (tool, name, icon, action) in [(Tool::Move, "Move", "move", Key::ToolMove), (Tool::Rotate, "Rotate", "rotate", Key::ToolRotate), (Tool::Scale, "Scale", "scale", Key::ToolScale), (Tool::Array, "Array", "array", Key::ToolArray)] {
                 let key = crate::keymap::text(action);
                 let shown = key.split(" / ").next().unwrap_or_default();
-                if crate::icons::key_button(ui, icon, name, shown, self.tool == tool).on_hover_text(format!("{name} ({key})")).clicked() {
-                    self.tool = tool;
+                if crate::icons::key_button(ui, icon, name, shown, self.tool == tool).on_hover_text(if tool == Tool::Scale { format!("{name} ({key}); again for a bounding box to resize by") } else { format!("{name} ({key})") }).clicked() {
+                    self.pick_tool(tool);
                 }
             }
             ui.separator();
@@ -4313,13 +4445,14 @@ impl Composer {
         }
         // While a pie menu is open its number keys choose options, and the view's shortcuts wait.
         if !ctx.egui_wants_keyboard_input() && !pie_was_open && !pie_key {
-            ctx.input(|i| {
-                for (action, tool) in [(Key::ToolMove, Tool::Move), (Key::ToolRotate, Tool::Rotate), (Key::ToolScale, Tool::Scale)] {
-                    if pressed(i, action) {
-                        self.tool = tool;
-                    }
+            for (action, tool) in [(Key::ToolMove, Tool::Move), (Key::ToolRotate, Tool::Rotate), (Key::ToolScale, Tool::Scale)] {
+                if ctx.input(|i| pressed(i, action)) {
+                    self.pick_tool(tool);
                 }
-            });
+            }
+            if ctx.input(|i| pressed(i, Key::ToolArray)) {
+                self.array_key();
+            }
             let (undo, redo, delete, frame) = ctx.input(|i| (pressed(i, Key::Undo), pressed(i, Key::Redo), pressed(i, Key::Delete), pressed(i, Key::ComposerFrameAll)));
             if undo {
                 self.undo();
@@ -4332,6 +4465,15 @@ impl Composer {
             }
             if ctx.input(|i| pressed(i, Key::ComposerSnap)) {
                 self.snap = !self.snap;
+            }
+            if ctx.input(|i| pressed(i, Key::IsolateLayer)) {
+                self.toggle_isolate();
+            }
+            if ctx.input(|i| pressed(i, Key::HideSelected)) {
+                self.toggle_selected_hidden();
+            }
+            if ctx.input(|i| pressed(i, Key::ShowAll)) {
+                self.show_all();
             }
             let (duplicate, group) = ctx.input(|i| (pressed(i, Key::Duplicate), pressed(i, Key::Group)));
             if duplicate {
@@ -5791,6 +5933,42 @@ mod ui_tests {
     }
 
     #[test]
+    fn h_hides_and_shows_the_selection_and_shift_h_shows_all_of_the_layer() {
+        let mut h = harness();
+        h.run();
+        click(&mut h, "Add cube");
+        click(&mut h, "Add sphere");
+        let hidden = |h: &Harness<Composer>| h.state().shapes().iter().map(|n| n.hidden).collect::<Vec<_>>();
+        h.key_press(egui::Key::H);
+        h.run();
+        assert_eq!(hidden(&h), [false, true], "the selected sphere");
+        // One of the two is still shown: both go, then both come back.
+        h.state_mut().select_several(vec![vec![0], vec![1]]);
+        h.key_press(egui::Key::H);
+        h.run();
+        assert_eq!(hidden(&h), [true, true]);
+        h.key_press(egui::Key::H);
+        h.run();
+        assert_eq!(hidden(&h), [false, false]);
+        // Shift+H reaches into groups, and leaves other layers alone.
+        h.state_mut().select_only(Some(vec![1]));
+        h.state_mut().group_selected();
+        h.state_mut().shapes_mut().unwrap()[0].hidden = true;
+        h.state_mut().shapes_mut().unwrap()[1].children.as_mut().unwrap()[0].hidden = true;
+        h.state_mut().add_layer();
+        let mut other = new_shape("cube");
+        other.hidden = true;
+        h.state_mut().shapes_mut().unwrap().push(other);
+        h.state_mut().switch_layer(0);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::H);
+        h.run();
+        assert_eq!(hidden(&h), [false, false]);
+        assert!(!h.state().shapes()[1].children()[0].hidden, "inside the group");
+        h.state_mut().switch_layer(1);
+        assert_eq!(hidden(&h), [true], "the other layer");
+    }
+
+    #[test]
     fn the_layer_eye_hides_the_layer() {
         let mut h = harness();
         h.run();
@@ -5825,6 +6003,29 @@ mod ui_tests {
         crate::library::set_root(None);
         assert_eq!(asked, vec![root.join("SDFs").join("ball.sdf")]);
         assert!(root.join("SDFs").join("ball.sdf").is_file());
+    }
+
+    #[test]
+    fn isolate_shows_only_the_active_layer_and_leaves_the_document_alone() {
+        let mut h = harness();
+        h.state_mut().add_layer();
+        h.state_mut().add_layer();
+        h.state_mut().file.layers[0].hidden = true;
+        h.state_mut().fields = None;
+        h.run();
+        let shown = |h: &mut Harness<Composer>| h.state_mut().fields().iter().map(|f| !f.hidden).collect::<Vec<_>>();
+        let before = serde_json::to_string(&h.state().file).unwrap();
+        assert_eq!(shown(&mut h), [false, true, true]);
+        h.key_press(egui::Key::I);
+        h.run();
+        assert_eq!(shown(&mut h), [false, false, true]);
+        // It follows the active layer, also to one whose eye is off.
+        h.state_mut().switch_layer(0);
+        h.run();
+        assert_eq!(shown(&mut h), [true, false, false]);
+        click(&mut h, "Isolate layer");
+        assert_eq!(shown(&mut h), [false, true, true]);
+        assert_eq!(serde_json::to_string(&h.state().file).unwrap(), before);
     }
 
     #[test]

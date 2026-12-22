@@ -101,6 +101,8 @@ use graph::{Graph, Tiling};
 use prefs::Prefs;
 use props::*;
 use view::{MAX_PARAMS, Uniforms};
+/// The surface shading the 3D views' shaders share.
+pub(crate) const SHADE_WGSL: &str = include_str!("shade.wgsl");
 /// How many pipelines of earlier graphs are kept for undo and redo.
 const RECENT_PIPELINES: usize = 6;
 
@@ -148,7 +150,7 @@ impl Lighting {
     }
 }
 
-/// The viewport look of every tab: the Lighting (`Lighting::pack`) and Material settings ([colour, specular],
+/// The viewport look of every tab: the Lighting (`Lighting::pack`) and Material settings ([colour, metallic],
 /// [roughness, soft shadows, 0, 0]) as the shaders take them.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Shading {
@@ -161,25 +163,36 @@ impl Shading {
         [self.light[0][0], self.light[0][1], self.light[0][2]]
     }
 
-    /// raymarch.wgsl's `solid` shading on the CPU, without shadows: the normal `n`, the view ray `rd`, the `up` axis and
-    /// the `sun` direction in one space; `gloss` false leaves out the highlight (a colour that must stay readable). Display
-    /// gamma applied, 0 to 1.
+    /// shade.wgsl's `shade_surface` on the CPU, without shadows: the normal `n`, the view ray `rd`, the `up` axis and the
+    /// `sun` direction in one space; `gloss` false leaves out the highlight and the reflection (a colour that must stay
+    /// readable). Display gamma applied, 0 to 1.
     pub fn shade(&self, n: [f32; 3], rd: [f32; 3], up: [f32; 3], sun: [f32; 3], albedo: [f32; 3], gloss: bool) -> [f32; 3] {
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let [l0, l1, top, bottom] = self.light;
-        let diff = dot(n, sun).max(0.0);
-        let sky = 0.5 + 0.5 * dot(n, up);
-        let rough = self.look[1][0].max(0.05);
-        let specular = if gloss { self.look[0][3] } else { 0.0 };
+        let (rough, metal) = (self.look[1][0], if gloss { self.look[0][3] } else { 0.0 });
+        let nl = dot(n, sun).max(0.0);
+        let nv = (-dot(n, rd)).clamp(0.001, 1.0);
+        let a2 = (rough * rough).max(0.02);
         let h: [f32; 3] = std::array::from_fn(|a| sun[a] - rd[a]);
         let hl = dot(h, h).sqrt().max(1e-20);
-        let spec = if diff > 0.0 { specular * (dot(n, h) / hl).max(0.0).powf(2.0 / (rough * rough)) } else { 0.0 };
+        let nh = (dot(n, h) / hl).max(0.0);
+        let d = nh * nh * (a2 * a2 - 1.0) + 1.0;
+        let both = 2.0 * nl * nv;
+        let lobe = a2 * a2 / (d * d) * 0.5 / (both + (nl + nv - both) * a2).max(1e-4);
+        let edge = (1.0 - (-dot(h, rd) / hl).clamp(0.0, 1.0)).powi(5);
         let rn = dot(rd, n);
         let r: [f32; 3] = std::array::from_fn(|a| rd[a] - 2.0 * rn * n[a]);
-        let m = dot(r, up) * 0.5 + 0.5;
+        let m = (0.5 + 0.5 * dot(r, up) * (3.0 - 2.0 * rough)).clamp(0.0, 1.0);
+        let k = [1.0 - rough, 0.0425 - 0.0275 * rough, 1.04 - 0.572 * rough, 0.022 * rough - 0.04];
+        let grazing = (k[0] * k[0]).min((-9.28 * nv).exp2()) * k[0] + k[1];
         std::array::from_fn(|a| {
-            let env = (bottom[a] + (top[a] - bottom[a]) * m) * 3.0 * l1[3];
-            let c = albedo[a] * (diff * 0.9 * l0[3] * l1[a] + sky * 0.25 * l1[3]) + spec * l0[3] + env * specular * (1.0 - rough);
+            let sunlight = 0.9 * l0[3] * l1[a] * nl;
+            let base = albedo[a] * (1.0 - metal) * (sunlight + 0.25 * l1[3] * (0.5 + 0.5 * dot(n, up)));
+            let f0 = 0.04 + (albedo[a] - 0.04) * metal;
+            let sky = (bottom[a] + (top[a] - bottom[a]) * m) * 3.0 * l1[3];
+            let reflected = sky * (f0 * (k[2] - 1.04 * grazing) + 1.04 * grazing + k[3]).max(0.0);
+            let shine = if gloss { 1.0 - (-(sunlight * lobe * (f0 + (1.0 - f0) * edge) + reflected)).exp() } else { 0.0 };
+            let c = base + shine * (1.0 - base.min(1.0));
             c.max(0.0).powf(1.0 / 2.2).min(1.0)
         })
     }
@@ -212,7 +225,7 @@ impl Default for Shading {
 
 impl Preview {
     pub(crate) fn shading(&self) -> Shading {
-        Shading { light: self.lighting.pack(), look: [[self.color[0], self.color[1], self.color[2], self.specular], [self.roughness, self.shadows as u32 as f32, self.matcap as f32, 0.0]] }
+        Shading { light: self.lighting.pack(), look: [[self.color[0], self.color[1], self.color[2], self.metallic], [self.roughness, self.shadows as u32 as f32, self.matcap as f32, 0.0]] }
     }
 }
 
@@ -234,7 +247,7 @@ pub(crate) struct Preview {
     matcap: usize,
     /// Viewport material (never exported).
     color: [f32; 3],
-    specular: f32,
+    metallic: f32,
     roughness: f32,
     shadows: bool,
     prim: u32,
@@ -261,8 +274,8 @@ impl Default for Preview {
             lighting: Lighting::default(),
             matcap: 0,
             color: [0.8, 0.78, 0.74],
-            specular: 0.0,
-            roughness: 0.5,
+            metallic: 0.0,
+            roughness: 0.6,
             shadows: false,
             prim: 0,
             prim_size: 1.0,
@@ -549,8 +562,10 @@ impl App {
         }
         // Look for crashed sessions before starting ours.
         let root = backup::root();
+        let mut crashed = false;
         let recovery = root.as_deref().and_then(|r| {
             let dirs = backup::crashed(r);
+            crashed = !dirs.is_empty();
             match backup::latest(&dirs) {
                 Some(b) => Some((b, dirs)),
                 None => {
@@ -560,6 +575,9 @@ impl App {
             }
         });
         let session = root.and_then(|r| backup::Session::start(&r).ok());
+        // What the tabs held last time. After a crash it comes back even when that is off: it may hold unsaved work, and
+        // the backups cover the noise graph alone.
+        let last_projects = cc.storage.filter(|_| prefs.reopen_last || crashed);
         let saved_for_history = graph.clone();
         let mut app = Self {
             rs: cc.wgpu_render_state.clone().expect("Geode needs the wgpu renderer"),
@@ -635,13 +653,13 @@ impl App {
             if let Some(axis) = composer_view_arg {
                 app.composer.look_along(axis);
             }
-        } else if let Some(json) = cc.storage.and_then(|s| s.get_string(COMPOSER_KEY)).filter(|j| !j.is_empty()) {
+        } else if let Some(json) = last_projects.and_then(|s| s.get_string(COMPOSER_KEY)).filter(|j| !j.is_empty()) {
             // The composition as it was left, an unsaved one included.
             let path = cc.storage.and_then(|s| s.get_string(COMPOSER_PATH_KEY)).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
             let modified = cc.storage.and_then(|s| s.get_string(COMPOSER_MODIFIED_KEY)).as_deref() == Some("1");
             app.composer.restore(&json, path, modified);
         }
-        if let Some(json) = cc.storage.and_then(|s| s.get_string(COMPOSER_REFERENCE_KEY)).filter(|j| !j.is_empty()) {
+        if let Some(json) = last_projects.and_then(|s| s.get_string(COMPOSER_REFERENCE_KEY)).filter(|j| !j.is_empty()) {
             app.composer.restore_reference(&json);
         }
         let graph_from_arg = mesh_graph_arg.is_some();
@@ -693,15 +711,15 @@ impl App {
         }
         // The mesh graph as it was left (an unsaved one included), with the file it belongs to.
         // (a graph named on the command line wins)
-        if let Some(g) = cc.storage.and_then(|s| s.get_string(MESH_GRAPH_KEY)).and_then(|s| Graph::from_json(&s).ok()).filter(|_| !graph_from_arg) {
+        if let Some(g) = last_projects.and_then(|s| s.get_string(MESH_GRAPH_KEY)).and_then(|s| Graph::from_json(&s).ok()).filter(|_| !graph_from_arg) {
             let path = cc.storage.and_then(|s| s.get_string(MESH_GRAPH_PATH_KEY)).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
             app.mesh_ws.restore(g, path);
         }
         // The landscape as it was left (a project named on the command line wins).
         if landscape_from_arg {
-        } else if let Some(project) = cc.storage.and_then(|s| s.get_string(LANDSCAPE_PROJECT_KEY)) {
+        } else if let Some(project) = last_projects.and_then(|s| s.get_string(LANDSCAPE_PROJECT_KEY)) {
             let _ = app.landscape.from_project(&project);
-        } else if let Some(g) = cc.storage.and_then(|s| s.get_string(LANDSCAPE_GRAPH_KEY)).and_then(|s| Graph::from_json(&s).ok()) {
+        } else if let Some(g) = last_projects.and_then(|s| s.get_string(LANDSCAPE_GRAPH_KEY)).and_then(|s| Graph::from_json(&s).ok()) {
             let settings = cc.storage.and_then(|s| s.get_string(LANDSCAPE_SETTINGS_KEY)).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             app.landscape.restore(g, settings, None);
         }
@@ -871,6 +889,14 @@ impl App {
             let _ = tx.send(r);
         });
         self.export_job = Some(ExportJob { progress: export::Progress::default(), done: rx });
+    }
+
+    /// Which tabs hold work that closing would lose: noise graph, Composer, mesh graph, landscape. With the last projects
+    /// reopened at the next start, a landscape and a mesh graph without a file come back by themselves.
+    fn unsaved(&self) -> [bool; 4] {
+        let reopen = self.prefs.reopen_last;
+        let mesh = if reopen { self.mesh_ws.dirty() } else { self.mesh_ws.unsaved() };
+        [self.graph != self.saved, self.composer.is_modified(), mesh, !reopen && self.landscape.dirty()]
     }
 
     /// Asks whether to restore the backup of a session that didn't exit cleanly.
@@ -1661,8 +1687,7 @@ impl eframe::App for App {
             self.title = title;
         }
         // Closing with unsaved changes asks first.
-        let any_dirty = dirty || self.composer.is_modified() || self.mesh_ws.dirty();
-        if ctx.input(|i| i.viewport().close_requested()) && any_dirty && !self.close_ok {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_ok && self.unsaved().contains(&true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_prompt = true;
         }
@@ -1689,9 +1714,10 @@ impl eframe::App for App {
         }
         if self.close_prompt {
             let mut quit = false;
+            let [noise, composer, mesh, landscape] = self.unsaved();
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
                 ui.label("These tabs have changes that are not saved:");
-                if self.graph != self.saved {
+                if noise {
                     ui.horizontal(|ui| {
                         ui.label("Noise graph");
                         if icons::button(ui, "save", "Save the noise graph", None, true).on_hover_text("Save the noise graph").clicked() {
@@ -1699,7 +1725,7 @@ impl eframe::App for App {
                         }
                     });
                 }
-                if self.composer.is_modified() {
+                if composer {
                     ui.horizontal(|ui| {
                         ui.label("SDF Composer");
                         if icons::button(ui, "save", "Save the composition", None, true).on_hover_text("Save the composition").clicked() {
@@ -1707,11 +1733,19 @@ impl eframe::App for App {
                         }
                     });
                 }
-                if self.mesh_ws.dirty() {
+                if mesh {
                     ui.horizontal(|ui| {
                         ui.label("Mesh graph");
                         if icons::button(ui, "save", "Save the mesh graph", None, true).on_hover_text("Save the mesh graph").clicked() {
                             self.save_mesh_graph(false);
+                        }
+                    });
+                }
+                if landscape {
+                    ui.horizontal(|ui| {
+                        ui.label("Landscape");
+                        if icons::button(ui, "save", "Save the landscape", None, true).on_hover_text("Save the landscape").clicked() {
+                            self.landscape.save_project(false);
                         }
                     });
                 }
@@ -1725,7 +1759,7 @@ impl eframe::App for App {
                     }
                 });
             });
-            if !(self.graph != self.saved || self.composer.is_modified() || self.mesh_ws.dirty()) {
+            if !self.unsaved().contains(&true) {
                 quit = true;
             }
             if quit {
@@ -2184,6 +2218,7 @@ mod prefs_tests {
     fn prefs_fill_missing_fields_and_clamp_the_scale() {
         let p: Prefs = serde_json::from_str("{}").unwrap();
         assert_eq!(p, Prefs::default());
+        assert!(p.reopen_last, "on unless turned off");
         let p: Prefs = serde_json::from_str(r#"{"ui_scale": 9.0}"#).unwrap();
         assert_eq!(p.sane().ui_scale, 2.0);
         assert_eq!(Prefs { ui_scale: f32::NAN, ..Prefs::default() }.sane().ui_scale, 1.0);
@@ -2218,6 +2253,37 @@ mod lighting_tests {
         let s = pv.shading();
         let c = s.shade(s.sun(), rd, up, s.sun(), pv.color, true);
         assert!(c[0] > c[1] && c[0] > c[2], "{c:?}");
+    }
+
+    /// Over a ball seen from the front, in every light: no flat white patch, whatever the material; metal takes its colour.
+    #[test]
+    fn a_smooth_or_metallic_material_does_not_blow_out() {
+        let ball = |pv: &super::Preview| {
+            let s = pv.shading();
+            let mut out = Vec::new();
+            for y in -20..=20 {
+                for x in -20..=20 {
+                    let (x, y) = (x as f32 / 20.5, y as f32 / 20.5);
+                    if x * x + y * y < 0.98 {
+                        out.push(s.shade([x, y, (1.0 - x * x - y * y).sqrt()], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], s.sun(), pv.color, true));
+                    }
+                }
+            }
+            out
+        };
+        for (name, light) in Lighting::PRESETS {
+            for roughness in [0.0, 0.1, 0.3, 0.6, 1.0] {
+                for metallic in [0.0, 0.5, 1.0] {
+                    let pv = super::Preview { lighting: light(), roughness, metallic, ..Default::default() };
+                    let ball = ball(&pv);
+                    let white = ball.iter().filter(|c| c.iter().all(|v| *v > 0.98)).count() as f32 / ball.len() as f32;
+                    assert!(ball.iter().flatten().all(|c| c.is_finite()) && white < 0.06, "{name}, roughness {roughness}, metallic {metallic}: {white}");
+                }
+            }
+        }
+        let gold = super::Preview { color: [1.0, 0.7, 0.25], metallic: 1.0, ..Default::default() };
+        let c = ball(&gold)[600];
+        assert!(c[0] > c[1] && c[1] > c[2], "{c:?}");
     }
 
     #[test]

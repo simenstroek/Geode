@@ -61,6 +61,8 @@ pub struct Prefs {
     pub ui_scale: f32,
     /// Rolling crash-recovery backups of the open graph.
     pub backups: bool,
+    /// The Composer, Mesh graph and Landscape tabs start with what was open last time.
+    pub reopen_last: bool,
     /// Nodes snap to a grid when released.
     pub snap_nodes: bool,
     /// The About / getting-started window was shown once already.
@@ -99,6 +101,7 @@ impl Default for Prefs {
         Prefs {
             ui_scale: 1.0,
             backups: true,
+            reopen_last: true,
             snap_nodes: false,
             wire_labels: false,
             fast_drag: true,
@@ -245,6 +248,8 @@ pub fn show(prefs: &mut Prefs, tab: &mut PrefsTab, ui: &mut egui::Ui, shortcuts:
     egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).auto_shrink([false, false]).show(ui, |ui| match *tab {
         PrefsTab::General => {
             heading(ui, "Files");
+            ui.checkbox(&mut prefs.reopen_last, "Open the last projects when Geode starts")
+                .on_hover_text("The SDF Composer, Mesh graph and Landscape tabs come back as you left them. When off, Geode starts empty and asks about unsaved work in every tab before it closes. After a crash they come back either way.");
             ui.checkbox(&mut prefs.backups, "Keep rolling backups for crash recovery");
             heading(ui, "Graph editor");
             ui.checkbox(&mut prefs.snap_nodes, "Snap nodes to a grid when released");

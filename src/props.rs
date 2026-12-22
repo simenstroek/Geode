@@ -58,11 +58,12 @@ const PARAM_LABEL_WIDTH: f32 = 112.0;
 
 /// The label column of a parameter row: `label` in a fixed width (cut short with an ellipsis when it does not fit), with
 /// `tip` shown on hover.
-pub(crate) fn param_label(ui: &mut egui::Ui, label: &str, tip: &str) {
+pub(crate) fn param_label(ui: &mut egui::Ui, label: &str, tip: &str) -> egui::Response {
     ui.allocate_ui_with_layout(egui::vec2(PARAM_LABEL_WIDTH, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(PARAM_LABEL_WIDTH);
-        ui.add(egui::Label::new(label).truncate()).on_hover_text(tip);
-    });
+        ui.add(egui::Label::new(label).truncate()).on_hover_text(tip)
+    })
+    .inner
 }
 
 /// A row for the node setting `key`: a reset button, `label` in its own column (with `tip` on hover) and the widget
@@ -252,81 +253,134 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
     }
 }
 
-/// The viewport material (every tab's 3D view uses it).
-fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
-    let d = Preview::default();
-    row(ui, &mut pv.color, d.color, |ui, v| _ = ui.color_edit_button_rgb(v));
-    row(ui, &mut pv.specular, d.specular, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=1.0).text("specular")));
-    row(ui, &mut pv.roughness, d.roughness, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.05..=1.0).text("roughness")));
-    row(ui, &mut pv.shadows, d.shadows, |ui, v| _ = ui.checkbox(v, "soft shadows"));
+/// A heading of the look menu, with what it applies to at the right.
+fn look_heading(ui: &mut egui::Ui, title: &str, scope: &str) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(scope));
+    });
+    ui.separator();
+}
+
+/// A slider and its number over the rest of the row, both named after the row's `label`.
+fn slide(ui: &mut egui::Ui, label: egui::Id, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    ui.spacing_mut().slider_width = ui.available_width() - 64.0;
+    ui.add(egui::Slider::new(value, range.clone()).show_value(false)).labelled_by(label);
+    ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], crate::numexpr::drag(value).speed((range.end() - range.start()) * 0.002).range(range).max_decimals(if suffix.is_empty() { 2 } else { 1 }).suffix(suffix)).labelled_by(label);
+}
+
+/// A row of the look menu: a reset button, `label` in its own column, and a slider.
+fn look_slider(ui: &mut egui::Ui, label: &str, tip: &str, value: &mut f32, default: f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    ui.horizontal(|ui| {
+        reset(ui, value, default);
+        let label = param_label(ui, label, tip);
+        slide(ui, label.id, value, range, suffix);
+    });
+}
+
+/// A colour button. Showing one rounds the colour it is given, so only a picked one is kept.
+fn swatch(ui: &mut egui::Ui, color: &mut [f32; 3]) {
+    let mut shown = *color;
+    if ui.color_edit_button_rgb(&mut shown).changed() {
+        *color = shown;
+    }
+}
+
+/// Equal buttons across the menu, one of them chosen; the index of the one clicked.
+pub(crate) fn segments(ui: &mut egui::Ui, names: &[&str], chosen: Option<usize>) -> Option<usize> {
+    let mut clicked = None;
+    ui.columns(names.len(), |columns| {
+        for (i, (ui, name)) in columns.iter_mut().zip(names).enumerate() {
+            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(*name).selected(chosen == Some(i)).frame_when_inactive(true)).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
 }
 
 /// The toolbar button whose menu holds the viewport's material and lighting, which every tab's 3D view shares.
 /// `matcaps`: the tab's view can show matcaps (the SDF Composer's and the Mesh graph's).
-/// `effects`: the view's ambient occlusion switch and its curvature (switch, amount), for a view that has them.
-pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool, effects: Option<(&mut bool, &mut (bool, f32), &mut bool)>) {
-    let button = crate::icons::button(ui, "lighting", "Material and lighting", None, true).on_hover_text("Material and lighting of the 3D view");
+/// `effects`: the view's ambient occlusion and curvature (switch, amount) and whether it is orthographic, for a view that
+/// has them.
+pub(crate) fn look_button(ui: &mut egui::Ui, pv: &mut Preview, matcaps: bool, effects: Option<(&mut (bool, f32), &mut (bool, f32), &mut bool)>) {
+    let button = crate::icons::button(ui, "lighting", "Material and lighting", None, true).on_hover_text("Material and lighting of the 3D view (never exported)");
     crate::toolbar::sticky_menu(&button, |ui| {
-        ui.set_min_width(300.0);
-        ui.weak("Viewport only, never exported. Every tab's 3D view uses these.");
+        ui.set_width(340.0);
+        ui.visuals_mut().slider_trailing_fill = true;
+        let matcap = matcaps && pv.matcap > 0;
         if matcaps {
-            ui.strong("Matcap");
-            crate::matcap::picker(ui, &mut pv.matcap);
-            if pv.matcap > 0 {
-                ui.weak("The matcap replaces the material and lighting below in the SDF Composer and Mesh graph views.");
+            // The matcap to go back to.
+            let last = egui::Id::unique("last matcap");
+            if matcap {
+                ui.data_mut(|d| d.insert_temp(last, pv.matcap));
             }
-            ui.separator();
+            match segments(ui, &["Lit material", "Matcap"], Some(matcap as usize)) {
+                Some(0) => pv.matcap = 0,
+                Some(_) if !matcap => pv.matcap = ui.data(|d| d.get_temp(last)).unwrap_or(1),
+                _ => {}
+            }
         }
+        if matcap {
+            look_heading(ui, "Matcap", "Composer and Mesh graph");
+            crate::matcap::picker(ui, &mut pv.matcap);
+        } else {
+            look_heading(ui, "Material", "All tabs");
+            material_props(ui, pv);
+            look_heading(ui, "Light", "All tabs");
+            lighting_props(ui, pv);
+        }
+        look_heading(ui, "Background", "All tabs");
+        let ld = Lighting::default();
+        param_row(ui, "", "Sky", "The background from top to bottom. A lit material also reflects it.", &mut pv.lighting.sky_top, ld.sky_top, swatch);
+        param_row(ui, "", "Horizon", "The background's lower colour", &mut pv.lighting.sky_bottom, ld.sky_bottom, swatch);
         if let Some((occlusion, curvature, ortho)) = effects {
-            ui.strong("Shading");
-            ui.checkbox(occlusion, "Ambient occlusion").on_hover_text("Darkens creases and corners, from the picture's depth and normals (about 0.3 ms a frame).");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut curvature.0, "Curvature").on_hover_text("Lightens ridges and darkens creases, so edges read at a glance (with lighting and with matcaps).");
-                ui.add_enabled(curvature.0, crate::numexpr::slider(&mut curvature.1, 0.0..=1.0)).on_hover_text("How much");
-            });
-            ui.horizontal(|ui| {
-                ui.selectable_value(ortho, false, "Perspective").on_hover_text("Clicking an axis letter of the view's axes looks down it orthographically; orbiting goes back to perspective.");
-                ui.selectable_value(ortho, true, "Orthographic").on_hover_text("The view is always orthographic.");
-            });
-            ui.weak("Only this tab's view.");
-            ui.separator();
+            look_heading(ui, "Effects", "This view");
+            for (name, tip, (on, amount), default) in [
+                ("Ambient occlusion", "Darkens creases and corners (about 0.3 ms a frame)", occlusion, crate::composer_gpu::OCCLUSION),
+                ("Curvature", "Lightens ridges and darkens creases, so edges read at a glance", curvature, crate::composer_gpu::CURVATURE),
+            ] {
+                ui.horizontal(|ui| {
+                    reset(ui, amount, default);
+                    let label = ui.allocate_ui_with_layout(egui::vec2(140.0, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(140.0);
+                        ui.checkbox(on, name).on_hover_text(tip)
+                    });
+                    ui.add_enabled_ui(*on, |ui| slide(ui, label.inner.id, amount, 0.0..=1.0, ""));
+                });
+            }
+            look_heading(ui, "Camera", "This view");
+            if let Some(i) = segments(ui, &["Perspective", "Orthographic"], Some(*ortho as usize)) {
+                *ortho = i == 1;
+            }
         }
-        ui.strong("Material");
-        material_props(ui, pv);
-        ui.separator();
-        ui.strong("Lighting");
-        lighting_props(ui, pv);
     });
+}
+
+/// The viewport material (every tab's 3D view uses it).
+fn material_props(ui: &mut egui::Ui, pv: &mut Preview) {
+    let d = Preview::default();
+    param_row(ui, "", "Colour", "The surface's colour; a metal's reflections take it too", &mut pv.color, d.color, swatch);
+    look_slider(ui, "Roughness", "0: polished, with small sharp highlights. 1: matt.", &mut pv.roughness, d.roughness, 0.0..=1.0, "");
+    look_slider(ui, "Metallic", "0: clay, plastic, stone. 1: bare metal.", &mut pv.metallic, d.metallic, 0.0..=1.0, "");
 }
 
 /// The viewport lighting (every tab's 3D view uses it).
 fn lighting_props(ui: &mut egui::Ui, pv: &mut Preview) {
-    ui.horizontal(|ui| {
-        for (name, preset) in Lighting::PRESETS {
-            if ui.button(name).clicked() {
-                pv.lighting = preset();
-                pv.matcap = 0;
-            }
-        }
-    });
+    let chosen = Lighting::PRESETS.iter().position(|(_, preset)| preset() == pv.lighting);
+    if let Some(i) = segments(ui, &Lighting::PRESETS.map(|(name, _)| name), chosen) {
+        pv.lighting = Lighting::PRESETS[i].1();
+    }
+    ui.add_space(4.0);
     let l = &mut pv.lighting;
     let ld = Lighting::default();
-    row(ui, &mut l.azimuth, ld.azimuth, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=360.0).suffix("°").text("sun direction")));
-    row(ui, &mut l.elevation, ld.elevation, |ui, v| _ = ui.add(crate::numexpr::slider(v, -10.0..=90.0).suffix("°").text("sun height")));
-    row(ui, &mut l.sun, ld.sun, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=3.0).text("sun strength")));
-    row(ui, &mut l.sun_color, ld.sun_color, |ui, v| {
-        ui.color_edit_button_rgb(v);
-        ui.label("sun colour");
-    });
-    row(ui, &mut l.ambient, ld.ambient, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=3.0).text("sky light")));
-    row(ui, &mut l.sky_top, ld.sky_top, |ui, v| {
-        ui.color_edit_button_rgb(v);
-        ui.label("sky top");
-    });
-    row(ui, &mut l.sky_bottom, ld.sky_bottom, |ui, v| {
-        ui.color_edit_button_rgb(v);
-        ui.label("sky bottom");
-    });
+    look_slider(ui, "Sun strength", "How bright the sun is", &mut l.sun, ld.sun, 0.0..=3.0, "");
+    param_row(ui, "", "Sun colour", "The sunlight's colour", &mut l.sun_color, ld.sun_color, swatch);
+    look_slider(ui, "Sun direction", "Where the sun is around the model", &mut l.azimuth, ld.azimuth, 0.0..=360.0, "°");
+    look_slider(ui, "Sun height", "How far the sun is above the horizon", &mut l.elevation, ld.elevation, -10.0..=90.0, "°");
+    look_slider(ui, "Sky light", "Soft light from all around, and how bright the sky's reflection is", &mut l.ambient, ld.ambient, 0.0..=3.0, "");
+    param_bool(ui, "", "Soft shadows", "The sun casts shadows (Noise graph and SDF Composer; slower)", &mut pv.shadows, false);
 }
 
 /// The per-node cache controls: preview-only, so they sit apart from the node's own parameters.

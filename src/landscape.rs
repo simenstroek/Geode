@@ -574,6 +574,8 @@ pub struct LandscapeWorkspace {
     mask_selected: usize,
     /// Bumped when a mask edit ends (the terrain is sampled again), and on every dab (the overlay is drawn again).
     mask_rev: u64,
+    /// The graph, settings and `mask_key` as last saved or opened, to tell whether there is anything to save.
+    saved: (Graph, Settings, u64),
     mask_live: u64,
     brush: Brush,
     tool: Tool,
@@ -587,7 +589,7 @@ pub struct LandscapeWorkspace {
 
 impl Default for LandscapeWorkspace {
     fn default() -> Self {
-        LandscapeWorkspace { graph: default_graph(), editor: Editor::default(), path: None, settings: Settings::default(), values: None, sampled_key: None, erosion_cache: Default::default(), erosion_states: Default::default(), erosion_run: Default::default(), layers: None, layers_rev: 0, pending: None, job: None, status: String::new(), to_mesh: None, view: (0.8, 0.6, 1.0), view_grid: None, history: crate::history::History::new(&default_graph()), masks: Vec::new(), mask_selected: 0, mask_rev: 0, mask_live: 0, brush: Brush::default(), tool: Tool::Paint, map_mode: false, stroke_from: None, new_mask: String::new(), overlay: None, map_picture: None }
+        LandscapeWorkspace { graph: default_graph(), editor: Editor::default(), path: None, settings: Settings::default(), values: None, sampled_key: None, erosion_cache: Default::default(), erosion_states: Default::default(), erosion_run: Default::default(), layers: None, layers_rev: 0, pending: None, job: None, status: String::new(), to_mesh: None, view: (0.8, 0.6, 1.0), view_grid: None, history: crate::history::History::new(&default_graph()), masks: Vec::new(), mask_selected: 0, mask_rev: 0, saved: (default_graph(), Settings::default(), 0), mask_live: 0, brush: Brush::default(), tool: Tool::Paint, map_mode: false, stroke_from: None, new_mask: String::new(), overlay: None, map_picture: None }
     }
 }
 
@@ -615,6 +617,20 @@ impl LandscapeWorkspace {
     pub fn restore(&mut self, graph: Graph, settings: Settings, path: Option<PathBuf>) {
         (self.graph, self.settings, self.path) = (graph, settings, path);
         self.history = crate::history::History::new(&self.graph);
+    }
+
+    /// The state of the masks: 0 when there are none.
+    fn mask_key(&self) -> u64 {
+        if self.masks.is_empty() { 0 } else { self.mask_rev }
+    }
+
+    fn mark_saved(&mut self) {
+        self.saved = (self.graph.clone(), self.settings.clone(), self.mask_key());
+    }
+
+    /// Whether there are changes no file holds. What the last session left counts, as it may never have been saved.
+    pub fn dirty(&self) -> bool {
+        (&self.graph, &self.settings, self.mask_key()) != (&self.saved.0, &self.saved.1, self.saved.2)
     }
 
     /// Undo (or redo) the last settled change to the graph.
@@ -734,7 +750,10 @@ impl LandscapeWorkspace {
             })
         };
         match result {
-            Ok(()) => self.path = Some(path),
+            Ok(()) => {
+                self.path = Some(path);
+                self.mark_saved();
+            }
             Err(e) => self.status = format!("could not open: {e}"),
         }
     }
@@ -746,6 +765,7 @@ impl LandscapeWorkspace {
         self.path = None;
         self.masks.clear();
         self.mask_rev += 1;
+        self.mark_saved();
     }
 
     /// Saves the project (graph, settings and masks in one file): to the project it came from, or (with `ask`, or when
@@ -775,6 +795,9 @@ impl LandscapeWorkspace {
         self.status = match std::fs::write(&path, text) {
             Ok(()) => {
                 self.path = Some(path.clone());
+                if project {
+                    self.mark_saved();
+                }
                 format!("Saved {}", path.display())
             }
             Err(e) => format!("could not save: {e}"),
@@ -1581,6 +1604,32 @@ mod tests {
         let first = std::fs::metadata(&out).unwrap().modified().unwrap();
         crate::landscape_field::load(&project, 100.0).unwrap();
         assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), first, "an unchanged project is not exported again");
+    }
+
+    #[test]
+    fn a_landscape_is_dirty_until_its_project_is_saved_or_opened() {
+        let file = std::env::temp_dir().join("geode_dirty_test.landscape");
+        let mut ls = LandscapeWorkspace::default();
+        assert!(!ls.dirty(), "the starting terrain");
+        ls.settings.world_m += 1.0;
+        assert!(ls.dirty(), "a setting");
+        ls.write(&file, true);
+        assert!(!ls.dirty(), "saved");
+        ls.masks.push(Mask::new("canyon"));
+        ls.mask_rev += 1;
+        assert!(ls.dirty(), "a mask");
+        ls.write(&file, true);
+        let mut opened = LandscapeWorkspace::default();
+        opened.open_path(file.clone());
+        assert!(!opened.dirty(), "opened");
+        // The last session's project comes back without its file: it may never have been saved.
+        let mut restored = LandscapeWorkspace::default();
+        restored.from_project(&ls.to_project()).unwrap();
+        assert!(restored.dirty());
+        let mut untouched = LandscapeWorkspace::default();
+        untouched.from_project(&LandscapeWorkspace::default().to_project()).unwrap();
+        assert!(!untouched.dirty(), "a restored starting terrain is nothing to save");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
