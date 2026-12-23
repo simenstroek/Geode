@@ -25,6 +25,13 @@ pub fn slider<Num: Numeric>(value: &mut Num, range: RangeInclusive<Num>) -> egui
     egui::Slider::new(value, range).custom_parser(move |s| eval_from(s, current))
 }
 
+/// `slider` that typing can take past either end, but not below `min`: such a text leaves the value alone, so the 0 at the
+/// start of a typed 0.05 does nothing.
+pub fn open_slider<Num: Numeric>(value: &mut Num, range: RangeInclusive<Num>, min: f64) -> egui::Slider<'_> {
+    let current = value.to_f64();
+    egui::Slider::new(value, range).clamping(egui::SliderClamping::Never).custom_parser(move |s| eval_from(s, current).filter(|v| *v >= min as f32 as f64))
+}
+
 /// `text` as math, with a leading operator applied to `current`.
 pub fn eval_from(text: &str, current: f64) -> Option<f64> {
     let t = text.trim_start();

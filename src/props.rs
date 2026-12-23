@@ -167,6 +167,19 @@ fn pin_drag(ui: &mut egui::Ui, pins: &mut Vec<String>, name: &str, value: &mut f
     ui.add_enabled(!on, crate::numexpr::drag_at_least(value, 1.0).update_while_editing(false).range(1.0f32..=64.0f32).speed(0.1).prefix(prefix));
 }
 
+/// The lowest noise frequency that can be typed: one cell per 1000 tiles.
+const MIN_FREQUENCY: f32 = 0.001;
+
+/// A noise's frequency. The slider covers the usual values and typing goes past either end, down to `MIN_FREQUENCY`.
+fn frequency_slider(ui: &mut egui::Ui, v: &mut f32) {
+    let slider = crate::numexpr::open_slider(v, 0.01..=32.0, MIN_FREQUENCY as f64).logarithmic(true).text("frequency (cells/tile)");
+    let changed = ui.add(slider).on_hover_text("Cells per unit of position. Below 1 the features are larger than a unit: 0.1 makes them about 10 units across. Only whole numbers tile. Type a number to go past the slider's ends.").changed();
+    if changed {
+        // Dragging the number itself has no lower end.
+        *v = v.max(MIN_FREQUENCY);
+    }
+}
+
 /// The output multiplier of a Noise, Pattern or Grid node (saves a Multiply node, for example for a warp offset).
 pub(crate) fn amount_row(ui: &mut egui::Ui, pins: &mut Vec<String>, amount: &mut f32) {
     prow(ui, pins, "amount", amount, 1.0, |ui, v| {
@@ -715,7 +728,7 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                 }
                 setting(ui, "fractal", &mut n.fractal, d.fractal, |ui, v| _ = ui.checkbox(v, "fractal (octaves)"));
             }
-            prow(ui, pins, "scale", &mut n.scale, d.scale, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.5..=32.0).text("frequency (cells/tile)")));
+            prow(ui, pins, "scale", &mut n.scale, d.scale, frequency_slider);
             setting(ui, "normalize", &mut n.normalize, d.normalize, |ui, v| _ = ui.checkbox(v, "normalize 0-1"));
             if n.uses_octaves() {
                 prow(ui, pins, "octaves", &mut n.octaves, d.octaves, |ui, v| _ = ui.add(crate::numexpr::slider(v, 1..=8).text("octaves")));
@@ -1103,6 +1116,29 @@ pub(crate) fn pattern_seed(ui: &mut egui::Ui, p: &mut graph::PatternParams, d: &
 mod param_tests {
     use super::*;
     use egui_kittest::{kittest::Queryable, Harness};
+
+    #[test]
+    fn a_noise_frequency_can_be_typed_past_the_slider_s_ends_but_not_0() {
+        for (typed, want) in [("0.05", 0.05), ("0.002", 0.002), ("100", 100.0), ("0", 4.0), ("-3", 4.0)] {
+            let mut h = Harness::builder().with_size(egui::vec2(500.0, 100.0)).build_ui_state(frequency_slider, 4.0f32);
+            h.run();
+            let field = h.get_by_role(egui::accesskit::Role::SpinButton).rect().center();
+            h.hover_at(field);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.step();
+            }
+            h.run();
+            for c in typed.chars() {
+                h.event(egui::Event::Text(c.into()));
+                h.run();
+            }
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(*h.state(), want, "typed {typed}");
+        }
+    }
 
     /// Fields start and end at the same x whatever their label says, and a label that does not fit is cut short.
     #[test]
