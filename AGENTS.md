@@ -63,7 +63,8 @@ inside others, pieces that float apart).
   about the parent's axis. A spec asking for something the file cannot hold is an error, never silently dropped.
 - It is an SDF modeler: a capsule is a cylinder with `round` 1, a torus is a rounded cylinder minus a cylinder with a `blend`, a tube is a
   cylinder minus a cylinder. Presets (`capsule`, `torus`, `tube`, `wheel`, `rounded_box`, `disc`) expand to those; add more in `sdf_spec.rs`.
-- Shapes combine front to back, each with a `mode` (add, sub, intersect, paint, ...) and a `blend`. `children` makes a group with its own
+- **Panel lines and joints: `mode: "seam"`.** The body stays whole and gets a groove exactly where the shape's surface crosses it, as deep as the `blend` (nothing at blend 0; `chamfer` makes it a V, half as deep), in the shape's colour (a darker tone reads best). It follows curved and bevelled bodies all the way round. A `seam` group draws the outline of its union (two boxes: a stepped plate line); a `repeat` whose gaps equal its shapes' width draws an even grid. Use it instead of thin `sub` boxes. Geode only: SDF Modeler does not know it.
+- Shapes combine front to back, each with a `mode` (add, sub, intersect, seam, paint, ...) and a `blend`. `children` makes a group with its own
   frame, `points` a spline (a list), `mirror` ("z", "xz") builds one side only. Round everything a little. A polygon's side count is
   `points` as a number.
 - **Colours are surfaces too.** A `sub` shape paints its own colour onto the surface it carves, and a shape without `color` is grey
