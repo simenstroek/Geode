@@ -2177,8 +2177,9 @@ impl Composer {
         self.touch();
     }
 
-    /// The selected lathe, its frame, and the side its handles sit on: its local X or Z, whichever lies flatter to the view,
-    /// signed so the handles are on the screen's right of the axis.
+    /// The selected lathe, its frame, and the side its handles sit on: the direction from its axis, in its own frame, that is
+    /// square to the view, so they lie on its outline from wherever it is seen (a lathe is round); on the screen's right
+    /// of the axis, or above it when the axis lies flat on the screen.
     fn lathe_frame(&self) -> Option<(Vec<usize>, Xf, M3, V3, V3)> {
         let path = self.selection.clone()?;
         let node = node_at(self.shapes(), &path)?;
@@ -2186,13 +2187,16 @@ impl Composer {
             return None;
         }
         let (parent, r) = (self.parent_frame(&path), euler_matrix(node.rotation));
-        let (_, right, _) = self.camera.basis();
-        let along = |a: V3| {
-            let w = rotate(&parent.r, rotate(&r, a));
-            w[0] * right[0] + w[1] * right[1] + w[2] * right[2]
-        };
-        let (x, z) = (along([1.0, 0.0, 0.0]), along([0.0, 0.0, 1.0]));
-        let side = if x.abs() >= z.abs() { [x.signum(), 0.0, 0.0] } else { [0.0, 0.0, z.signum()] };
+        let (forward, right, up) = self.camera.basis();
+        let own = |w: V3| into_frame(&r, into_frame(&parent.r, w));
+        // The axis (Y) crossed with the view; looking straight down the axis every side will do.
+        let (f, across) = (own(forward), own(right));
+        let square = [f[2], 0.0, -f[0]];
+        let side = if square[0].hypot(square[2]) > 1e-9 { square } else { [across[0], 0.0, across[2]] };
+        let length = side[0].hypot(side[2]).max(1e-12);
+        // Up counts for less than right, so that neither an upright nor a lying axis is near the point where it flips.
+        let toward = dot(side, across) + 0.5 * dot(side, own(up));
+        let side = side.map(|v| v / if toward < 0.0 { -length } else { length });
         Some((path, parent, r, node.position, side))
     }
 
@@ -5487,6 +5491,43 @@ mod ui_tests {
         let moved = h.state().shapes()[0].position;
         assert!(moved[0] > 0.1, "x moved to {}", moved[0]);
         assert!(moved[1].abs() < 1e-6 && moved[2].abs() < 1e-6, "only x moves: {moved:?}");
+    }
+
+    /// However the lathe is turned and looked at, its handles are on its outline: a radius away from the axis on screen,
+    /// to the right of it, or above it when it lies flat.
+    #[test]
+    fn a_lathe_s_handles_lie_on_its_outline_from_every_side() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+        let mut c = Composer::default();
+        c.add_node(new_shape("lathe"));
+        c.select_only(Some(vec![0]));
+        c.camera.ortho = true;
+        let size = egui::vec2(800.0, 600.0);
+        for turn in [[0.0; 3], [FRAC_PI_2, 0.0, 0.0], [0.0, 0.0, FRAC_PI_2], [0.0, 0.0, -FRAC_PI_2], [0.0, FRAC_PI_4, 0.0], [0.4, 0.9, -1.2]] {
+            c.shapes_mut().unwrap()[0].rotation = turn;
+            c.touch();
+            for (yaw, pitch) in [(0.0, 0.0), (FRAC_PI_2, 0.0), (-FRAC_PI_2, 0.0), (2.0 * FRAC_PI_2, 0.0), (FRAC_PI_4, 0.0), (0.0, FRAC_PI_2 - 1e-4), (0.7, 0.5)] {
+                (c.camera.yaw, c.camera.pitch) = (yaw, pitch);
+                let node = c.shapes()[0].clone();
+                let on_axis = |h: f64| {
+                    let at = rotate(&euler_matrix(node.rotation), [0.0, h * node.scale[1], 0.0]);
+                    let q = c.camera.project([0, 1, 2].map(|k| node.position[k] + at[k]), [size.x, size.y]).unwrap();
+                    egui::vec2(q[0], q[1])
+                };
+                let handles = c.lathe_handles(size).unwrap();
+                let axis = on_axis(1.0) - on_axis(-1.0);
+                for (p, at) in crate::sdf_model::lathe_profile(&node).iter().zip(&handles.points) {
+                    let out = at.to_vec2() - on_axis(p[1]);
+                    let radius = (p[0] * node.scale[0] / c.camera.units_per_pixel(node.position, size.y)) as f32;
+                    let what = format!("turned {turn:?}, seen from {yaw} {pitch}: {out:?}, radius {radius}");
+                    assert!((out.length() - radius).abs() < 0.02 * radius + 0.1, "{what}");
+                    if axis.length() > 1.0 && radius > 1.0 {
+                        assert!(out.dot(axis.normalized()).abs() < 0.02 * radius + 0.1, "square to the axis, {what}");
+                        assert!(if axis.x.abs() < 0.5 { out.x > 0.0 } else if axis.y.abs() < 0.5 { out.y < 0.0 } else { true }, "right or above, {what}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
