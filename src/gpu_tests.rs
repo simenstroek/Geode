@@ -406,6 +406,26 @@ fn noises_stay_in_signed_range() {
     }
 }
 
+/// A low frequency is the same noise spread wider: at 0.015 a point 100 times as far out reads what 1.5 reads.
+#[test]
+fn a_low_frequency_is_the_same_noise_stretched() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let near = points(2000, 7);
+    let far: Vec<[f32; 3]> = near.iter().map(|p| p.map(|v| v * 100.0)).collect();
+    for kind in [NoiseKind::Perlin, NoiseKind::Simplex, NoiseKind::Worley] {
+        let at = |scale: f32, points: &[[f32; 3]]| eval(&gpu, &noise_graph(NoiseParams { kind, scale, ..NoiseParams::default() }), points);
+        let (wide, narrow) = (at(0.015, &far), at(1.5, &near));
+        for ((a, b), p) in wide.iter().zip(&narrow).zip(&near) {
+            assert!((a - b).abs() < 1e-3, "{}: {a} and {b} at {p:?}", kind.name());
+        }
+        let spread = wide.iter().fold(f32::MIN, |m, v| m.max(*v)) - wide.iter().fold(f32::MAX, |m, v| m.min(*v));
+        assert!(spread > 0.5, "{}: it varies ({spread})", kind.name());
+    }
+}
+
 #[test]
 fn amount_multiplies_the_output() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
@@ -1732,6 +1752,12 @@ fn a_mesh_graph_runs_from_a_mesh_file_to_files() {
     g.connect_from(split, 1, combine, 1);
     g.connect_from(bake, 2, combine, 2);
     g.connect(combine, packed, 0);
+    // The same field straight into alpha, and a field well past 0 to 1 as an image of its own.
+    g.connect(facing, combine, 3);
+    let far = g.add(NodeKind::Math { op: MathOp::Multiply, a: 0.0, b: 9.0, c: 0.5 }, [0.0; 2]);
+    let direct = g.add(NodeKind::OutImage(crate::meshgraph::OutParams { folder: "out".into(), name: "direct".into(), ..Default::default() }), [0.0; 2]);
+    g.connect(facing, far, 0);
+    g.connect(far, direct, 0);
     // The same image as OpenEXR and the mesh as PLY: the other output formats.
     let packed_exr = g.add(NodeKind::OutImage(crate::meshgraph::OutParams { folder: "out".into(), name: "packedexr".into(), image: crate::bake::ImageFormat::Exr, ..Default::default() }), [0.0; 2]);
     let ply_out = g.add(NodeKind::OutMesh(crate::meshgraph::OutParams { folder: "out".into(), name: "ballply".into(), ply: true, ..Default::default() }), [0.0; 2]);
@@ -1743,7 +1769,7 @@ fn a_mesh_graph_runs_from_a_mesh_file_to_files() {
     let mut note = |s: &str| log.push(s.to_string());
     let mut runner = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() };
     let written = runner.run(&g).unwrap();
-    assert_eq!(written.len(), 5, "{written:?}");
+    assert_eq!(written.len(), 6, "{written:?}");
     let obj = std::fs::read_to_string(dir.join("out").join("ball.obj")).unwrap();
     let (mut radii, mut tris, mut uvs) = (Vec::new(), 0, 0);
     for line in obj.lines() {
@@ -1767,6 +1793,10 @@ fn a_mesh_graph_runs_from_a_mesh_file_to_files() {
 format binary_little_endian") && ply.len() > 10_000);
     let packed = image::open(dir.join("out").join("packed_Combined.png")).unwrap();
     assert_eq!((packed.width(), packed.height(), packed.color()), (128, 128, image::ColorType::Rgba16));
+    // Alpha is the mask that went through the Bake's own custom map; the direct image is that times 9, limited to 0 to 1.
+    let (packed, direct) = (packed.to_rgba16(), image::open(dir.join("out").join("direct_Mask3.png")).unwrap().to_luma16());
+    assert!(packed.pixels().all(|p| p[2] == p[3]) && packed.pixels().any(|p| p[3] > 60000) && packed.pixels().any(|p| p[3] == 0));
+    assert!(direct.pixels().filter(|p| p[0] == 65535).count() > packed.pixels().filter(|p| p[3] == 65535).count() + 1000);
 }
 
 /// The quick preview makes the first Remesh's shape at the triangle limit and writes nothing.

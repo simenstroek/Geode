@@ -553,7 +553,7 @@ impl Graph {
     }
 
     fn connect_typed(&mut self, from: NodeId, from_port: usize, to: NodeId, port: usize) {
-        // Meshes and images only go to inputs of their own kind.
+        // Meshes and images only go to inputs of their own kind; a field may also go to an image input.
         let special = |id: &NodeId| matches!(self.nodes.get(id).map(|n| &n.kind), Some(NodeKind::LoadMesh(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_)));
         if (special(&from) || special(&to)) && self.nodes.contains_key(&from) && self.nodes.contains_key(&to) && !self.output_type_at(from, from_port).connects_to(self.input_type(to, port)) {
             return;
@@ -1076,11 +1076,11 @@ pub enum PortType {
 }
 
 impl PortType {
-    /// Whether a wire of this type may end in an input of type `to`: floats and vectors convert, meshes and images
-    /// only connect to their own kind.
+    /// Whether a wire of this type may end in an input of type `to`: floats and vectors convert to each other and to an
+    /// image (baked, see `field_images`), meshes and images only connect to their own kind.
     pub fn connects_to(self, to: PortType) -> bool {
         let value = |t: PortType| matches!(t, PortType::Float | PortType::Vector);
-        (value(self) && value(to)) || self == to
+        (value(self) && (value(to) || to == PortType::Image)) || self == to
     }
 }
 
@@ -1813,7 +1813,7 @@ mod frame_tests {
     }
 
     #[test]
-    fn meshes_and_images_only_connect_to_their_own_kind() {
+    fn meshes_and_images_only_connect_to_their_own_kind_and_a_field_to_an_image() {
         let mut g = Graph::default();
         let mesh = g.add(NodeKind::LoadMesh(Default::default()), [0.0; 2]);
         let remesh = g.add(NodeKind::Remesh { triangles: 1000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
@@ -1833,7 +1833,10 @@ mod frame_tests {
         g.connect(remesh, add, 0);
         g.connect(add, uv, 0);
         g.connect(bake, out_mesh, 0);
+        g.connect(bake, add, 0);
         assert_eq!(g.edges.len(), 6, "{:?}", g.edges);
+        g.connect(add, out_image, 0);
+        assert_eq!(g.input(out_image, 0), Some(add));
         assert_eq!((g.output_type(remesh), g.output_type(bake), g.input_type(bake, 1)), (PortType::Mesh, PortType::Image, PortType::Float));
     }
 

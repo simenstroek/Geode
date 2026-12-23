@@ -9,6 +9,7 @@ mod codegen;
 mod matcap;
 mod editor;
 mod export;
+mod field_images;
 mod fieldclip;
 mod graph;
 mod graph_params;

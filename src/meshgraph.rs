@@ -1195,6 +1195,8 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// Runs the operation nodes upstream of every output node and writes the files; returns the files written.
     /// Runs the graph; with a terrain cut into chunks it runs once for every chunk, file names ending `_row_column`.
     pub fn run(&mut self, graph: &Graph) -> Result<Vec<PathBuf>, String> {
+        let with_images = crate::field_images::baked(graph)?;
+        let graph = with_images.as_ref().unwrap_or(graph);
         let n = graph.nodes.values().filter(|n| !n.muted).filter_map(|n| if let NodeKind::LoadMesh(p) = &n.kind { Some(p) } else { None }).filter(|p| crate::landscape_field::is_heightmap(&p.path)).map(|p| p.chunks).max().unwrap_or(1);
         if n <= 1 {
             self.cache.chunk = None;

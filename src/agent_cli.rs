@@ -60,12 +60,12 @@ fn catalogue() -> Vec<(&'static str, NodeKind, &'static str)> {
         ("AutoUv", K::AutoUv(Default::default()), "UVs for a mesh (input 0), by one of three methods chosen by two switches: neither set is Automatic (xatlas cuts the islands where the surface bends; `smoothing`, default 3, smooths the surface they are cut from, so use 0 on a clean quad mesh or anything with sharp edges; `absorb_tiny`; `relax`, default true, flattens each island again on the surface as it is and packs again, so smoothing does not bend them; `brute_force` is xatlas's own packing, used only with `relax` false), `patches: true` makes the patches of a QuadMesh with ShapePatches the islands (the mesh must still carry its patch borders: only QuadMesh, Subdivide and Displace keep them; it is an error otherwise; `join_patches`, default true, joins neighbouring patches that flatten together without overlap and within `max_stretch`, default 1.3, along a border that is at least `min_border` percent, default 10, of the boundary of each), and `planar: true` for a terrain chunk. `resolution` and `padding` set the atlas."),
         ("Bake", K::Bake(Default::default()), "Maps baked onto a mesh (input 0) from a field (input 1); one image output per map: the `channels` first, then one grey map per name in `custom` (a field 0..1 wired into inputs 2, 3...), then, when `color` names one, an RGB map from a colour (vector 0..1, e.g. LoadSdf output 1 times a shade) wired into the input after the custom ones (`input_names`/`output_names` list these pins, which exist only while `color` is set). One `color` map replaces the Separate + three custom maps + ImageCombine route (which still works)."),
         ("OutMesh", K::OutMesh(Default::default()), "Writes the mesh at input 0 to `folder`/`name`."),
-        ("OutImage", K::OutImage(Default::default()), "Writes the image at input 0 to `folder`/`name`."),
+        ("OutImage", K::OutImage(Default::default()), "Writes the image at input 0 to `folder`/`name`. A field wired into this or any other image input is baked first, limited to 0..1, by the Bake node whose maps are part of the same image (else the graph's only Bake): a number field as a grey map, a vector field as its RGB colour map (one per Bake)."),
         ("Subdivide", K::Subdivide(Default::default()), "More triangles from a mesh (input 0). `method`: Midpoint (every triangle in four, the surface kept), Smooth (Loop subdivision, rounds the surface) or EdgeLength (only edges longer than `edge_length`, in the mesh's units, are split until none is: even triangles, the surface kept). `levels` (1..8, each four times the triangles) for Midpoint and Smooth; `max_triangles` stops a run that would make more. Put it before a Displace."),
         ("Displace", K::Displace(Default::default()), "Moves the vertices of a mesh (input 0) by a field (input 1). A number field moves each vertex along its normal by (value - `midlevel`) * `amount`; a vector field (Combine, Position, Normal...) moves it by the vector * `amount`. `amount` is in the mesh's units. The mesh needs enough triangles for the detail, so wire a Subdivide before it."),
         ("TransferUv", K::TransferUv, "UVs of a mesh (input 1 from a LoadMesh's mesh output) carried onto another (input 0)."),
         ("ImageSplit", K::ImageSplit, "An image split into R, G, B, A grey images (outputs 0..3)."),
-        ("ImageCombine", K::ImageCombine, "Four grey images (R, G, B, A inputs) combined into one."),
+        ("ImageCombine", K::ImageCombine, "Four grey images (R, G, B, A inputs) combined into one. A field may go straight into a channel (see OutImage)."),
         ("ImageLevels", K::ImageLevels { scale: 1.0, offset: 0.0, invert: false }, "value * scale + offset, optionally inverted, clamped to 0..1."),
     ]
 }
@@ -361,6 +361,9 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
             *slot = (*slot).max(d);
         }
     }
+    if mesh && let Err(e) = crate::field_images::baked(g) {
+        errors.push(e);
+    }
     let connected = |id: u32, port: usize| g.edges.iter().any(|e| e.to == id && e.port == port);
     let needs: &[(&str, &[usize])] = &[("Remesh", &[0]), ("AutoUv", &[0]), ("OutMesh", &[0]), ("OutImage", &[0]), ("Bake", &[0, 1]), ("OutDensity", &[0]), ("Scatter", &[0]), ("ScatterSurface", &[0]), ("TransferUv", &[0, 1]), ("Subdivide", &[0]), ("Displace", &[0, 1])];
     for (id, n) in &g.nodes {
@@ -382,6 +385,7 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
                     NodeKind::ColorSelect { .. } => true,
                     NodeKind::Mix { .. } => e.port == 0,
                     NodeKind::Bake(_) => e.port >= 2,
+                    NodeKind::ImageCombine | NodeKind::ImageSplit | NodeKind::ImageLevels { .. } | NodeKind::OutImage(_) => true,
                     _ => false,
                 };
                 if value_input {

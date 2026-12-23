@@ -257,7 +257,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
                 crate::setting(ui, "reach", &mut b.reach, d.reach, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).range(0.0..=1.0e6).speed(0.01).prefix("ray reach ")).on_hover_text("Rays start this far out along the mesh's normal and look as far in (field units). 0: far enough for the field's whole box. Make it smaller to skip shapes that sit far above the surface."));
             }
             ui.separator();
-            ui.weak("Custom maps: a field wired into an extra input is baked as a map (values 0 to 1), for example a mask you blend surfaces with.");
+            ui.weak("Custom maps: a field wired into an extra input is baked as a map (values 0 to 1), for example a mask you blend surfaces with. A field wired straight into an image pin (Combine channels, an Image output) is baked the same way without adding it here.");
             crate::setting_ui(ui, "custom", |ui| {
                 let mut remove = None;
                 for (i, name) in b.custom.iter_mut().enumerate() {
@@ -326,7 +326,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             true
         }
         NodeKind::ImageCombine => {
-            ui.weak("Makes one image from four grey images. Unconnected channels are 0 (alpha 1). For example: a normal map's red and green, then occlusion in blue and a mask in alpha, with the blue of the normal rebuilt in the shader.");
+            ui.weak("Makes one image from four grey images. Unconnected channels are 0 (alpha 1). For example: a normal map's red and green, then occlusion in blue and a mask in alpha, with the blue of the normal rebuilt in the shader. A field can go straight into a channel: the Bake node behind the other channels bakes it on its mesh, limited to 0 to 1.");
             true
         }
         NodeKind::ImageLevels { scale, offset, invert } => {
