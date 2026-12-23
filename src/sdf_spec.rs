@@ -785,6 +785,181 @@ pub fn tight_bounds(fields: &[crate::sdf_model::LayerField], lo: [f64; 3], hi: [
     }
 }
 
+/// One layer's distances on a grid fitted to it, 96 cells along its longest side.
+struct LayerGrid {
+    origin: [f64; 3],
+    cell: f64,
+    dims: [usize; 3],
+    d: Vec<f32>,
+}
+
+impl LayerGrid {
+    fn new(field: &crate::sdf_model::LayerField) -> Option<LayerGrid> {
+        use rayon::prelude::*;
+        let (lo, hi) = field.world_bounds()?;
+        let (lo, hi) = tight_bounds(std::slice::from_ref(field), lo, hi);
+        let cell = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max).max(1e-6) / 96.0;
+        let origin = lo.map(|v| v - 2.0 * cell);
+        let dims = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / cell).ceil() as usize + 5);
+        let mut grid = LayerGrid { origin, cell, dims, d: Vec::new() };
+        grid.d = (0..dims[0] * dims[1] * dims[2]).into_par_iter().map(|i| field.distance(grid.point(i)).unwrap_or(f64::MAX) as f32).collect();
+        Some(grid)
+    }
+
+    fn xyz(&self, i: usize) -> [usize; 3] {
+        [i % self.dims[0], i / self.dims[0] % self.dims[1], i / (self.dims[0] * self.dims[1])]
+    }
+
+    fn point(&self, i: usize) -> [f64; 3] {
+        let at = self.xyz(i);
+        [0, 1, 2].map(|a| self.origin[a] + at[a] as f64 * self.cell)
+    }
+
+    /// How much of cell `i` lies inside, 0 to 1.
+    fn fill(&self, i: usize) -> f64 {
+        (0.5 - self.d[i] as f64 / self.cell).clamp(0.0, 1.0)
+    }
+
+    /// The volume that `keep` lets through, and its centre.
+    fn volume(&self, keep: impl Fn([f64; 3]) -> bool + Sync) -> (f64, Option<[f64; 3]>) {
+        use rayon::prelude::*;
+        let [v, x, y, z] = (0..self.d.len())
+            .into_par_iter()
+            .filter_map(|i| {
+                let (f, p) = (self.fill(i), self.point(i));
+                (f > 0.0 && keep(p)).then(|| [f, f * p[0], f * p[1], f * p[2]])
+            })
+            .reduce(|| [0.0; 4], |a, b| [0, 1, 2, 3].map(|k| a[k] + b[k]));
+        (v * self.cell.powi(3), (v > 0.0).then(|| [x / v, y / v, z / v]))
+    }
+
+    /// On which axes the layer is its own mirror image in the plane through the file's origin, to within `tolerance`.
+    fn mirrored(&self, field: &crate::sdf_model::LayerField, tolerance: f64) -> [bool; 3] {
+        use rayon::prelude::*;
+        [0, 1, 2].map(|a| {
+            (0..self.d.len()).into_par_iter().filter(|&i| (self.d[i] as f64).abs() < self.cell).all(|i| {
+                let mut p = self.point(i);
+                p[a] = -p[a];
+                field.distance(p).is_some_and(|d| (d - self.d[i] as f64).abs() <= tolerance)
+            })
+        })
+    }
+
+    /// The surface area: the cells near the surface, each weighed by how fast the distance changes there.
+    fn area(&self) -> f64 {
+        use rayon::prelude::*;
+        let step = [1, self.dims[0], self.dims[0] * self.dims[1]];
+        let band = 1.5 * self.cell;
+        let sum: f64 = (0..self.d.len())
+            .into_par_iter()
+            .filter(|&i| (self.d[i] as f64).abs() < band && (0..3).all(|a| (1..self.dims[a] - 1).contains(&self.xyz(i)[a])))
+            .map(|i| {
+                let slope = (0..3).map(|a| ((self.d[i + step[a]] - self.d[i - step[a]]) as f64 / (2.0 * self.cell)).powi(2)).sum::<f64>().sqrt();
+                slope * (1.0 + (std::f64::consts::PI * self.d[i] as f64 / band).cos()) / (2.0 * band)
+            })
+            .sum();
+        sum * self.cell.powi(3)
+    }
+}
+
+/// How well the shape rolls as a wheel: the best of the three axes, and for it the axle's `center`, the `radius` (the axle's
+/// greatest height above the ground in a turn) and `smoothness`, its least height over its greatest: 1 for a circle, 0.71 for
+/// a square.
+// shortcut: only the file's own axes are tried, so a wheel modelled at a slant scores low; search directions if that matters.
+fn roll(grids: &[&LayerGrid]) -> Option<Value> {
+    use rayon::prelude::*;
+    const TURN: usize = 96; // a multiple of 6 and 8 corners
+    let angle = |k: usize| (k as f64 / TURN as f64 * std::f64::consts::TAU).sin_cos();
+    let best = [0, 1, 2]
+        .into_iter()
+        .filter_map(|axis| {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            // How far the shape reaches in each direction. A point inside has a ball of its distance round it inside too.
+            let reach = grids
+                .iter()
+                .map(|g| {
+                    (0..g.d.len())
+                        .into_par_iter()
+                        .filter(|&i| g.d[i] <= 0.0 && g.d[i] as f64 > -2.0 * g.cell)
+                        .fold(
+                            || [f64::MIN; TURN],
+                            |mut far, i| {
+                                let p = g.point(i);
+                                for (k, f) in far.iter_mut().enumerate() {
+                                    let (sin, cos) = angle(k);
+                                    *f = f.max(p[u] * cos + p[v] * sin - g.d[i] as f64);
+                                }
+                                far
+                            },
+                        )
+                        .reduce(|| [f64::MIN; TURN], |a, b| std::array::from_fn(|k| a[k].max(b[k])))
+                })
+                .reduce(|a, b| std::array::from_fn(|k| a[k].max(b[k])))?;
+            if reach[0] == f64::MIN {
+                return None;
+            }
+            // The axle: the point that leaves the least sway in the reach (its first harmonic).
+            let (mut cu, mut cv) = (0.0, 0.0);
+            for (k, r) in reach.iter().enumerate() {
+                let (sin, cos) = angle(k);
+                cu += 2.0 / TURN as f64 * r * cos;
+                cv += 2.0 / TURN as f64 * r * sin;
+            }
+            let height = |k: usize| reach[k] - cu * angle(k).1 - cv * angle(k).0;
+            let (low, high) = (0..TURN).map(height).fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h), b.max(h)));
+            let ends = grids.iter().flat_map(|g| (0..g.d.len()).filter(|&i| g.d[i] <= 0.0).map(|i| g.point(i)[axis])).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            let mut center = [0.0; 3];
+            (center[axis], center[u], center[v]) = (0.5 * (ends.0 + ends.1), cu, cv);
+            Some((low.max(0.0) / high, high, axis, center))
+        })
+        .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    Some(json!({ "axis": (["x", "y", "z"][best.2]), "smoothness": best.0, "radius": best.1, "center": best.3 }))
+}
+
+/// The volume, area and centre of every visible layer, in the file's units. `net_volume` and `center` leave out what a layer
+/// with less volume also fills, so a hoop sunk into a barrel counts once, as the hoop's. `symmetry` (of a layer, and of all of
+/// them) is the `mode` the Remesh and Quad Mesh nodes take: shape only, not colours, to a thousandth of the longest side.
+pub fn measure(file: &SdfFile) -> Value {
+    let fields = crate::sdf_model::layer_fields(file);
+    let grids: Vec<_> = fields
+        .iter()
+        .filter(|f| !f.hidden)
+        .map(|f| {
+            let grid = LayerGrid::new(f);
+            let volume = grid.as_ref().map_or(0.0, |g| g.volume(|_| true).0);
+            (f, grid, volume)
+        })
+        .collect();
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for g in grids.iter().filter_map(|(_, g, _)| g.as_ref()) {
+        for i in (0..g.d.len()).filter(|&i| g.d[i] <= 0.0) {
+            let p = g.point(i);
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a] - 0.5 * g.cell);
+                hi[a] = hi[a].max(p[a] + 0.5 * g.cell);
+            }
+        }
+    }
+    let tolerance = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max) * 1e-3;
+    let mode = |axes: [bool; 3]| crate::symmetry::Symmetry::ALL.into_iter().find(|s| s.axes() == axes).unwrap_or_default();
+    let mut all = [true; 3];
+    let layers: Vec<Value> = grids
+        .iter()
+        .enumerate()
+        .map(|(n, (field, grid, volume))| {
+            // Equal volumes: the earlier layer keeps the space, so it still counts once.
+            let smaller: Vec<_> = grids.iter().enumerate().filter(|(m, (_, _, v))| *m != n && (*v, *m) < (*volume, n)).map(|(_, (f, _, _))| *f).collect();
+            let (net, center) = grid.as_ref().map_or((0.0, None), |g| g.volume(|p| !smaller.iter().any(|f| f.distance(p).is_some_and(|d| d <= 0.0))));
+            let mirrored = grid.as_ref().map_or([true; 3], |g| g.mirrored(field, tolerance));
+            all = [0, 1, 2].map(|a| all[a] && mirrored[a]);
+            json!({ "name": field.name, "volume": volume, "net_volume": net, "area": grid.as_ref().map_or(0.0, LayerGrid::area), "center": center, "symmetry": mode(mirrored) })
+        })
+        .collect();
+    let bounds = (lo[0] <= hi[0]).then_some([lo, hi]);
+    let roll = roll(&grids.iter().filter_map(|(_, g, _)| g.as_ref()).collect::<Vec<_>>());
+    json!({ "bounds": bounds, "symmetry": mode(all), "roll": roll, "layers": layers })
+}
+
 /// What a file measures: `(info lines, warnings)`. Bounds, counts, pieces that do not touch the rest, shapes whose surface
 /// never reaches the result (buried or cut away).
 pub fn analyse(file: &SdfFile) -> (Vec<String>, Vec<String>) {
@@ -962,6 +1137,68 @@ mod tests {
         let (_, warnings) = analyse(&f);
         assert!(warnings.iter().any(|w| w.contains("hidden ball") && w.contains("buried")), "{warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("separate pieces")), "{warnings:?}");
+    }
+
+    #[test]
+    fn measure_gives_volume_area_and_counts_an_overlap_once() {
+        use std::f64::consts::PI;
+        let hard = |mut s: Value| {
+            s["round"] = json!(0);
+            s["blend"] = json!(0);
+            s
+        };
+        let f = build(&json!({"layers": [
+            {"name": "Box", "shapes": [hard(json!({"brush": "cube", "at": [1, 0, 0], "size": [2, 1, 1]}))]},
+            {"name": "Ball", "shapes": [hard(json!({"brush": "sphere", "at": [1.5, 0, 0], "size": 0.6}))]},
+            {"name": "Speck", "shapes": [hard(json!({"brush": "sphere", "at": [9, 0, 0], "size": 0.02}))]}]}))
+        .unwrap();
+        let m = measure(&f);
+        let near = |v: &Value, want: f64, share: f64| assert!((v.as_f64().unwrap() - want).abs() < share * want, "{v} is not {want}: {m}");
+        let ball = PI * 0.6f64.powi(3) / 6.0;
+        near(&m["layers"][0]["volume"], 2.0, 0.02);
+        near(&m["layers"][0]["net_volume"], 2.0 - ball, 0.02);
+        near(&m["layers"][0]["area"], 10.0, 0.04);
+        near(&m["layers"][1]["volume"], ball, 0.02);
+        near(&m["layers"][1]["net_volume"], ball, 0.02);
+        near(&m["layers"][1]["area"], PI * 0.36, 0.04);
+        near(&m["layers"][2]["volume"], PI * 0.02f64.powi(3) / 6.0, 0.03);
+        near(&m["layers"][0]["center"][0], (2.0 - ball * 1.5) / (2.0 - ball), 0.01);
+        near(&m["bounds"][1][0], 9.01, 0.001);
+        assert!(m["bounds"][0][0].as_f64().unwrap().abs() < 0.03, "{m}");
+    }
+
+    #[test]
+    fn measure_scores_how_a_shape_rolls() {
+        let roll = |shapes: Value| measure(&build(&json!({ "shapes": shapes })).unwrap())["roll"].clone();
+        let is = |v: &Value, want: f64, by: f64| assert!((v.as_f64().unwrap() - want).abs() < by, "{v} is not {want}");
+        // A wheel off the origin, with an axle stub that is off to one side of its middle.
+        let wheel = roll(json!([{"brush": "cylinder", "axis": "z", "at": [3, 1, 0], "size": [2, 0.3, 2], "round": 0}, {"brush": "cylinder", "axis": "z", "at": [3, 1, 0.3], "size": [0.2, 0.5, 0.2], "round": 0}]));
+        assert_eq!(wheel["axis"], "z");
+        is(&wheel["smoothness"], 1.0, 0.02);
+        is(&wheel["radius"], 1.0, 0.03);
+        is(&wheel["center"][0], 3.0, 0.02);
+        is(&wheel["center"][1], 1.0, 0.02);
+        is(&wheel["center"][2], 0.2, 0.03);
+        // A merry-go-round lies flat and rolls about its upright axis; a box bumps along on its corners.
+        assert_eq!(roll(json!([{"brush": "cylinder", "size": [2, 0.5, 2], "round": 0}]))["axis"], "y");
+        let square = roll(json!([{"brush": "cube", "size": [1, 0.2, 1], "round": 0}]));
+        assert_eq!(square["axis"], "y");
+        is(&square["smoothness"], 0.707, 0.02);
+        let octagon = roll(json!([{"brush": "polygon", "points": 8, "size": [2, 0.4, 2], "round": 0, "bevel": 0}]));
+        is(&octagon["smoothness"], 0.924, 0.02);
+    }
+
+    #[test]
+    fn measure_finds_the_mirror_planes() {
+        let modes = |shapes: Value| measure(&build(&json!({ "shapes": shapes })).unwrap())["symmetry"].clone();
+        let body = json!({"brush": "cube", "size": [2, 1, 1.5], "round": 0});
+        assert_eq!(modes(json!([body])), "XYZ");
+        assert_eq!(modes(json!([body, {"brush": "cube", "at": [0, 0.7, 0], "size": [0.5, 0.6, 0.5]}])), "XZ");
+        // One rivet, 2% of the box, spoils a plane; its twin mends it.
+        let rivet = |x: f64| json!({"brush": "sphere", "at": [x, 0.3, 0.75], "size": 0.04, "blend": 0});
+        assert_eq!(modes(json!([body, rivet(0.6)])), "None");
+        assert_eq!(modes(json!([body, rivet(0.6), rivet(-0.6)])), "X");
+        assert_eq!(modes(json!([{"brush": "sphere", "at": [3, 0, 0], "size": 1}])), "YZ");
     }
 
     #[test]

@@ -45,7 +45,10 @@ expect (examples/Specs builds beside `../SDFs` and `../Noises`).
 SDF Modeler's (files from it load and draw as before); the spec is sugar that expands to ordinary shape, group and spline nodes. The
 **lathe** brush is Geode's own: SDF Modeler cannot open a file that uses one.
 `geode --build shapes.json out.sdf`, `geode --describe out.sdf` (back to a spec), `geode --validate out.sdf` (bounds, shapes buried
-inside others, pieces that float apart).
+inside others, pieces that float apart), `geode --measure a.sdf b.sdf` (a line of JSON per file: bounds, and per layer `volume`, `area`,
+`net_volume` and `center`; the last two leave out the space a smaller layer also fills; within a few percent. `symmetry`, per file and
+per layer, is the `mode` to give Remesh or Quad Mesh with offset 0; it looks at the shape, not the colours. `roll` is
+how it does as a wheel: the best `axis`, the axle's `center`, `radius`, and `smoothness`, 1 for a circle and 0.71 for a square).
 
     {"shapes": [
       {"name": "body", "brush": "sphere", "at": [0, 1, 0], "size": [2, 1, 1], "color": "#cc1020"},

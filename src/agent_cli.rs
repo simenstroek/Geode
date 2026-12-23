@@ -888,6 +888,7 @@ const HELP: &str = "geode: command line for agents and scripts (run without argu
   --build SPEC.json OUT          write a .noisegraph, .meshgraph, .landscape or .sdf from a name-based spec
   --describe FILE                print a graph, landscape or .sdf as a spec
   --validate FILE                check a file; for a .sdf also bounds, buried shapes and floating pieces
+  --measure FILE.sdf ...         one line of JSON per file: its bounds, mirror planes, how it rolls, and each layer's volume, area and centre
   --preview FILE OUT.png [--size N] [--up y|z] [--view iso|front|side|back|top|all] [--highlight NAME] [--tint NODE|r,g,b] [--node NODE] [--texture IMG] [--color] [--focus x,y,z] [--zoom Z]
                                  draw a .noisegraph (prints its range), .sdf, .landscape, .meshgraph (its field ray marched; --tint colours it by a node (a mask ramp, or RGB for a colour node `NAME[:PORT]` or three value nodes `r,g,b`), --node picks the field, --up from the Load SDF unless given; a .sdf: --color draws the shapes' colours; .sdf and .meshgraph: --zoom Z magnifies about --focus x,y,z, a point in the .sdf's units) or mesh (--texture: a baked map on its UVs)
   --headless --mesh-graph FILE.meshgraph [--runs N] [--seed S]   run a mesh graph
@@ -903,7 +904,7 @@ pub fn try_run() -> Option<i32> {
         println!("{HELP}");
         return Some(0);
     }
-    let at = args.iter().position(|a| matches!(a.as_str(), "--schema" | "--describe" | "--build" | "--validate" | "--preview" | "--terrain-graph"))?;
+    let at = args.iter().position(|a| matches!(a.as_str(), "--schema" | "--describe" | "--build" | "--validate" | "--measure" | "--preview" | "--terrain-graph"))?;
     crate::headless::attach_console();
     let arg = |i: usize, what: &str| args.get(at + i).cloned().ok_or(format!("{} needs {what}", args[at]));
     let result: Result<i32, String> = (|| match args[at].as_str() {
@@ -983,6 +984,15 @@ pub fn try_run() -> Option<i32> {
                 println!("ok");
             }
             Ok(i32::from(!errors.is_empty()))
+        }
+        "--measure" => {
+            arg(1, "a .sdf file")?;
+            for file in &args[at + 1..] {
+                let mut m = crate::sdf_spec::measure(&crate::sdf_file::SdfFile::load(Path::new(file)).map_err(|e| format!("{file}: {e}"))?);
+                m["file"] = file.clone().into();
+                println!("{m}");
+            }
+            Ok(0)
         }
         _ => {
             let (file, out) = (PathBuf::from(arg(1, "a file")?), PathBuf::from(arg(2, "an output .png")?));

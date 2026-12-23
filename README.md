@@ -165,5 +165,5 @@ Ideas: colours in the Load SDF node and exported meshes, a Load Landscape node a
 ## For scripts and agents
 
 Everything runs from the command line without the app: `geode --schema` (node kinds and settings), `--build spec.json out.meshgraph`
-(a graph from a short name-based spec), `--validate`, `--describe`, `--headless --mesh-graph` (run) and `--preview` (a PNG of a noise
+(a graph from a short name-based spec), `--validate`, `--measure` (the volume and area of a `.sdf`'s layers), `--describe`, `--headless --mesh-graph` (run) and `--preview` (a PNG of a noise
 graph, `.sdf` or mesh). See [AGENTS.md](AGENTS.md), the specs in `examples/Specs/`, and the MCP server in `tools/mcp/`.
