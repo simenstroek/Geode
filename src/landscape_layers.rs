@@ -105,7 +105,7 @@ pub fn sample_layers(device: &eframe::wgpu::Device, queue: &eframe::wgpu::Queue,
         let weights = match prepared.graph.input_from(*id, 0) {
             Some((src, port)) => {
                 let mut sub = prepared.graph.clone();
-                sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::Layer(_)));
+                sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::Layer(_)));
                 sub.prune_edges();
                 let out = sub.add(NodeKind::OutDensity, [0.0; 2]);
                 sub.connect_from(src, port, out, 0);

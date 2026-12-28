@@ -65,6 +65,9 @@ fn fs_slice(in: VsOut) -> @location(0) vec4f {
     if (VECTOR_PREVIEW) {
         return vec4f(graph_color(slice_point((vec2f(texel) + 0.5) / f32(n))), 1.0);
     }
+    if (OUTPUT_COLOR && u.slice_mode == 2u) {
+        return vec4f(clamp(graph_output_color(slice_point((vec2f(texel) + 0.5) / f32(n))), vec3f(0.0), vec3f(1.0)), 1.0);
+    }
     let v = slice.vals[texel.y * n + texel.x];
     let lo = unord(atomicLoad(&slice.lo));
     let hi = unord(atomicLoad(&slice.hi));

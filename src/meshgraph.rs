@@ -174,7 +174,7 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
         // Copy the sub graph's nodes under new ids.
         let mut map = std::collections::BTreeMap::new();
         for (sid, n) in &sub.nodes {
-            if matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal) {
+            if matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor) {
                 continue;
             }
             let new = out.nodes.keys().next_back().map_or(0, |k| k + 1);
@@ -701,7 +701,7 @@ impl Runner<'_> {
     fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool, live: bool, cached: bool) -> Result<FieldSource, String> {
         // The cone of the source with an output node on it: that is all the compiler looks at.
         let mut g = lowered.clone();
-        g.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal));
+        g.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor));
         let nodes: std::collections::BTreeSet<NodeId> = g.nodes.keys().copied().collect();
         g.edges.retain(|e| nodes.contains(&e.from) && nodes.contains(&e.to));
         let out = g.add(NodeKind::OutDensity, [0.0; 2]);

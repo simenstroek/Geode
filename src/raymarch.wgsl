@@ -68,6 +68,9 @@ fn view_mask(p: vec3f) -> f32 { return 1.0; } // STUB view_mask
 // show its direction as colour, (normalize(v) + 1) * 0.5, unlit.
 const VECTOR_PREVIEW: bool = false;
 
+// Replaced by `true` (see view::shader_source) when the graph has a Colour Output: the surface takes that colour.
+const OUTPUT_COLOR: bool = false;
+
 fn displaced(p: vec3f, b: f32) -> f32 {
     if (MASK_VIEW) { return b; }
     return b - u.amount * mask_at(p) * graph_density(p / u.tile_size);
@@ -194,6 +197,9 @@ fn solid(ro: vec3f, rd: vec3f, bg: vec3f) -> vec3f {
     }
     var albedo = u.look_a.xyz;
     var gloss = 1.0;
+    if (OUTPUT_COLOR) {
+        albedo = pow(clamp(graph_output_color(p / u.tile_size), vec3f(0.0), vec3f(1.0)), vec3f(2.2));
+    }
     if (MASK_VIEW) {
         albedo = mask_color(view_mask(p));
         gloss = 0.0; // the colour must stay readable

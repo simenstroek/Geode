@@ -26,6 +26,8 @@ pub enum Kind {
 pub enum Output {
     Density,
     Normal,
+    /// The Colour Output: 0 to 1 per channel, written as it is.
+    Color,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,12 +82,18 @@ impl Default for Settings {
     }
 }
 
+impl Output {
+    pub fn channels(self) -> u64 {
+        match self {
+            Output::Density => 1,
+            Output::Normal | Output::Color => 3,
+        }
+    }
+}
+
 impl Settings {
     fn channels(&self) -> u64 {
-        match self.output {
-            Output::Density => 1,
-            Output::Normal => 3,
-        }
+        self.output.channels()
     }
 
     /// (tiles per row, rows) of the slice grid.
@@ -161,7 +169,7 @@ impl Settings {
             && iw.max(ih) > 16384 {
                 w.push(format!("{iw}×{ih} px is larger than most viewers and engines accept (16384)"));
             }
-        if self.is_volume() && self.output == Output::Normal {
+        if self.is_volume() && self.output != Output::Density {
             w.push("3D volume exports write density only".into());
         }
         w
@@ -177,7 +185,8 @@ struct Block {
     n: u32,
     origin: [u32; 3],
     size: [u32; 3],
-    normal: u32,
+    /// 0 density, 1 normal, 2 colour.
+    output: u32,
     two_d: u32,
     axis: u32,
     pos: f32,
@@ -185,7 +194,7 @@ struct Block {
 }
 
 const EXPORT_WGSL: &str = "
-struct X { n: u32, ox: u32, oy: u32, oz: u32, sx: u32, sy: u32, sz: u32, normal: u32, two_d: u32, axis: u32, pos: f32, _pad: u32 };
+struct X { n: u32, ox: u32, oy: u32, oz: u32, sx: u32, sy: u32, sz: u32, output: u32, two_d: u32, axis: u32, pos: f32, _pad: u32 };
 @group(0) @binding(4) var<uniform> x: X;
 @group(0) @binding(5) var<storage, read_write> out: array<f32>;
 
@@ -194,8 +203,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= x.sx || id.y >= x.sy || id.z >= x.sz) { return; }
     var p = (vec3f(vec3u(x.ox, x.oy, x.oz) + id) + 0.5) / f32(x.n);
     if (x.two_d == 2u) {
-        // Point list: sx points were uploaded after the sx results, as packed xyz triples.
-        let q = x.sx + 3u * id.x;
+        // Point list: sx points were uploaded after room for the results (3 floats each), as packed xyz triples.
+        let q = 3u * (x.sx + id.x);
         p = vec3f(out[q], out[q + 1u], out[q + 2u]);
     } else if (x.two_d == 1u) {
         switch x.axis {
@@ -205,9 +214,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     let i = (id.z * x.sy + id.y) * x.sx + id.x;
-    if (x.normal == 1u) {
-        let nrm = graph_normal(p);
-        out[3u * i] = nrm.x; out[3u * i + 1u] = nrm.y; out[3u * i + 2u] = nrm.z;
+    if (x.output > 0u) {
+        var v = vec3f(0.0);
+        if (x.output == 1u) { v = graph_normal(p); } else { v = graph_output_color(p); }
+        out[3u * i] = v.x; out[3u * i + 1u] = v.y; out[3u * i + 2u] = v.z;
     } else {
         out[i] = graph_density(p);
     }
@@ -270,7 +280,7 @@ impl Evaluator {
 
     /// Component `component` (0 to 2; a float is 0) of probe `probe` on the n³ grid (or the slice z = 0 with `flat`).
     pub fn eval_probe(&self, probe: usize, component: usize, n: u32, flat: bool) -> Vec<f32> {
-        let block = Block { n, origin: [0; 3], size: [n, n, if flat { 1 } else { n }], normal: 0, two_d: flat as u32, axis: 2, pos: 0.0, _pad: (probe * 3 + component) as u32 };
+        let block = Block { n, origin: [0; 3], size: [n, n, if flat { 1 } else { n }], output: 0, two_d: flat as u32, axis: 2, pos: 0.0, _pad: (probe * 3 + component) as u32 };
         let count = block.size.iter().map(|&s| s as u64).product::<u64>();
         self.dispatch(block, count, None)
     }
@@ -278,7 +288,7 @@ impl Evaluator {
     fn from_compiled(device: &wgpu::Device, queue: &wgpu::Queue, c: codegen::Compiled, seed: u32, maps: &crate::terrain_maps::TerrainMaps) -> Result<Self, String> {
         use wgpu::util::DeviceExt;
         let params = map_params(&c, maps, device.limits().max_storage_buffer_binding_size as u64)?;
-        let src = format!("{NOISE_LIB}\n{}\n{EVAL_BINDINGS}\n{EXPORT_WGSL}", c.wgsl);
+        let src = format!("{NOISE_LIB}\n{}\n{}\n{EVAL_BINDINGS}\n{EXPORT_WGSL}", c.wgsl, codegen::output_color_stub(&c.wgsl));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("export"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         // Explicit layout: an automatic one would drop bindings that this graph doesn't use.
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -321,21 +331,26 @@ impl Evaluator {
 
     /// Values for the box `origin..origin+size` of the N³ grid, x fastest. 1 or 3 floats per voxel.
     /// With `two_d`, z is ignored and samples come from the slice `(axis, pos)`.
-    pub fn eval(&self, n: u32, origin: [u32; 3], size: [u32; 3], normal: bool, two_d: Option<(u32, f32)>) -> Vec<f32> {
+    pub fn eval(&self, n: u32, origin: [u32; 3], size: [u32; 3], output: Output, two_d: Option<(u32, f32)>) -> Vec<f32> {
         let (axis, pos) = two_d.unwrap_or((2, 0.0));
-        let block = Block { n, origin, size, normal: normal as u32, two_d: two_d.is_some() as u32, axis, pos, _pad: 0 };
-        let count = size.iter().map(|&s| s as u64).product::<u64>() * if normal { 3 } else { 1 };
+        let block = Block { n, origin, size, output: output as u32, two_d: two_d.is_some() as u32, axis, pos, _pad: 0 };
+        let count = size.iter().map(|&s| s as u64).product::<u64>() * output.channels();
         self.dispatch(block, count, None)
     }
 
     /// Density at arbitrary points (any coordinates, not just one tile's grid).
     pub fn eval_points(&self, pts: &[[f32; 3]]) -> Vec<f32> {
+        self.eval_points_of(pts, Output::Density)
+    }
+
+    /// `eval_points` of any output: a normal or a colour is 3 floats per point.
+    pub fn eval_points_of(&self, pts: &[[f32; 3]], output: Output) -> Vec<f32> {
         let n = pts.len() as u32;
-        // Results go in out[..n]; the points sit after them, where the shader reads them.
-        let mut init = vec![0.0f32; pts.len()];
+        // Results go first; the points sit after room for 3 floats each, where the shader reads them.
+        let mut init = vec![0.0f32; 3 * pts.len()];
         init.extend(pts.iter().flatten());
-        let block = Block { n: 1, origin: [0; 3], size: [n, 1, 1], normal: 0, two_d: 2, axis: 0, pos: 0.0, _pad: 0 };
-        self.dispatch(block, n as u64, Some(&init))
+        let block = Block { n: 1, origin: [0; 3], size: [n, 1, 1], output: output as u32, two_d: 2, axis: 0, pos: 0.0, _pad: 0 };
+        self.dispatch(block, n as u64 * output.channels(), Some(&init))
     }
 
     /// Runs the shader for `block` and reads back the first `count` floats of the output buffer,
@@ -395,7 +410,7 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
         let mut z = 0;
         while z < n {
             let dz = per.min(n - z);
-            let v = ev.eval(n, [0, 0, z], [n, n, dz], false, None);
+            let v = ev.eval(n, [0, 0, z], [n, n, dz], Output::Density, None);
             w.write_all(bytemuck::cast_slice(&v)).map_err(|e| e.to_string())?;
             z += dz;
             progress.store((z as f32 / n as f32 * 1000.0) as u32, Ordering::Relaxed);
@@ -407,13 +422,12 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
     }
     if s.kind == Kind::Vdb {
         let n = s.res;
-        crate::vdb::write(path, n, |origin, size| ev.eval(n, origin, size, false, None), |f| progress.store((f * 1000.0) as u32, Ordering::Relaxed))
+        crate::vdb::write(path, n, |origin, size| ev.eval(n, origin, size, Output::Density, None), |f| progress.store((f * 1000.0) as u32, Ordering::Relaxed))
             .map_err(|e| e.to_string())?;
         return Ok(format!("Exported {n}³ VDB to {}", path.display()));
     }
 
     let n = s.res;
-    let normal = s.output == Output::Normal;
     let ch = s.channels() as usize;
     let (w, h) = s.image_size().unwrap();
     let (w, h) = (w as usize, h as usize);
@@ -426,7 +440,7 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
         }
     };
     if s.kind == Kind::Image2d {
-        let v = ev.eval(n, [0, 0, 0], [n, n, 1], normal, Some((s.axis, s.pos)));
+        let v = ev.eval(n, [0, 0, 0], [n, n, 1], s.output, Some((s.axis, s.pos)));
         track(&v);
         img.copy_from_slice(&v);
     } else {
@@ -436,7 +450,7 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
         let mut z0 = 0;
         while z0 < n {
             let k = per.min(n - z0);
-            let v = ev.eval(n, [0, 0, z0], [n, n, k], normal, None);
+            let v = ev.eval(n, [0, 0, z0], [n, n, k], s.output, None);
             track(&v);
             for dz in 0..k {
                 let z = z0 + dz;
@@ -452,10 +466,12 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
         }
     }
 
-    // 8/16-bit hold 0–1: density by the chosen levels, normals as n × 0.5 + 0.5. EXR keeps raw values.
+    // 8/16-bit hold 0–1: density by the chosen levels, normals as n × 0.5 + 0.5, colours as they are. EXR keeps raw values.
     if s.format != Format::Exr32 {
-        let (lo, hi) = if normal {
+        let (lo, hi) = if s.output == Output::Normal {
             (-1.0, 1.0)
+        } else if s.output == Output::Color {
+            (0.0, 1.0)
         } else if s.levels == Levels::GraphRange && range.0.is_finite() && range.1.is_finite() && range.1 > range.0 {
             range
         } else {
@@ -474,7 +490,7 @@ pub fn run(ev: &Evaluator, s: &Settings, range: (f32, f32), path: &Path, progres
 
 fn write_image(path: &Path, s: &Settings, img: &[f32], w: u32, h: u32) -> Result<(), Box<dyn std::error::Error>> {
     use image::{ImageBuffer, Luma, Rgb};
-    let rgb = s.output == Output::Normal;
+    let rgb = s.output != Output::Density;
     match s.format {
         Format::Png8 => {
             let px: Vec<u8> = img.iter().map(|v| (v * 255.0).round() as u8).collect();

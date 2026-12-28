@@ -185,6 +185,7 @@ pub fn title(kind: &NodeKind) -> String {
         NodeKind::Noise(n) => n.kind.name().into(),
         NodeKind::OutDensity => "Density Output".into(),
         NodeKind::OutNormal => "Normal Output".into(),
+        NodeKind::OutColor => "Colour Output".into(),
         NodeKind::LoadSdf(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Load SDF".into(), |s| s.to_string_lossy().into_owned()),
         NodeKind::Scatter(p) => std::path::Path::new(&p.file).file_stem().filter(|_| !p.file.is_empty()).map_or("Scatter on Terrain".into(), |s| format!("Scatter {}", s.to_string_lossy())),
         NodeKind::SurfaceMeasure { .. } => "Surface Measure".into(),
@@ -270,6 +271,7 @@ pub(crate) fn input_label(kind: &NodeKind, port: usize) -> &'static str {
         (NodeKind::Layer(_), _) => "Weight",
         (NodeKind::OutDensity, _) => "Density",
         (NodeKind::OutNormal, _) => "Normal",
+        (NodeKind::OutColor, _) => "Colour",
         (NodeKind::SplineTree(_), 1) => "Shape",
         (NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_), _) => "Position",
         (NodeKind::Scatter(_), 0) => "Field",
@@ -318,7 +320,7 @@ fn header_tint(kind: &NodeKind) -> Color32 {
         NodeKind::Stamp(_) => Color32::from_rgb(150, 90, 70),
         NodeKind::Heightmap(_) => Color32::from_rgb(130, 82, 52),
         NodeKind::Layer(l) => Color32::from_rgb((l.color[0] * 160.0) as u8 + 40, (l.color[1] * 160.0) as u8 + 40, (l.color[2] * 160.0) as u8 + 40),
-        NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) => Color32::from_rgb(80, 60, 95),
+        NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::OutMesh(_) | NodeKind::OutImage(_) => Color32::from_rgb(80, 60, 95),
         NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::NoiseGraph(_) => Color32::from_rgb(50, 95, 70),
         NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Color32::from_rgb(70, 110, 60),
         NodeKind::SurfaceMeasure { .. } | NodeKind::Blur { .. } => Color32::from_rgb(50, 95, 70),
@@ -333,7 +335,7 @@ fn node_button(ui: &mut egui::Ui, label: &str, kind: &NodeKind) -> egui::Respons
 }
 
 pub fn has_output(kind: &NodeKind) -> bool {
-    !matches!(kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::Layer(_))
+    !matches!(kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::Layer(_))
 }
 
 static LANDSCAPE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -359,10 +361,12 @@ fn palette() -> Vec<(&'static str, NodeKind)> {
     let mesh_mode = MESH_MODE.load(std::sync::atomic::Ordering::Relaxed);
     let mut all = noise_palette();
     if LANDSCAPE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        // A terrain is a height: its colours are the Landscape tab's own.
+        all.retain(|(_, k)| *k != NodeKind::OutColor);
         all.extend(landscape_palette());
     }
     if mesh_mode {
-        all.retain(|(_, k)| !matches!(k, NodeKind::OutDensity | NodeKind::OutNormal));
+        all.retain(|(_, k)| !matches!(k, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor));
         all.extend(mesh_palette());
     }
     all
@@ -435,7 +439,7 @@ pub(crate) fn every_kind() -> Vec<NodeKind> {
     noise_palette().into_iter().chain(landscape_palette()).chain(mesh_palette()).map(|(_, kind)| kind).collect()
 }
 
-fn noise_palette() -> Vec<(&'static str, NodeKind)> {
+pub(crate) fn noise_palette() -> Vec<(&'static str, NodeKind)> {
     let noises = NoiseKind::ALL.map(|kind| (kind.name(), NodeKind::Noise(NoiseParams { kind, ..Default::default() })));
     noises
         .into_iter()
@@ -467,6 +471,7 @@ fn noise_palette() -> Vec<(&'static str, NodeKind)> {
             ("Radial position", NodeKind::Radial(Default::default())),
             ("Normal", NodeKind::Normal { flip: false }),
             ("Density Output", NodeKind::OutDensity),
+            ("Colour Output", NodeKind::OutColor),
             ("Normal Output", NodeKind::OutNormal),
         ])
         .chain(MathOp::ALL.map(|op| (op.menu_label(), math_node(op))))
@@ -1174,7 +1179,7 @@ Remesh, Bake and Run always use the real field.".into(),
             }
             if ui.input(|i| key_released(i, Action::Mute)) && !self.placed_since_press {
                 for id in &self.selected {
-                    if let Some(n) = graph.nodes.get_mut(id).filter(|n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal)) {
+                    if let Some(n) = graph.nodes.get_mut(id).filter(|n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor)) {
                         n.muted = !n.muted;
                     }
                 }
@@ -1367,7 +1372,7 @@ fn merge(graph: &mut Graph, src: &Graph, nodes: &BTreeSet<NodeId>, at: [f32; 2])
 /// them (the output nodes are left out). None when nothing copyable is selected.
 pub fn clipboard_text(graph: &Graph, nodes: &BTreeSet<NodeId>) -> Option<String> {
     let mut sub = graph.clone();
-    let keep: Vec<_> = nodes.iter().copied().filter(|id| graph.nodes.get(id).is_some_and(|n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal))).collect();
+    let keep: Vec<_> = nodes.iter().copied().filter(|id| graph.nodes.get(id).is_some_and(|n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor))).collect();
     if keep.is_empty() {
         return None;
     }
@@ -1381,7 +1386,7 @@ pub fn clipboard_text(graph: &Graph, nodes: &BTreeSet<NodeId>) -> Option<String>
 pub fn paste_text(graph: &mut Graph, text: &str, at: [f32; 2]) -> BTreeSet<NodeId> {
     match Graph::from_json(text) {
         Ok(src) => {
-            let all: BTreeSet<NodeId> = src.nodes.iter().filter(|(_, n)| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal)).map(|(id, _)| *id).collect();
+            let all: BTreeSet<NodeId> = src.nodes.iter().filter(|(_, n)| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor)).map(|(id, _)| *id).collect();
             merge(graph, &src, &all, at)
         }
         Err(_) => BTreeSet::new(),
@@ -1569,7 +1574,7 @@ mod tests {
 
     #[test]
     fn duplicate_keeps_internal_links_and_centres_on_cursor() {
-        let mut g = Graph::default_graph(); // 0 Position → 1 Noise → 2 OutDensity, 3 OutNormal
+        let mut g = Graph::default_graph(); // 0 Position → 1 Noise → 2 OutDensity
         let copies = duplicate(&mut g, &BTreeSet::from([0, 1]), [1000.0, 500.0]);
         assert_eq!(copies.len(), 2);
         let ids: Vec<_> = copies.iter().copied().collect();
@@ -1610,7 +1615,7 @@ mod tests {
 
     #[test]
     fn clipboard_round_trip_pastes_nodes_and_links() {
-        let g = Graph::default_graph(); // 0 Position -> 1 Noise -> 2 OutDensity, 3 OutNormal
+        let g = Graph::default_graph(); // 0 Position -> 1 Noise -> 2 OutDensity
         let text = clipboard_text(&g, &BTreeSet::from([0, 1, 2])).unwrap();
         let mut other = Graph::default();
         let new = paste_text(&mut other, &text, [100.0, 100.0]);
@@ -1681,7 +1686,7 @@ mod tests {
         assert!(h.get_by_label("A").accesskit_node().is_disabled());
         assert!(!h.get_by_label("B").accesskit_node().is_disabled());
         let g = &h.state().1;
-        assert_eq!(g.nodes.len(), 5, "Math node should be added");
+        assert_eq!(g.nodes.len(), 4, "Math node should be added");
         assert!(g.edges.iter().any(|e| e.from == 0 && matches!(g.nodes[&e.to].kind, NodeKind::Math { .. })));
     }
 
@@ -1934,7 +1939,7 @@ mod tests {
         let text = copied.expect("Ctrl+C puts the selection on the clipboard");
         h.event(egui::Event::Paste(text));
         h.run();
-        assert_eq!(h.state().1.nodes.len(), 6, "Position and Noise were pasted next to the originals");
+        assert_eq!(h.state().1.nodes.len(), 5, "Position and Noise were pasted next to the originals");
         // Mute whatever the paste selected.
         h.key_press(egui::Key::M);
         h.run();

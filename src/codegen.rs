@@ -241,6 +241,16 @@ pub fn compile_probes(g: &Graph, probes: &[(NodeId, usize)]) -> Result<Compiled,
     compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false, probes)
 }
 
+/// Whether the generated code has a Colour Output's `graph_output_color`.
+pub fn has_output_color(wgsl: &str) -> bool {
+    wgsl.contains("fn graph_output_color(")
+}
+
+/// What a shader that reads `graph_output_color` needs added when the graph has no Colour Output.
+pub fn output_color_stub(wgsl: &str) -> &'static str {
+    if has_output_color(wgsl) { "" } else { "fn graph_output_color(p: vec3f) -> vec3f { return vec3f(0.0); }\n" }
+}
+
 /// The step the Normal node differentiates over, in position units, unless told otherwise.
 pub const NORMAL_EPS: f32 = 1e-3;
 
@@ -381,6 +391,7 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
     // Reading wires, the outputs are not needed (and may not compile, as an Erosion node before them does not).
     let density = g.find(|k| *k == NodeKind::OutDensity).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
     let normal = g.find(|k| *k == NodeKind::OutNormal).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
+    let color = g.find(|k| *k == NodeKind::OutColor).and_then(|o| g.input_from(o, 0)).filter(|_| probes.is_empty());
     // One output of a Separate node is a component of the vector its function returns.
     let component = |src: NodeId, port: usize| if splits(&g.nodes[&src].kind) { Some(["x", "y", "z"][port.min(2)]) } else { None };
 
@@ -437,6 +448,15 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
     };
     writeln!(cg.out, "fn tetra_grad_density(p: vec3f) -> vec3f {{ {} }}", tetra_body(eps, |q| format!("graph_density({q})"))).unwrap();
     writeln!(cg.out, "fn graph_normal(p: vec3f) -> vec3f {{ return {normal_expr}; }}").unwrap();
+    // Only there when something is wired into a Colour Output; the shaders that read it bring a stub (`output_color_stub`).
+    if let Some((src, port)) = color {
+        let ty = cg.cone(src)?;
+        let expr = match component(src, port) {
+            Some(c) => format!("vec3f(c{src}(p).{c})"),
+            None => convert(&format!("c{src}(p)"), ty, Ty::V),
+        };
+        writeln!(cg.out, "fn graph_output_color(p: vec3f) -> vec3f {{ return {expr}; }}").unwrap();
+    }
 
     if params.is_empty() {
         params.push(0.0); // storage buffers cannot be empty
@@ -444,8 +464,8 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
     // The pattern kernels are only worth compiling when there is a pattern node.
     let mut wgsl = if g.nodes.values().any(|n| matches!(n.kind, NodeKind::Pattern(_))) { PATTERN_LIB.to_string() } else { String::new() };
     // The general Worley (metrics, jitter, cell edges) only when a node uses it.
-    let general_worley = g.nodes.values().any(|n| matches!(&n.kind, NodeKind::Noise(p) if p.kind == NoiseKind::Worley
-        && (p.metric != crate::graph::WorleyMetric::Euclidean || p.jitter != 1.0 || p.feature == crate::graph::WorleyFeature::Edges)));
+    let general_worley = g.nodes.iter().any(|(id, n)| matches!(&n.kind, NodeKind::Noise(p) if p.kind == NoiseKind::Worley
+        && (p.metric != crate::graph::WorleyMetric::Euclidean || p.jitter != 1.0 || g.pin_wired(*id, Some("jitter")) || p.feature == crate::graph::WorleyFeature::Edges)));
     if general_worley {
         wgsl += WORLEY_GENERAL_LIB;
     }
@@ -928,7 +948,7 @@ impl Gen<'_> {
                 self.kinds.insert(n.kind);
                 (Ty::F, format!("noise_k{}({q}, {s}u)", n.kind as u32))
             }
-            NodeKind::OutDensity | NodeKind::OutNormal => return Err("output nodes cannot feed other nodes".into()),
+            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor => return Err("output nodes cannot feed other nodes".into()),
         };
         self.types.insert(id, ty);
         Ok(expr)
@@ -942,7 +962,7 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
     let mut g = Graph::default();
     let count = 3 + rnd(6);
     for i in 0..count {
-        let kind = match rnd(16) {
+        let kind = match rnd(19) {
             0 => K::Float(rnd(5) as f32 - 2.0),
             1 => K::Vec3([rnd(3) as f32, 0.5, -1.0]),
             2 => K::position(),
@@ -958,6 +978,9 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
             12 => K::Combine { vals: [0.5, 1.0, -1.0] },
             13 => K::NamedReroute { name: format!("n{i}") },
             14 => K::NamedRerouteUse { name: "none".into() },
+            15 => K::Random { vals: [-1.0, 2.0], seed: [None, Some(5)][rnd(2)] },
+            16 => K::ColorSelect { color: [0.5, 1.0, -1.0], threshold: 0.4, softness: [0.0, 0.7][rnd(2)] },
+            17 => K::Radial(crate::graph::RadialParams { mode: [crate::graph::RadialMode::Cylindrical, crate::graph::RadialMode::Spherical][rnd(2)], center: [0.3, 0.2, 0.1], axis: [[0.0, 0.0, 1.0], [1.0, 0.2, 0.0], [0.0; 3]][rnd(3)] }),
             _ => K::Noise(NoiseParams {
                 kind: crate::graph::NoiseKind::ALL[rnd(5)],
                 feature: [WorleyFeature::F1, WorleyFeature::F2, WorleyFeature::F2MinusF1, WorleyFeature::CellValue, WorleyFeature::Edges][rnd(5)],
@@ -980,9 +1003,6 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
     }
     // Links only from earlier to later nodes, so there are no cycles.
     for to in 1..count as u32 {
-        if matches!(g.nodes[&to].kind, K::Position { .. }) {
-            continue; // a scaled Position has no .geode form, and the export test reads these graphs
-        }
         for port in 0..g.nodes[&to].kind.input_count() {
             if rnd(10) < 6 {
                 let from = rnd(to as usize) as u32;
@@ -997,6 +1017,9 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
     let normal_src = rnd(count) as u32;
     let normal_port = if matches!(g.nodes[&normal_src].kind, K::Separate) { rnd(3) } else { 0 };
     g.connect_from(normal_src, normal_port, normal_out, 0);
+    let color_out = g.add(K::OutColor, [0.0; 2]);
+    let color_src = rnd(count) as u32;
+    g.connect_from(color_src, if matches!(g.nodes[&color_src].kind, K::Separate) { rnd(3) } else { 0 }, color_out, 0);
     g
 }
 

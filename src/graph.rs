@@ -128,6 +128,8 @@ pub enum NodeKind {
     Noise(NoiseParams),
     OutDensity,
     OutNormal,
+    /// Noise graph: a colour (0 to 1 per channel, as an image stores it) next to the density, for textures.
+    OutColor,
     /// Mesh graph: a mesh file as a field (its signed distance). Input: position (defaults to world position).
     LoadMesh(crate::meshgraph::LoadMeshParams),
     /// A composition from the SDF Composer as a field (its signed distance). Input: position (defaults to world position).
@@ -227,7 +229,7 @@ impl NodeKind {
             // The second output of a generator is its displacement vector.
             NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => 2,
             NodeKind::Bake(s) => (s.channels.len() + s.custom.len() + usize::from(!s.color.is_empty())).max(1),
-            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::Layer(_) => 0,
+            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::Layer(_) => 0,
             _ => 1,
         }
     }
@@ -260,7 +262,7 @@ impl NodeKind {
             NodeKind::Separate => 1,
             NodeKind::Curve { .. } => 1,
             NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) => 1 + self.param_pins().len(),
-            NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal => 1,
+            NodeKind::Normal { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor => 1,
             NodeKind::Erosion(e) => e.input_count(),
             NodeKind::Scatter(_) | NodeKind::SplineTree(_) => 2,
             NodeKind::ScatterSurface(_) => 3,
@@ -671,6 +673,9 @@ impl Graph {
         if node != out && g.nodes.contains_key(&node) {
             g.connect(node, out, 0);
         }
+        // The views show the node itself, not the finished graph's colour over it.
+        g.nodes.retain(|_, n| n.kind != NodeKind::OutColor);
+        g.edges.retain(|e| g.nodes.contains_key(&e.to));
         g
     }
 
@@ -755,11 +760,10 @@ impl Graph {
         }
     }
 
-    /// Position → Perlin → Density, plus an unconnected Normal output.
     /// Names of the example graphs offered by File > New from template.
     pub const TEMPLATES: [&'static str; 6] = ["Clouds", "Ridged mountains", "Cracked rock", "Brick wall", "Gyroid foam", "Warped cells"];
 
-    /// An example graph, wired to both outputs. Unknown names give the default graph.
+    /// An example graph. Unknown names give the default graph.
     pub fn template(name: &str) -> Self {
         let mut g = Graph::default();
         let noise = |kind, scale: f32, octaves| NodeKind::Noise(NoiseParams { kind, scale, octaves, ..NoiseParams::default() });
@@ -805,7 +809,6 @@ impl Graph {
         // The outputs go to the right of everything else.
         let x = g.nodes.values().map(|n| n.pos[0]).fold(0.0, f32::max) + 220.0;
         let out = g.add(NodeKind::OutDensity, [x, 0.0]);
-        g.add(NodeKind::OutNormal, [x, 120.0]);
         g.connect(last, out, 0);
         g
     }
@@ -815,7 +818,6 @@ impl Graph {
         let pos = g.add(NodeKind::position(), [0.0, 0.0]);
         let noise = g.add(NodeKind::Noise(NoiseParams::default()), [200.0, 0.0]);
         let out = g.add(NodeKind::OutDensity, [400.0, 0.0]);
-        g.add(NodeKind::OutNormal, [400.0, 120.0]);
         g.connect(pos, noise, 0);
         g.connect(noise, out, 0);
         g
@@ -1033,7 +1035,7 @@ impl Graph {
             },
             NodeKind::Select { .. } | NodeKind::Terrace { .. } => input(0, memo, stack).unwrap_or(Const),
             NodeKind::Craters(_) => Broken("craters do not tile".into()),
-            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::Layer(_) => match input(0, memo, stack).unwrap_or(Const) {
+            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::Layer(_) => match input(0, memo, stack).unwrap_or(Const) {
                 Coord => Broken("output depends directly on position".into()),
                 t => t,
             },
@@ -1125,7 +1127,7 @@ impl Graph {
             NodeKind::Bake(_) if port == 0 => PortType::Mesh,
             NodeKind::Bake(b) if !b.color.is_empty() && port == 2 + b.custom.len() => PortType::Vector,
             NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } => PortType::Image,
-            NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
+            NodeKind::Noise(_) | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::Separate | NodeKind::ColorSelect { .. } => PortType::Vector,
             NodeKind::Math { op, .. } if port < 2 => {
                 let vector = op.takes_vectors() || (0..2).any(|p| self.input_is_vector(id, p));
                 if vector { PortType::Vector } else { PortType::Float }
@@ -1150,11 +1152,16 @@ impl Graph {
         }
     }
 
+    /// Whether something is wired into a Colour Output.
+    pub fn has_color(&self) -> bool {
+        self.find(|k| *k == NodeKind::OutColor).is_some_and(|o| self.input(o, 0).is_some())
+    }
+
     /// Why the result of the outputs does not tile, if some node feeding them breaks tiling.
     pub fn tiling_problem_upstream(&self) -> Option<String> {
         let tiling = self.tiling();
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<NodeId> = [NodeKind::OutDensity, NodeKind::OutNormal].iter().filter_map(|k| self.find(|n| n == k)).collect();
+        let mut stack: Vec<NodeId> = [NodeKind::OutDensity, NodeKind::OutNormal, NodeKind::OutColor].iter().filter_map(|k| self.find(|n| n == k)).collect();
         while let Some(id) = stack.pop() {
             if !seen.insert(id) {
                 continue;
@@ -1281,7 +1288,7 @@ impl Graph {
             }
             NodeKind::Craters(_) => UNBOUNDED,
             NodeKind::Heightmap(_) | NodeKind::Stamp(_) => UNBOUNDED,
-            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::Layer(_) => UNBOUNDED,
+            NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::Layer(_) => UNBOUNDED,
         };
         stack.pop();
         if self.pin_wired(id, Some("amount")) { UNBOUNDED } else { r }
@@ -1698,7 +1705,7 @@ mod tests {
 
     #[test]
     fn depends_on_and_remove() {
-        let mut g = Graph::default_graph(); // 0 Position → 1 Noise → 2 OutDensity, 3 OutNormal
+        let mut g = Graph::default_graph(); // 0 Position → 1 Noise → 2 OutDensity
         assert!(g.depends_on(2, 0));
         assert!(g.depends_on(1, 1));
         assert!(!g.depends_on(0, 1));
@@ -1873,7 +1880,6 @@ mod example_writer {
         let finish = |mut g: Graph, last: NodeId, name: &str| {
             let x = g.nodes.values().map(|n| n.pos[0]).fold(0.0, f32::max) + 220.0;
             let out = g.add(NodeKind::OutDensity, [x, 0.0]);
-            g.add(NodeKind::OutNormal, [x, 120.0]);
             g.connect(last, out, 0);
             std::fs::write(dir.join(format!("{name}.noisegraph")), g.to_json()).unwrap();
         };

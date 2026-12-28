@@ -298,7 +298,7 @@ fn export_evaluates_texel_centres() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &position_graph(), 0).unwrap();
     let n = 20;
-    let v = ev.eval(n, [3, 5, 7], [4, 3, 2], false, None);
+    let v = ev.eval(n, [3, 5, 7], [4, 3, 2], crate::export::Output::Density, None);
     // Box value at local (x, y, z) = 1, 2, 1, x fastest.
     let (x, y, z) = (3 + 1, 5 + 2, 7 + 1);
     let want = ((x as f32 + 0.5) + (y as f32 + 0.5) + (z as f32 + 0.5)) / (3.0 * n as f32);
@@ -376,7 +376,7 @@ fn cache_bake_matches_full_evaluation() {
     let baked: Vec<f32> = bytemuck::cast_slice(&read.get_mapped_range(..).unwrap()).to_vec();
     // The export evaluator samples the same texel centres, x fastest, like the texture rows.
     let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 0).unwrap();
-    let want = ev.eval(res, [0; 3], [res; 3], false, None);
+    let want = ev.eval(res, [0; 3], [res; 3], crate::export::Output::Density, None);
     let worst = baked.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(worst < 1e-5, "bake differs from full evaluation by {worst}");
 }
@@ -388,7 +388,7 @@ fn write_check_vdb() {
     let gpu = gpu().unwrap();
     let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &position_graph(), 0).unwrap();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("check.vdb");
-    crate::vdb::write(&path, 20, |o, s| ev.eval(20, o, s, false, None), |_| {}).unwrap();
+    crate::vdb::write(&path, 20, |o, s| ev.eval(20, o, s, crate::export::Output::Density, None), |_| {}).unwrap();
 }
 
 #[test]
@@ -780,10 +780,18 @@ mod geode_interpreter {
 
     /// Whether every op of the list is one the interpreter knows.
     pub fn supported(ops: &Value) -> bool {
-        ops["ops"].as_array().unwrap().iter().all(|o| matches!(o["op"].as_str().unwrap(), "position" | "value" | "math" | "remap" | "mix" | "curve" | "separate" | "combine"))
+        ops["ops"].as_array().unwrap().iter().all(|o| matches!(o["op"].as_str().unwrap(), "position" | "radial" | "value" | "math" | "remap" | "mix" | "curve" | "separate" | "combine"))
     }
 
     pub fn density(file: &Value, p: [f32; 3]) -> f32 {
+        float(output(file, "density", p))
+    }
+
+    pub fn color(file: &Value, p: [f32; 3]) -> [f32; 3] {
+        vec3(output(file, "color", p))
+    }
+
+    fn output(file: &Value, name: &str, p: [f32; 3]) -> V {
         let mut vals: BTreeMap<u64, V> = BTreeMap::new();
         for o in file["ops"].as_array().unwrap() {
             let operand = |x: &Value, vals: &BTreeMap<u64, V>| -> V {
@@ -799,6 +807,23 @@ mod geode_interpreter {
             let kind = o["op"].as_str().unwrap();
             let v = match kind {
                 "position" => V::V3(p),
+                "radial" => {
+                    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                    let len = |a: [f32; 3]| dot(a, a).sqrt();
+                    let less = |a: [f32; 3], b: [f32; 3], k: f32| -> [f32; 3] { std::array::from_fn(|i| a[i] - b[i] * k) };
+                    let q = if o["position"].is_null() { p } else { vec3(vals[&o["position"].as_u64().unwrap()]) };
+                    let axis = vec3(operand(&o["axis"], &vals));
+                    let a = if len(axis) > 1e-9 { axis.map(|v| v / len(axis)) } else { [0.0, 0.0, 1.0] };
+                    let reference = if a[0].abs() > 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+                    let u = less(reference, a, dot(reference, a));
+                    let u = u.map(|v| v / len(u));
+                    let w = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
+                    let d = less(q, vec3(operand(&o["center"], &vals)), 1.0);
+                    let h = dot(d, a);
+                    let r = less(d, a, h);
+                    let angle = dot(r, w).atan2(dot(r, u));
+                    V::V3(if o["mode"] == "spherical" { [len(d), angle, len(r).atan2(h)] } else { [len(r), angle, h] })
+                }
                 "value" => operand(&o["value"], &vals),
                 "math" => {
                     let f = o["fn"].as_str().unwrap();
@@ -807,6 +832,9 @@ mod geode_interpreter {
                     if f == "dot" {
                         let (a, b) = (vec3(a), vec3(b));
                         V::F(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+                    } else if f == "distance" || f == "length" {
+                        let (a, b) = (vec3(a), if f == "length" { [0.0; 3] } else { vec3(b) });
+                        V::F((0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt())
                     } else if o["type"] == "vector" {
                         let (a, b) = (vec3(a), vec3(b));
                         V::V3(std::array::from_fn(|i| math(f, a[i], b[i], k)))
@@ -850,7 +878,7 @@ mod geode_interpreter {
             };
             vals.insert(id, v);
         }
-        float(vals[&file["outputs"]["density"].as_u64().unwrap()])
+        vals[&file["outputs"][name].as_u64().unwrap()]
     }
 }
 
@@ -874,16 +902,59 @@ fn the_geode_format_document_matches_the_shader() {
         if file["outputs"]["density"].is_null() || !geode_interpreter::supported(&file) {
             continue;
         }
-        let want = eval(&gpu, &g, &pts);
+        let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 1).unwrap();
+        let want = ev.eval_points(&pts);
         for (p, w) in pts.iter().zip(&want) {
             let got = geode_interpreter::density(&file, *p);
             if w.is_finite() && got.is_finite() {
                 assert!((got - w).abs() <= 2e-3 * (1.0 + w.abs()), "round {round}: interpreter {got} vs GPU {w} at {p:?}\n{file}");
             }
         }
+        for (p, w) in pts.iter().zip(ev.eval_points_of(&pts, crate::export::Output::Color).chunks(3)).filter(|_| !file["outputs"]["color"].is_null()) {
+            for (got, w) in geode_interpreter::color(&file, *p).iter().zip(w) {
+                assert!(!w.is_finite() || !got.is_finite() || (got - w).abs() <= 2e-3 * (1.0 + w.abs()), "round {round}: colour {got} vs GPU {w} at {p:?}\n{file}");
+            }
+        }
         checked += 1;
     }
     eprintln!("{checked} of {rounds} random graphs matched the interpreter");
+}
+
+/// A Colour Output is written to an 8-bit texture as it is, whatever the density does.
+#[test]
+fn a_colour_output_exports_as_an_rgb_texture() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let mut g = Graph::default_graph();
+    let (pos, rgb, out) = (g.add(NodeKind::position(), [0.0; 2]), g.add(NodeKind::Combine { vals: [0.0, 0.25, 3.0] }, [0.0; 2]), g.add(NodeKind::OutColor, [0.0; 2]));
+    let split = g.add(NodeKind::Separate, [0.0; 2]);
+    g.connect(pos, split, 0);
+    g.connect(split, rgb, 0);
+    g.connect(rgb, out, 0);
+    let ev = crate::export::Evaluator::new(&gpu.device, &gpu.queue, &g, 0).unwrap();
+    let path = std::env::temp_dir().join("geode-colour-export.png");
+    let s = crate::export::Settings { output: crate::export::Output::Color, res: 16, format: crate::export::Format::Png8, ..Default::default() };
+    crate::export::run(&ev, &s, (0.0, 1.0), &path, &Default::default()).unwrap();
+    let image = image::open(&path).unwrap().to_rgb8();
+    for x in 0..16 {
+        let want = [((x as f32 + 0.5) / 16.0 * 255.0).round() as u8, 64, 255];
+        assert_eq!(image.get_pixel(x, 5).0, want);
+    }
+}
+
+/// A Worley jitter that comes in through its pin does what the same number in the field does.
+#[test]
+fn a_wired_worley_jitter_works() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let typed = noise_graph(NoiseParams { kind: NoiseKind::Worley, jitter: 0.25, ..NoiseParams::default() });
+    let mut wired = noise_graph(NoiseParams { kind: NoiseKind::Worley, ..NoiseParams::default() });
+    let v = wired.add(NodeKind::Float(0.25), [0.0; 2]);
+    let port = wired.nodes[&0].kind.param_pins().iter().position(|p| p.name == "jitter").unwrap() + 1;
+    wired.nodes.get_mut(&0).unwrap().pins.push("jitter".into());
+    wired.connect(v, 0, port);
+    let pts = points(200, 3);
+    for (a, b) in eval(&gpu, &typed, &pts).iter().zip(eval(&gpu, &wired, &pts)) {
+        assert!((a - b).abs() < 1e-5, "{a} and {b}");
+    }
 }
 
 /// Continuous noises must have no jump at the exact grid points a texture export samples (ties in the lattice

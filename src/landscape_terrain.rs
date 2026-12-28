@@ -243,7 +243,7 @@ fn run_erosion(
     // One source alone as the graph's output (nodes that do not feed it are not compiled), sampled onto the grid.
     let sample_source = |source: (NodeId, usize)| -> Result<Vec<f32>, String> {
         let mut sub = g.clone();
-        sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal));
+        sub.nodes.retain(|_, node| !matches!(node.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor));
         sub.prune_edges();
         let out = sub.add(NodeKind::OutDensity, [0.0; 2]);
         sub.connect_from(source.0, source.1, out, 0);

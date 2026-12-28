@@ -28,7 +28,11 @@ JSON, UTF-8.
 - An input that references another op is `{"node": id}` (Math operands) or a bare id
   (`position`, `field`). `null` means unconnected.
 - `outputs.density` is the op whose value is the density. `null` means density is `0`.
-- `outputs.normal` (optional output) is the op for the Normal output. Samplers may ignore it.
+- `outputs.normal` (optional output) is the op for the Normal output. Samplers may ignore it: `null`, the usual case,
+  means the normal follows from the density.
+- `outputs.color` (only there when the graph has a Colour output) is the op whose value, converted to a vector, is an RGB
+  colour, 0 to 1 per channel and not limited. The numbers are what an sRGB image stores, so a host that lights in linear
+  space decodes them as it decodes such an image.
 - Readers must reject files whose `version` they don't know.
 
 ### Space
@@ -48,6 +52,15 @@ conversions:
 
 ### `position`
 `p`. Type vector.
+
+A Position node with its own scale is written as `position` times a constant or a `combine`.
+
+### `radial`
+`position` (op id or `null` for `p`), `mode` (`cylindrical` or `spherical`), `center` and `axis` (`[x, y, z]` each). The
+point in coordinates around a centre line, angles in radians. With `a = axis / |axis|` (`(0, 0, 1)` when `|axis| <= 1e-9`),
+`ref = (1, 0, 0)`, or `(0, 1, 0)` when `|a.x| > 0.9`, `u = normalize(ref − a·dot(ref, a))` and `w = cross(a, u)`:
+`d = q − center`, `h = dot(d, a)`, `r = d − a·h`, `angle = atan2(dot(r, w), dot(r, u))`. The result is
+`(|r|, angle, h)` for `cylindrical` and `(|d|, angle, atan2(|r|, h))` for `spherical`. Type vector. Does not tile.
 
 ### `value`
 A constant: `value` is a number (float) or `[x, y, z]` (vector).
@@ -198,10 +211,18 @@ with the extrusion axis 0). Hexagons are regular when the counts are in the rati
 
 ### `noise`
 Fields: `kind`, `position` (op id or `null` for `p`), `scale`, `normalize`, `octaves`,
-`lacunarity`, `roughness`, `distortion`, `seed` (already resolved; a non-negative integer), and `feature` for Worley (`f1`, `f2`, `f2_minus_f1`, `cell_value`; Worley is fractal when `octaves` > 1). Type float.
+`lacunarity`, `roughness`, `distortion` and `jitter` (each a number or `{"node": id}`, see
+[Settings that vary](#settings-that-vary)), `seed` (already resolved; a non-negative integer), and `feature` for Worley (`f1`, `f2`, `f2_minus_f1`, `cell_value`; Worley is fractal when `octaves` > 1). Type float.
 
 `kind` is one of `perlin`, `simplex`, `worley`, `white`, `blue`.
 Version 1 specifies `perlin`, `white`, `blue`, `worley` (default settings) and `simplex` exactly below.
+
+### Settings that vary
+A setting of `noise`, `pattern` or `grid` may be `{"node": id}` instead of a number: `scale`, `octaves`, `lacunarity`,
+`roughness`, `distortion` and `jitter` of a noise; each element of `counts`; `steps`, `gap`, `bevel`, `radius`, `width`,
+`softness` and `iterations` of a pattern. The op's value, converted to a float, is then the setting at that point; `octaves`,
+`steps` and `iterations` drop their fraction. Everything that follows from the setting, such as whether the noise tiles, is
+decided per point too. A reader that finds a setting it cannot vary must refuse the file.
 
 ### `normal`
 The normalized gradient of the float field `field`, negated if `flip`. Type vector. Tetrahedral
@@ -400,7 +421,8 @@ octaves only when fractal; the file then stores `octaves` as 1.
 
 ## Test vectors
 
-`tests.points` is an explicit list of points and `tests.density` is Geode's GPU result at each. The
+`tests.points` is an explicit list of points and `tests.density` is Geode's GPU result at each (`tests.color`, `[r, g, b]` at
+each, comes with `outputs.color`). The
 list covers one tile's 6×6×6 grid centres, exact seam and lattice coordinates (combinations of
 −1, 0, 0.5 and 1, so the tile edges and their neighbours are hit), and scattered points over
 [−2, 3]³ (negative and above-one coordinates, as object-space samplers produce). A sampler passes when

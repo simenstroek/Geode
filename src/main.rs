@@ -258,6 +258,8 @@ pub(crate) struct Preview {
     slice_axis: u32,
     slice_pos: f32,
     heatmap: bool,
+    /// The slice view shows the Colour Output, when the graph has one.
+    slice_color: bool,
     tiles_2x2: bool,
 }
 
@@ -285,6 +287,7 @@ impl Default for Preview {
             slice_axis: 2,
             slice_pos: 0.5,
             heatmap: false,
+            slice_color: true,
             tiles_2x2: false,
         }
     }
@@ -786,8 +789,12 @@ impl App {
         let mut open = true;
         let mut start = false;
         egui::Window::new("Export").open(&mut open).resizable(false).show(ctx, |ui| {
+            let has_color = self.graph.has_color();
             let s = &mut self.export;
             let d = export::Settings::default();
+            if s.output == Output::Color && !has_color {
+                s.output = Output::Density;
+            }
             row(ui, &mut s.kind, d.kind, |ui, v| {
                 ui.selectable_value(v, Kind::Image2d, "2D image");
                 ui.selectable_value(v, Kind::SliceGrid, "3D slice grid");
@@ -797,6 +804,10 @@ impl App {
             row(ui, &mut s.output, d.output, |ui, v| {
                 ui.selectable_value(v, Output::Density, "Density");
                 ui.selectable_value(v, Output::Normal, "Normal");
+                ui.add_enabled_ui(has_color, |ui| ui.selectable_value(v, Output::Color, "Colour"))
+                    .response
+                    .on_hover_text("The colour wired into a Colour Output node, 0 to 1 per channel, written as it is.")
+                    .on_disabled_hover_text("Add a Colour Output node to the graph and wire a colour into it.");
             });
             let res_default = if s.kind == Kind::Image2d { 1024 } else { 128 };
             row(ui, &mut s.res, res_default, |ui, v| _ = ui.add(crate::numexpr::drag(v).range(1..=16384).suffix(" px").speed(4.0)).on_hover_text("Texels per tile side"));
@@ -884,7 +895,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = export::Evaluator::new(&device, &queue, &graph, seed)
-                .and_then(|ev| geode_file::file(&graph, seed, |pts| ev.eval_points(pts)))
+                .and_then(|ev| geode_file::file(&graph, seed, |pts, output| ev.eval_points_of(pts, output)))
                 .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()))
                 .map(|()| format!("Exported {}", path.display()));
             let _ = tx.send(r);
@@ -973,7 +984,7 @@ impl App {
             mode: pv.cloud as u32,
             prim: if pv.prim == meshapp::MESH_PRIM && self.mesh.is_none() { 0 } else { pv.prim },
             slice_axis: pv.slice_axis,
-            slice_mode: pv.heatmap as u32,
+            slice_mode: if pv.slice_color && self.editor.preview.is_none() && self.graph.has_color() { 2 } else { pv.heatmap as u32 },
             slice_pos: pv.slice_pos,
             slice_aspect: aspect(slice),
             slice_tiles: if pv.tiles_2x2 { 2.0 } else { 1.0 },
@@ -1930,7 +1941,7 @@ impl eframe::App for App {
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| match self.side_tab {
                 SideTab::Mesh => self.mesh_props(ui),
-                tab => preview_props(ui, &mut self.pv, self.mesh.is_some(), tab),
+                tab => preview_props(ui, &mut self.pv, self.mesh.is_some(), self.graph.has_color(), tab),
             });
         });
         self.graph.prune_edges(); // a Math node switched away from smooth min/max loses its third input

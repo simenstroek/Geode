@@ -210,7 +210,7 @@ impl SideTab {
 }
 
 /// The viewport settings of one tab (the Mesh tab is drawn by `App::mesh_props`).
-pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bool, tab: SideTab) {
+pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bool, has_color: bool, tab: SideTab) {
     let d = Preview::default();
     match tab {
         SideTab::View3d => {
@@ -256,6 +256,9 @@ pub(crate) fn preview_props(ui: &mut egui::Ui, pv: &mut Preview, mesh_loaded: bo
         }
     });
     row(ui, &mut pv.slice_pos, d.slice_pos, |ui, v| _ = ui.add(crate::numexpr::slider(v, 0.0..=1.0).text("position")));
+    if has_color {
+        row(ui, &mut pv.slice_color, d.slice_color, |ui, v| _ = ui.checkbox(v, "colour output").on_hover_text("Show the Colour Output instead of the density."));
+    }
     row(ui, &mut pv.heatmap, d.heatmap, |ui, v| {
         ui.selectable_value(v, false, "Grayscale");
         ui.selectable_value(v, true, "Heatmap");
@@ -782,7 +785,9 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
                 ui.colored_label(crate::tone::WARNING, "No named reroute exists yet: add one and name it.");
             }
         }
-        NodeKind::OutDensity | NodeKind::OutNormal => {}
+        NodeKind::OutDensity => {}
+        NodeKind::OutNormal => _ = ui.weak("Only for a normal that differs from the surface. Without this node (or with nothing wired in) normals come from the density."),
+        NodeKind::OutColor => _ = ui.weak("A colour, 0 to 1 for red, green and blue: Combine XYZ makes one from three values. It shows on the surface in the 3D view and in the slice view, and File > Export writes it as an RGB texture."),
         NodeKind::LoadSdf(p) => crate::sdf_node::props(ui, p),
         NodeKind::SplineTree(p) => crate::spline_tree::props(ui, p),
         NodeKind::Scatter(p) => crate::scatter::props(ui, p),

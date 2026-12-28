@@ -1,6 +1,7 @@
 //! The graph's density and normal functions as shader code for other tools: WGSL, HLSL or GLSL, written by
 //! naga from the same WGSL the preview runs. The parameters are baked in as a constant table and the seed as a
-//! constant, so the result is a self-contained module with `geode_density(p)` and `geode_normal(p)`.
+//! constant, so the result is a self-contained module with `geode_density(p)`, `geode_normal(p)` and,
+//! when the graph has a Colour Output, `geode_color(p)`.
 
 use crate::codegen::{self, NOISE_LIB};
 use crate::graph::Graph;
@@ -31,9 +32,14 @@ pub fn standalone_wgsl(g: &Graph, seed: u32) -> Result<String, String> {
         return Err("the graph uses blue noise, whose table is not included in shader exports".into());
     }
     let n = c.params.len();
+    let (color, color_use) = if codegen::has_output_color(&c.wgsl) {
+        ("fn geode_color(p: vec3f) -> vec3f { return graph_output_color(p); }\n", " _ = geode_color(vec3f(0.0));")
+    } else {
+        ("", "")
+    };
     let table: Vec<String> = c.params.iter().map(|v| format!("{v:?}")).collect();
     Ok(format!(
-        "{NOISE_LIB}\nstruct U {{ seed: u32 }}\nvar<private> u: U = U({seed}u);\nvar<private> P: array<f32, {n}> = array<f32, {n}>({});\nvar<private> BN: array<f32, 1> = array<f32, 1>(0.0);\n{}\nfn geode_density(p: vec3f) -> f32 {{ return graph_density(p); }}\nfn geode_normal(p: vec3f) -> vec3f {{ return graph_normal(p); }}\n@compute @workgroup_size(1) fn geode_entry() {{ _ = geode_density(vec3f(0.0)); _ = geode_normal(vec3f(0.0)); }}\n",
+        "{NOISE_LIB}\nstruct U {{ seed: u32 }}\nvar<private> u: U = U({seed}u);\nvar<private> P: array<f32, {n}> = array<f32, {n}>({});\nvar<private> BN: array<f32, 1> = array<f32, 1>(0.0);\n{}\nfn geode_density(p: vec3f) -> f32 {{ return graph_density(p); }}\nfn geode_normal(p: vec3f) -> vec3f {{ return graph_normal(p); }}\n{color}@compute @workgroup_size(1) fn geode_entry() {{ _ = geode_density(vec3f(0.0)); _ = geode_normal(vec3f(0.0));{color_use} }}\n",
         table.join(", "),
         c.wgsl
     ))
@@ -75,6 +81,19 @@ mod tests {
             let code = export(&g, 3, lang).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             assert!(code.contains("geode_density"), "{lang:?} keeps the entry function");
             assert!(code.len() > 2000);
+        }
+    }
+
+    #[test]
+    fn a_colour_output_adds_a_colour_function() {
+        use crate::graph::NodeKind;
+        let mut g = Graph::default_graph();
+        assert!(!export(&g, 0, Lang::Hlsl).unwrap().contains("geode_color"));
+        let (rgb, out) = (g.add(NodeKind::Combine { vals: [0.2, 0.4, 0.6] }, [0.0; 2]), g.add(NodeKind::OutColor, [0.0; 2]));
+        g.connect(1, rgb, 0);
+        g.connect(rgb, out, 0);
+        for lang in [Lang::Wgsl, Lang::Hlsl, Lang::Glsl] {
+            assert!(export(&g, 0, lang).unwrap().contains("geode_color"), "{lang:?}");
         }
     }
 

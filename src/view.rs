@@ -417,8 +417,9 @@ impl Gpu {
 pub fn shader_source(graph_wgsl: &str, mask: bool, extras: Extras) -> String {
     let vector_preview = graph_wgsl.contains("fn graph_color(");
     let color_stub = if vector_preview { "" } else { "fn graph_color(p: vec3f) -> vec3f { return vec3f(0.0); }\n" };
+    let output_stub = codegen::output_color_stub(graph_wgsl);
     let mut s = format!(
-        "{}\n{}\n{graph_wgsl}\n{color_stub}{}\n{}\n{}\n{}",
+        "{}\n{}\n{graph_wgsl}\n{color_stub}{output_stub}{}\n{}\n{}\n{}",
         codegen::NOISE_LIB,
         codegen::mesh_mask_lib(mask),
         include_str!("common.wgsl"),
@@ -428,6 +429,9 @@ pub fn shader_source(graph_wgsl: &str, mask: bool, extras: Extras) -> String {
     );
     if vector_preview {
         s = s.replace("const VECTOR_PREVIEW: bool = false;", "const VECTOR_PREVIEW: bool = true;");
+    }
+    if codegen::has_output_color(graph_wgsl) {
+        s = s.replace("const OUTPUT_COLOR: bool = false;", "const OUTPUT_COLOR: bool = true;");
     }
     if extras.mask_view {
         s = s.replace("const MASK_VIEW: bool = false;", "const MASK_VIEW: bool = true;");

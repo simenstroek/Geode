@@ -45,7 +45,8 @@ fn catalogue() -> Vec<(&'static str, NodeKind, &'static str)> {
         ("Normal", K::Normal { flip: false }, "Unit gradient of the input field (low to high unless flipped)."),
         ("Noise", K::Noise(crate::graph_params::NoiseParams::default()), "Noise (`kind` is a NoiseKind value). Input 0: position. Output 0: value, output 1: displacement vector. Extra inputs drive scale/octaves/etc."),
         ("OutDensity", K::OutDensity, "The end of a .noisegraph: input 0 is the density. Exactly one is needed."),
-        ("OutNormal", K::OutNormal, "Optional normal output of a .noisegraph."),
+        ("OutNormal", K::OutNormal, "Rarely needed: a custom normal for a .noisegraph. Without it normals come from the density."),
+        ("OutColor", K::OutColor, "Optional colour output of a .noisegraph: a vector, 0..1 per channel as an image stores it. Exported as an RGB texture and in .geode and shader files, and shown on the surface in the preview."),
         ("LoadMesh", K::LoadMesh(Default::default()), "Mesh graph: a mesh file, a Landscape heightmap PNG, or a `.landscape` project (exported to a heightmap when the graph runs; the app's Load Landscape node sets `landscape`) as a field. Output 0: the field, 1: the mesh, 2: the position in its bounds (0 to 1 on each axis), 3: its vertex colour ((0, 0, 1) without colours); 2 and 3 are read at the nearest surface point. `unit_cm` = centimetres per field unit."),
         ("LoadSdf", K::LoadSdf(Default::default()), "A .sdf composition (from the SDF Composer) as a field, placed with `offset`/`size`/`snap`/`z_up`/`stamp`; `layer` (a layer name, empty for all) keeps only that layer, where it sits. Input 0: position. Output 0: distance, output 1: the shapes' colour (vector, RGB 0..1, as the Composer shows it)."),
         ("SplineTree", K::SplineTree(Default::default()), "A tree grown from `seed` (no leaves): roots, trunk and up to 4 `branches` levels as spline tubes (the SDF Composer's splines) joined by smooth blends (`blend` x branch radius), with 3D bark noise (`bark` x local radius, `bark_scale`). `preset` (Ash, Aspen, Oak, Pine, Willow, Bush, Cactus, Ivy): a spec that names one gets that preset's settings for every setting it leaves out. Ivy (`ivy.on`) grows vines instead of a tree: `ivy.starts` stems from the foot of the Shape input climb its surface one stem radius off it (`ivy.climb` pull up, `ivy.wander` degrees of random turning), branch sideways (`ivy.branching` shoots per stem) and keep clear of each other, and stop at `ivy.length` (x size) or where the surface ends (an overhang, the top); `ivy.radius` stem radius (x size). They grow in a box `size` wide and tall (fit: centred on `offset`; not fitted: x, z -1..1, y 0..2); with no shape they creep over the ground (y 0). Flow: 0 at a start, rising along the stems. Per level (`roots`, `trunk`, `branches[i]`): `count`, `start`, `length`, `length_rand`, `radius`, `taper`, `angle`, `angle_rand`, `gnarl`, `points`, `pull`, `top_short`. Placed like LoadSdf (`fit`, `size`, `offset`, `z_up`; Y up). Input 0: position. Input 1 (optional): a Shape field (a rock, a ledge: LoadSdf, primitives, noise) that the roots wrap around, one radius off its surface, draping over edges; the trunk's base stands on its surface under the trunk (it is baked once on a grid round the tree; the tree's output does not include it: union them in the graph). On the shape roots go on down it up to (1 + `root_drape`) x their length, split into `root_splits` thinner strands, and `root_grooves` (-1..1) steers them into grooves and hollows (+) or along ridges (-). With a shape there is no ground floor for the roots: union a plane into the shape for that. Output 0: distance, output 1: flow (length along the tree from the base over the trunk length; roots negative): add flow x a small number to a Position for a noise that stretches along the branches. Mesh it with Remesh."),
@@ -439,7 +440,7 @@ fn check_graph(g: &Graph, mesh: bool, base: &Path, errors: &mut Vec<String>, war
     }
     for id in g.nodes.keys() {
         let n = &g.nodes[id];
-        let is_end = matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutMesh(_) | NodeKind::OutImage(_));
+        let is_end = matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::OutMesh(_) | NodeKind::OutImage(_));
         if !is_end && !g.edges.iter().any(|e| e.from == *id) && !matches!(n.kind, NodeKind::Reroute) {
             warnings.push(format!("{}: its output goes nowhere", label(*id)));
         }
@@ -575,7 +576,7 @@ fn preview_noise(file: &Path, size: u32) -> Result<(image::RgbImage, (f32, f32))
     let (device, queue) = crate::meshgraph::headless_gpu()?;
     let ev = crate::export::Evaluator::new(&device, &queue, &graph, 0)?;
     let n = size.clamp(16, 1024);
-    let values = ev.eval(n, [0; 3], [n, n, 1], false, Some((2, 0.0)));
+    let values = ev.eval(n, [0; 3], [n, n, 1], crate::export::Output::Density, Some((2, 0.0)));
     let (lo, hi) = values.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
     let span = (hi - lo).max(1e-9);
     let img = image::RgbImage::from_fn(n, n, |x, y| {
@@ -1048,9 +1049,9 @@ mod tests {
             // Made only by lowering, never written by hand: not in the catalogue.
             NodeKind::MeshAttr { .. } => {}
             NodeKind::SurfaceMeasure { .. } | NodeKind::Blur { .. } | NodeKind::ColorSelect { .. } |
-            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
+            NodeKind::Float(_) | NodeKind::Vec3(_) | NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Separate | NodeKind::Combine { .. } | NodeKind::Random { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::Grid { .. } | NodeKind::Pattern(_) | NodeKind::Position { .. } | NodeKind::Radial(_) | NodeKind::Mask { .. } | NodeKind::Slope { .. } | NodeKind::Erosion(_) | NodeKind::Select { .. } | NodeKind::Layer(_) | NodeKind::Heightmap(_) | NodeKind::Stamp(_) | NodeKind::TerrainLayer { .. } | NodeKind::Terrace { .. } | NodeKind::Craters(_) | NodeKind::Reroute | NodeKind::NamedReroute { .. } | NodeKind::NamedRerouteUse { .. } | NodeKind::Normal { .. } | NodeKind::Noise(_) | NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor | NodeKind::LoadMesh(_) | NodeKind::LoadSdf(_) | NodeKind::SplineTree(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) | NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::QuadMesh(_) | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::TransferUv | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::Subdivide(_) | NodeKind::Displace(_) => {}
         };
-        assert_eq!(seen.len(), 51);
+        assert_eq!(seen.len(), 52);
     }
 
     #[test]

@@ -377,7 +377,7 @@ fn run(args: &[String], log: &mut Log) -> Result<usize, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no GPU adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| format!("no GPU device: {e}"))?;
         let ev = crate::export::Evaluator::new(&device, &queue, &graph, o.seed)?;
-        let text = crate::geode_file::file(&graph, o.seed, |pts| ev.eval_points(pts))?;
+        let text = crate::geode_file::file(&graph, o.seed, |pts, output| ev.eval_points_of(pts, output))?;
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         log.line(&format!("wrote {}", path.display()));
         return Ok(0);
