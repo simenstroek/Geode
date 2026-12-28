@@ -50,6 +50,7 @@ pub enum Action {
     PlaceSubtract,
     PlaceDivide,
     PlaceClamp,
+    PlaceLerp,
     PlaceRemap,
     PlacePosition,
     PlaceCurve,
@@ -62,7 +63,7 @@ const COMPOSER: u8 = 2;
 const EVERYWHERE: u8 = 7;
 
 impl Action {
-    pub const ALL: [Action; 45] = [
+    pub const ALL: [Action; 46] = [
         Action::New,
         Action::Open,
         Action::Save,
@@ -104,6 +105,7 @@ impl Action {
         Action::PlaceSubtract,
         Action::PlaceDivide,
         Action::PlaceClamp,
+        Action::PlaceLerp,
         Action::PlaceRemap,
         Action::PlacePosition,
         Action::PlaceCurve,
@@ -154,6 +156,7 @@ impl Action {
             Action::PlaceSubtract => "place_subtract",
             Action::PlaceDivide => "place_divide",
             Action::PlaceClamp => "place_clamp",
+            Action::PlaceLerp => "place_lerp",
             Action::PlaceRemap => "place_remap",
             Action::PlacePosition => "place_position",
             Action::PlaceCurve => "place_curve",
@@ -204,6 +207,7 @@ impl Action {
             Action::PlaceSubtract => "Hold and click: Subtract",
             Action::PlaceDivide => "Hold and click: Divide",
             Action::PlaceClamp => "Hold and click: Clamp",
+            Action::PlaceLerp => "Hold and click: Lerp",
             Action::PlaceRemap => "Hold and click: Remap",
             Action::PlacePosition => "Hold and click: Position",
             Action::PlaceCurve => "Hold and click: Curve",
@@ -222,6 +226,7 @@ impl Action {
                 | Action::PlaceSubtract
                 | Action::PlaceDivide
                 | Action::PlaceClamp
+                | Action::PlaceLerp
                 | Action::PlaceRemap
                 | Action::PlacePosition
                 | Action::PlaceCurve
@@ -299,6 +304,7 @@ impl Action {
             Action::PlaceSubtract => [Some(Binding::plain(K::S)), None],
             Action::PlaceDivide => [Some(Binding::plain(K::D)), None],
             Action::PlaceClamp => [Some(Binding::plain(K::C)), None],
+            Action::PlaceLerp => [Some(Binding::plain(K::L)), None],
             Action::PlaceRemap => [Some(Binding::plain(K::R)), None],
             Action::PlacePosition => [Some(Binding::plain(K::P)), None],
             Action::PlaceCurve => [Some(Binding::plain(K::U)), None],

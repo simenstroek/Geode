@@ -489,6 +489,7 @@ fn placement(action: Action) -> Option<NodeKind> {
         Action::PlaceSubtract => MathOp::Subtract.menu_label(),
         Action::PlaceDivide => MathOp::Divide.menu_label(),
         Action::PlaceClamp => MathOp::Clamp.menu_label(),
+        Action::PlaceLerp => MathOp::Lerp.menu_label(),
         Action::PlaceRemap => "Remap",
         Action::PlacePosition => "Position",
         Action::PlaceCurve => "Curve",
@@ -1570,6 +1571,7 @@ mod tests {
             assert!(placement(action).is_some(), "{action:?}");
         }
         assert_eq!(placement(Action::PlaceClamp), Some(NodeKind::Math { op: MathOp::Clamp, a: 0.0, b: 0.0, c: 1.0 }));
+        assert_eq!(placement(Action::PlaceLerp), Some(NodeKind::Math { op: MathOp::Lerp, a: 0.0, b: 0.0, c: 0.5 }));
         assert!(matches!(placement(Action::PlaceNoise), Some(NodeKind::Noise(p)) if p.kind == NoiseKind::Perlin));
     }
 
