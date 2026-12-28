@@ -220,6 +220,7 @@ pub(crate) fn output_label(kind: &NodeKind, k: usize) -> String {
         NodeKind::LoadMesh(_) => ["Field", "Mesh", "Bounds", "Colour"][k.min(3)].into(),
         NodeKind::LoadSdf(_) => ["Distance", "Colour"][k.min(1)].into(),
         NodeKind::SplineTree(_) => ["Distance", "Flow"][k.min(1)].into(),
+        NodeKind::NoiseGraph(_) => ["Value", "Colour"][k.min(1)].into(),
         NodeKind::QuadMesh(_) => ["Mesh", "Distance"][k.min(1)].into(),
         NodeKind::SurfaceMeasure { .. } => ["Curvature", "Occlusion", "Thickness"][k.min(2)].into(),
         NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => ["Value", "Displacement"][k.min(1)].into(),

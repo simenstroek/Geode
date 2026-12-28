@@ -134,6 +134,18 @@ pub fn lowered_mesh(g: &Graph, base: &Path) -> Result<Graph, String> {
     lowered(g, base, -1.0)
 }
 
+/// In a lowered graph, node `COLOR_NODES + id` gives the colour of Noise Graph node `id` (its second output), when its graph
+/// has a Colour Output: node `id` itself became the density.
+const COLOR_NODES: NodeId = 0x4000_0000;
+
+/// Where output `src` of the graph as drawn is found in its lowered copy.
+fn in_lowered(lowered: &Graph, src: (NodeId, usize)) -> (NodeId, usize) {
+    match src.0.checked_add(COLOR_NODES) {
+        Some(color) if src.1 == 1 && lowered.nodes.contains_key(&color) => (color, 0),
+        _ => src,
+    }
+}
+
 /// The field the field view shows when no node is previewed: what a Remesh node meshes, else the field a Bake or Displace
 /// node reads (a Quad Mesh graph has no Remesh).
 pub fn view_source(graph: &Graph) -> Option<(NodeId, usize)> {
@@ -159,6 +171,7 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
     let unit_cm = g.nodes.values().filter(|n| !n.muted).find_map(|n| if let NodeKind::LoadMesh(p) = &n.kind { Some(p.unit_cm) } else { None }).filter(|u| u.is_finite() && *u > 0.0).unwrap_or(100.0);
     let (freq_k, amp_k) = (unit_cm / 100.0, 100.0 / unit_cm);
     let ids: Vec<_> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::NoiseGraph(_)) && !n.muted).map(|(id, _)| *id).collect();
+    let mut colors = Vec::new();
     for id in ids {
         let NodeKind::NoiseGraph(p) = g.nodes[&id].kind.clone() else { continue };
         let sub = noise_graph_source(&p, base).map_err(|e| format!("Noise Graph node {id}: {e}"))?;
@@ -224,6 +237,21 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
         let factor = if p.use_ == NoiseUse::Value { p.amplitude } else { sign * p.amplitude * amp_k };
         out.nodes.get_mut(&id).unwrap().kind = NodeKind::Math { op: MathOp::Multiply, a: 0.0, b: factor, c: 0.5 };
         out.connect_from(src_new, src.from_port, id, 0);
+        let color = sub.find(|k| *k == NodeKind::OutColor).and_then(|o| sub.edges.iter().find(|e| e.to == o)).and_then(|e| Some((*map.get(&e.from)?, e.from_port)));
+        match color {
+            Some(src) => colors.push((id, src)),
+            None if g.edges.iter().any(|e| e.from == id && e.from_port == 1) => return Err(format!("Noise Graph node {id}: its Colour is wired to something, but the noise graph has no Colour Output with a colour in it")),
+            None => {}
+        }
+    }
+    // Last, so that their high ids move no other new node's (a Random node's value goes by its id).
+    for (id, (src, port)) in colors {
+        let node = crate::graph::Node { kind: NodeKind::Reroute, pos: [0.0; 2], cache: None, muted: false, label: None, pins: Vec::new() };
+        out.nodes.insert(COLOR_NODES + id, node);
+        out.connect_from(src, port, COLOR_NODES + id, 0);
+        for e in out.edges.iter_mut().filter(|e| e.from == id && e.from_port == 1) {
+            (e.from, e.from_port) = (COLOR_NODES + id, 0);
+        }
     }
     Ok(out)
 }
@@ -699,6 +727,7 @@ impl Runner<'_> {
     /// `live`: Surface Measure nodes measure as they are read (the field that bakes their grids) instead of reading one.
     /// `cached`: nodes with their cache on read it from a grid (the field view only; runs always read the real field).
     fn field(&mut self, original: &Graph, lowered: &Graph, source: (NodeId, usize), require_mesh: bool, live: bool, cached: bool) -> Result<FieldSource, String> {
+        let source = in_lowered(lowered, source);
         // The cone of the source with an output node on it: that is all the compiler looks at.
         let mut g = lowered.clone();
         g.nodes.retain(|_, n| !matches!(n.kind, NodeKind::OutDensity | NodeKind::OutNormal | NodeKind::OutColor));
@@ -1433,6 +1462,7 @@ let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3],
     /// The field that `sample_vector` reads a vector field through, built once. `live`: Surface Measure nodes measure as
     /// read (as `field`); a Bake's colour reads their grids, as its custom maps do.
     fn vector_probe(&mut self, original: &Graph, lowered: &Graph, src: (NodeId, usize), live: bool) -> Result<VectorProbe, String> {
+        let src = in_lowered(lowered, src);
         let mut probe = lowered.clone();
         let pick = probe.add(NodeKind::Vec3([1.0, 0.0, 0.0]), [0.0; 2]);
         let dot = probe.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);

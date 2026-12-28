@@ -221,6 +221,8 @@ impl NodeKind {
             NodeKind::LoadSdf(_) => 2,
             // Distance and flow.
             NodeKind::SplineTree(_) => 2,
+            // The density and the colour (the graph's Colour Output).
+            NodeKind::NoiseGraph(_) => 2,
             // The mesh, and the file's distance (in its own units, where the mesh is).
             NodeKind::QuadMesh(_) => 2,
             // A loaded mesh: field, mesh, position in its bounds, vertex colour.
@@ -1098,7 +1100,7 @@ impl Graph {
                 _ => {}
             }
         }
-        if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } | NodeKind::LoadSdf(_))) {
+        if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } | NodeKind::LoadSdf(_) | NodeKind::NoiseGraph(_))) {
             return PortType::Vector;
         }
         if port == 1 && matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::QuadMesh(_))) {

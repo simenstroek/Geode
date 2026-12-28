@@ -115,7 +115,7 @@ pub fn props(ui: &mut egui::Ui, kind: &mut NodeKind) -> bool {
             true
         }
         NodeKind::NoiseGraph(p) => {
-            ui.weak("A noise graph used as a node. The file is the source of truth; an embedded copy is kept for when it is missing.");
+            ui.weak("A noise graph used as a node. The file is the source of truth; an embedded copy is kept for when it is missing. Value is its density, Colour what is wired into its Colour Output (as it is: amplitude and use do not change it), for a Bake's colour map or an image pin.");
             crate::setting_ui(ui, "file", |ui| path_row(ui, "noise graph path", &mut p.file, "noise graph file", Some(("Noise graph", &["noisegraph"]))));
             let d = crate::meshgraph::NoiseGraphParams::default();
             crate::setting(ui, "frequency", &mut p.frequency, d.frequency, |ui, v| _ = ui.add(crate::numexpr::drag(v).update_while_editing(false).speed(0.01).prefix("frequency × ")).on_hover_text("The noise graph sees the position times this: tiles per unit of the mesh file."));

@@ -1870,6 +1870,77 @@ format binary_little_endian") && ply.len() > 10_000);
     assert!(direct.pixels().filter(|p| p[0] == 65535).count() > packed.pixels().filter(|p| p[3] == 65535).count() + 1000);
 }
 
+/// A noise graph's Colour Output comes out of the Noise Graph node: baked straight into an image, and through a Bake's own
+/// colour map, on the mesh the density made, at the node's frequency and whatever its amplitude.
+#[test]
+fn a_noise_graph_s_colour_bakes_onto_the_mesh() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let dir = std::env::temp_dir().join("geode-noise-colour-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sphere = crate::mesh::shapes::icosphere(1.0, 2);
+    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
+    // Red: 0.5 + 0.25 z of the position the noise sees; green and blue constant.
+    let mut noise = Graph::default_graph();
+    let split = noise.add(NodeKind::Separate, [0.0; 2]);
+    let red = noise.add(NodeKind::Remap { vals: [0.0, 0.0, 1.0, 0.5, 0.75], clamp: false }, [0.0; 2]);
+    let (rgb, out) = (noise.add(NodeKind::Combine { vals: [0.0, 0.4, 0.8] }, [0.0; 2]), noise.add(NodeKind::OutColor, [0.0; 2]));
+    noise.connect(0, split, 0);
+    noise.connect_from(split, 2, red, 0);
+    noise.connect(red, rgb, 0);
+    noise.connect(rgb, out, 0);
+
+    let mut g = Graph::default();
+    let mesh = g.add(NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+    let node = g.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { embedded: noise.to_json(), frequency: 1.5, amplitude: 0.02, ..Default::default() }), [0.0; 2]);
+    let sum = g.add(NodeKind::Math { op: crate::graph::MathOp::Add, a: 0.0, b: 0.0, c: 0.5 }, [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 2000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
+    let uv = g.add(NodeKind::AutoUv(crate::uvgen::UvParams { resolution: 256, ..Default::default() }), [0.0; 2]);
+    let bake = g.add(NodeKind::Bake(crate::bake::Settings { size: 128, padding: 2, samples: 1, channels: vec![crate::bake::Channel::Position], ..Default::default() }), [0.0; 2]);
+    let to = |name: &str| NodeKind::OutImage(crate::meshgraph::OutParams { folder: "out".into(), name: name.into(), image: crate::bake::ImageFormat::Png8, ..Default::default() });
+    let (direct, position) = (g.add(to("direct"), [0.0; 2]), g.add(to("position"), [0.0; 2]));
+    g.connect(mesh, sum, 0);
+    g.connect(node, sum, 1);
+    g.connect(sum, remesh, 0);
+    g.connect(remesh, uv, 0);
+    g.connect(uv, bake, 0);
+    g.connect(sum, bake, 1);
+    g.connect(bake, position, 0);
+    g.connect_from(node, 1, direct, 0);
+    assert_eq!(g.input_from(direct, 0), Some((node, 1)));
+    let run = |g: &Graph| {
+        let mut cache = crate::meshgraph::MeshCache::default();
+        let mut note = |_: &str| {};
+        crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() }.run(g)
+    };
+    run(&g).unwrap();
+    let image = |name: &str| image::open(dir.join("out").join(name)).unwrap().to_rgb8();
+    let colour = image("direct_Colour.png");
+    let covered: Vec<[u8; 3]> = colour.pixels().map(|p| p.0).filter(|p| p[2] > 0).collect();
+    assert!(covered.len() > 4000, "{} texels", covered.len());
+    assert!(covered.iter().all(|p| p[1] == 102 && p[2] == 204), "green and blue as they are");
+    // z runs over about -1..1 on the ball, so at frequency 1.5 red runs over 0.5 -+ 0.375.
+    let (lo, hi) = covered.iter().fold((255, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+    assert!((28..=40).contains(&lo) && (215..=228).contains(&hi), "red {lo}..{hi}");
+
+    // The Bake's own colour input gives the same image.
+    let mut own = g.clone();
+    let NodeKind::Bake(s) = &mut own.nodes.get_mut(&bake).unwrap().kind else { unreachable!() };
+    s.color = "Paint".into();
+    own.connect_from(node, 1, bake, 2);
+    own.connect_from(bake, 1, direct, 0);
+    run(&own).unwrap();
+    assert_eq!(image("direct_Paint.png"), colour);
+
+    // A noise graph without a colour says so when its Colour is used, and is fine when it is not.
+    let NodeKind::NoiseGraph(p) = &mut g.nodes.get_mut(&node).unwrap().kind else { unreachable!() };
+    p.embedded = Graph::default_graph().to_json();
+    assert!(run(&g).unwrap_err().contains("no Colour Output"));
+    g.disconnect(direct, 0);
+    g.remove(direct);
+    run(&g).unwrap();
+}
+
 /// The quick preview makes the first Remesh's shape at the triangle limit and writes nothing.
 #[test]
 fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
