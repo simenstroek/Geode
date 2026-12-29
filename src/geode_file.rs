@@ -42,14 +42,9 @@ fn written_out(g: &Graph, seed: u32) -> Graph {
     let mut out = g.clone();
     for (&id, n) in g.nodes.iter().filter(|(_, n)| !n.muted) {
         match &n.kind {
-            NodeKind::Position { scale } if *scale != [1.0; 3] || g.edges.iter().any(|e| e.to == id) => {
-                let (p, by) = (out.add(NodeKind::position(), [0.0; 2]), out.add(NodeKind::Combine { vals: *scale }, [0.0; 2]));
-                for e in out.edges.iter_mut().filter(|e| e.to == id) {
-                    e.to = by;
-                }
-                out.nodes.get_mut(&id).unwrap().kind = math(MathOp::Multiply, 0.0, 0.0, 0.0);
-                out.connect(p, id, 0);
-                out.connect(by, id, 1);
+            k @ NodeKind::Position { .. } if *k != NodeKind::position() || g.edges.iter().any(|e| e.to == id) => {
+                let p = out.add(NodeKind::position(), [0.0; 2]);
+                out.write_out_position(id, p);
             }
             NodeKind::Random { vals, seed: own } => {
                 // The shader holds a seed of its own as a float.

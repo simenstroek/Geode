@@ -226,7 +226,7 @@ mod tests {
         let Some(gpu) = crate::gpu_tests::gpu() else { return };
         // Position -> Separate (x: 0 to 1) -> times 3 (0 to 3); Position itself is a vector.
         let mut g = Graph::default();
-        let pos = g.add(NodeKind::Position { scale: [1.0; 3] }, [0.0; 2]);
+        let pos = g.add(NodeKind::position(), [0.0; 2]);
         let sep = g.add(NodeKind::Separate, [0.0; 2]);
         let mul = g.add(NodeKind::Math { op: crate::graph::MathOp::Multiply, a: 0.0, b: 3.0, c: 0.0 }, [0.0; 2]);
         let out = g.add(NodeKind::OutDensity, [0.0; 2]);

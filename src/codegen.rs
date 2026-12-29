@@ -241,6 +241,11 @@ pub fn compile_probes(g: &Graph, probes: &[(NodeId, usize)]) -> Result<Compiled,
     compile_inner(g, &BTreeMap::new(), &BTreeSet::new(), NORMAL_EPS, false, false, probes)
 }
 
+/// Whether a Position node has a place of its own, so its code reads more than the scale.
+fn placed(origin: &[f32; 3], rotation: &[f32; 3]) -> bool {
+    *origin != [0.0; 3] || *rotation != [0.0; 3]
+}
+
 /// Whether the generated code has a Colour Output's `graph_output_color`.
 pub fn has_output_color(wgsl: &str) -> bool {
     wgsl.contains("fn graph_output_color(")
@@ -296,7 +301,13 @@ fn compile_inner(g: &Graph, caches: &BTreeMap<NodeId, u32>, grid_nodes: &BTreeSe
                 }
             }
             NodeKind::Combine { vals } => params.extend(vals),
-            NodeKind::Position { scale } => params.extend(scale),
+            NodeKind::Position { scale, origin, rotation } => {
+                params.extend(scale);
+                if placed(origin, rotation) {
+                    params.extend(origin);
+                    params.extend(crate::graph::position_axes(*rotation).iter().flatten());
+                }
+            }
             NodeKind::Random { vals, seed } => params.extend([vals[0], vals[1], seed.map_or(-1.0, |s| s as f32)]),
             NodeKind::Mask { name } => {
                 // Filled in by the evaluator: the map's offset and side.
@@ -695,9 +706,16 @@ impl Gen<'_> {
         let (ty, expr) = match &self.g.nodes[&id].kind {
             NodeKind::Float(_) => (Ty::F, format!("P[{s}]")),
             NodeKind::Vec3(_) => (Ty::V, format!("vec3f(P[{s}], P[{}], P[{}])", s + 1, s + 2)),
-            NodeKind::Position { .. } => {
+            NodeKind::Position { origin, rotation, .. } => {
+                let v = |at: usize| format!("vec3f(P[{at}], P[{}], P[{}])", at + 1, at + 2);
+                let p = if placed(origin, rotation) {
+                    let along: Vec<String> = (0..3).map(|k| format!("dot(p - {}, {})", v(s + 3), v(s + 6 + 3 * k))).collect();
+                    format!("vec3f({})", along.join(", "))
+                } else {
+                    "p".into()
+                };
                 let x: Vec<String> = (0..3).map(|p| self.operand(id, p, Ty::F, &format!("P[{}]", s + p))).collect();
-                (Ty::V, format!("p * vec3f({}, {}, {})", x[0], x[1], x[2]))
+                (Ty::V, format!("{p} * vec3f({}, {}, {})", x[0], x[1], x[2]))
             }
             NodeKind::Radial(_) => {
                 let q = self.operand(id, 0, Ty::V, "p");
@@ -965,7 +983,7 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
         let kind = match rnd(19) {
             0 => K::Float(rnd(5) as f32 - 2.0),
             1 => K::Vec3([rnd(3) as f32, 0.5, -1.0]),
-            2 => K::position(),
+            2 => K::Position { scale: [1.0; 3], origin: [[0.0; 3], [0.5, -0.25, 1.0]][rnd(2)], rotation: [[0.0; 3], [30.0, -45.0, 110.0]][rnd(2)] },
             3 => K::Math { op: MathOp::ALL[rnd(MathOp::ALL.len())], a: 0.5, b: 2.0, c: 0.3 },
             4 => K::Remap { vals: [0.0, 0.0, 1.0, -1.0, 2.0], clamp: rnd(2) == 0 },
             5 => K::Mix { vals: [0.5, 0.0, 1.0], clamp: rnd(2) == 0 },
@@ -976,7 +994,7 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
             10 => K::Reroute,
             11 => K::Separate,
             12 => K::Combine { vals: [0.5, 1.0, -1.0] },
-            13 => K::NamedReroute { name: format!("n{i}") },
+            13 => K::NamedReroute { name: format!("n{i}"), color: None },
             14 => K::NamedRerouteUse { name: "none".into() },
             15 => K::Random { vals: [-1.0, 2.0], seed: [None, Some(5)][rnd(2)] },
             16 => K::ColorSelect { color: [0.5, 1.0, -1.0], threshold: 0.4, softness: [0.0, 0.7][rnd(2)] },
@@ -993,7 +1011,7 @@ pub(crate) fn random_graph(rnd: &mut impl FnMut(usize) -> usize) -> Graph {
         g.nodes.get_mut(&id).unwrap().muted = rnd(7) == 0;
     }
     // A use reads a declaration with a lower id (or nothing), so names cannot make cycles either.
-    let decls: Vec<(u32, String)> = g.nodes.iter().filter_map(|(id, n)| if let K::NamedReroute { name } = &n.kind { Some((*id, name.clone())) } else { None }).collect();
+    let decls: Vec<(u32, String)> = g.nodes.iter().filter_map(|(id, n)| if let K::NamedReroute { name, .. } = &n.kind { Some((*id, name.clone())) } else { None }).collect();
     for (id, n) in g.nodes.iter_mut() {
         if let K::NamedRerouteUse { name } = &mut n.kind {
             if let Some((_, d)) = decls.iter().rev().find(|(did, _)| did < id) {

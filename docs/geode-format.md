@@ -53,7 +53,7 @@ conversions:
 ### `position`
 `p`. Type vector.
 
-A Position node with its own scale is written as `position` times a constant or a `combine`.
+A Position node with a place, turn or scale of its own is written out as `math` on `position`.
 
 ### `radial`
 `position` (op id or `null` for `p`), `mode` (`cylindrical` or `spherical`), `center` and `axis` (`[x, y, z]` each). The

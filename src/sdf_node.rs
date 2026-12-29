@@ -588,7 +588,7 @@ pub(crate) mod tests {
     fn graph_with_sphere(path: &str, params: LoadSdfParams) -> crate::graph::Graph {
         use crate::graph::{Graph, NodeKind};
         let mut g = Graph::default();
-        let position = g.add(NodeKind::Position { scale: [1.0; 3] }, [0.0; 2]);
+        let position = g.add(NodeKind::position(), [0.0; 2]);
         let node = g.add(NodeKind::LoadSdf(LoadSdfParams { file: path.to_string(), ..params }), [0.0; 2]);
         let out = g.add(NodeKind::OutDensity, [0.0; 2]);
         g.connect(position, node, 0);

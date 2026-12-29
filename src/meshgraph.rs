@@ -153,6 +153,26 @@ pub fn view_source(graph: &Graph) -> Option<(NodeId, usize)> {
     fed(|k| matches!(k, NodeKind::Remesh { .. }), 0).or_else(|| fed(|k| matches!(k, NodeKind::Bake(_)), 1)).or_else(|| fed(|k| matches!(k, NodeKind::Displace(_)), 1))
 }
 
+/// Where the shape of node `id`, whose own box is `(lo, hi)`, ends up: a Position node wired into it moves it. A position
+/// that comes from anything else leaves the box as it is.
+fn placed_box(g: &Graph, id: NodeId, (lo, hi): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    let Some(source) = g.input(id, 0) else { return (lo, hi) };
+    let NodeKind::Position { scale, origin, rotation } = g.nodes[&source].kind else { return (lo, hi) };
+    if scale.iter().any(|s| s.abs() < 1e-9) || g.edges.iter().any(|e| e.to == source) {
+        return (lo, hi);
+    }
+    let axes = crate::graph::position_axes(rotation);
+    let mut out = ([f32::MAX; 3], [f32::MIN; 3]);
+    for corner in 0..8 {
+        let local: [f32; 3] = std::array::from_fn(|k| if corner >> k & 1 == 0 { lo[k] } else { hi[k] } / scale[k]);
+        for a in 0..3 {
+            let v = origin[a] + (0..3).map(|k| axes[k][a] * local[k]).sum::<f32>();
+            (out.0[a], out.1[a]) = (out.0[a].min(v), out.1[a].max(v));
+        }
+    }
+    out
+}
+
 /// A Quad Mesh's distance output as the Load SDF it lowers to (`Graph::lowered`): its file and layer, unfitted.
 pub fn quad_field(q: &crate::sdf_quads::QuadMeshParams) -> crate::sdf_node::LoadSdfParams {
     crate::sdf_node::LoadSdfParams { file: q.file.clone(), layer: q.layer.clone(), fit: false, ..Default::default() }
@@ -171,7 +191,7 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
     let unit_cm = g.nodes.values().filter(|n| !n.muted).find_map(|n| if let NodeKind::LoadMesh(p) = &n.kind { Some(p.unit_cm) } else { None }).filter(|u| u.is_finite() && *u > 0.0).unwrap_or(100.0);
     let (freq_k, amp_k) = (unit_cm / 100.0, 100.0 / unit_cm);
     let ids: Vec<_> = g.nodes.iter().filter(|(_, n)| matches!(n.kind, NodeKind::NoiseGraph(_)) && !n.muted).map(|(id, _)| *id).collect();
-    let mut colors = Vec::new();
+    let (mut colors, mut placed) = (Vec::new(), Vec::new());
     for id in ids {
         let NodeKind::NoiseGraph(p) = g.nodes[&id].kind.clone() else { continue };
         let sub = noise_graph_source(&p, base).map_err(|e| format!("Noise Graph node {id}: {e}"))?;
@@ -194,7 +214,7 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
             let mut copy = n.clone();
             copy.cache = None;
             copy.kind = match &copy.kind {
-                NodeKind::NamedReroute { name } => NodeKind::NamedReroute { name: format!("{id}:{name}") },
+                NodeKind::NamedReroute { name, color } => NodeKind::NamedReroute { name: format!("{id}:{name}"), color: *color },
                 NodeKind::NamedRerouteUse { name } => NodeKind::NamedRerouteUse { name: format!("{id}:{name}") },
                 k => k.clone(),
             };
@@ -210,8 +230,10 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
         let positions: Vec<_> = map.iter().filter(|(sid, _)| matches!(sub.nodes[*sid].kind, NodeKind::Position { .. })).map(|(_, n)| *n).collect();
         for n in positions {
             // A Position with its own scale becomes `scaled position * Combine(scale)`; a plain one just the scaled position.
-            let NodeKind::Position { scale } = out.nodes[&n].kind else { continue };
-            if scale == [1.0; 3] && !out.edges.iter().any(|e| e.to == n) {
+            let NodeKind::Position { scale, origin, rotation } = out.nodes[&n].kind else { continue };
+            if origin != [0.0; 3] || rotation != [0.0; 3] {
+                placed.push((n, scaled));
+            } else if scale == [1.0; 3] && !out.edges.iter().any(|e| e.to == n) {
                 out.nodes.get_mut(&n).unwrap().kind = NodeKind::Reroute;
                 out.connect(scaled, n, 0);
             } else {
@@ -243,6 +265,10 @@ fn lowered(g: &Graph, base: &Path, sign: f32) -> Result<Graph, String> {
             None if g.edges.iter().any(|e| e.from == id && e.from_port == 1) => return Err(format!("Noise Graph node {id}: its Colour is wired to something, but the noise graph has no Colour Output with a colour in it")),
             None => {}
         }
+    }
+    // After all the graphs, so that moving a Position gives no node a new id (seeds go by it).
+    for (id, scaled) in placed {
+        out.write_out_position(id, scaled);
     }
     // Last, so that their high ids move no other new node's (a Random node's value goes by its id).
     for (id, (src, port)) in colors {
@@ -779,7 +805,7 @@ impl Runner<'_> {
             let m = self.mesh(p)?;
             match &m.land {
                 Some(heights) => land = Some(Land { heights: heights.clone(), chunks: p.chunks }),
-                None => objects.push((m.lo, m.hi)),
+                None => objects.push(placed_box(&g, *id, (m.lo, m.hi))),
             }
             graph_meshes.push(GraphMesh { view: m.view.clone(), origin: m.origin, voxel: m.voxel, centre: m.norm.center, scale: m.norm.scale, lo: m.lo, hi: m.hi });
             loaded.push(m);
@@ -799,7 +825,7 @@ impl Runner<'_> {
             }
         }
 // A Load SDF node knows where its shape is, so it can stand in for a mesh as the place to look for the surface.
-        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.values().filter_map(|n| match &n.kind { NodeKind::LoadSdf(p) => p.field_bounds(), NodeKind::SplineTree(p) => p.field_bounds(), NodeKind::QuadMesh(q) => quad_field(q).field_bounds(), _ => None }).collect();
+        let sdf_boxes: Vec<([f32; 3], [f32; 3])> = g.nodes.iter().filter_map(|(id, n)| match &n.kind { NodeKind::LoadSdf(p) => p.field_bounds(), NodeKind::SplineTree(p) => p.field_bounds(), NodeKind::QuadMesh(q) => return quad_field(q).field_bounds(), _ => None }.map(|b| placed_box(&g, *id, b))).collect();
         objects.extend(sdf_boxes.iter().copied());
         if loaded.is_empty() && sdf_boxes.is_empty() && require_mesh {
             return Err("the field has no Load Mesh or Load SDF node, so there is no surface to extract".into());
@@ -840,10 +866,11 @@ impl Runner<'_> {
         }
         (self.log)(&format!("compiled the field in {:.1} s", compile_started.elapsed().as_secs_f32()));
 let (mut lo, mut hi) = if loaded.is_empty() && sdf_boxes.is_empty() { ([0.0; 3], [0.0; 3]) } else { ([f32::MAX; 3], [f32::MIN; 3]) };
-        for m in &loaded {
+        for (m, id) in loaded.iter().zip(&compiled.mesh_slots) {
+            let (mlo, mhi) = if m.land.is_some() { (m.lo, m.hi) } else { placed_box(&g, *id, (m.lo, m.hi)) };
             for a in 0..3 {
-                lo[a] = lo[a].min(m.lo[a]);
-                hi[a] = hi[a].max(m.hi[a]);
+                lo[a] = lo[a].min(mlo[a]);
+                hi[a] = hi[a].max(mhi[a]);
             }
         }
         for (blo, bhi) in &sdf_boxes {

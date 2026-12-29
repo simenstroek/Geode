@@ -75,6 +75,8 @@ struct RayResult {
     /// The field the request was made from (0 for an answer that only keeps the count).
     key: u64,
     rgba: Result<RaySurface, String>,
+    /// The bounds of the field, which the view is centred on and fitted to.
+    bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The surface each pixel of the field view shows, and the view's ray direction, both in the views' Y-up space: lit on
@@ -212,7 +214,7 @@ impl RayWorker {
                 }
                 // Answer once per request so the sender can count, newest picture last.
                 for _ in 0..skipped {
-                    let _ = answers.send(RayResult { size: [0, 0], key: 0, rgba: Err(String::new()) });
+                    let _ = answers.send(RayResult { size: [0, 0], key: 0, rgba: Err(String::new()), bounds: None });
                 }
                 if current.as_ref().map(|c| c.0) != Some(req.key) {
                     current = None;
@@ -223,11 +225,11 @@ impl RayWorker {
                     match built {
                         Ok(Ok(view)) => current = Some((req.key, view)),
                         Ok(Err(e)) => {
-                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err(e) });
+                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err(e), bounds: None });
                             continue;
                         }
                         Err(_) => {
-                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err("the field could not be built".into()) });
+                            let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Err("the field could not be built".into()), bounds: None });
                             continue;
                         }
                     }
@@ -238,7 +240,7 @@ impl RayWorker {
                 cam.clip = view.trace_box();
                 cam.max_steps = req.max_steps;
                 let pixels = view.surface(&cam, req.size[0], req.size[1]).into_iter().map(|p| p.map(|(n, tint)| (view_space(n, req.z_up), tint))).collect();
-                let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }) });
+                let _ = answers.send(RayResult { size: req.size, key: req.key, rgba: Ok(RaySurface { rd: view_space(cam.direction, req.z_up), pixels }), bounds: Some((lo, hi)) });
             }
         });
         RayWorker { tx, rx, outstanding: 0 }
@@ -455,6 +457,11 @@ pub struct MeshWorkspace {
     ray_look: Option<crate::Shading>,
     ray_tex: Option<egui::TextureHandle>,
     ray_error: Option<String>,
+    /// The bounds of the field in the picture.
+    ray_bounds: Option<([f32; 3], [f32; 3])>,
+    /// The handles on the selected Position node.
+    handle_tool: crate::position_handle::Tool,
+    handle_drag: Option<crate::position_handle::Drag>,
     ray_sent: Option<(u64, [i32; 4], [u32; 2])>,
     ray_key: (u64, Option<std::time::Instant>),
     /// Redo the quick preview a moment after the graph (or the noise graph it uses) changes.
@@ -546,6 +553,9 @@ struct Preview {
     gpu: Arc<crate::mesh_gpu::GpuMesh>,
     /// The wireframe is all there is to see (a patch layout).
     lines_only: bool,
+    /// The middle of the mesh as it was and what its positions were divided by.
+    centre: [f32; 3],
+    radius: f32,
     /// How distorted each triangle's UVs are (1: not at all), for the UV layout; empty without UVs.
     stretch: Vec<f32>,
     /// The mesh marks the borders between patches.
@@ -623,8 +633,8 @@ impl Preview {
         }
     }
 
-    /// The points moved to the middle and scaled to a unit radius.
-    fn fitted(points: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    /// The points moved to the middle and scaled to a unit radius, and by what.
+    fn fitted(points: &[[f32; 3]]) -> (Vec<[f32; 3]>, [f32; 3], f32) {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         for p in points {
             for a in 0..3 {
@@ -637,22 +647,22 @@ impl Preview {
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
-        points.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect()
+        (points.iter().map(|p| [0, 1, 2].map(|a| (p[a] - centre[a]) / radius)).collect(), centre, radius)
     }
 
     /// A mesh straight from a graph run (no UVs or maps), with the borders between its patches if it marks any.
     fn from_raw(mesh: &crate::surface::RawMesh, name: &str) -> Preview {
-        let positions = Preview::fitted(&mesh.positions);
+        let (positions, centre, radius) = Preview::fitted(&mesh.positions);
         let normals = smooth_normals(&positions, &mesh.triangles);
         let gpu = gpu_mesh(&positions, &normals, &mesh.triangles, &[], &[]);
         gpu.set_borders(&mesh.patch_edges, &[]);
-        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu, lines_only: false, stretch: Vec::new(), has_patches: !mesh.patch_edges.is_empty() }
+        Preview { normals, positions, triangles: mesh.triangles.clone(), name: name.into(), uvs: Vec::new(), island: Vec::new(), maps: Vec::new(), green_up: false, gpu, lines_only: false, centre, radius, stretch: Vec::new(), has_patches: !mesh.patch_edges.is_empty() }
     }
 
     /// A mesh with UVs, one per vertex (vertices on an island border are one vertex for each island): its UV layout, the
     /// stretch of every triangle, and the borders between patches and between islands.
     fn from_uv(uv: &crate::uvgen::UvMesh, name: &str) -> Preview {
-        let positions = Preview::fitted(&uv.positions);
+        let (positions, centre, radius) = Preview::fitted(&uv.positions);
         let normals: Vec<[f32; 3]> = if uv.normals.len() == positions.len() { uv.normals.clone() } else { smooth_normals(&positions, &uv.triangles) };
         // V up, as the layout and the file loader have it.
         let vertex_uv: Vec<[f32; 2]> = uv.uvs.iter().map(|t| [t[0], 1.0 - t[1]]).collect();
@@ -685,7 +695,7 @@ impl Preview {
         seams.sort_unstable();
         gpu.set_borders(&patches, &seams);
         let corner_uvs = uv.triangles.iter().map(|t| t.map(|i| vertex_uv[i as usize])).collect();
-        Preview { normals, positions, triangles: uv.triangles.clone(), name: name.into(), uvs: corner_uvs, island, maps: Vec::new(), green_up: false, gpu, lines_only: false, stretch, has_patches: !patches.is_empty() }
+        Preview { normals, positions, triangles: uv.triangles.clone(), name: name.into(), uvs: corner_uvs, island, maps: Vec::new(), green_up: false, gpu, lines_only: false, centre, radius, stretch, has_patches: !patches.is_empty() }
     }
 
     /// The UV layout: the 0 to 1 square with every triangle, filled by island.
@@ -749,7 +759,7 @@ impl Default for MeshWorkspace {
         editor.frame_next = true;
         let cache = MeshCache::default();
         let summaries = cache.summaries.clone();
-        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, view: ViewOptions::default(), checker_tex: None, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_maps: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
+        MeshWorkspace { saved: graph.clone(), graph, editor, path: None, cache: Arc::new(Mutex::new(cache)), summaries, job: None, log: Vec::new(), written: Vec::new(), seed: 0, seed_mode: Default::default(), batch_runs: 10, udim: Default::default(), autorun: false, preview: None, show_uv: false, view: ViewOptions::default(), checker_tex: None, status: String::new(), thumbnails: Vec::new(), map_files: Vec::new(), show_map: false, map_index: 0, map_tex: None, map_zoom: 1.0, map_pan: egui::Vec2::ZERO, field_view: true, ray_scale: 1.0, ray_steps: crate::meshexport::MARCH_STEPS, ray_moving: 0, surface: 0, surface_maps: None, ray: None, wire_worker: None, ray_surface: None, ray_answered: 0, ray_look: None, ray_tex: None, ray_error: None, ray_bounds: None, handle_tool: Default::default(), handle_drag: None, ray_sent: None, ray_key: (0, None), auto_preview: false, preview_key: 0, changed_since: None, previewed_step: None, preview_slot: Default::default(), history: crate::history::History::new(&Graph::default()), yaw: 0.6, pitch: 0.35, zoom: 1.0 }
     }
 }
 
@@ -906,6 +916,56 @@ impl MeshWorkspace {
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
                 == rfd::MessageDialogResult::Yes
+    }
+
+    /// The Position node the views show handles for: the one node selected.
+    fn selected_position(&self) -> Option<crate::graph::NodeId> {
+        let id = *self.editor.selected.first().filter(|_| self.editor.selected.len() == 1)?;
+        matches!(self.graph.nodes.get(&id)?.kind, NodeKind::Position { .. }).then_some(id)
+    }
+
+    fn selected_place(&self) -> Option<crate::position_handle::Place> {
+        crate::position_handle::Place::of(&self.graph, self.selected_position()?)
+    }
+
+    fn map_shown(&self) -> bool {
+        self.show_map && !self.map_files.is_empty()
+    }
+
+    /// Whether the ray-marched field has the left half of the view.
+    fn field_shown(&self) -> bool {
+        let has_field = crate::meshgraph::view_source(&self.graph).is_some() || self.editor.preview.is_some();
+        self.field_view && has_field && !self.map_shown() && !self.show_uv
+    }
+
+    /// The views in `rect` that show something in the field's space, for the handles. With nothing to see yet, a box of 2
+    /// units round 0 stands in for the shape.
+    fn handle_panes(&self, rect: egui::Rect) -> Vec<crate::position_handle::Pane> {
+        if self.map_shown() || self.show_uv {
+            return Vec::new();
+        }
+        let z_up = self.terrain_up();
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        // The rows of `turn`.
+        let basis = [[cy, 0.0, sy], [sp * sy, cp, -sp * cy], [-cp * sy, sp, cp * cy]].map(|v| field_space(v, z_up));
+        let pane = |rect: egui::Rect, centre: [f32; 3], radius: f32| crate::position_handle::Pane { rect, centre, radius, basis, zoom: self.zoom, z_up };
+        let mut panes = Vec::new();
+        let mut mesh_rect = rect;
+        if self.field_shown() {
+            let half = rect.width() / 2.0;
+            mesh_rect.min.x += half;
+            if let Some((lo, hi)) = self.ray_bounds.filter(|_| self.ray_error.is_none()) {
+                let radius = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max).max(1e-9) * 0.5;
+                panes.push(pane(egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height())), [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), radius));
+            }
+        }
+        if let Some(p) = &self.preview {
+            panes.push(pane(mesh_rect, p.centre, p.radius));
+        } else if !self.field_shown() {
+            panes.push(pane(mesh_rect, [0.0; 3], 1.0));
+        }
+        panes
     }
 
     /// How many centimetres one unit of the field is: the first Load Mesh node's unit (100 without one), so the node
@@ -1278,6 +1338,54 @@ impl crate::App {
         }
     }
 
+    /// Lets the pointer drag the handles of the selected Position node; true while it does, so the view stays still.
+    fn position_handles(&mut self, ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response) -> bool {
+        use crate::position_handle::{Drag, Tool, hit};
+        let ws = &mut self.mesh_ws;
+        let (Some(id), Some(place)) = (ws.selected_position(), ws.selected_place()) else {
+            ws.handle_drag = None;
+            return false;
+        };
+        if resp.hovered() && !ui.ctx().egui_wants_keyboard_input() {
+            for (action, tool) in [(Action::ToolMove, Tool::Move), (Action::ToolRotate, Tool::Rotate), (Action::ToolScale, Tool::Scale)] {
+                if ui.input(|i| crate::keymap::pressed(i, action)) {
+                    ws.handle_tool = tool;
+                }
+            }
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(from) = ui.input(|i| i.pointer.press_origin())
+        {
+            let tool = ws.handle_tool;
+            ws.handle_drag = ws.handle_panes(rect).iter().find_map(|pane| Drag::start(&ws.graph, id, pane, tool, hit(pane, &place, tool, from)?, from));
+        }
+        let Some(drag) = ws.handle_drag else { return false };
+        if let (Some(p), Some(node)) = (resp.interact_pointer_pos(), ws.graph.nodes.get_mut(&id)) {
+            drag.apply(&mut node.kind, p);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            ws.handle_drag = None;
+        }
+        true
+    }
+
+    /// Move, Rotate and Scale for the handles, under the view's first line of text.
+    fn handle_buttons(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        use crate::position_handle::Tool;
+        let at = egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 40.0), egui::vec2(200.0, 26.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.horizontal(|ui| {
+                for (tool, name, icon, action) in [(Tool::Move, "Move", "move", Action::ToolMove), (Tool::Rotate, "Rotate", "rotate", Action::ToolRotate), (Tool::Scale, "Scale", "scale", Action::ToolScale)] {
+                    let key = crate::keymap::text(action);
+                    let shown = key.split(" / ").next().unwrap_or_default();
+                    if crate::icons::key_button(ui, icon, name, shown, self.mesh_ws.handle_tool == tool).on_hover_text(format!("{name} the selected Position node ({key}, with the pointer over the view)")).clicked() {
+                        self.mesh_ws.handle_tool = tool;
+                    }
+                }
+            });
+        });
+    }
+
     pub(crate) fn mesh_workspace_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // The worker's progress and result.
@@ -1565,6 +1673,7 @@ impl crate::App {
                     (self.mesh_ws.map_zoom, self.mesh_ws.map_pan) = (1.0, egui::Vec2::ZERO);
                 }
             } else {
+                let d = if self.position_handles(ui, rect, &resp) { egui::Vec2::ZERO } else { d };
                 // The mesh view's yaw turns the shape where the other tabs' turns the eye: the opposite sign drags the same way.
                 self.mesh_ws.yaw += d.x * 0.01;
                 self.mesh_ws.pitch = (self.mesh_ws.pitch + d.y * 0.01).clamp(-1.5, 1.5);
@@ -1608,8 +1717,16 @@ impl crate::App {
             }
             // The ray-marched field, to the left of the software view.
             // The field view draws the field a Remesh, Bake or Displace node reads, or the node previewed (`view_source`).
-            let has_field = crate::meshgraph::view_source(&self.mesh_ws.graph).is_some() || self.mesh_ws.editor.preview.is_some();
-            let show_field = self.mesh_ws.field_view && has_field && !map_view && !self.mesh_ws.show_uv;
+            let show_field = self.mesh_ws.field_shown();
+            // Made here and not where the pointer is read, so that the handles are drawn where this frame's view is.
+            let handles = self.mesh_ws.selected_place().map(|place| (place, self.mesh_ws.handle_panes(rect)));
+            let grid = |over: egui::Rect, strength: f32| {
+                if let Some((place, panes)) = &handles {
+                    for pane in panes.iter().filter(|p| p.rect == over) {
+                        crate::position_handle::draw_grid(&painter, pane, place, strength);
+                    }
+                }
+            };
             let mut view_rect = view_rect;
             if show_field {
                 let halves = view_rect.width() / 2.0;
@@ -1670,6 +1787,7 @@ impl crate::App {
                         match r.rgba {
                             Ok(surface) => {
                                 ws.ray_surface = Some((r.size, surface));
+                                ws.ray_bounds = r.bounds;
                                 ws.ray_look = None;
                                 ws.ray_error = None;
                             }
@@ -1692,7 +1810,9 @@ impl crate::App {
                 match (&ws.ray_tex, &ws.ray_error) {
                     (_, Some(e)) => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, format!("Field view: {e}"), egui::FontId::proportional(12.0), crate::tone::FAILURE),
                     (Some(tex), None) => {
+                        grid(fr, 1.0);
                         painter.image(tex.id(), fr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        grid(fr, 0.3);
                     }
                     _ => _ = painter.text(fr.center(), egui::Align2::CENTER_CENTER, "Field view: working...", egui::FontId::proportional(12.0), egui::Color32::from_gray(130)),
                 }
@@ -1702,6 +1822,7 @@ impl crate::App {
             }
             let z_up = self.mesh_ws.terrain_up();
             let preview = self.mesh_ws.preview.take();
+            grid(view_rect, 1.0);
             match &preview {
                 _ if map_view => {}
                 Some(p) => {
@@ -1738,6 +1859,7 @@ impl crate::App {
                                 uniforms = uniforms.with_maps(*look);
                             }
                             painter.add(eframe::egui_wgpu::Callback::new_paint_callback(view_rect, crate::mesh_gpu::MeshCallback { wire, patches: ws.view.patch_borders && p.has_patches, islands: ws.view.uv_borders && has_uv, uniforms, mesh: p.gpu.clone(), format: self.rs.target_format, size: view_rect.size(), maps: maps.map(|m| m.1) }));
+                            grid(view_rect, 0.3);
                         }
                     }
                     let hint = if uv { "UV layout" } else { "Drag to turn, scroll to zoom, double-click to reset." };
@@ -1748,6 +1870,18 @@ impl crate::App {
             self.mesh_ws.preview = preview;
             if !map_view && !self.mesh_ws.show_uv {
                 draw_view_axes(&painter, view_rect, self.mesh_ws.yaw, self.mesh_ws.pitch, z_up);
+            }
+            if let Some((place, panes)) = &handles {
+                let ws = &self.mesh_ws;
+                for pane in panes {
+                    let pointer = ui.input(|i| i.pointer.hover_pos());
+                    let lit = match &ws.handle_drag {
+                        Some(drag) => Some(drag.handle()),
+                        None => pointer.filter(|_| resp.hovered()).and_then(|p| crate::position_handle::hit(pane, place, ws.handle_tool, p)),
+                    };
+                    crate::position_handle::draw(&painter, pane, place, ws.handle_tool, lit, ws.unit_cm());
+                }
+                self.handle_buttons(ui, rect);
             }
             // The maps the run wrote, stacked down the right side over the view (below the surface menu), each name under its
             // picture and right-aligned to it; a column that runs out of height continues to its left.

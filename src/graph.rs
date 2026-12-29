@@ -67,8 +67,15 @@ pub enum NodeKind {
     },
     /// A regular pattern (see `PatternParams`). Input: position (defaults to world position).
     Pattern(PatternParams),
-    /// The world position, each axis multiplied by the matching input (X, Y, Z; `scale` holds their defaults, 1).
-    Position { scale: [f32; 3] },
+    /// The world position in a frame of its own: relative to `origin`, along axes turned by `rotation` (degrees about X,
+    /// then Y, then Z), each axis multiplied by the matching input (X, Y, Z; `scale` holds their defaults, 1).
+    Position {
+        scale: [f32; 3],
+        #[serde(default)]
+        origin: [f32; 3],
+        #[serde(default)]
+        rotation: [f32; 3],
+    },
     /// Position in cylindrical or spherical coordinates around a centre and an axis (see `RadialParams`). Input: position (defaults to world position).
     Radial(RadialParams),
     /// The painted mask `name` of the Landscape tab at the position (x and y across the terrain, 0 to 1): a value from 0 to 1.
@@ -118,8 +125,12 @@ pub enum NodeKind {
     /// A waypoint on a wire: passes its input through (every reader skips it, like a muted node).
     Reroute,
     /// The named end of a wire (Unreal's named reroute): passes its input on, and any `NamedRerouteUse` with the
-    /// same name reads it without a wire.
-    NamedReroute { name: String },
+    /// same name reads it without a wire. Both are drawn in `color` (one made from the name when there is none).
+    NamedReroute {
+        name: String,
+        #[serde(default)]
+        color: Option<[f32; 3]>,
+    },
     /// Reads the value of the `NamedReroute` with its name (the lowest node id wins when there are several).
     NamedRerouteUse { name: String },
     /// Input: the field to differentiate. Output: unit gradient (points low → high unless flipped).
@@ -239,7 +250,7 @@ impl NodeKind {
     /// The numeric parameters the node can take from an input pin (ports 1 and up, in this order).
     /// The world position with every axis scale at 1.
     pub fn position() -> NodeKind {
-        NodeKind::Position { scale: [1.0; 3] }
+        NodeKind::Position { scale: [1.0; 3], origin: [0.0; 3], rotation: [0.0; 3] }
     }
 
     pub fn param_pins(&self) -> &'static [ParamPin] {
@@ -284,7 +295,7 @@ impl NodeKind {
             NodeKind::Remap { vals, .. } => vals.get(port).copied(),
             NodeKind::Mix { vals, .. } => vals.get(port).copied(),
             NodeKind::Combine { vals } => vals.get(port).copied(),
-            NodeKind::Position { scale } => scale.get(port).copied(),
+            NodeKind::Position { scale, .. } => scale.get(port).copied(),
             NodeKind::Random { vals, .. } => vals.get(port).copied(),
             _ => None,
         }
@@ -317,7 +328,7 @@ impl NodeKind {
                     *x = v;
                 }
             }
-            NodeKind::Position { scale } => {
+            NodeKind::Position { scale, .. } => {
                 if let Some(x) = scale.get_mut(port) {
                     *x = v;
                 }
@@ -325,6 +336,18 @@ impl NodeKind {
             _ => {}
         }
     }
+}
+
+/// The directions in the world of the axes of a Position node turned by `rotation` (degrees).
+pub fn position_axes(rotation: [f32; 3]) -> [[f32; 3]; 3] {
+    let m = crate::sdf_model::euler_matrix(rotation.map(|d| (d as f64).to_radians()));
+    std::array::from_fn(|axis| std::array::from_fn(|k| m[k][axis] as f32))
+}
+
+/// A header colour of `hue` (0 to 1) that white text is readable on.
+pub fn reroute_hue(hue: f32) -> [f32; 3] {
+    let c = eframe::egui::ecolor::Hsva::new(hue.rem_euclid(1.0), 0.65, 0.3, 1.0);
+    c.to_srgb().map(|v| v as f32 / 255.0)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -594,15 +617,80 @@ impl Graph {
 
     /// The declaration a name refers to.
     pub fn named_declaration(&self, name: &str) -> Option<NodeId> {
-        self.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::NamedReroute { name: d } if d == name)).map(|(id, _)| *id)
+        self.nodes.iter().find(|(_, n)| matches!(&n.kind, NodeKind::NamedReroute { name: d, .. } if d == name)).map(|(id, _)| *id)
     }
 
     /// The names declared by named reroutes, sorted.
     pub fn declared_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.nodes.values().filter_map(|n| if let NodeKind::NamedReroute { name } = &n.kind { Some(name.clone()) } else { None }).collect();
+        let mut v: Vec<String> = self.nodes.values().filter_map(|n| if let NodeKind::NamedReroute { name, .. } = &n.kind { Some(name.clone()) } else { None }).collect();
         v.sort();
         v.dedup();
         v
+    }
+
+    /// `wanted`, or with a number after it when a named reroute other than `except` has that name.
+    pub fn free_reroute_name(&self, wanted: &str, except: Option<NodeId>) -> String {
+        let taken = |name: &str| self.nodes.iter().any(|(id, n)| Some(*id) != except && matches!(&n.kind, NodeKind::NamedReroute { name: d, .. } if d == name));
+        std::iter::once(wanted.to_string()).chain((2..).map(|k| format!("{wanted} {k}"))).find(|name| !taken(name)).unwrap_or_default()
+    }
+
+    /// Names the named reroute `id`; the nodes that read it follow. A name another one has gets a number.
+    pub fn rename_reroute(&mut self, id: NodeId, wanted: &str) {
+        let new = self.free_reroute_name(wanted.trim(), Some(id));
+        let Some(NodeKind::NamedReroute { name: old, .. }) = self.nodes.get(&id).map(|n| n.kind.clone()) else { return };
+        if new.is_empty() || new == old {
+            return;
+        }
+        let read = self.named_declaration(&old) == Some(id);
+        for (n, node) in self.nodes.iter_mut() {
+            match &mut node.kind {
+                NodeKind::NamedReroute { name, .. } if *n == id => *name = new.clone(),
+                NodeKind::NamedRerouteUse { name } if read && *name == old => *name = new.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The colour of the named reroute `name`, for its node and those that read it. None when there is no such reroute.
+    pub fn reroute_color(&self, name: &str) -> Option<[f32; 3]> {
+        let NodeKind::NamedReroute { color, .. } = &self.nodes[&self.named_declaration(name)?].kind else { return None };
+        Some(color.unwrap_or_else(|| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            name.hash(&mut h);
+            reroute_hue((h.finish() % 1024) as f32 / 1024.0)
+        }))
+    }
+
+    /// Writes Position node `id` out as math on `source`, a position from elsewhere (a noise graph inside a mesh graph, the
+    /// `.geode` format's plain position).
+    pub fn write_out_position(&mut self, id: NodeId, source: NodeId) {
+        let NodeKind::Position { scale, origin, rotation } = self.nodes[&id].kind else { return };
+        let math = |op| NodeKind::Math { op, a: 0.0, b: 0.0, c: 0.5 };
+        let by = self.add(NodeKind::Combine { vals: scale }, [0.0; 2]);
+        for e in self.edges.iter_mut().filter(|e| e.to == id) {
+            e.to = by;
+        }
+        let mut from = source;
+        if origin != [0.0; 3] {
+            let (at, away) = (self.add(NodeKind::Vec3(origin), [0.0; 2]), self.add(math(MathOp::Subtract), [0.0; 2]));
+            self.connect(from, away, 0);
+            self.connect(at, away, 1);
+            from = away;
+        }
+        if rotation != [0.0; 3] {
+            let turned = self.add(NodeKind::Combine { vals: [0.0; 3] }, [0.0; 2]);
+            for (k, axis) in position_axes(rotation).into_iter().enumerate() {
+                let (axis, along) = (self.add(NodeKind::Vec3(axis), [0.0; 2]), self.add(math(MathOp::Dot), [0.0; 2]));
+                self.connect(from, along, 0);
+                self.connect(axis, along, 1);
+                self.connect(along, turned, k);
+            }
+            from = turned;
+        }
+        self.nodes.get_mut(&id).unwrap().kind = math(MathOp::Multiply);
+        self.connect(from, id, 0);
+        self.connect(by, id, 1);
     }
 
     pub fn remove(&mut self, id: NodeId) {
@@ -631,6 +719,9 @@ impl Graph {
             }
             if seen.insert(n) {
                 stack.extend(self.edges.iter().filter(|e| e.to == n).map(|e| e.from));
+                if let Some(NodeKind::NamedRerouteUse { name }) = self.nodes.get(&n).map(|n| &n.kind) {
+                    stack.extend(self.named_declaration(name));
+                }
             }
         }
         false
@@ -879,7 +970,8 @@ impl Graph {
             NodeKind::Scatter(_) | NodeKind::ScatterSurface(_) => Broken("scattered shapes do not tile".into()),
             NodeKind::NoiseGraph(_) | NodeKind::Remesh { .. } | NodeKind::AutoUv(_) | NodeKind::Bake(_) | NodeKind::OutMesh(_) | NodeKind::OutImage(_) | NodeKind::ImageSplit | NodeKind::ImageCombine | NodeKind::ImageLevels { .. } | NodeKind::TransferUv | NodeKind::Subdivide(_) | NodeKind::Displace(_) => Const,
             // Each axis times a whole number (a default, or a Value node's) is still a coordinate.
-            NodeKind::Position { scale } => {
+            NodeKind::Position { rotation, .. } if *rotation != [0.0; 3] => Broken("a turned position does not tile".into()),
+            NodeKind::Position { scale, .. } => {
                 let whole = (0..3).all(|p| match self.input(id, p).map(|s| &self.nodes[&s].kind) {
                     None => is_whole(scale[p]),
                     Some(NodeKind::Float(v)) => is_whole(*v),
@@ -1718,6 +1810,32 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_reroute_takes_its_readers_along_and_keeps_names_apart() {
+        let mut g = Graph::default();
+        let [a, b] = ["a", "b"].map(|n| g.add(NodeKind::NamedReroute { name: n.into(), color: None }, [0.0; 2]));
+        let [reads_a, reads_b] = ["a", "b"].map(|n| g.add(NodeKind::NamedRerouteUse { name: n.into() }, [0.0; 2]));
+        g.rename_reroute(a, "b");
+        let name = |g: &Graph, id: NodeId| match &g.nodes[&id].kind {
+            NodeKind::NamedReroute { name, .. } | NodeKind::NamedRerouteUse { name } => name.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!([a, b, reads_a, reads_b].map(|id| name(&g, id)), ["b 2", "b", "b 2", "b"]);
+        assert!(g.depends_on(reads_a, a), "a reader depends on what it reads, without a wire");
+        g.rename_reroute(b, "  ");
+        assert_eq!(name(&g, b), "b", "an empty name changes nothing");
+    }
+
+    #[test]
+    fn a_position_saved_without_a_place_is_at_the_origin() {
+        let g = Graph::from_json(&Graph::default_graph().to_json()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&g.to_json()).unwrap();
+        let kind = &mut v["nodes"]["0"]["kind"]["Position"];
+        assert!(kind["origin"].is_array());
+        *kind = serde_json::json!({"scale": [1.0, 1.0, 1.0]});
+        assert_eq!(Graph::from_json(&v.to_string()).unwrap(), g);
+    }
+
+    #[test]
     fn json_round_trip_and_validation() {
         let g = Graph::default_graph();
         assert_eq!(Graph::from_json(&g.to_json()).unwrap(), g);
@@ -1804,7 +1922,7 @@ mod frame_tests {
     #[test]
     fn a_named_reroute_use_reads_its_declaration_without_a_wire() {
         let mut g = Graph::default_graph(); // 0 Position -> 1 Noise -> 2 OutDensity
-        let decl = g.add(NodeKind::NamedReroute { name: "base".into() }, [0.0; 2]);
+        let decl = g.add(NodeKind::NamedReroute { name: "base".into(), color: None }, [0.0; 2]);
         let usage = g.add(NodeKind::NamedRerouteUse { name: "base".into() }, [0.0; 2]);
         let add = g.add(NodeKind::Math { op: MathOp::Add, a: 0.0, b: 1.0, c: 0.5 }, [0.0; 2]);
         g.connect(1, decl, 0);

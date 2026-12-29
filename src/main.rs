@@ -69,6 +69,7 @@ mod surface;
 mod geode_file;
 mod profile;
 mod numexpr;
+mod position_handle;
 mod props;
 mod toolbar;
 mod update;

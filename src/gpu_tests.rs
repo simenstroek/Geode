@@ -1941,6 +1941,74 @@ fn a_noise_graph_s_colour_bakes_onto_the_mesh() {
     run(&g).unwrap();
 }
 
+/// A Position with a place of its own gives the point in that frame: in the shader, and in a noise graph used in a mesh graph.
+#[test]
+fn a_placed_position_measures_from_its_own_origin() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let placed = NodeKind::Position { scale: [2.0, 0.5, -1.0], origin: [0.3, -0.2, 0.7], rotation: [20.0, 40.0, -65.0] };
+    // A different number for each axis, so that mixed-up axes show.
+    let weigh = |g: &mut Graph, source: crate::graph::NodeId| {
+        let weights = g.add(NodeKind::Vec3([1.0, 10.0, 100.0]), [0.0; 2]);
+        let dot = g.add(NodeKind::Math { op: crate::graph::MathOp::Dot, a: 0.0, b: 0.0, c: 0.0 }, [0.0; 2]);
+        let out = g.add(NodeKind::OutDensity, [0.0; 2]);
+        g.connect(source, dot, 0);
+        g.connect(weights, dot, 1);
+        g.connect(dot, out, 0);
+    };
+    let mut g = Graph::default();
+    let p = g.add(placed, [0.0; 2]);
+    weigh(&mut g, p);
+    let axes = crate::graph::position_axes([20.0, 40.0, -65.0]);
+    let expected = |q: [f32; 3]| -> f32 {
+        let d = [q[0] - 0.3, q[1] + 0.2, q[2] - 0.7];
+        (0..3).map(|k| (0..3).map(|a| d[a] * axes[k][a]).sum::<f32>() * [2.0, 0.5, -1.0][k] * [1.0, 10.0, 100.0][k]).sum()
+    };
+    let pts = points(200, 9);
+    for (q, got) in pts.iter().zip(eval(&gpu, &g, &pts)) {
+        assert!((got - expected(*q)).abs() < 1e-2, "{q:?}: {got}, not {}", expected(*q));
+    }
+
+    let mut outer = Graph::default();
+    let noise = outer.add(NodeKind::NoiseGraph(crate::meshgraph::NoiseGraphParams { embedded: g.to_json(), frequency: 1.5, use_: crate::meshgraph::NoiseUse::Value, ..Default::default() }), [0.0; 2]);
+    let out = outer.add(NodeKind::OutDensity, [0.0; 2]);
+    outer.connect(noise, out, 0);
+    let lowered = crate::meshgraph::lowered_mesh(&outer, std::path::Path::new(".")).unwrap();
+    for (q, got) in pts.iter().zip(eval(&gpu, &lowered, &pts)) {
+        let want = expected(q.map(|v| v * 1.5));
+        assert!((got - want).abs() < 2e-2, "in a mesh graph, {q:?}: {got}, not {want}");
+    }
+}
+
+/// A Position wired into a loaded mesh moves it, and the view and the mesher look for it where it went.
+#[test]
+fn a_placed_position_moves_a_loaded_mesh_with_its_bounds() {
+    let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
+    let dir = std::env::temp_dir().join("geode-placed-mesh-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sphere = crate::mesh::shapes::icosphere(1.0, 2);
+    crate::surface::RawMesh { normals: sphere.positions.clone(), positions: sphere.positions, triangles: sphere.triangles, ..Default::default() }.write_obj(&dir.join("ball.obj")).unwrap();
+    let mut g = Graph::default();
+    let position = g.add(NodeKind::Position { scale: [1.0; 3], origin: [5.0, 0.0, -3.0], rotation: [0.0, 30.0, 0.0] }, [0.0; 2]);
+    let mesh = g.add(NodeKind::LoadMesh(crate::meshgraph::LoadMeshParams { path: "ball.obj".into(), resolution: 64, ..Default::default() }), [0.0; 2]);
+    let remesh = g.add(NodeKind::Remesh { triangles: 2000, adaptivity: 1.0, mesher: Default::default(), auto_detail: false, symmetry: Default::default() }, [0.0; 2]);
+    let out = g.add(NodeKind::OutMesh(crate::meshgraph::OutParams { folder: "out".into(), name: "ball".into(), centre: false, ..Default::default() }), [0.0; 2]);
+    g.connect(position, mesh, 0);
+    g.connect(mesh, remesh, 0);
+    g.connect(remesh, out, 0);
+    let mut cache = crate::meshgraph::MeshCache::default();
+    let mut note = |_: &str| {};
+    let mut runner = crate::meshgraph::Runner { device: &gpu.device, queue: &gpu.queue, cache: &mut cache, base: dir.clone(), seed: 0, progress: Default::default(), log: &mut note, batch_file: None, max_triangles: None, tags: Default::default() };
+    let (lo, hi) = runner.field_view(&g).unwrap().bounds();
+    let middle = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+    assert!((middle[0] - 5.0).abs() < 0.2 && middle[1].abs() < 0.2 && (middle[2] + 3.0).abs() < 0.2, "the view is centred on {middle:?}");
+    runner.run(&g).unwrap();
+    let text = std::fs::read_to_string(dir.join("out").join("ball.obj")).unwrap();
+    let xs: Vec<f32> = text.lines().filter_map(|l| l.strip_prefix("v ")).map(|l| l.split_whitespace().next().unwrap().parse().unwrap()).collect();
+    let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    assert!((lo - 4.0).abs() < 0.1 && (hi - 6.0).abs() < 0.1, "x runs {lo} to {hi}");
+}
+
 /// The quick preview makes the first Remesh's shape at the triangle limit and writes nothing.
 #[test]
 fn a_mesh_graph_preview_is_the_remesh_at_a_triangle_limit() {
@@ -2684,7 +2752,7 @@ fn write_showcase_graphs() {
     g.connect(pos, moved, 0);
     g.connect(amt, moved, 1);
     bake(&mut g, amt);
-    let decl = g.add(NodeKind::NamedReroute { name: "warped position".into() }, [980.0, 100.0]);
+    let decl = g.add(NodeKind::NamedReroute { name: "warped position".into(), color: None }, [980.0, 100.0]);
     g.connect(moved, decl, 0);
     let use1 = g.add(NodeKind::NamedRerouteUse { name: "warped position".into() }, [980.0, 260.0]);
     let cells = g.add(NodeKind::Noise(NoiseParams { kind: NoiseKind::Worley, feature: WorleyFeature::Edges, scale: 5.0, seed: Some(4), ..Default::default() }), [1180.0, 60.0]);
@@ -2940,14 +3008,14 @@ fn wired_parameter_pins_and_random_nodes() {
 fn a_position_node_scales_its_axes() {
     let Some(gpu) = gpu() else { return eprintln!("no GPU adapter; skipping") };
     let mut g = Graph::default();
-    let p = g.add(NodeKind::Position { scale: [2.0, 1.0, 0.5] }, [0.0; 2]);
+    let p = g.add(NodeKind::Position { scale: [2.0, 1.0, 0.5], origin: [0.0; 3], rotation: [0.0; 3] }, [0.0; 2]);
     let sep = g.add(NodeKind::Separate, [0.0; 2]);
     let out = g.add(NodeKind::OutDensity, [0.0; 2]);
     g.connect(p, sep, 0);
     g.connect_from(sep, 0, out, 0);
     near(eval(&gpu, &g, &[[0.25, 0.5, 0.5]])[0], 0.5, "x doubled");
     assert!(matches!(g.tiling()[&p], crate::graph::Tiling::Broken(_)), "a 0.5 scale is not whole");
-    g.nodes.get_mut(&p).unwrap().kind = NodeKind::Position { scale: [3.0, 1.0, 1.0] };
+    g.nodes.get_mut(&p).unwrap().kind = NodeKind::Position { scale: [3.0, 1.0, 1.0], origin: [0.0; 3], rotation: [0.0; 3] };
     assert_eq!(g.tiling()[&p], crate::graph::Tiling::Coord);
     // A wired axis replaces its default.
     let v = g.add(NodeKind::Float(4.0), [0.0; 2]);
@@ -2955,7 +3023,7 @@ fn a_position_node_scales_its_axes() {
     near(eval(&gpu, &g, &[[0.25, 0.5, 0.5]])[0], 1.0, "x from the wire");
     // Old files with a bare "Position" still load.
     let old = r#"{"nodes": {"0": {"kind": "Position", "pos": [0,0]}}, "edges": []}"#;
-    assert!(matches!(Graph::from_json(old).unwrap().nodes[&0].kind, NodeKind::Position { scale } if scale == [1.0; 3]));
+    assert!(matches!(Graph::from_json(old).unwrap().nodes[&0].kind, NodeKind::Position { scale, .. } if scale == [1.0; 3]));
 }
 
 #[test]

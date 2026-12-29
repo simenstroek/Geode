@@ -750,7 +750,17 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             });
             amount_row(ui, pins, &mut n.amount);
         }
-        NodeKind::Position { .. } => _ = ui.label("World position, each axis multiplied by the X, Y and Z values (1 by default). Feeds noise inputs by default."),
+        NodeKind::Position { scale, origin, rotation } => {
+            ui.weak("The world position, measured from the origin along the turned axes and multiplied by X, Y and Z. In the Mesh graph the views show its 0, 0, 0 while it is selected, with handles (W move, E rotate, R scale).");
+            let xyz = |ui: &mut egui::Ui, v: &mut [f32; 3], speed: f64, suffix: &str| {
+                for (c, label) in v.iter_mut().zip(["X ", "Y ", "Z "]) {
+                    ui.add(crate::numexpr::drag(c).update_while_editing(false).speed(speed).prefix(label).suffix(suffix));
+                }
+            };
+            param_row(ui, "origin", "Origin", "Where 0, 0, 0 of this position is", origin, [0.0; 3], |ui, v| xyz(ui, v, 0.01, ""));
+            param_row(ui, "rotation", "Rotation", "Turns its axes: about X, then Y, then Z", rotation, [0.0; 3], |ui, v| xyz(ui, v, 0.5, "°"));
+            param_row(ui, "scale", "Scale", "Multiplies each axis: 2 makes one unit half as long. A wired pin replaces its number.", scale, [1.0; 3], |ui, v| xyz(ui, v, 0.01, ""));
+        }
         NodeKind::Radial(r) => {
             let d = graph::RadialParams::default();
             setting(ui, "mode", &mut r.mode, d.mode, |ui, v| {
@@ -770,9 +780,27 @@ pub(crate) fn node_props(ui: &mut egui::Ui, kind: &mut NodeKind, pins: &mut Vec<
             ui.weak("The centre line runs through the centre along the axis. Angles are in radians; the angle around the axis jumps from 3.14 to -3.14 on one half plane. Breaks tiling.");
         }
         NodeKind::Reroute => _ = ui.weak("A waypoint on a wire: it passes its input through unchanged."),
-        NodeKind::NamedReroute { name } => {
-            setting_ui(ui, "name", |ui| ui.add(egui::TextEdit::singleline(name).hint_text("name")));
-            ui.weak("Passes its input on and gives it a name: add a Use named reroute node anywhere and pick this name, no wire needed.");
+        NodeKind::NamedReroute { name, color } => {
+            // Named when the typing is done: the nodes that read it follow, and a half-typed name could be another one's.
+            setting_ui(ui, "name", |ui| {
+                let id = ui.scope_id().with(("reroute name", &*name));
+                let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.clone());
+                let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("name"));
+                if r.lost_focus() {
+                    ui.data_mut(|d| d.remove_temp::<String>(id));
+                    crate::editor::ask_rename(ui.ctx(), name, &text);
+                } else if r.changed() {
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                }
+            });
+            setting_ui(ui, "color", |ui| ui.horizontal(|ui| {
+                let mut c = color.unwrap_or_else(|| crate::graph::reroute_hue(0.6));
+                if ui.color_edit_button_rgb(&mut c).changed() {
+                    *color = Some(c);
+                }
+                ui.label("colour");
+            }));
+            ui.weak("Passes its input on and gives it a name. The right-click menu lists it: pick it there to read it anywhere, no wire needed. Double-click the node to rename it.");
         }
         NodeKind::NamedRerouteUse { name } => {
             ui.weak("Reads the named reroute with this name, without a wire.");

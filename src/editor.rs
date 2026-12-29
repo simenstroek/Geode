@@ -52,6 +52,35 @@ enum Wire {
     FromInput(NodeId, usize),
 }
 
+/// A named reroute whose name is being typed on its node.
+struct Naming {
+    id: NodeId,
+    text: String,
+    /// The field still needs the keyboard focus.
+    fresh: bool,
+}
+
+fn rename_id() -> egui::Id {
+    egui::Id::unique("named reroute to rename")
+}
+
+/// Asks the graph editor to rename the selected named reroute `from`, with the nodes that read it.
+pub fn ask_rename(ctx: &egui::Context, from: &str, to: &str) {
+    if !to.trim().is_empty() && from != to {
+        ctx.data_mut(|d| d.insert_temp(rename_id(), (from.to_string(), to.to_string())));
+        ctx.request_repaint();
+    }
+}
+
+/// A reroute colour away from those `graph` has.
+fn new_reroute_color(graph: &Graph) -> [f32; 3] {
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() / 100);
+    let used: Vec<[f32; 3]> = graph.declared_names().iter().filter_map(|n| graph.reroute_color(n)).collect();
+    let nearest = |c: &[f32; 3]| used.iter().map(|u| (0..3).map(|k| (u[k] - c[k]).powi(2)).sum::<f32>()).fold(f32::MAX, f32::min);
+    let candidates = (0..8).map(|k| crate::graph::reroute_hue((seed % 997) as f32 / 997.0 + k as f32 / 8.0));
+    candidates.reduce(|a, b| if nearest(&b) > nearest(&a) { b } else { a }).unwrap_or_default()
+}
+
 /// The node menu shown after a wire is dropped on empty space.
 struct PinMenu {
     screen: Pos2,
@@ -105,6 +134,9 @@ pub struct Editor {
     /// A node was placed by hold-and-click since the last Mute or Comment key went down (those act when let go).
     placed_since_press: bool,
     menu_fresh: bool,
+    /// Which of the entries listed the arrow keys are on.
+    menu_at_entry: usize,
+    naming: Option<Naming>,
     /// A scroll gesture over an operator dropdown already stepped it (egui smooths one wheel notch
     /// over several frames, so a step happens once per gesture, not per frame).
     op_scroll_stepped: bool,
@@ -142,6 +174,8 @@ impl Default for Editor {
             menu_search: String::new(),
             placed_since_press: false,
             menu_fresh: false,
+            menu_at_entry: 0,
+            naming: None,
             op_scroll_stepped: false,
             #[cfg(test)]
             debug_origin: Pos2::ZERO,
@@ -168,7 +202,7 @@ pub fn title(kind: &NodeKind) -> String {
             crate::graph::RadialMode::Spherical => "Spherical position".into(),
         },
         NodeKind::Reroute => "Reroute".into(),
-        NodeKind::NamedReroute { name } => format!("{name}  (reroute)"),
+        NodeKind::NamedReroute { name, .. } => name.clone(),
         NodeKind::NamedRerouteUse { name } => name.clone(),
         NodeKind::Normal { .. } => "Normal".into(),
         NodeKind::Mask { name } => if name.is_empty() { "Map".into() } else { format!("Map: {name}") },
@@ -303,6 +337,20 @@ pub(crate) fn input_label(kind: &NodeKind, port: usize) -> &'static str {
 
 /// Header colour by role: generators (noise, patterns, grid) green, math and shaping (math, remap, mix, curve,
 /// normal) blue, plumbing (values, position, vector split/join, reroutes) grey, outputs purple.
+fn rgb(c: [f32; 3]) -> Color32 {
+    let [r, g, b] = c.map(|v| (v * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// `header_tint`, but a named reroute and the nodes that read it have the colour of that reroute.
+fn node_tint(graph: &Graph, kind: &NodeKind) -> Color32 {
+    match kind {
+        NodeKind::NamedReroute { color: Some(c), .. } => rgb(*c),
+        NodeKind::NamedReroute { name, .. } | NodeKind::NamedRerouteUse { name } => graph.reroute_color(name).map_or(header_tint(kind), rgb),
+        _ => header_tint(kind),
+    }
+}
+
 fn header_tint(kind: &NodeKind) -> Color32 {
     match kind {
         NodeKind::Noise(_) | NodeKind::Pattern(_) | NodeKind::Grid { .. } => Color32::from_rgb(50, 95, 70),
@@ -330,9 +378,10 @@ fn header_tint(kind: &NodeKind) -> Color32 {
     }
 }
 
-/// A menu entry filled with the colour of the node's header.
-fn node_button(ui: &mut egui::Ui, label: &str, kind: &NodeKind) -> egui::Response {
-    ui.add(egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(header_tint(kind)))
+/// A menu entry filled with the colour of the node's header; the one Enter picks has a white edge.
+fn node_button(ui: &mut egui::Ui, label: &str, tint: Color32, current: bool) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(tint);
+    ui.add(if current { button.stroke(Stroke::new(2.0, Color32::WHITE)) } else { button })
 }
 
 pub fn has_output(kind: &NodeKind) -> bool {
@@ -350,8 +399,7 @@ fn summary(kind: &NodeKind) -> String {
         NodeKind::Float(v) => format!("{v:.3}"),
         NodeKind::Vec3(v) => format!("{:.2}, {:.2}, {:.2}", v[0], v[1], v[2]),
         NodeKind::Position { .. } => String::new(), // its X, Y and Z rows are the body
-        NodeKind::Reroute => "passes its input on".into(),
-        NodeKind::NamedReroute { .. } => "named: usable anywhere".into(),
+        NodeKind::Reroute | NodeKind::NamedReroute { .. } => String::new(), // the input's label is there
         NodeKind::NamedRerouteUse { .. } => "reads a named reroute".into(),
         _ => String::new(),
     }
@@ -361,6 +409,8 @@ fn summary(kind: &NodeKind) -> String {
 fn palette() -> Vec<(&'static str, NodeKind)> {
     let mesh_mode = MESH_MODE.load(std::sync::atomic::Ordering::Relaxed);
     let mut all = noise_palette();
+    // The menus list each named reroute there is instead (see `node_menu`).
+    all.retain(|(_, k)| !matches!(k, NodeKind::NamedRerouteUse { .. }));
     if LANDSCAPE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         // A terrain is a height: its colours are the Landscape tab's own.
         all.retain(|(_, k)| *k != NodeKind::OutColor);
@@ -456,7 +506,7 @@ pub(crate) fn noise_palette() -> Vec<(&'static str, NodeKind)> {
             ("Random", NodeKind::Random { vals: [0.0, 1.0], seed: None }),
             ("Mix", NodeKind::Mix { vals: [0.5, 0.0, 1.0], clamp: true }),
             ("Reroute", NodeKind::Reroute),
-            ("Named reroute", NodeKind::NamedReroute { name: "name".into() }),
+            ("Named reroute", NodeKind::NamedReroute { name: "reroute".into(), color: None }),
             ("Use named reroute", NodeKind::NamedRerouteUse { name: "name".into() }),
             ("Curve", NodeKind::Curve { points: vec![[0.0, 0.0], [1.0, 1.0]], mode: crate::graph::CurveMode::Linear }),
             ("Grid", NodeKind::Grid { counts: [8.0; 3], corners: false, cubic: true, amount: 1.0 }),
@@ -692,6 +742,12 @@ impl Editor {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui, graph: &mut Graph, tiling: &BTreeMap<NodeId, Tiling>) {
+        if let Some((from, to)) = ui.data_mut(|d| d.remove_temp::<(String, String)>(rename_id())) {
+            let named = |id: &NodeId| matches!(graph.nodes.get(id).map(|n| &n.kind), Some(NodeKind::NamedReroute { name, .. }) if *name == from);
+            if let Some(id) = self.selected.iter().copied().find(named) {
+                graph.rename_reroute(id, &to);
+            }
+        }
         let (canvas, bg) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         // Node widgets (eyes, value boxes, dropdowns) scrolled past the edge would draw over the panels beside the graph.
         ui.set_clip_rect(canvas.intersect(ui.clip_rect()));
@@ -745,14 +801,12 @@ impl Editor {
         if bg.secondary_clicked()
             && let Some(p) = bg.interact_pointer_pos() {
                 self.menu_at = self.to_graph(origin, p);
-                self.menu_search.clear();
-                self.menu_fresh = true;
+                self.open_menu();
             }
         bg.context_menu(|ui| {
-            if let Some((label, kind)) = self.node_menu(ui, palette()) {
-                self.record_pick(label);
-                let id = graph.add(kind, [self.menu_at.x, self.menu_at.y]);
-                self.selected = BTreeSet::from([id]);
+            let names = graph.declared_names();
+            if let Some(kind) = self.node_menu(ui, graph, &names, palette()) {
+                self.place(graph, kind, [self.menu_at.x, self.menu_at.y]);
                 ui.close();
             }
             ui.separator();
@@ -812,6 +866,9 @@ impl Editor {
             let resp = ui.interact(l.rect, ui.scope_id().with(("node", id)), Sense::click_and_drag());
             if resp.double_clicked() {
                 self.opened = Some(id);
+                if let NodeKind::NamedReroute { name, .. } = &node.kind {
+                    self.naming = Some(Naming { id, text: name.clone(), fresh: true });
+                }
             }
             if resp.clicked() || resp.drag_started() {
                 let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
@@ -837,7 +894,7 @@ impl Editor {
             let r = CornerRadius::same((5.0 * z) as u8);
             painter.rect_filled(l.rect, r, Color32::from_gray(48));
             let header = Rect::from_min_size(l.rect.min, Vec2::new(l.rect.width(), HEADER_H * z));
-            let header_color = if node.muted { Color32::from_gray(60) } else { header_tint(&node.kind) };
+            let header_color = if node.muted { Color32::from_gray(60) } else { node_tint(graph, &node.kind) };
             painter.rect_filled(header, CornerRadius { nw: r.nw, ne: r.ne, sw: 0, se: 0 }, header_color);
             let cacheable = if self.mesh_mode {
                 matches!(node.kind, NodeKind::Math { .. } | NodeKind::Remap { .. } | NodeKind::Mix { .. } | NodeKind::Curve { .. } | NodeKind::NoiseGraph(_) | NodeKind::LoadSdf(_) | NodeKind::LoadMesh(_) | NodeKind::Scatter(_) | NodeKind::ScatterSurface(_))
@@ -1016,6 +1073,7 @@ Remesh, Bake and Run always use the real field.".into(),
                 }
             }
         }
+        self.naming_ui(ui, graph, &layouts);
         if let Some(id) = toggle_preview {
             self.preview = if self.preview == Some(id) { None } else { Some(id) };
         }
@@ -1218,33 +1276,103 @@ Remesh, Bake and Run always use the real field.".into(),
         }
     }
 
+    fn open_menu(&mut self) {
+        self.menu_search.clear();
+        self.menu_fresh = true;
+        self.menu_at_entry = 0;
+    }
+
+    /// Adds the node picked from a menu and selects it. A named reroute gets a colour, and its name is typed right away.
+    fn place(&mut self, graph: &mut Graph, mut kind: NodeKind, pos: [f32; 2]) -> NodeId {
+        let named = if let NodeKind::NamedReroute { name, color } = &mut kind {
+            *name = graph.free_reroute_name(name, None);
+            *color = Some(new_reroute_color(graph));
+            true
+        } else {
+            false
+        };
+        let id = graph.add(kind, pos);
+        self.selected = BTreeSet::from([id]);
+        if named {
+            self.naming = Some(Naming { id, text: String::new(), fresh: true });
+        }
+        id
+    }
+
+    /// The name field over the header of the reroute being named. Enter or a click elsewhere takes the name; Escape, or
+    /// nothing typed, keeps the one it had.
+    fn naming_ui(&mut self, ui: &mut egui::Ui, graph: &mut Graph, layouts: &BTreeMap<NodeId, Layout>) {
+        let Some(mut naming) = self.naming.take() else { return };
+        let Some(NodeKind::NamedReroute { name, .. }) = graph.nodes.get(&naming.id).map(|n| &n.kind) else { return };
+        // A node added this frame is laid out in the next.
+        let Some(layout) = layouts.get(&naming.id) else {
+            self.naming = Some(naming);
+            return;
+        };
+        let size = Vec2::new(layout.rect.width().max(NODE_W), (HEADER_H * self.zoom).max(HEADER_H));
+        let field = egui::TextEdit::singleline(&mut naming.text).hint_text(name.as_str()).id(ui.scope_id().with(("naming", naming.id)));
+        let r = ui.put(Rect::from_min_size(layout.rect.min, size), field);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Reroute name"));
+        if std::mem::take(&mut naming.fresh) {
+            r.request_focus();
+        } else if r.lost_focus() || !r.has_focus() {
+            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                graph.rename_reroute(naming.id, &naming.text);
+            }
+            return;
+        }
+        self.naming = Some(naming);
+    }
+
     fn open_pin_menu(&mut self, origin: Pos2, canvas: Rect, layouts: &BTreeMap<NodeId, Layout>, p: Pos2, wire: Wire) {
         // Only on empty canvas, not when the wire is dropped on a node body.
         if canvas.contains(p) && !layouts.values().any(|l| l.rect.contains(p)) {
             self.pin_menu = Some(PinMenu { screen: p, graph: self.to_graph(origin, p), wire });
-            self.menu_search.clear();
-            self.menu_fresh = true;
+            self.open_menu();
         }
     }
 
     /// The node menu, the same for a right click on empty space and for a wire dropped there: a search box that takes
-    /// the keyboard, then `entries` whose label contains what is typed, as wide as the menu. A click, or Enter for the
-    /// first one, picks a node.
-    fn node_menu(&mut self, ui: &mut egui::Ui, entries: Vec<(&'static str, NodeKind)>) -> Option<(&'static str, NodeKind)> {
+    /// the keyboard, then the graph's named reroutes `names` and the `entries` whose label contains what is typed, as wide
+    /// as the menu. A click picks a node, and so does Enter: the first one, or the one the arrow keys went to.
+    fn node_menu(&mut self, ui: &mut egui::Ui, graph: &Graph, names: &[String], entries: Vec<(&'static str, NodeKind)>) -> Option<NodeKind> {
         ui.set_width(ui.spacing().menu_width);
         ui.label("Add node");
+        // Before the search box, which would move its text cursor.
+        let (up, down) = ui.input_mut(|i| (i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)));
         let search = ui.add(egui::TextEdit::singleline(&mut self.menu_search).hint_text("Search…").desired_width(f32::INFINITY));
         if std::mem::take(&mut self.menu_fresh) {
             search.request_focus();
         }
         let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if search.changed() {
+            self.menu_at_entry = 0;
+        }
+        let query = self.menu_search.trim().to_lowercase();
+        let reroutes = names.iter().filter(|n| n.to_lowercase().contains(&query)).map(|n| (n.as_str(), NodeKind::NamedRerouteUse { name: n.clone() }));
+        let shown: Vec<(&str, NodeKind)> = reroutes.chain(matching(entries, &self.menu_search)).collect();
+        if !shown.is_empty() {
+            let last = shown.len() as i32;
+            self.menu_at_entry = (self.menu_at_entry as i32 + down as i32 - up as i32).rem_euclid(last) as usize;
+        }
         let mut picked = None;
-        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-            for (i, (label, kind)) in matching(entries, &self.menu_search).into_iter().enumerate() {
-                if node_button(ui, label, &kind).clicked() || (enter && i == 0) {
-                    picked = Some((label, kind));
+        let height = ui.ctx().content_rect().height() * 0.75;
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                for (i, (label, kind)) in shown.into_iter().enumerate() {
+                    let current = i == self.menu_at_entry;
+                    let r = node_button(ui, label, node_tint(graph, &kind), current);
+                    if current && up + down > 0 {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() || (enter && current) {
+                        if !matches!(kind, NodeKind::NamedRerouteUse { .. }) {
+                            self.record_pick(label);
+                        }
+                        picked = Some(kind);
+                    }
                 }
-            }
+            });
         });
         picked
     }
@@ -1254,27 +1382,30 @@ Remesh, Bake and Run always use the real field.".into(),
         let Some(menu) = &self.pin_menu else { return };
         let mut picked = None;
         let choices = wire_choices(menu.wire, &self.picks);
+        // A named reroute has no input for a wire, and must not feed what it is made from.
+        let names = match menu.wire {
+            Wire::FromOutput(_) => Vec::new(),
+            Wire::FromInput(to, _) => graph.declared_names().into_iter().filter(|n| graph.named_declaration(n).is_some_and(|d| !graph.depends_on(d, to))).collect(),
+        };
         let area = egui::Area::new(ui.scope_id().with("pin menu")).fixed_pos(menu.screen).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| picked = self.node_menu(ui, choices));
+            egui::Frame::menu(ui.style()).show(ui, |ui| picked = self.node_menu(ui, graph, &names, choices));
         });
         let Some(menu) = &self.pin_menu else { return };
         // Test the rect directly: the area's own contains_pointer() was false for presses on its
         // buttons in the real app, so the menu closed on mouse-down before the click landed.
         let clicked_outside = ui.input(|i| i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(|p| area.response.rect.contains(p)));
-        if let Some((label, kind)) = picked {
+        if let Some(kind) = picked {
             let (g, wire) = (menu.graph, menu.wire);
             // Place the new node so its connecting port sits at the drop point.
             let pos = match wire {
                 Wire::FromOutput(_) => [g.x, g.y - body_top(&kind) - ROW_H * 0.5],
                 Wire::FromInput(..) => [g.x - NODE_W, g.y - HEADER_H * 0.5],
             };
-            let id = graph.add(kind, pos);
+            let id = self.place(graph, kind, pos);
             match wire {
                 Wire::FromOutput(from) => graph.connect_from(from, self.wire_port, id, 0),
                 Wire::FromInput(to, port) => graph.connect(id, to, port),
             }
-            self.record_pick(label);
-            self.selected = BTreeSet::from([id]);
             self.pin_menu = None;
         } else if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.pin_menu = None;
@@ -1715,6 +1846,79 @@ mod tests {
         assert!(matches!(&g.nodes[&new].kind, NodeKind::Noise(p) if p.kind == crate::graph::NoiseKind::Simplex), "{:?}", g.nodes[&new].kind);
         assert!(g.edges.iter().any(|e| e.from == 0 && e.to == new), "wired from the dragged output");
         assert!(h.state().0.pin_menu.is_none(), "the menu closes");
+    }
+
+    fn tap(h: &mut egui_kittest::Harness<'static, (Editor, Graph)>, key: egui::Key) {
+        h.event(key_event(key, true));
+        h.event(key_event(key, false));
+        h.run();
+    }
+
+    fn right_click(h: &mut egui_kittest::Harness<'static, (Editor, Graph)>, pos: Pos2) {
+        h.hover_at(pos);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+            h.run();
+        }
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_the_add_menu() {
+        let mut h = editor_harness(Graph::default());
+        h.run();
+        right_click(&mut h, Pos2::new(300.0, 200.0));
+        h.event(egui::Event::Text("smooth m".into()));
+        h.run();
+        let found: Vec<NodeKind> = matching(palette(), "smooth m").into_iter().map(|(_, k)| k).collect();
+        assert!(found.len() == 2, "{found:?}");
+        tap(&mut h, egui::Key::ArrowDown);
+        tap(&mut h, egui::Key::Enter);
+        assert_eq!(h.state().1.nodes.values().map(|n| n.kind.clone()).collect::<Vec<_>>(), found[1..]);
+        // Up from the first entry goes to the last.
+        right_click(&mut h, Pos2::new(600.0, 400.0));
+        h.event(egui::Event::Text("smooth m".into()));
+        h.run();
+        for key in [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::ArrowUp, egui::Key::Enter] {
+            tap(&mut h, key);
+        }
+        assert_eq!(h.state().1.nodes.values().filter(|n| n.kind == found[1]).count(), 2);
+    }
+
+    #[test]
+    fn a_named_reroute_is_named_as_it_is_placed_and_then_listed_in_the_menu() {
+        let mut h = editor_harness(Graph::default());
+        h.run();
+        right_click(&mut h, Pos2::new(200.0, 100.0));
+        h.event(egui::Event::Text("named".into()));
+        h.run();
+        tap(&mut h, egui::Key::Enter);
+        h.run();
+        h.event(egui::Event::Text("warp".into()));
+        h.run();
+        tap(&mut h, egui::Key::Enter);
+        h.run();
+        let color = match &h.state().1.nodes[&0].kind {
+            NodeKind::NamedReroute { name, color: Some(c) } if name == "warp" => *c,
+            k => panic!("{k:?}"),
+        };
+        right_click(&mut h, Pos2::new(600.0, 300.0));
+        // The first entry, before anything is typed.
+        tap(&mut h, egui::Key::Enter);
+        let g = &h.state().1;
+        assert_eq!(g.nodes[&1].kind, NodeKind::NamedRerouteUse { name: "warp".into() });
+        assert_eq!(node_tint(g, &g.nodes[&1].kind), rgb(color));
+        assert!(h.state().0.naming.is_none());
+        // A second one keeps its own name when nothing is typed.
+        right_click(&mut h, Pos2::new(200.0, 400.0));
+        h.event(egui::Event::Text("named".into()));
+        h.run();
+        tap(&mut h, egui::Key::Enter);
+        h.run();
+        tap(&mut h, egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().1.declared_names(), ["reroute", "warp"]);
+        assert!(h.state().0.naming.is_none());
     }
 
     fn editor_harness(graph: Graph) -> egui_kittest::Harness<'static, (Editor, Graph)> {

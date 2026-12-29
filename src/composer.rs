@@ -365,6 +365,11 @@ fn axis_angle(axis: V3, angle: f64) -> M3 {
     [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
 }
 
+/// The Euler angles of a frame with these ones, turned by `angle` about its own axis `axis`.
+pub(crate) fn turned(rotation: V3, axis: usize, angle: f64) -> V3 {
+    euler_from_matrix(&mat_mul(&euler_matrix(rotation), &axis_rotation(axis, angle)))
+}
+
 fn euler_from_matrix(m: &M3) -> V3 {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     if y.cos().abs() > 1e-6 {
@@ -378,7 +383,7 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+pub(crate) fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let length_squared = ab.length_sq();
     if length_squared < 1e-6 {
@@ -474,7 +479,7 @@ fn inside_quad(corners: &[egui::Pos2; 4], p: egui::Pos2) -> bool {
     true
 }
 
-fn axis_color(axis: usize) -> egui::Color32 {
+pub(crate) fn axis_color(axis: usize) -> egui::Color32 {
     [RED, GREEN, BLUE][axis]
 }
 
